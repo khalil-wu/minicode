@@ -243,3 +243,69 @@ test("Code keeps same-name edits with their workspace and restores the active dr
     await restored.dispose();
   }
 });
+
+test("cancelled and failed native folder picks preserve the draft and only retry activates a workspace", async ({ desktop: { app, page, profile } }, info) => {
+  test.setTimeout(90_000);
+  followDesktopClose(page);
+  const root = path.join(profile, "retry");
+  await mkdir(root);
+  const composer = page.getByRole("textbox", { name: "消息输入", exact: true });
+  await composer.fill("Unsaved before opening a folder");
+  const state = () => page.evaluate(() => {
+    const { workingDirectory, appMode, conversationId } = (window as any).__zustandStore.getState();
+    return { workingDirectory, appMode, conversationId };
+  });
+  const before = await state();
+  const wire = await page.context().newCDPSession(page);
+  const requests: { path: string; id: string }[] = [];
+  const activations: { root: string; conversation: string; level: string; id: string }[] = [];
+  await wire.send("Network.enable");
+  wire.on("Network.webSocketFrameSent", ({ response }) => {
+    if (response.opcode !== 1) return;
+    const command = JSON.parse(response.payloadData);
+    if (command.type === "workspace.set") requests.push({ path: command.path, id: command.client_command_id });
+  });
+  wire.on("Network.webSocketFrameReceived", ({ response }) => {
+    if (response.opcode !== 1) return;
+    const event = JSON.parse(response.payloadData);
+    if (event.type === "command.result" && event.command === "workspace.set") {
+      activations.push({ root: event.data?.workspace_root, conversation: event.data?.conversation_id,
+        level: event.level, id: event.client_command_id ?? event.data?.client_command_id });
+    }
+  });
+  try {
+    const picker = await app.evaluateHandle(({ dialog }) => {
+      const picker = { original: dialog.showOpenDialog, calls: [] as string[][] };
+      dialog.showOpenDialog = async (...args: any[]) => {
+        picker.calls.push(args.at(-1)?.properties);
+        if (picker.calls.length === 2) throw new Error("Folder picker unavailable");
+        return { canceled: true, filePaths: [] };
+      };
+      return picker;
+    });
+    try {
+      for (const attempt of [1, 2]) {
+        await page.keyboard.press("ControlOrMeta+o");
+        await expect.poll(() => picker.evaluate(item => item.calls)).toEqual(Array(attempt).fill(["openDirectory"]));
+        if (attempt === 2) {
+          await expect(page.getByRole("alert").filter({ hasText: "Folder picker unavailable" })).toBeVisible();
+          await page.screenshot({ path: info.outputPath("picker-failed.png") });
+        }
+        await expect(composer).toHaveText("Unsaved before opening a folder");
+        expect(await state()).toEqual(before);
+        expect(requests).toEqual([]);
+        expect(activations).toEqual([]);
+      }
+    } finally {
+      await app.evaluate(({ dialog }, item) => { dialog.showOpenDialog = item.original; }, picker);
+      await picker.dispose();
+    }
+    const { id, conversation } = await openFolder(app, page, root);
+    expect(requests).toEqual([{ path: root, id: expect.any(String) }]);
+    await expect.poll(() => activations).toEqual([{ root, conversation, level: "success", id: requests[0].id }]);
+    await captureSource(app, id, info, "picker-recovered");
+    await writeFile(info.outputPath("folder-retry.json"), JSON.stringify({ requests, activations }, null, 2));
+  } finally {
+    await wire.detach();
+  }
+});
