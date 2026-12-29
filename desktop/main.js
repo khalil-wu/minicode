@@ -231,11 +231,11 @@ function resolvePythonCommand() {
 }
 
 const PYTHON_COMMAND = resolvePythonCommand();
-const GITHUB_CLI_COMMAND = process.env.MINICODE_GH_COMMAND || path.join(
+const GITHUB_CLI_COMMAND = process.env.MINICODE_GH_COMMAND || (process.platform === "win32" ? path.join(
   app.isPackaged ? process.resourcesPath : path.join(getAppRoot(), "desktop"),
   "github-runtime", "bin", "gh.exe",
-);
-process.env.MINICODE_GH_COMMAND = GITHUB_CLI_COMMAND;
+) : "");
+if (GITHUB_CLI_COMMAND) process.env.MINICODE_GH_COMMAND = GITHUB_CLI_COMMAND;
 if (path.isAbsolute(GITHUB_CLI_COMMAND)) {
   const pathKey = Object.keys(process.env).find((name) => name.toLowerCase() === "path") || "PATH";
   process.env[pathKey] = [path.dirname(GITHUB_CLI_COMMAND), process.env[pathKey]].filter(Boolean).join(path.delimiter);

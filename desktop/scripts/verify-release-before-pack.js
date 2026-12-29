@@ -147,6 +147,12 @@ function inspectExecPolicyPackagingStatus({
 
 module.exports = async context => {
   verifyPackagedRuntimeClosure();
+  if (context.electronPlatformName === "darwin") {
+    // resolvePythonCommand launches this external interpreter on macOS. The
+    // Windows embedded Python distribution cannot run the packaged sidecar.
+    require("node:child_process").execFileSync(process.env.MINICODE_PYTHON || "python3",
+      ["-B", path.join(__dirname, "verify-macos-backend.py")], { stdio: "inherit" });
+  }
   const { Arch: AppServerArch } = require("builder-util");
   const { hostTarget, validateRuntime } = require("./prepare-app-server-runtime");
   const appServerArch = typeof context.arch === "string" ? context.arch : AppServerArch[context.arch];

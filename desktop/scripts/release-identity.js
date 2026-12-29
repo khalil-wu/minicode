@@ -176,6 +176,7 @@ function packageInputs(platform, config) {
 async function beforePack(context) {
   // PlatformPackager creates the copy matchers after this hook returns.
   excludeLocalResources(context.packager.config.extraResources);
+  excludeLocalResources(context.packager.platformSpecificBuildOptions.extraResources || []);
   await require("./verify-windows-sandbox-runtime")(context);
   const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
   equal(frontendInputs(), receipt.source, "Frontend source");
