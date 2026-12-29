@@ -3895,6 +3895,45 @@ describe("BrowserPanel", () => {
     }
   });
 
+  it("keeps a live tab on failed moves, blocks editing and duplicate requests, and retries without closing its guest", async () => {
+    useAppStore.setState({ rightPanelOpen: true, rightStackTab: "browser" });
+    const source = page("guide", "Guide", "https://preview.example/guide", true);
+    const end = page("index", "Index", "https://preview.example/index", false);
+    runtimeMocks.list.mockResolvedValueOnce([source, end]);
+    const reply = pending<{ transferred: boolean }>();
+    const detachTarget = vi.fn().mockReturnValueOnce(reply.promise).mockResolvedValueOnce({ transferred: true });
+    runtimeMocks.windowControls.current = { detachTarget };
+    const removed = vi.fn();
+    const ref = createRef<BrowserPanelHandle>();
+    const canMove = () => ref.current!.getTab?.(source.id)?.canDetach;
+    const move = () => ref.current!.detach!(source.id);
+    try {
+      render(<BrowserPanel ref={ref} externalTabs onTabClosed={removed} />);
+      await waitFor(() => expect(canMove()).toBe(true));
+      act(() => { window.dispatchEvent(new Event("browser:toggle-annotation-mode")); });
+      expect(canMove()).toBe(false);
+      expect(await move()).toBe(false);
+      expect(detachTarget).not.toHaveBeenCalled();
+      act(() => { window.dispatchEvent(new Event("browser:toggle-annotation-mode")); });
+      const first = move();
+      expect(canMove()).toBe(false);
+      expect(await move()).toBe(false);
+      expect(detachTarget).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        requireTransfer: true, viewId: source.id, conversationId: source.conversationId, url: source.url,
+      }));
+      reply.resolve({ transferred: false });
+      expect(await first).toBe(false);
+      expect(removed).not.toHaveBeenCalled();
+      expect(canMove()).toBe(true);
+      await act(async () => { expect(await move()).toBe(true); });
+      expect(removed).toHaveBeenCalledExactlyOnceWith(source.id, true);
+      expect(ref.current?.getTab?.(source.id)).toBeNull();
+      expect(runtimeMocks.close).not.toHaveBeenCalled();
+    } finally {
+      runtimeMocks.windowControls.current = null;
+    }
+  });
+
   it("removes the mute badge and menu while a tab is suspended, including a late mute reply", async () => {
     const guide = page("guide", "Guide", "http://127.0.0.1:8100/guide", false);
     const index = page("index", "Index", "http://127.0.0.1:8100/index", true);
@@ -3999,6 +4038,7 @@ describe("BrowserPanel", () => {
         workspaceRoot: "C:/browser",
         viewId: "tab-live-1",
         conversationId: "conv-browser",
+        requireTransfer: true,
       })));
       expect(runtimeMocks.close).not.toHaveBeenCalled();
       first.unmount();
@@ -4043,6 +4083,7 @@ describe("BrowserPanel", () => {
         url: "https://media.example/watch",
         conversationId: "conv-detached-win",
         closeWindow: true,
+        requireTransfer: true,
       }));
     } finally {
       runtimeMocks.windowControls.current = null;

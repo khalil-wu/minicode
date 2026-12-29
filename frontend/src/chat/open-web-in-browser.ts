@@ -227,15 +227,15 @@ export function resumeBrowserTab(targetId: string, url = "", conversationId?: st
   return true;
 }
 
-/** Present the exact native target that an authorized browser tool navigated. */
-export function presentExistingBrowserPage(target: EmbeddedBrowserState): void {
+/** Reveal an existing guest, either automatically or after an explicit window move. */
+export function presentExistingBrowserPage(target: EmbeddedBrowserState, source: "tool" | "window" = "tool"): void {
   const state = useAppStore.getState();
   if (target.conversationId !== state.conversationId || state.pendingConversationSwitchId
-    || (state.rightStackTabLocked && (!state.rightPanelOpen || state.rightStackTab !== "browser"))) return;
+    || (source === "tool" && state.rightStackTabLocked && (!state.rightPanelOpen || state.rightStackTab !== "browser"))) return;
   const request: BrowserRequest = { kind: "present", id: ++requestSequence,
     conversationId: target.conversationId, url: target.url, target };
   pendingRequests.set(request.id, request);
-  state.setRightStackTab("browser", { automatic: true });
+  state.setRightStackTab("browser", { automatic: source === "tool" });
   listeners.forEach((listener) => listener(request));
 }
 

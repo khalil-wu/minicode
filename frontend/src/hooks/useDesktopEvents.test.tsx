@@ -1789,6 +1789,7 @@ describe("useDesktopEvents open actions", () => {
     let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
     const ackDeepLink = vi.fn(async () => true);
     const claimTransferredView = vi.fn(async () => ({ id: "view-handoff-7" }));
+    const navigate = vi.fn(async ({ id, conversationId, url }) => ({ id, conversationId, url }));
     window.__MINICODE_RUNTIME__ = {
       desktop: {
         platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
@@ -1797,7 +1798,7 @@ describe("useDesktopEvents open actions", () => {
           onStateChanged: vi.fn(() => () => {}),
           getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
         },
-        embeddedBrowser: { claimTransferredView },
+        embeddedBrowser: { claimTransferredView, navigate },
         onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
           emitDeepLink = cb;
           return () => { emitDeepLink = null; };
@@ -1832,6 +1833,24 @@ describe("useDesktopEvents open actions", () => {
         targetId: "view-handoff-7",
       });
       expect(ackDeepLink).toHaveBeenCalledWith("dl-browser-handoff");
+
+      // Closing the last tab hides the panel. Only the exact page claimed
+      // from an explicit native move may override an existing panel lock.
+      act(() => useAppStore.setState({ rightPanelOpen: false, rightStackTab: "tasks", rightStackTabLocked: true }));
+      const target = { kind: "browser", url: "https://example.com/dashboard", viewId: "view-handoff-7",
+        transferToken: "tok-2", conversationId: "conv-detached" };
+      const before = browserRequests.length;
+      navigate.mockResolvedValueOnce({ id: "wrong-tab", conversationId: target.conversationId, url: target.url });
+      await act(async () => { await emitDeepLink!({ id: "declined", target }); });
+      expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: false, rightStackTab: "tasks", rightStackTabLocked: true });
+      expect(browserRequests.length).toBe(before);
+      await act(async () => { await emitDeepLink!({ id: "restored", target: { ...target, transferToken: "tok-3" } }); });
+      expect(navigate).toHaveBeenLastCalledWith({
+        id: target.viewId, url: target.url, conversationId: target.conversationId, transferToken: "tok-3",
+      });
+      expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightStackTab: "browser", rightStackTabLocked: true });
+      expect(browserRequests.at(-1)).toMatchObject({ kind: "present", target: { id: target.viewId, url: target.url } });
+      expect(ackDeepLink).toHaveBeenCalledWith("restored");
     } finally {
       unsubBrowser();
     }

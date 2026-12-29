@@ -52,6 +52,8 @@ let terminalFixtureCount = 0;
 const terminalCreateMock = vi.fn();
 const terminalCloseMock = vi.fn(async (_id: string) => true);
 const getBrowserTabMock = vi.fn<NonNullable<BrowserPanelHandle["getTab"]>>(() => null);
+const moveBrowserTabMock = vi.fn(async (_id: string) => true);
+let canMoveBrowserTabs = false;
 const toggleBrowserMuteMock = vi.fn(async (_id: string) => {});
 const browserCloseMock = vi.fn(async (_id: string) => true);
 const browserActivateMock = vi.fn();
@@ -94,6 +96,7 @@ vi.mock("../panels/BrowserPanel", () => ({
       id, title:id === "fixture-browser-1" ? "浏览器" : `浏览器 ${id.split("-").at(-1)}`, active:active === id, url: "", loading: false,
     }))); }, [active, ids, onTabsChanged]);
     useImperativeHandle(ref, () => ({ getTab: getBrowserTabMock, toggleMute: toggleBrowserMuteMock,
+      detach: canMoveBrowserTabs ? moveBrowserTabMock : undefined,
       activate: id => { browserActivateMock(id); live.current.active = id; setActive(id); useAppStore.getState().setRightStackTab("browser"); }, close: async id => {
       if (!await browserCloseMock(id)) return false;
       const { active, ids } = live.current;
@@ -191,6 +194,8 @@ const resetSidebarState = () => {
   terminalCreateMock.mockClear();
   terminalCloseMock.mockReset().mockResolvedValue(true);
   getBrowserTabMock.mockReset().mockReturnValue(null);
+  canMoveBrowserTabs = false;
+  moveBrowserTabMock.mockClear();
   toggleBrowserMuteMock.mockClear();
   browserCloseMock.mockReset().mockResolvedValue(true);
   browserActivateMock.mockClear();
@@ -1176,6 +1181,37 @@ describe("SidebarRight activity", () => {
       expect(document.activeElement).toBe(other);
     }
     expect(toggleBrowserMuteMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("moves the selected live web tab from the keyboard menu and blocks suspended pages", async () => {
+    browserFixtureCount = 2;
+    canMoveBrowserTabs = true;
+    useAppStore.setState({ rightPanelOpen: true, rightStackTab: "browser", appMode: "cowork" });
+    render(<SidebarRight />);
+    const active = await screen.findByRole("tab", { name: "浏览器" });
+    const other = screen.getByRole("tab", { name: "浏览器 2" });
+    const page = { id: "fixture-browser-2", title: "Target", url: "https://example.test/", muted: false };
+    for (const state of [{ url: "" }, { isSuspended: true }]) {
+      getBrowserTabMock.mockReturnValue({ ...page, ...state, canDetach: false });
+      fireEvent.contextMenu(other);
+      const move = screen.getByRole("menuitem", { name: "移至新窗口" });
+      expect(move.matches(':disabled,[aria-disabled="true"]')).toBe(true);
+      fireEvent.click(move);
+      expect(moveBrowserTabMock).not.toHaveBeenCalled();
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    }
+    getBrowserTabMock.mockReturnValue({ ...page, canDetach: true });
+    other.focus();
+    fireEvent.keyDown(other, { key: "F10", shiftKey: true });
+    const move = screen.getByRole("menuitem", { name: "移至新窗口" });
+    expect(move.querySelector("svg")).toBeTruthy();
+    move.focus();
+    fireEvent.keyDown(move, { key: "Enter" });
+    fireEvent.click(move, { detail: 0 }); // Native Enter activation on a button.
+    expect(moveBrowserTabMock).toHaveBeenCalledExactlyOnceWith(page.id);
+    expect(browserCloseMock).not.toHaveBeenCalled();
+    expect(active.getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("keeps modified shortcuts and auxiliary controls outside sidebar tab keyboard menus", async () => {
