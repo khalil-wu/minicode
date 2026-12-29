@@ -2,7 +2,7 @@ import { expect } from "@playwright/test";
 import { createServer } from "node:http";
 import { test } from "./fixtures/desktop-session";
 
-for (const decision of ["block", "allow-once"] as const) {
+for (const decision of ["block", "allow-once", "allow", "dismiss"] as const) {
   test(`the native notification prompt follows its page and remembers only durable decisions (${decision})`, async ({ desktop }, info) => {
     test.setTimeout(90_000);
     const { app, page } = desktop;
@@ -37,7 +37,9 @@ for (const decision of ["block", "allow-once"] as const) {
       const guest = app.context().pages().find(candidate => candidate.url() === url)!;
       await guest.getByRole("button", { name: "Request permission" }).click();
       const first = page.getByTestId("browser-permission-prompt");
-      await expect(first).toContainText(origin);
+      await expect(first).toContainText(origin + " 想要");
+      await expect(first.getByRole("listitem")).toHaveText(["显示通知"]);
+      await expect(page.getByRole("button", { name: `来自 ${origin} 的网站权限请求` })).toHaveAttribute("aria-expanded", "true");
       if (decision === "block") await page.screenshot({ path: info.outputPath("permission-before-transfer.png") });
       const prompt = await page.evaluate(() => (window as any).__observedPermission);
       expect(prompt.permission).toBe("notifications");
@@ -57,7 +59,11 @@ for (const decision of ["block", "allow-once"] as const) {
       await expect(receiver.locator("[data-session-row][data-active=true] [data-thread-title]").first()).toHaveText("新聊天");
       await expect(receiver.getByRole("textbox", { name: "消息输入", exact: true })).toBeVisible();
       const next = receiver.getByTestId("browser-permission-prompt");
-      await expect(next).toContainText(origin, { timeout: 15_000 });
+      await expect(next).toContainText(origin + " 想要", { timeout: 15_000 });
+      await expect(next.getByRole("listitem")).toHaveText(["显示通知"]);
+      await expect(next.getByTestId("browser-permission-allow-always")).toHaveText("访问此网站期间允许");
+      await expect(next.getByTestId("browser-permission-allow-once")).toHaveText("本次允许");
+      await expect(next.getByTestId("browser-permission-block")).toHaveText("永不允许");
       // Holding the original renderer checks that transfer neither replaced nor reloaded the requesting document.
       await expect(guest.locator("body")).toHaveAttribute("data-result", "pending");
       if (decision === "block") await receiver.screenshot({ path: info.outputPath("permission-after-transfer.png") });
@@ -72,12 +78,15 @@ for (const decision of ["block", "allow-once"] as const) {
         await first.getByTestId("browser-permission-allow-once").click();
         await expect(first).toBeHidden();
       } else {
-        await next.getByTestId("browser-permission-block").click();
+        if (decision === "dismiss") await next.getByRole("button", { name: "关闭权限请求" }).click();
+        else await next.getByTestId(decision === "allow" ? "browser-permission-allow-always" : "browser-permission-block").click();
         await expect(next).toBeHidden();
       }
-      await expect(guest.locator("body")).toHaveAttribute("data-result", decision === "block" ? "denied" : "granted");
+      const granted = decision === "allow" || decision === "allow-once";
+      await expect(guest.locator("body")).toHaveAttribute("data-result", granted ? "granted" : "denied");
       const sites = await page.evaluate(async () => (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSitePolicy()).sites);
-      expect(sites).toEqual(decision === "block" ? [{ origin, settings: { notifications: "block" } }] : []);
+      expect(sites).toEqual(decision === "block" || decision === "allow"
+        ? [{ origin, settings: { notifications: decision } }] : []);
       const reopened = await desktop.restart();
       const persisted = await reopened.evaluate(async () => (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSitePolicy()).sites);
       expect(persisted).toEqual(sites);
