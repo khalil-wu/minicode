@@ -7,7 +7,7 @@ import pytest
 from websockets.exceptions import InvalidURI
 
 from backend.environments import EnvironmentManager, ExecutorProtocolError, load_environment_snapshot
-from backend.tests.support.environment_peer import configure
+from backend.tests.support.environment_peer import configure, configure_remote
 
 
 @pytest.mark.parametrize("value,expected", [(None, (True, "local")), ("none", (False, None)),
@@ -35,6 +35,16 @@ required=["exact-skill-name"]
     spec = snapshot.environments[0]
     assert spec.cwd == tmp_path / "workspace"
     assert spec.required_skills == ("exact-skill-name",) and spec.env == {"LANG": "C.UTF-8"}
+
+
+def test_remote_launcher_preserves_unicode_arguments_and_environment(tmp_path):
+    label = "工作区🚀"
+    configure_remote(tmp_path, {"program": "python", "args": ["-m", label], "env": {"PROJECT": label}})
+    snapshot = load_environment_snapshot(tmp_path)
+    assert snapshot.default_environment_id == "remote" and not snapshot.include_local
+    spec, = snapshot.environments
+    assert spec.args == ("-m", label)
+    assert spec.env == {"PROJECT": label}
 
 
 @pytest.mark.parametrize("entry", [
