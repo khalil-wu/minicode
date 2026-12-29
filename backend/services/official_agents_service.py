@@ -2026,7 +2026,7 @@ class OfficialAgentsService:
             names, _ = self._secret_index(row)
             if names:
                 self._check_catalog_owner(self.get_connection_config(connection_id), spec.get("catalog_owner"))
-                self._catalog(connection_id).save(spec, models, names)
+            models = self._catalog(connection_id).filter_and_save(spec, models, names)
             self._publish(connection_id, catalog_owner=spec.get("catalog_owner"))
         self._publish(connection_id, auth={"status": "signed_in" if row["provider"] == "grok" else "unknown"},
             models=models, error=None)

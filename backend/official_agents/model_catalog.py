@@ -9,7 +9,7 @@ import stat
 import time
 
 from backend.atomic_io import atomic_write_text
-from backend.secret_redaction import redact_secrets
+from backend.secret_redaction import redact_diagnostic_text, redact_secrets
 
 
 # A picker may show yesterday's models after a restart. A turn must still
@@ -31,12 +31,13 @@ def _owner(row: dict, command: str, index: Path) -> str:
     return hashlib.sha256(json.dumps(owner).encode()).hexdigest()
 
 
-def _public_models(values: list, secrets: tuple[str, ...] = ()) -> list[dict]:
-    def permitted(value: str, limit: int) -> bool:
+def _public_models(values: list, secrets: tuple[str, ...] = (), *, live: bool = False) -> list[dict]:
+    """Keep credential-shaped IDs out of both the picker and subsequent RPCs."""
+    def permitted(value: str, limit: int, *, multiline: bool = False) -> bool:
         return (isinstance(value, str) and 0 < len(value) <= limit
-                and not any(ord(c) < 32 for c in value)
+                and not any(ord(c) < 32 and not (multiline and c in "\t\r\n") for c in value)
                 and not any(secret and secret in value for secret in secrets)
-                and redact_secrets(value) == value)
+                and redact_diagnostic_text(value) == value and redact_secrets(value) == value)
 
     if not isinstance(values, list) or len(values) > 2000:
         return []
@@ -46,9 +47,11 @@ def _public_models(values: list, secrets: tuple[str, ...] = ()) -> list[dict]:
             continue
         name = entry.get("name")
         efforts = entry.get("reasoning_efforts", [])
+        description = entry.get("description")
         public.append({
             "id": entry["id"],
             "name": name if permitted(name, 500) else entry["id"],
+            **({"description": description if permitted(description, 4096, multiline=True) else ""} if live else {}),
             "reasoning_efforts": [e for e in efforts[:100] if permitted(e, 100)] if isinstance(efforts, list) else [],
         })
     return public
@@ -98,14 +101,21 @@ class AcpModelCatalog:
             pass
         return []
 
-    def save(self, spec: dict, models: list, names: set[str]) -> None:
+    def filter_and_save(self, spec: dict, models: list, names: set[str]) -> list[dict]:
+        # Reuse the authorized launch snapshot. The live view stays sanitized
+        # even if persistence is disabled, not possible, or fails mid-write.
+        secrets = tuple(spec["env"].get(name, "") for name in names)
+        live = _public_models(models[:2000], secrets, live=True)
+        if names and spec.get("catalog_owner"):
+            self._save(spec["catalog_owner"], live)
+        return live
+
+    def _save(self, owner: str, live: list[dict]) -> None:
         try:
-            if not self._owned() or not spec.get("catalog_owner"):
+            if not self._owned():
                 return
-            secrets = tuple(spec["env"].get(name, "") for name in names)
-            public = _public_models(models, secrets)
-            payload = json.dumps({"owner": spec["catalog_owner"],
-                                  "saved": time.time(), "models": public}, ensure_ascii=False)
+            public = [{key: model[key] for key in ("id", "name", "reasoning_efforts")} for model in live]
+            payload = json.dumps({"owner": owner, "saved": time.time(), "models": public}, ensure_ascii=False)
             if not public or len(payload.encode()) > _MAX_SIZE:
                 self.discard()
                 return

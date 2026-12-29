@@ -31,6 +31,7 @@ def _read_report(path):
     "requestId=req-4 AWS_BEARER_TOKEN_BEDROCK=bedrock-only-fixture",
     "requestId=req-4\n-----BEGIN PRIVATE KEY-----\nblock-only-fixture\n-----END PRIVATE KEY-----",
     "https://user-only-fixture:pass-only-fixture@local.invalid/?access%5Ftoken=url-only-fixture&requestId=req-4",
+    "https://local.invalid/model?sig=sig-only-fixture&key=key-only-fixture&requestId=req-4",
     'requestId=req-4 {"image_api_key":"image-only-fixture","secretAccessKey":"secret-only-fixture"}',
     "requestId=req-4 credentials_path='file name-only-fixture' SessionToken=short-only-fixture",
 ])

@@ -651,7 +651,7 @@ async def test_catalog_never_copies_private_runtime_fields_or_follows_a_link(pro
         await f.save(service, cid, "private-value")
         catalog = service._catalog(cid)
         spec = await service._setup_spec(cid)
-        catalog.save(spec, [
+        catalog.filter_and_save(spec, [
             {"id": "public", "name": "private-value", "reasoning_efforts": ["low", "private-value"]},
             {"id": "private-value", "name": "not public"},
         ], {FIRST})
@@ -665,7 +665,7 @@ async def test_catalog_never_copies_private_runtime_fields_or_follows_a_link(pro
         except OSError:
             pytest.skip("Creating a fixture symlink is unsupported")
         try:
-            catalog.save(spec, [{"id": "new"}], {FIRST})
+            catalog.filter_and_save(spec, [{"id": "new"}], {FIRST})
             assert not catalog.read(spec["catalog_owner"])
             catalog.discard()
             assert catalog.path.is_symlink() and destination.read_text() == "intact"
@@ -725,5 +725,75 @@ async def test_restored_binding_probes_on_first_real_admission_and_not_on_select
                        and event.get("command") == "user_message"]
             assert [result.get("official_account_verified") for result in results] == [True, None]
             assert "synthetic-verified" not in json.dumps(results)
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_acp_picker_filters_credential_shaped_fields_in_live_and_restarted_models(protected_acp, monkeypatch):
+    f = protected_acp
+    service = f.open()
+    try:
+        cid = await create(service)
+        await f.save(service, cid, "private-value")
+        spec = await service._setup_spec(cid)
+        catalog = service._catalog(cid)
+        f.store.calls.clear()
+        f.store.deny_read = True
+        fields = [
+            "Authorization: Basic synthetic", "Bearer fixture", "access_token=short",
+            "https://fake:synthetic@local.invalid", "https://local.invalid/model?%74oken=fake",
+            "ghp_fixture", "model?sig=synthetic", "sk_fixture_only",
+        ]
+
+        class Peer:
+            async def request(self, method, params):
+                assert method == "session/new"
+                return {
+                    "models": {
+                        "availableModels": [
+                            {"modelId": "public", "name": "private-value", "description": "Bearer fixture"},
+                            {"modelId": "safe:large", "name": "Large", "description": "Supports long context"},
+                            *[{"modelId": value} for value in [*fields, "private-value"]],
+                        ],
+                        "currentModelId": "public",
+                    },
+                    "configOptions": [
+                        {"category": "model", "currentValue": "public", "options": [
+                            {"value": "other", "name": fields[0], "description": "echo private-value"},
+                        ]},
+                        {"category": "thought_level", "type": "select", "options": [
+                            {"value": level} for level in ["low", *fields, "private-value"]
+                        ]},
+                    ],
+                }
+
+        await service._other_refresh(cid, Peer(), spec)
+        public = [
+            {"id": "public", "name": "public", "reasoning_efforts": ["low"]},
+            {"id": "safe:large", "name": "Large", "reasoning_efforts": []},
+            {"id": "other", "name": "other", "reasoning_efforts": []},
+        ]
+        live = [{**row, "description": "Supports long context" if row["id"] == "safe:large" else ""}
+                for row in public]
+        monkeypatch.setattr(routes_official_agents, "get_official_agents_service", lambda: service)
+        app = FastAPI()
+        app.include_router(routes_official_agents.router)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture.test/api/official-agents/") as http:
+            result = await http.get(cid)
+            assert result.status_code == 200 and result.json()["connection"]["models"] == live
+            stored = catalog.path.read_text()
+            assert all(value not in result.text + stored for value in [*fields, "private-value"])
+            assert "Supports long context" not in stored
+            # An older file is not trusted simply because its owner still matches.
+            payload = json.loads(stored)
+            payload["models"] += [{"id": value} for value in fields]
+            catalog.path.write_text(json.dumps(payload))
+            assert catalog.read(spec["catalog_owner"]) == public
+            assert not f.store.calls
+            service = await f.restart(service)
+            result = await http.get(cid)
+            assert result.status_code == 200 and result.json()["connection"]["models"] == public
+            assert not f.store.calls
     finally:
         await service.close()
