@@ -1760,7 +1760,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
                 </button>
                 {!renameFor(key) && (
                   <PanelTabCloseButton
-                    {...({ "data-app-shell-tab-close-button": true } as Record<string, unknown>)}
+                    data-app-shell-tab-close-button={true}
                     disabled={disabled}
                     title={formatMessage({ id: "codex.tabs.closeNamed", defaultMessage: isEn ? "Close {title} tab" : "关闭{title}标签页" }, { title: label })}
                     aria-label={formatMessage({ id: "codex.tabs.closeNamed", defaultMessage: isEn ? "Close {title} tab" : "关闭{title}标签页" }, { title: label })}

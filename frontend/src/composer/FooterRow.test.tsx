@@ -2531,4 +2531,97 @@ describe("FooterRow permission picker", () => {
     expect(autoOption.disabled).toBe(true);
     expect(autoOption.textContent).toContain("Requires default sandboxed permissions in this workspace");
   });
+
+  it("orders Antigravity 1.6.4 canonical model efforts canonically, hides raw English effort subtitles, and opens slider with default effort", async () => {
+    const { resetOfficialSelectionCacheForTests } = await import("../hooks/useOfficialAgentSelection");
+    resetOfficialSelectionCacheForTests();
+    wsFixture.sessionId = "footer-ag-164-sess";
+    let boundModel = "gemini-4-neon";
+    let boundEffort: string | null = "high";
+    const agModels = [
+      {
+        id: "gemini-4-neon",
+        name: "Gemini Neon",
+        reasoning_efforts: ["high", "low", "xhigh", "medium"],
+        default_reasoning_effort: "high",
+      },
+      {
+        id: "claude-opus-5-5",
+        name: "Claude Opus 5.5",
+        reasoning_efforts: ["high", "low", "medium"],
+        default_reasoning_effort: "medium",
+      },
+    ];
+    const makeSnapshot = () => ({
+      binding: {
+        connection_id: "conn-ag",
+        provider: "antigravity",
+        label: "Antigravity",
+        model: boundModel,
+        ...(boundEffort ? { reasoning_effort: boundEffort } : {}),
+      },
+      models: agModels,
+      connection: { id: "conn-ag", name: "Antigravity", enabled: true, can_run: true, state: "ready" },
+      unavailable_reason: null,
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/api/official-agents/conversations/conv-ag-164")) {
+        if (method === "PATCH" || method === "PUT") {
+          const body = JSON.parse(String(init?.body || "{}")) as { model?: string; reasoning_effort?: string | null };
+          if (body.model !== undefined) boundModel = body.model;
+          if ("reasoning_effort" in body) boundEffort = body.reasoning_effort ?? null;
+          return new Response(JSON.stringify(makeSnapshot()), { status: 200 });
+        }
+        return new Response(JSON.stringify(makeSnapshot()), { status: 200 });
+      }
+      if (url.includes("/api/official-agents")) {
+        return new Response(JSON.stringify({
+          providers: [{ id: "antigravity", name: "Antigravity", login_mode: "browser" }],
+          connections: [{
+            id: "conn-ag", provider: "antigravity", name: "Antigravity", binary_path: "agy",
+            enabled: true, can_run: true, state: "ready", runtime: { available: true },
+            auth: { status: "signed_in" },
+            models: agModels,
+          }],
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    }));
+    try {
+      useAppStore.setState({
+        isConnected: true,
+        isStreaming: false,
+        conversationId: "conv-ag-164",
+        activeConversationDraftId: null,
+        pendingConversationSwitchId: null,
+        composerDraftsReady: true,
+      });
+      render(<FooterRow sendState="idle" onSend={() => {}} />);
+      const trigger = await screen.findByRole("button", { name: /模型与推理强度：Gemini Neon，高/ });
+      fireEvent.click(trigger);
+      // Canonical order: low(0), medium(1), high(2), xhigh(3)
+      const slider = reasoningThumb();
+      expect(slider.getAttribute("aria-valuemin")).toBe("0");
+      expect(slider.getAttribute("aria-valuemax")).toBe("3");
+      expect(slider.getAttribute("aria-valuenow")).toBe("2");
+      expect(slider.getAttribute("aria-valuetext")).toBe("高");
+      // Open model list: no raw English "high · low · xhigh · medium" subtitle
+      fireEvent.click(screen.getByRole("menuitem", { name: "选择模型" }));
+      const opusOption = await screen.findByRole("menuitemradio", { name: /Claude Opus 5\.5/ });
+      expect(document.body.textContent).not.toContain("high · low");
+      expect(document.body.textContent).not.toContain("low · medium · high");
+      // Switch to Claude Opus 5.5 -> selects its default_reasoning_effort ("medium") and returns to slider
+      fireEvent.click(opusOption);
+      await waitFor(() => expect(screen.getByRole("button", { name: /模型与推理强度：Claude Opus 5\.5，中/ })).toBeTruthy());
+      expect(reasoningThumb().getAttribute("aria-valuenow")).toBe("1");
+      expect(reasoningThumb().getAttribute("aria-valuetext")).toBe("中");
+      expect(document.querySelector(".composer-model-views")?.getAttribute("data-view")).toBe("simple");
+    } finally {
+      wsFixture.sessionId = undefined;
+      resetOfficialSelectionCacheForTests();
+      vi.unstubAllGlobals();
+    }
+  });
 });

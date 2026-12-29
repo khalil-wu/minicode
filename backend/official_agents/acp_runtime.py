@@ -92,20 +92,22 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
         # state, verify it again after every change, including a mode change
         # that silently resets a previously selected model or reasoning level.
         requested = {}
+        active_model = model
 
         def checked_options(reply, *, mode=None):
             reply = reply or {}
             if reply.get("sessionId", session_id) != session_id:
                 raise AgentProtocolError("Mismatched ACP session in configuration response")
-            if model and (reply.get("models") or {}).get("currentModelId", model) != model:
+            allowed_models = {active_model} if active_model == model else {model, active_model}
+            if model and (reply.get("models") or {}).get("currentModelId", active_model) not in allowed_models:
                 raise AgentProtocolError("The ACP agent did not apply the selected model")
             if mode and (reply.get("modes") or {}).get("currentModeId", mode) != mode:
                 raise AgentProtocolError("The ACP agent did not apply the requested permission mode")
             options = reply.get("configOptions") or []
             for item in options:
                 expected = requested.get(item.get("id"))
-                if model and (item.get("category") == "model" or item.get("id") == "model"):
-                    expected = model
+                if active_model and (item.get("category") == "model" or item.get("id") == "model"):
+                    expected = active_model
                 if mode and item.get("category") == "mode":
                     expected = mode
                 if expected is not None and item.get("currentValue", expected) != expected:
@@ -121,15 +123,69 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
         config_options = result.get("configOptions") or []
         model_option = next((option for option in config_options
                              if option.get("category") == "model" or option.get("id") == "model"), None)
+        effort = spec.get("reasoning_effort")
         if model and model_option:
             if model_option.get("currentValue") != model:
-                config_options = await set_option(model_option["id"], model)
+                from .reasoning import config_choices
+                canonical_model_ids = {c["value"] for c in config_choices(model_option.get("options"))}
+                legacy_model_ids = {
+                    m.get("modelId")
+                    for m in (result.get("models") or {}).get("availableModels", [])
+                    if isinstance(m, dict) and isinstance(m.get("modelId"), str)
+                }
+                if model not in canonical_model_ids and effort is None and model in legacy_model_ids:
+                    reply = await client.request(
+                        "session/set_config_option",
+                        {"sessionId": session_id, "configId": model_option["id"], "value": model},
+                    )
+                    reply_options = (reply or {}).get("configOptions") or []
+                    returned_model_opt = next(
+                        (o for o in reply_options if isinstance(o, dict) and (o.get("category") == "model" or o.get("id") == "model")),
+                        None,
+                    )
+                    returned_thought_opt = next(
+                        (o for o in reply_options if isinstance(o, dict) and o.get("category") == "thought_level" and o.get("type") == "select"),
+                        None,
+                    )
+                    actual_model = returned_model_opt.get("currentValue") if returned_model_opt else None
+                    actual_thought = returned_thought_opt.get("currentValue") if returned_thought_opt else None
+                    valid_canonical = (
+                        isinstance(actual_model, str)
+                        and actual_model in canonical_model_ids
+                        and isinstance(actual_thought, str)
+                        and bool(actual_thought.strip())
+                    )
+                    if valid_canonical:
+                        lower_model = model.lower()
+                        lower_actual = actual_model.lower()
+                        lower_thought = actual_thought.lower()
+                        if lower_model == lower_actual or lower_model == f"{lower_actual}-{lower_thought}":
+                            pass
+                        elif lower_model.startswith(f"{lower_actual}-"):
+                            suffix = lower_model[len(lower_actual) + 1:]
+                            known_efforts = {
+                                c["value"].lower() for c in config_choices(returned_thought_opt.get("options"))
+                            } | {"low", "medium", "high", "xhigh", "max", "minimal", "none"}
+                            if suffix in known_efforts and suffix != lower_thought:
+                                valid_canonical = False
+                        else:
+                            valid_canonical = False
+                    if valid_canonical:
+                        active_model = actual_model
+                        requested[model_option["id"]] = actual_model
+                        config_options = checked_options(reply)
+                    else:
+                        requested[model_option["id"]] = model
+                        config_options = checked_options(reply)
+                        if not returned_model_opt:
+                            raise AgentProtocolError("The ACP agent did not apply the selected model")
+                else:
+                    config_options = await set_option(model_option["id"], model)
         elif model:
             current = (result.get("models") or {}).get("currentModelId")
             if current != model:
                 changed = await client.request("session/set_model", {"sessionId": session_id, "modelId": model})
                 config_options = checked_options(changed)
-        effort = spec.get("reasoning_effort")
         if effort is not None:
             from .reasoning import config_choices
             thought = next((o for o in config_options if o.get("category") == "thought_level" and o.get("type") == "select"), None)

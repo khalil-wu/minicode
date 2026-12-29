@@ -2271,3 +2271,247 @@ html[data-reduced-motion="true"] .composer-dictation-meter i { transition: none;
   font-weight: var(--fw-medium);
   pointer-events: none;
 }
+
+/* Browser draft annotations (Codex 49173 ComposerLayoutAttachments / g3as / HmbT / SYMm parity). */
+.composer-context-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  padding: 4px 4px 6px;
+}
+
+.composer-draft-annotations {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composer-annotation-item {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  max-width: min(320px, 100%);
+}
+
+.composer-annotation-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 30px;
+  max-width: min(320px, 100%);
+  padding: 5px 10px 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--codex-surface-elevated-secondary, var(--surface-elevated));
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.composer-annotation-pill:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+#root .composer-annotation-pill:focus-visible,
+#root .composer-annotation-overflow-trigger:focus-visible,
+#root .composer-annotation-popover-open:focus-visible,
+#root .composer-annotation-popover-remove:focus-visible,
+#root .composer-annotation-remove-all:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.composer-annotation-icon {
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.composer-annotation-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-annotation-remove {
+  position: absolute;
+  top: -4px;
+  inset-inline-end: -4px;
+  z-index: 2;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: light-dark(#5d5d5d, #8e8e93);
+  color: #fff;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  pointer-events: auto;
+  opacity: 0;
+  transition: opacity var(--transition-fast), background-color var(--transition-fast);
+}
+
+.composer-annotation-remove:hover {
+  background: light-dark(#3f3f46, #aeaeb2);
+}
+
+.composer-annotation-item:hover .composer-annotation-remove,
+.composer-annotation-item:focus-within .composer-annotation-remove,
+.composer-annotation-remove:focus-visible {
+  opacity: 1;
+}
+
+#root .composer-annotation-remove:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+@media (hover: none) {
+  .composer-annotation-remove {
+    opacity: 1;
+  }
+}
+
+.composer-annotation-overflow {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.composer-annotation-overflow-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--codex-surface-elevated-secondary, var(--surface-elevated));
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.composer-annotation-overflow-trigger:hover,
+.composer-annotation-overflow-trigger[aria-expanded="true"] {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.composer-annotation-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  inset-inline-start: 0;
+  z-index: var(--z-dropdown);
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+  max-width: min(360px, calc(100vw - 32px));
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--codex-surface-elevated-secondary, var(--surface-elevated));
+  box-shadow: var(--shadow-popover, var(--codex-shadow-xl-spread));
+}
+
+.composer-annotation-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.composer-annotation-popover-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.composer-annotation-popover-open {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.composer-annotation-popover-open:hover {
+  background: var(--surface-hover);
+}
+
+.composer-annotation-popover-remove {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.composer-annotation-popover-remove:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.composer-annotation-popover-footer {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.composer-annotation-remove-all {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--state-danger);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+
+.composer-annotation-remove-all:hover {
+  background: var(--state-danger-soft);
+}

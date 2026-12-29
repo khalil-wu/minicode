@@ -652,3 +652,119 @@ for line in sys.stdin:
         assert client._server_requests == {}
         assert await client.request("probe") == {"alive": True}
         assert not late_answer.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "canonical-with-effort",
+    "canonical-no-effort",
+    "legacy-binding",
+    "legacy-refused-wrong-effort",
+    "legacy-refused-no-thought",
+    "legacy-refused-empty",
+])
+async def test_acp_antigravity_164_canonical_and_legacy_model_switching(tmp_path, case):
+    model_map = {
+        "canonical-with-effort": ("gemini-4-carbon", "medium"),
+        "canonical-no-effort": ("gemini-pro-orchestrator-neon", None),
+        "legacy-binding": ("gemini-4-neon-medium", None),
+        "legacy-refused-wrong-effort": ("gemini-4-neon-medium", None),
+        "legacy-refused-no-thought": ("gemini-4-neon-medium", None),
+        "legacy-refused-empty": ("gemini-4-neon-medium", None),
+    }
+    selected_model, effort = model_map[case]
+    spec = peer(tmp_path, f"case = {case!r}\n" + """
+def send(**v):
+    print(json.dumps(v), flush=True)
+def model_opt(val):
+    return {
+        'id': 'model', 'category': 'model', 'type': 'select', 'currentValue': val,
+        'options': [
+            {'value': 'gemini-4-neon', 'name': 'Gemini Neon'},
+            {'value': 'gemini-4-carbon', 'name': 'Gemini Carbon'},
+            {'value': 'gemini-pro-orchestrator-neon', 'name': 'Gemini Pro Orchestrator Neon'},
+        ],
+    }
+def thought_opt(val, levels):
+    return {
+        'id': 'thought_level', 'category': 'thought_level', 'type': 'select',
+        'currentValue': val, 'options': [{'value': x} for x in levels],
+    }
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get('method')
+    params = req.get('params') or {}
+    with open('calls.jsonl', 'a') as log:
+        print(json.dumps({'method': method, 'params': params}), file=log)
+    result = {}
+    if method == 'initialize':
+        result = {'protocolVersion': 1, 'agentCapabilities': {}}
+    elif method == 'authenticate':
+        result = {}
+    elif method == 'session/new':
+        result = {
+            'sessionId': 'ag-164',
+            'models': {
+                'currentModelId': 'gemini-4-neon-high',
+                'availableModels': [
+                    {'modelId': 'gemini-4-neon-high', 'name': 'Gemini Neon (High)'},
+                    {'modelId': 'gemini-4-neon-medium', 'name': 'Gemini Neon (Medium)'},
+                    {'modelId': 'gemini-4-carbon-high', 'name': 'Gemini Carbon (High)'},
+                    {'modelId': 'gemini-pro-orchestrator-neon', 'name': 'Gemini Pro Orchestrator Neon'},
+                ],
+            },
+            'configOptions': [
+                model_opt('gemini-4-neon'),
+                thought_opt('high', ['low', 'medium', 'high', 'xhigh']),
+            ],
+        }
+    elif method == 'session/set_config_option':
+        cid = params['configId']
+        val = params['value']
+        if cid == 'model' and val == 'gemini-4-carbon':
+            result = {'configOptions': [model_opt('gemini-4-carbon'), thought_opt('high', ['low', 'medium', 'high'])]}
+        elif cid == 'thought_level' and val == 'medium':
+            result = {'configOptions': [model_opt('gemini-4-carbon'), thought_opt('medium', ['low', 'medium', 'high'])]}
+        elif cid == 'model' and val == 'gemini-pro-orchestrator-neon':
+            result = {'configOptions': [model_opt('gemini-pro-orchestrator-neon')]}
+        elif cid == 'model' and val == 'gemini-4-neon-medium':
+            if case == 'legacy-binding':
+                result = {'configOptions': [model_opt('gemini-4-neon'), thought_opt('medium', ['low', 'medium', 'high', 'xhigh'])]}
+            elif case == 'legacy-refused-wrong-effort':
+                result = {'configOptions': [model_opt('gemini-4-neon'), thought_opt('high', ['low', 'medium', 'high', 'xhigh'])]}
+            elif case == 'legacy-refused-no-thought':
+                result = {'configOptions': [model_opt('gemini-4-neon')]}
+            else:
+                result = {}
+    elif method == 'session/prompt':
+        result = {'stopReason': 'end_turn'}
+    if 'id' in req:
+        send(id=req['id'], result=result)
+""", provider="antigravity")
+    if effort is not None:
+        spec["reasoning_effort"] = effort
+
+    async def ignore(*_):
+        pass
+
+    task = run_acp(spec, prompt="hi", model=selected_model, session_id="", emit=ignore, approve=ignore, save_session=ignore)
+    if case.startswith("legacy-refused"):
+        with pytest.raises(AgentProtocolError):
+            await asyncio.wait_for(task, 5)
+        calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+        assert not any(c["method"] == "session/prompt" for c in calls)
+    else:
+        res = await asyncio.wait_for(task, 5)
+        assert res["status"] == "completed"
+        calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+        session_methods = [c["method"] for c in calls if c["method"].startswith("session/")]
+        if case == "canonical-with-effort":
+            assert session_methods == ["session/new", "session/set_config_option", "session/set_config_option", "session/prompt"]
+            assert calls[3]["params"]["value"] == "gemini-4-carbon"
+            assert calls[4]["params"]["value"] == "medium"
+        elif case == "canonical-no-effort":
+            assert session_methods == ["session/new", "session/set_config_option", "session/prompt"]
+            assert calls[3]["params"]["value"] == "gemini-pro-orchestrator-neon"
+        else:
+            assert session_methods == ["session/new", "session/set_config_option", "session/prompt"]
+            assert calls[3]["params"]["value"] == "gemini-4-neon-medium"

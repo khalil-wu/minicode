@@ -17,6 +17,7 @@ from backend.agent.runtime import default_runtime
 from backend.agent.turn_state import AgentTurnState
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.llm.errors import sanitize_llm_error_message
+from backend.secret_redaction import redact_secrets
 from backend.services.official_agents_service import get_official_agents_service
 from backend.ws.utils import (
     build_conversation_summary,
@@ -24,6 +25,7 @@ from backend.ws.utils import (
 )
 from .runtime import run_official_turn
 from .session_store import OfficialSessionStore
+from .transport import AgentProtocolError
 
 
 def _normalize_user_input_questions(raw_questions: Any) -> list[dict[str, Any]]:
@@ -118,8 +120,16 @@ async def run_official_conversation(host, *, conversation_id, binding, prompt, m
     if binding.get("reasoning_effort") is not None:
         from .reasoning import validate_reasoning_effort
         connection = service.get_connection(binding["connection_id"])["connection"]
-        spec["reasoning_effort"] = validate_reasoning_effort(connection.get("models", []),
-            binding.get("model", ""), binding["reasoning_effort"])
+        effort = binding["reasoning_effort"]
+        if connection.get("models") or connection.get("provider") != "antigravity":
+            spec["reasoning_effort"] = validate_reasoning_effort(connection.get("models", []),
+                binding.get("model", ""), effort)
+        elif isinstance(effort, str) and effort.strip():
+            # First turn right after restart before async background refresh finishes:
+            # defer thought_level validation to acp_runtime against live session configOptions.
+            spec["reasoning_effort"] = effort
+        else:
+            raise ValueError("Reasoning effort is not available for this official agent model; refresh its model list")
     state = AgentTurnState(now_ms=lambda: int(time.time() * 1000))
     runtime = default_runtime()
     record = runtime.start_run(conversation_id=conversation_id, session_id=host.session_id,
@@ -379,7 +389,10 @@ async def run_official_conversation(host, *, conversation_id, binding, prompt, m
         await stop()
     except Exception as exc:
         status, reason = "failed", "official_agent_error"
-        error = sanitize_llm_error_message(str(exc)) or exc.__class__.__name__ or "Official agent error"
+        if isinstance(exc, AgentProtocolError) and str(exc).strip():
+            error = redact_secrets(str(exc).strip())[:500]
+        else:
+            error = sanitize_llm_error_message(str(exc)) or exc.__class__.__name__ or "Official agent error"
         await emit(AgentEvent.error(error, recoverable=True, error_type="official_agent"))
     finally:
         unregister()

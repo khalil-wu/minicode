@@ -207,7 +207,7 @@ export const BROWSER_LINK_SETTINGS = {
     titleId: "settings.general.openLinkInTargetPreference.label", title: "网页 URL 和链接打开位置",
     enTitle: "Web URL and link open destination",
     descriptionId: "settings.browserUse.linkDestinations.description",
-    description: "Choose where web links, pull requests, and extension links open.",
+    description: "选择网页链接、拉取请求和扩展链接的打开方式。",
     enDescription: "Choose where web links, pull requests, and extension links open.",
     keywords: "Link open destinations url link external browser 网页 链接 打开位置",
   },

@@ -8061,6 +8061,7 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
 
   const sessionId = String(payload.sessionId || "").trim();
   const sessionRecord = entry.commentOverlaySessions.get(sessionId);
+  if (action === "update-editor" && payload.visible === false && !sessionRecord) return staleResult();
   if (!sessionRecord) throw new Error(`Comment overlay session not found: ${sessionId || "(empty)"}`);
 
   if (action === "update-editor") {

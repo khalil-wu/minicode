@@ -1912,8 +1912,10 @@ class OfficialAgentsService:
                 self._publish(connection_id, auth={"status": "signed_out"}, models=[], error=None)
                 return
             raise
+        models = self._acp_models(result)
+        await self._probe_acp_model_efforts(client, result, models)
         self._publish(connection_id, auth={"status": "signed_in", "label": "Google / Antigravity"},
-            models=self._acp_models(result), error=None)
+            models=models, error=None)
         if self._client_factory is None:
             try:
                 from backend.services.official_agent_quotas import fetch_antigravity_quota
@@ -1923,13 +1925,65 @@ class OfficialAgentsService:
                 pass
 
     @staticmethod
+    async def _probe_acp_model_efforts(client: Any, result: dict, models: list[dict]) -> None:
+        session_id = result.get("sessionId")
+        if not isinstance(session_id, str) or not session_id.strip():
+            return
+        config = result.get("configOptions") or []
+        model_option = next(
+            (o for o in config if isinstance(o, dict) and (o.get("category") == "model" or o.get("id") == "model")),
+            None,
+        )
+        if not model_option or not isinstance(model_option.get("id"), str) or not model_option["id"]:
+            return
+        current = model_option.get("currentValue")
+        model_ids = {m["id"] for m in models}
+        if not isinstance(current, str) or current not in model_ids or not (1 < len(models) <= 32):
+            return
+        from backend.official_agents.reasoning import config_choices
+        for model in models:
+            if model["id"] == current:
+                continue
+            try:
+                reply = await client.request(
+                    "session/set_config_option",
+                    {"sessionId": session_id, "configId": model_option["id"], "value": model["id"]},
+                    timeout=5,
+                )
+            except Exception:
+                continue
+            if not isinstance(reply, dict) or "configOptions" not in reply:
+                continue
+            reply_config = reply.get("configOptions")
+            if not isinstance(reply_config, list):
+                continue
+            reply_model_opt = next(
+                (o for o in reply_config if isinstance(o, dict) and (o.get("category") == "model" or o.get("id") == "model")),
+                None,
+            )
+            if reply_model_opt is not None and reply_model_opt.get("currentValue") != model["id"]:
+                continue
+            thought = next(
+                (o for o in reply_config if isinstance(o, dict) and o.get("category") == "thought_level" and o.get("type") == "select"),
+                None,
+            )
+            efforts = [c["value"] for c in config_choices(thought.get("options"))] if thought else []
+            model["reasoning_efforts"] = efforts
+            if thought and isinstance(thought.get("currentValue"), str) and thought["currentValue"] in efforts:
+                model["default_reasoning_effort"] = thought["currentValue"]
+            else:
+                model.pop("default_reasoning_effort", None)
+
+    @staticmethod
     def _acp_models(result: dict) -> list[dict]:
-        models = []
+        legacy_models = []
         for model in (result.get("models") or {}).get("availableModels", []):
             if isinstance(model, dict) and isinstance(model.get("modelId"), str):
-                models.append({"id": model["modelId"], "name": model.get("name") or model["modelId"],
+                legacy_models.append({"id": model["modelId"], "name": model.get("name") or model["modelId"],
                     "description": model.get("description") or "", "reasoning_efforts": []})
-        for option in result.get("configOptions", []):
+        config = result.get("configOptions") or []
+        config_models = []
+        for option in config:
             if not isinstance(option, dict) or not (option.get("category") == "model" or option.get("id") == "model"):
                 continue
             def append_options(options):
@@ -1939,20 +1993,43 @@ class OfficialAgentsService:
                     if isinstance(choice.get("options"), list):
                         append_options(choice["options"])
                     elif isinstance(choice.get("value"), str):
-                        models.append({"id": choice["value"], "name": choice.get("name") or choice["value"],
+                        config_models.append({"id": choice["value"], "name": choice.get("name") or choice["value"],
                             "description": choice.get("description") or "", "reasoning_efforts": []})
-            append_options(option.get("options", []))
+            append_options(option.get("options") or [])
         from backend.official_agents.reasoning import config_choices
-        config = result.get("configOptions") or []
         current = (result.get("models") or {}).get("currentModelId")
-        model_option = next((o for o in config if o.get("category") == "model" or o.get("id") == "model"), None)
+        model_option = next(
+            (o for o in config if isinstance(o, dict) and (o.get("category") == "model" or o.get("id") == "model")),
+            None,
+        )
         if model_option:
             current = model_option.get("currentValue")
-        thought = next((o for o in config if o.get("category") == "thought_level" and o.get("type") == "select"), None)
-        unique = {model["id"]: model for model in models}
+        config_ids = {m["id"] for m in config_models}
+        canonical = (
+            bool(config_models)
+            and model_option is not None
+            and isinstance(model_option.get("currentValue"), str)
+            and model_option["currentValue"] in config_ids
+        )
+        if canonical:
+            legacy_descriptions = {m["id"]: m["description"] for m in legacy_models if m["description"]}
+            for model in config_models:
+                if not model["description"] and model["id"] in legacy_descriptions:
+                    model["description"] = legacy_descriptions[model["id"]]
+            unique = {model["id"]: model for model in config_models}
+        else:
+            unique = {model["id"]: model for model in [*legacy_models, *config_models]}
+        thought = next(
+            (o for o in config if isinstance(o, dict) and o.get("category") == "thought_level" and o.get("type") == "select"),
+            None,
+        )
         # ACP config is session/model dependent, not a capability for every model.
         if current in unique and thought:
-            unique[current]["reasoning_efforts"] = [choice["value"] for choice in config_choices(thought.get("options"))]
+            efforts = [choice["value"] for choice in config_choices(thought.get("options"))]
+            unique[current]["reasoning_efforts"] = efforts
+            default_effort = thought.get("currentValue")
+            if isinstance(default_effort, str) and default_effort in efforts:
+                unique[current]["default_reasoning_effort"] = default_effort
         return list(unique.values())
 
     async def _other_refresh(self, connection_id: str, client: Any, spec: dict | None = None) -> None:
