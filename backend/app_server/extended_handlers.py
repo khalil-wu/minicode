@@ -214,8 +214,11 @@ class AppServerExtendedHandlersMixin:
 
         return await to_thread_cancel_safe(_compute_remote_diff)
 
-    async def handle_thread_search(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        """Search conversation titles, summaries, and transcripts across stored threads."""
+    async def _execute_thread_search(
+        self,
+        params: dict[str, Any],
+    ) -> tuple[list[dict[str, Any]], str | None, str | None]:
+        """Validate and execute thread search (shared by thread/search and thread/search/stream)."""
         from backend.app_server import service as _svc
 
         raw_search_term = params.get("searchTerm")
@@ -404,7 +407,55 @@ class AppServerExtendedHandlersMixin:
         if callable(enrich_fn) and page:
             enrich_fn([item["thread"] for item in page])
         backwards_cursor = str(max(0, start - limit)) if start > 0 else None
+        return page, next_cursor, backwards_cursor
+
+    async def handle_thread_search(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """Search conversation titles, summaries, and transcripts across stored threads."""
+        page, next_cursor, backwards_cursor = await self._execute_thread_search(params)
         return {"data": page, "nextCursor": next_cursor, "backwardsCursor": backwards_cursor}
+
+    async def handle_thread_search_stream(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        """Stream progressive thread/search/partial notifications (Codex 49173)."""
+        req_id = current_request_id()
+        if req_id is None:
+            req_id = params.get("requestId")
+        cancel_event = asyncio.Event()
+        stream_key = str(req_id) if req_id is not None else None
+        streams = getattr(self, "_active_search_streams", None)
+        if streams is not None and stream_key is not None:
+            streams[stream_key] = cancel_event
+        try:
+            page, next_cursor, backwards_cursor = await self._execute_thread_search(params)
+            if cancel_event.is_set():
+                return {"data": [], "nextCursor": None, "backwardsCursor": None}
+            chunk_size = 10
+            for idx in range(0, len(page), chunk_size):
+                if cancel_event.is_set():
+                    return {"data": [], "nextCursor": None, "backwardsCursor": None}
+                chunk = page[idx : idx + chunk_size]
+                if chunk:
+                    await session.notify(
+                        "thread/search/partial",
+                        {"requestId": req_id, "data": chunk},
+                    )
+                if idx + chunk_size < len(page):
+                    await asyncio.sleep(0)
+            return {"data": page, "nextCursor": next_cursor, "backwardsCursor": backwards_cursor}
+        finally:
+            if streams is not None and stream_key is not None and streams.get(stream_key) is cancel_event:
+                streams.pop(stream_key, None)
+
+    async def handle_thread_search_stream_cancel(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """Cancel an in-flight thread/search/stream cooperatively (Codex 49173)."""
+        raw_id = params.get("requestId")
+        if isinstance(raw_id, bool) or not isinstance(raw_id, (str, int)) or (isinstance(raw_id, str) and not raw_id.strip()):
+            raise JsonRpcError(INVALID_PARAMS, "requestId is required")
+        streams = getattr(self, "_active_search_streams", None)
+        if streams is not None:
+            cancel_event = streams.get(str(raw_id))
+            if cancel_event is not None:
+                cancel_event.set()
+        return {}
 
     async def handle_thread_items_read(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         # v2/thread.rs:1919–1933,1986–1992 returns the same ThreadItemEntry

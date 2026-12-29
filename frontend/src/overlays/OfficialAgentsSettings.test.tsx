@@ -1774,3 +1774,78 @@ it("sanitizes malformed quota windows, reset_credits, and operation fields witho
   expect(card.textContent).not.toContain("BAD-CODE");
   expect(card.textContent).not.toContain("999");
 });
+
+it("deduplicates repeated error toasts for the same connection and clears them on success", async () => {
+  vi.useFakeTimers();
+  let current: Record<string, unknown> = {
+    ...connection,
+    id: "dedup-1",
+    name: "Codex",
+    state: "checking",
+    operation: { id: "op-login-1", type: "login", status: "pending" },
+  };
+  fixture.fetch.mockImplementation(async (url, init) => {
+    if (init?.method === "POST" && url.pathname === "/api/official-agents/dedup-1/refresh") {
+      return response({ connection: current });
+    }
+    return response({ providers, connections: [current] });
+  });
+
+  const { container } = render(<><toastModule.ToastContainer /><OfficialAgentsSettings active /></>);
+  const toastCards = () => Array.from(container.querySelectorAll(".toast-card"));
+  const errorToasts = () => Array.from(container.querySelectorAll(".toast-card[data-type='error']"));
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getByRole("button", { name: "Codex", exact: true })).toBeTruthy();
+
+  // Login fails -> pushes first error toast with official-agent-error:dedup-1
+  current = {
+    ...connection,
+    id: "dedup-1",
+    name: "Codex",
+    state: "error",
+    error: "官方智能体程序无法启动（退出码 126）",
+    operation: { id: "op-login-1", type: "login", status: "error", message: "官方智能体程序无法启动（退出码 126）" },
+  };
+  await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+  expect(errorToasts().length).toBe(1);
+  expect(errorToasts()[0].textContent).toContain("退出码 126");
+
+  // Click Verify -> also fails -> must replace the existing error toast instead of stacking two
+  current = {
+    ...connection,
+    id: "dedup-1",
+    name: "Codex",
+    state: "checking",
+    operation: { id: "op-refresh-1", type: "refresh", status: "pending" },
+  };
+  fireEvent.click(screen.getByRole("button", { name: "Codex", exact: true }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "验证连接" })); });
+  current = {
+    ...connection,
+    id: "dedup-1",
+    name: "Codex",
+    state: "error",
+    error: "官方智能体程序无法启动（退出码 126）",
+    operation: { id: "op-refresh-1", type: "refresh", status: "error", message: "官方智能体程序无法启动（退出码 126）" },
+  };
+  await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+  expect(errorToasts().length).toBe(1);
+  expect(errorToasts()[0].textContent).toContain("验证失败：");
+
+  // Subsequent successful verify -> dismisses the error toast and shows only success toast
+  current = {
+    ...connection,
+    id: "dedup-1",
+    name: "Codex",
+    state: "ready",
+    can_run: true,
+    auth: { status: "signed_in" },
+    models: [{ id: "m1", name: "Model 1" }],
+    operation: { id: "op-refresh-2", type: "refresh", status: "completed" },
+  };
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "验证连接" })); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(errorToasts().length).toBe(0);
+  expect(toastCards().length).toBe(1);
+  expect(toastCards()[0].textContent).toContain("连接验证通过（1 个可用模型）");
+});

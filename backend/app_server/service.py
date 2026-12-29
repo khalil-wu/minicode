@@ -3992,6 +3992,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._extra_skill_roots: list[str] = []
         self._owns_skill_roots = False
         self._fs_watches = FsWatchManager()
+        self._active_search_streams: dict[str, asyncio.Event] = {}
         self._fuzzy_sessions: dict[tuple[int, str], dict[str, Any]] = {}
         self._exec_processes: dict[tuple[int, str], dict[str, Any]] = {}
         self._spawned_processes: dict[str, dict[str, Any]] = {}
@@ -5139,6 +5140,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "thread/unarchive": self.handle_thread_unarchive,
             "thread/delete": self.handle_thread_delete,
             "thread/unsubscribe": self.handle_thread_unsubscribe,
+            "thread/stop": self.handle_thread_stop,
             "thread/loaded/list": self.handle_thread_loaded_list,
             "thread/compact/start": self._submit_thread_compact_start,
             "turn/start": self.handle_turn_start,
@@ -5186,6 +5188,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "fs/getMetadata": self.handle_fs_get_metadata,
             "fs/readDirectory": self.handle_fs_read_directory,
             "fs/createDirectory": self.handle_fs_create_directory,
+            "fs/createUniqueDirectory": self.handle_fs_create_unique_directory,
             "fs/remove": self.handle_fs_remove,
             "fs/watch": self.handle_fs_watch,
             "fs/unwatch": self.handle_fs_unwatch,
@@ -5210,6 +5213,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "getConversationSummary": self.handle_get_conversation_summary,
             "gitDiffToRemote": self.handle_git_diff_to_remote,
             "thread/search": self.handle_thread_search,
+            "thread/search/stream": self.handle_thread_search_stream,
+            "thread/search/stream/cancel": self.handle_thread_search_stream_cancel,
             "thread/items/read": self.handle_thread_items_read,
             "thread/timeline/list": self.handle_thread_timeline_list,
             "thread/readState/update": self.handle_thread_read_state_update,
@@ -11079,6 +11084,24 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 return {"status": "notLoaded"}
             return {"status": "unsubscribed" if subscribed else "notSubscribed"}
 
+    async def handle_thread_stop(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        """Interrupt any active turn and unsubscribe the caller from the thread."""
+        from .thread_items import is_local_thread, required_string
+
+        tid = required_string(params, "threadId")
+        if not is_subagent_id(tid) and not is_local_thread(tid):
+            return {"status": "notLoaded"}
+        turns = self._all_active_turns_for(tid)
+        if turns:
+            self._cancel_post_turn_dispatch(tid)
+            await self._interrupt_active_turns(turns, reason="user_interrupted")
+        async with self._thread_persistence_lock(tid):
+            subscribed = session in self._thread_subscribers.get(tid, ())
+            self._unsubscribe_thread(tid, session)
+            if tid not in self._loaded_threads:
+                return {"status": "notLoaded"}
+            return {"status": "unsubscribed" if subscribed else "notSubscribed"}
+
     async def handle_thread_loaded_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         from bisect import bisect_right
         from .thread_items import is_local_thread, page_limit, required_string
@@ -14223,6 +14246,67 @@ class AppServerService(AppServerExtendedHandlersMixin):
         except OSError as exc:
             raise _map_fs_os_error(exc) from exc
         return {}
+
+    async def handle_fs_create_unique_directory(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        """Atomically claim a unique directory (Codex 49173 fs/createUniqueDirectory)."""
+        target = _resolve_fs_path(params.get("path"), self.default_workspace)
+        raw_resolve_through = params.get("resolveSymlinksThrough")
+        if raw_resolve_through is not None:
+            _resolve_fs_path(raw_resolve_through, self.default_workspace)
+        raw_subdirs = params.get("subdirectories")
+        sub_list: list[str] = []
+        if raw_subdirs is not None:
+            if not isinstance(raw_subdirs, list):
+                raise JsonRpcError(INVALID_PARAMS, "subdirectories must be a list of relative paths")
+            for entry in raw_subdirs:
+                if (
+                    not isinstance(entry, str)
+                    or not entry
+                    or "\x00" in entry
+                    or os.path.isabs(entry)
+                    or entry.startswith(("/", "\\"))
+                ):
+                    raise JsonRpcError(INVALID_PARAMS, "subdirectories entries must be non-empty relative paths")
+                rel = Path(entry)
+                if rel.drive or not rel.parts or ".." in rel.parts:
+                    raise JsonRpcError(INVALID_PARAMS, "subdirectories entries must not traverse parent directories")
+                sub_list.append(entry)
+
+        def _claim() -> dict[str, Any]:
+            parent = target.parent
+            parent.mkdir(parents=True, exist_ok=True)
+            resolved_parent = Path(os.path.realpath(parent)) if raw_resolve_through is not None else parent
+            base_dir = resolved_parent / target.name
+            claimed: Path | None = None
+            candidates: list[Path] = [
+                base_dir,
+                *(base_dir.parent / f"{base_dir.name}-{idx}" for idx in range(2, 101)),
+            ]
+            for candidate in candidates:
+                try:
+                    os.mkdir(candidate, 0o755)
+                    claimed = candidate
+                    break
+                except FileExistsError:
+                    continue
+            if claimed is None:
+                fallback = base_dir.parent / f"{base_dir.name}-{uuid.uuid4()}"
+                os.mkdir(fallback, 0o755)
+                claimed = fallback
+            for sub in sub_list:
+                (claimed / sub).mkdir(parents=True, exist_ok=True)
+            normalized = os.path.normpath(str(claimed))
+            if len(normalized) > 1 and normalized.endswith(os.sep):
+                normalized = normalized.rstrip(os.sep)
+            return {
+                "path": normalized,
+                "subdirectoriesCreated": bool(sub_list),
+            }
+
+        try:
+            return await to_thread_cancel_safe(_claim)
+        except OSError as exc:
+            raise _map_fs_os_error(exc) from exc
 
     async def handle_fs_remove(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         path = _resolve_fs_path(params.get("path"), self.default_workspace)

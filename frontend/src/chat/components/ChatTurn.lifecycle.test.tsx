@@ -519,7 +519,7 @@ describe("real item/terminal disclosure and child roles", () => {
     expect(screen.getByText("我会先查询来源并核对日期。")).toBeTruthy();
     expect(screen.getByLabelText("Agent 处理进度").getAttribute("data-collapsed")).toBe("false");
     expect(container.querySelector("button.agent-loop-process-summary")).toBeNull();
-    expect(screen.getByRole("status", { name: "你在 0秒 后停止了" })).toBeTruthy();
+    expect(screen.getByRole("status", { name: "你已停止，已用时 0秒" })).toBeTruthy();
     if (hasFinal) expect(screen.getByText("完成验证。")).toBeTruthy();
     expect(useAppStore.getState().draft).toBe("保留的草稿");
   });
@@ -534,7 +534,7 @@ describe("real item/terminal disclosure and child roles", () => {
     expect(screen.queryByText("我会先查询来源并核对日期。")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "展开处理步骤" }));
     expect(screen.getByText("我会先查询来源并核对日期。")).toBeTruthy();
-    expect(screen.getByText("你在 1秒 后停止了")).toBeTruthy();
+    expect(screen.getByText("你已停止，已用时 1秒")).toBeTruthy();
   });
 
   it("renders remote or cold-reloaded user_cancelled turns as interrupted rather than stopped by this client", () => {
@@ -544,7 +544,7 @@ describe("real item/terminal disclosure and child roles", () => {
     view.rerender(<ChatTurn turn={turn()} conversationId="lifecycle" />);
     expect(turn().status).toBe("interrupted");
     expect(turn().interruptedByThisClient).toBe(false);
-    expect(screen.queryByText("你在 1秒 后停止了")).toBeNull();
+    expect(screen.queryByText("你已停止，已用时 1秒")).toBeNull();
     expect(screen.getByRole("status", { name: "已中断（用时 1秒）" }).classList.contains("sr-only")).toBe(true);
     expect(view.container.querySelector(".agent-loop-process-summary-wrap")).toBeNull();
     expect(screen.getByText("我会先查询来源并核对日期。")).toBeTruthy();

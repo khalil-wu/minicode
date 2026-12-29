@@ -1179,6 +1179,14 @@ test("browser comment cards follow the native target, move, expand, keep selecti
     await guest.waitForLoadState("load");
     await expect(guest.locator("#target")).toBeVisible();
     await settle(guest);
+    await page.evaluate(() => Promise.allSettled(document.getAnimations()
+      .filter(animation => animation.playState === "running" && Number(animation.effect?.getComputedTiming().endTime) <= 1500)
+      .map(animation => animation.finished.then(() => undefined))));
+    await expect.poll(async () => {
+      const bounds = await stage.boundingBox();
+      const [width, height] = await guest.evaluate(() => [innerWidth, innerHeight]);
+      return !!bounds && Math.floor(bounds.width) === width && Math.floor(bounds.height) === height;
+    }).toBe(true);
     const initialHeight = await guest.evaluate(() => innerHeight);
     await guest.mouse.click(75, 80);
     const commentEntry = editor.getByRole("button", { name: "评论", exact: true });

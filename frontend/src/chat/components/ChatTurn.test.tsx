@@ -72,7 +72,7 @@ it.each(["success", "error", "rejected", "shortcut"] as const)("attributes an in
     });
     const accepted = outcome === "success" || outcome === "shortcut";
     expect(view.container.querySelector(".chat-turn")?.getAttribute("data-status")).toBe(accepted ? "stopped" : "interrupted");
-    if (accepted) expect(screen.getByRole("status", { name: "你在 1秒 后停止了" })).toBeTruthy();
+    if (accepted) expect(screen.getByRole("status", { name: "你已停止，已用时 1秒" })).toBeTruthy();
     view.rerender(<ChatTurn turn={turn} conversationId="second" />);
     expect(view.container.querySelector(".chat-turn")?.getAttribute("data-status")).toBe("interrupted");
     view.rerender(<ChatTurn turn={{ ...turn, turnId: "other-turn" }} conversationId="first" />);
@@ -93,7 +93,7 @@ it("shows the stopped state when a restored interrupted turn has no retained con
   const view = render(<ChatTurn turn={turn} />);
   expect(screen.getByRole("status").textContent).toContain("你已停止");
   view.rerender(<ChatTurn turn={{ ...turn, durationMs: 1 }} />);
-  expect(screen.getByRole("status").textContent).toContain("你在 0秒 后停止了");
+  expect(screen.getByRole("status").textContent).toContain("你已停止，已用时 0秒");
 });
 
 it("keeps unanswered async questions visible across process folding while streaming and withdraws them on completion without losing drafts", () => {
