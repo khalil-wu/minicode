@@ -3,6 +3,7 @@ const { desktopRoot } = require("../support/desktop");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
@@ -260,7 +261,7 @@ test("isManagedBlockedUrl exempts only strict loopback and blocks spoofed, depre
 });
 
 test("readManagedBlockedHosts merges env and policy JSON, session tracking uses WeakSet, and security.js re-exports exact functions", () => {
-  const baseRt = process.env.MINICODE_TEST_RT || path.join(desktopRoot, "..", ".tmp");
+  const baseRt = process.env.MINICODE_TEST_RT || os.tmpdir();
   const tmpDir = fs.mkdtempSync(path.join(baseRt, "mnp-"));
   try {
     fs.writeFileSync(
