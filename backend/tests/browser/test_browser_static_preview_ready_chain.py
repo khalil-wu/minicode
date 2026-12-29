@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+import os
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -24,13 +26,21 @@ def preview_context(workspace):
 
 
 @pytest.mark.asyncio
-async def test_cold_html_url_returns_only_after_real_http_and_retains_original_owner(tmp_path):
+@pytest.mark.parametrize("captured", [False, True], ids=["shell", "turn-snapshot"])
+async def test_cold_html_url_returns_only_after_real_http_and_retains_original_owner(tmp_path, captured):
     workspace = tmp_path / "AI测试"
     workspace.mkdir()
     page = workspace / "图表.html"
     content = "<!doctype html><title>original preview</title><h1>STATIC_READY_ORIGINAL_OWNER</h1>"
     page.write_text(content, encoding="utf-8")
     context = preview_context(workspace)
+    if captured:
+        # A captured turn environment is already filtered. Keep only the host
+        # paths needed by the real interpreter and its temporary files.
+        names = ("PATH", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR",
+                 "SYSTEMROOT", "COMSPEC", "PYTHONDONTWRITEBYTECODE")
+        snapshot = {key: os.environ[key] for key in names if key in os.environ}
+        context = replace(context, sandbox_policy=replace(context.sandbox_policy, captured_env=snapshot))
     deadline = browser_deadline.set(asyncio.get_running_loop().time() + 10)
     try:
         url, error = await _resolved_navigation_url(page.name, context)
@@ -43,10 +53,20 @@ async def test_cold_html_url_returns_only_after_real_http_and_retains_original_o
         assert preview.session_id == context.session_id
         assert preview.conversation_id == context.conversation_id
         assert preview.workspace_root == str(workspace.resolve())
+        address = urlsplit(url)
+        assert address.hostname == "127.0.0.1"
+        prefix, _, filename = address.path.lstrip("/").partition("/")
+        assert prefix and filename
+        assert prefix not in preview.config.command and "--token" not in preview.config.command
+        assert "env_overrides" not in preview.config.to_dict()
+        if captured:
+            assert context.sandbox_policy.captured_env == snapshot
         async with httpx.AsyncClient(trust_env=False) as client:
+            assert (await client.get(address._replace(path="/" + filename).geturl())).status_code == 404
             response = await client.get(url)
         assert response.status_code == 200
         assert response.text == content
+        assert all(prefix not in entry["line"] for entry in preview.output_tail)
         original_pid = preview.process.pid
         repeated, repeated_error = await _resolved_navigation_url(page.as_uri(), context)
         assert (repeated, repeated_error) == (url, "")
