@@ -695,6 +695,64 @@ test("dragging a browser page off the tab row can be cancelled or moved and retu
   }
 });
 
+test("the native drag card follows the pointer without taking focus and closes on re-entry", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  try {
+    await fixture.start();
+    // The fixture suppresses show/showInactive on every window. Exercise the
+    // visible-owner branch without displaying a window or reading the OS cursor.
+    const owner = await app.browserWindow(page);
+    const visible = await owner.evaluateHandle(win => {
+      const previous = win.isVisible;
+      win.isVisible = () => true;
+      return () => { win.isVisible = previous; };
+    });
+    const cursor = await app.evaluateHandle(({ screen }) => {
+      const previous = screen.getCursorScreenPoint;
+      const point = { x: -15_000, y: -15_000 };
+      screen.getCursorScreenPoint = () => point;
+      return { point, dispose: () => { screen.getCursorScreenPoint = previous; } };
+    });
+    try {
+      const tab = page.getByRole("tab", { name: "Permission fixture" });
+      await tab.hover();
+      const box = (await tab.boundingBox())!;
+      const originalCount = app.windows().length;
+      await page.mouse.down();
+      const [native] = await Promise.all([
+        app.waitForEvent("window", { timeout: 10_000 }),
+        page.mouse.move(box.x - 90, box.y + 150),
+      ]);
+      const overlay = page.locator("[data-app-shell-tab-drag-preview]");
+      await expect(overlay).toHaveCSS("opacity", "0");
+      const card = await app.browserWindow(native);
+      expect(await card.evaluate(win => ({
+        focused: win.isFocused(), shown: win.isVisible(), size: win.getContentSize(),
+        dataInUrl: decodeURIComponent(win.webContents.getURL()).includes("data:image"),
+      }))).toEqual({ focused: false, shown: false, size: [320, 240], dataInUrl: false });
+      const picture = await card.evaluate(async win => (await win.webContents.capturePage()).toPNG().toString("base64"));
+      await mkdir(info.outputDir, { recursive: true });
+      await writeFile(info.outputPath("native-drag-card.png"), Buffer.from(picture, "base64"));
+      const [x, y] = await card.evaluate(win => win.getPosition());
+      await cursor.evaluate(({ point }) => { point.x += 30; point.y += 20; });
+      await expect.poll(() => card.evaluate(win => win.getPosition())).toEqual([x + 30, y + 20]);
+      await page.mouse.move(box.x + 65, box.y + 12);
+      await expect.poll(() => native.isClosed()).toBe(true);
+      await expect(overlay).toHaveCSS("opacity", "1");
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      await expect(overlay).toHaveCount(0);
+      expect(app.windows()).toHaveLength(originalCount);
+      await expect(tab).toHaveAttribute("aria-selected", "true");
+    } finally {
+      await cursor.evaluate(probe => probe.dispose());
+      await visible.evaluate(restore => restore());
+    }
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("the tab menu moves a live page to a new window and returns its unsaved form", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   const native = process.platform === "darwin" ? await installNativeContextMenuProbe(app) : null;

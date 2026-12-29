@@ -782,7 +782,11 @@ test("W8DT1-12: local app-host bridges (tabDragPreview, getKeyboardLayout, openC
     getWindowForSender: (s) => (s === sender ? win : null),
     getWindowRecord: () => ({ windowInstanceId: "host-win-1", remoteHostId: isRemote ? "ssh-1" : null }),
     getRemoteDesktop: () => ({ invokes: () => false }),
-    updateTabDragPreview: (p) => { previewState = { visible: p.action !== "hide", ...p }; return previewState; },
+    updateTabDragPreview: (p, owner) => {
+      assert.equal(owner, win);
+      previewState = { visible: p.action !== "hide", ...p };
+      return previewState;
+    },
     getKeyboardLayoutInfo: () => ({ platform: process.platform, locale: "en-US", layout: `${process.platform}:en-US`, revision: 2 }),
     setUnsentReviewComments: (_w, p) => { unsentState = { count: Number(p?.count) || 0, conversationId: p?.conversationId || "", summary: p?.summary || "" }; return unsentState; },
   });
@@ -822,10 +826,8 @@ test("W10DW5-04: tabDragPreview avoids reloading HTML on pure move, auto-hides o
   const { EventEmitter } = require("node:events");
   const mainSource = fs.readFileSync(path.join(desktopRoot, "main.js"), "utf8");
 
-  // 1) Execute real hideTabDragPreview / disposeTabDragPreview / updateTabDragPreview from main.js
-  const startIdx = mainSource.indexOf("function hideTabDragPreview()");
-  const endIdx = mainSource.indexOf("let keyboardLayoutRevision = 0;");
-  assert.ok(startIdx > 0 && endIdx > startIdx);
+  // 1) Execute the production service with an isolated BrowserWindow.
+  assert.match(mainSource, /require\("\.\/tab-drag-preview"\)\.createTabDragPreview/);
 
   let loadUrlCalls = 0;
   let setBoundsCalls = [];
@@ -840,16 +842,8 @@ test("W10DW5-04: tabDragPreview avoids reloading HTML on pure move, auto-hides o
     hide() { hideCalls += 1; }
     destroy() { this._destroyed = true; }
   }
-  const previewBox = { exports: {} };
-  vm.runInNewContext(
-    `let tabDragPreviewWindow = null;
-     let tabDragPreviewState = { visible: false, title: "", subtitle: "", x: 0, y: 0, width: 240, height: 48 };
-     let lastTabDragPreviewKey = "";
-     ${mainSource.slice(startIdx, endIdx)}
-     module.exports = { updateTabDragPreview, hideTabDragPreview, disposeTabDragPreview };`,
-    { module: previewBox, BrowserWindow: FakePreviewWindow, encodeURIComponent },
-  );
-  const { updateTabDragPreview, hideTabDragPreview, disposeTabDragPreview } = previewBox.exports;
+  const { updateTabDragPreview, hideTabDragPreview, disposeTabDragPreview } =
+    require("../../tab-drag-preview").createTabDragPreview({ BrowserWindow: FakePreviewWindow });
 
   // Initial show loads HTML once
   updateTabDragPreview({ action: "show", title: "index.ts", subtitle: "src/", x: 100, y: 120 });
@@ -870,8 +864,9 @@ test("W10DW5-04: tabDragPreview avoids reloading HTML on pure move, auto-hides o
   disposeTabDragPreview();
 
   // Verify main.js binds hideTabDragPreview to blur, render-process-gone, and onMainWindowClosed
-  assert.match(mainSource, /mainWindow\.on\("blur",\s*\(\)\s*=>\s*hideTabDragPreview\(\)\)/);
-  assert.match(mainSource, /onMainWindowClosed:[\s\S]*hideTabDragPreview\(\)/);
+  assert.match(mainSource, /mainWindow\.on\("blur",\s*\(\)\s*=>\s*hideTabDragPreview\(mainWindow\)\)/);
+  assert.match(mainSource, /"render-process-gone"[\s\S]*hideTabDragPreview\(mainWindow\)/);
+  assert.match(mainSource, /onMainWindowClosed:[\s\S]*hideTabDragPreview\(_mainWindow\)/);
 
   // 2) Verify window-manager closeDialogPending mutex blocks duplicate confirmation dialogs on concurrent close events
   let dialogCalls = 0;
