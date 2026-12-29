@@ -8,6 +8,45 @@ from backend.conversations.repository import ConversationRepository, Conversatio
 from backend.conversations.models import ConversationRecord, ConversationSummary
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_cold_record_is_cached_once_and_every_result_is_detached(tmp_path, monkeypatch, partial):
+    writer = ConversationRepository(tmp_path)
+    created = writer.create_conversation(
+        transcript=[{"id": "q", "role": "user", "content": "question"}],
+        context_snapshot={"history": [{"role": "user", "content": "question"}], "note": {"parts": ["initial"]}},
+    )
+    if partial:
+        writer.commit_turn_projection(created.id,
+            assistant_message={"id": "a", "role": "assistant", "content": "working", "terminal_status": "partial"},
+            context_delta={"set": {"note": {"parts": ["updated"]}}, "removed": []},
+            partial=True, expected_revision=created.revision)
+    reader = ConversationRepository(tmp_path)
+    load = reader._load_record
+    loads = []
+
+    def observe(owner):
+        record = load(owner)
+        loads.append(record)
+        return record
+
+    monkeypatch.setattr(reader, "_load_record", observe)
+    for _ in range(2):
+        result = reader.get_conversation(created.id)
+        assert len(loads) == 1
+        assert reader._record_cache[created.id] is loads[0]
+        assert result is not loads[0]
+        assert result.transcript[-1]["content"] == ("working" if partial else "question")
+        assert result.context_snapshot["note"]["parts"] == (["updated"] if partial else ["initial"])
+        result.transcript[-1]["content"] = "caller"
+        result.context_snapshot["note"]["parts"].clear()
+    assert reader.get_conversation(created.id) == writer.get_conversation(created.id)
+    writer.save_context_snapshot(created.id, {"history": [{"role": "user", "content": "later"}]})
+    refreshed = reader.get_conversation(created.id)
+    assert len(loads) == 2
+    assert reader._record_cache[created.id] is loads[1]
+    assert refreshed.context_snapshot["history"][0]["content"] == "later"
+
+
 def test_metadata_updates_reuse_checkpoint_and_keep_revision_conflicts(tmp_path, monkeypatch):
     repo = ConversationRepository(tmp_path)
     created = repo.create_conversation(transcript=[{"id": "user", "role": "user", "content": "x" * 100000}],
