@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from backend.agent.final_tool_request import canonical_tool_request_digest
 from backend.agent.guardian.action import GuardianAction
+from backend.environments.rpc import defer_after_inbound_response
 from backend.permissions.approval_policy import ApprovalPolicy
 from backend.permissions.grants import current_granted_permissions, permission_profile_payload
 from backend.workspace.executor_paths import ExecutorPath
@@ -100,7 +101,10 @@ class NetworkApprovalRegistration:
     async def _cancel(self):
         if not self._cancel_requested and self._finish_reason != "process_finished":
             self._cancel_requested = True
-            await self.cancel_execution(self.outcome or _ABANDONED)
+            reason = self.outcome or _ABANDONED
+            if defer_after_inbound_response(lambda: self.cancel_execution(reason)):
+                return
+            await self.cancel_execution(reason)
 
     async def decide(self, raw_request):
         if (raw_request["executionId"] != self.execution_id

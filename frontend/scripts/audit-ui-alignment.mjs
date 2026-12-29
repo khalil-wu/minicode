@@ -519,7 +519,7 @@ async function auditPluginCatalog() {
   const skill = referenceSkills.find(item => item.name === "ui-import-skill") ?? referenceSkills[0];
   assert(skill, "The real standalone registry must contain an enabled user-invocable Skill");
   trace("composer:skill-registry:complete", { name: skill.name, path: skill.path, workspace: skillSettings.workspace_root });
-  await rail.getByRole("button", { name: "首页", exact: true }).click();
+  await page.getByRole("navigation", { name: "自定义导航", exact: true }).getByRole("button", { name: "返回应用", exact: true }).click();
   await page.locator(".skills-workspace").waitFor({ state: "hidden" });
   assert.deepEqual(await page.evaluate(() => {
     const state = window.__zustandStore.getState();

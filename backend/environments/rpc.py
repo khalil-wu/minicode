@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import Any
 
 from .errors import ExecutorClosed, ExecutorDisconnected, ExecutorProtocolError, ExecutorRpcError
@@ -19,6 +20,19 @@ NETWORK_POLICY_DENIAL_REASON = "not_allowed"
 FS_WATCH_MISSING_METHOD = "fs/watchMissing"
 FS_MISSING_CHANGED_METHOD = "fs/missingChanged"
 logger = logging.getLogger(__name__)
+_AFTER_INBOUND_RESPONSE: ContextVar[list[Callable[[], Awaitable[None]]] | None] = ContextVar(
+    "executor_rpc_after_inbound_response",
+    default=None,
+)
+
+
+def defer_after_inbound_response(callback: Callable[[], Awaitable[None]]) -> bool:
+    """Queue a post-send action for the active inbound RPC handler, if any."""
+    callbacks = _AFTER_INBOUND_RESPONSE.get()
+    if callbacks is None:
+        return False
+    callbacks.append(callback)
+    return True
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -135,6 +149,8 @@ class RpcConnection:
 
     async def _handle_request(self, message: dict) -> None:
         request_id = message["id"]
+        after_send: list[Callable[[], Awaitable[None]]] = []
+        token = _AFTER_INBOUND_RESPONSE.set(after_send)
         try:
             try:
                 if self.inbound_request is None:
@@ -157,9 +173,14 @@ class RpcConnection:
                 response = {"id": request_id, "error": {"code": -32603, "message": str(error), "data": None}}
             else:
                 response = {"id": request_id, "result": result}
-            if self.connected:
-                await self.send(response)
+            try:
+                if self.connected:
+                    await self.send(response)
+            finally:
+                while after_send:
+                    await after_send.pop(0)()
         finally:
+            _AFTER_INBOUND_RESPONSE.reset(token)
             self.active_inbound_ids.discard(request_id)
 
     def _inbound_finished(self, task: asyncio.Task) -> None:

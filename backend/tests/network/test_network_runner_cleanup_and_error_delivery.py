@@ -158,3 +158,43 @@ async def test_network_consumer_error_answers_the_original_native_rpc_waiter(net
         assert host.cancelled == [("execution", registration.outcome)]
     finally:
         await registration.finish()
+
+
+@pytest.mark.asyncio
+async def test_network_denial_sends_rpc_response_before_cancelling_execution(network_host):
+    host = network_host
+    host.context.approval_handler = AsyncMock(return_value={"action": "reject", "decision": "abort"})
+    registration = await register(host)
+    order: list[str] = []
+    original_cancel = registration.cancel_execution
+
+    async def tracked_cancel(reason):
+        order.append("cancel")
+        await original_cancel(reason)
+
+    registration.cancel_execution = tracked_cancel
+    native = NativeNetworkRuntime()
+    native.deciders[registration.execution_id] = registration.decide
+    rpc = RpcConnection.__new__(RpcConnection)
+    rpc.closed, rpc.failure = False, None
+    rpc.active_inbound_ids = set()
+    rpc.inbound_request = native._inbound
+    sent: list[dict] = []
+
+    async def tracked_send(message):
+        order.append("send")
+        sent.append(message)
+
+    rpc.send = tracked_send
+    try:
+        await rpc._handle_request({
+            "id": "original-deny-request",
+            "method": "network/policyRequest",
+            "params": native_request(registration),
+        })
+        assert sent == [{"id": "original-deny-request", "result": {"type": "deny", "reason": "not_allowed"}}]
+        assert order == ["send", "cancel"]
+        assert registration.outcome == "rejected by user"
+        assert host.cancelled == [("execution", "rejected by user")]
+    finally:
+        await registration.finish()
