@@ -260,6 +260,32 @@ def test_apps_snapshot_uses_one_manifest_read_and_refreshes_between_requests(cat
     assert plugins.build_connector_snapshot().connector_ids == ()
 
 
+def test_missing_or_invalid_plugin_components_do_not_break_other_apps(catalog_home):
+    env = catalog_home
+    settings = json.loads(env.settings.read_text())
+    settings["plugins"] = {name + "@local": {"enabled": True} for name in ("other", "sample")}
+    env.settings.write_text(json.dumps(settings), encoding="utf8")
+    root = env.state / "extensions/plugins/installed"
+
+    def publish(name, **declarations):
+        manifest = root / name / ".minicode-plugin/plugin.json"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"name": name, "version": "1.0.0", **declarations}), encoding="utf8")
+        (root / name / ".app.json").write_text(json.dumps({"apps": {name: {"id": name}}}), encoding="utf8")
+
+    def read():
+        inventory = env.client.get("/api/plugins", params={"workspace_root": ""})
+        apps = env.client.get("/api/apps", params={"workspace_root": ""})
+        assert inventory.status_code == apps.status_code == 200
+        return {p["name"]: p["app_count"] for p in inventory.json()["plugins"]}, sorted(apps.json()["installed_ids"])
+
+    publish("other")
+    publish("sample", mcpServers="invalid\x00path", apps="invalid\x00path")
+    assert read() == ({"other": 1, "sample": 0}, ["other"])
+    publish("sample")
+    assert read() == ({"other": 1, "sample": 1}, ["other", "sample"])
+
+
 def test_bundled_catalog_install_runtime_and_feature_switch(catalog_home):
     env = catalog_home
     client = env.client
