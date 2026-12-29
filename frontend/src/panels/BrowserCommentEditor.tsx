@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
 import type { BrowserCommentOverlaySession, BrowserOverlayAnchor } from "../desktop/runtime";
 import { useI18n } from "../i18n";
 import { ArrowUpMedium } from "../lib/codex-source-icons";
@@ -20,11 +20,15 @@ interface Props {
   onDelete: () => void;
   onHover: (anchor: BrowserOverlayAnchor | null) => void;
   onRemove: (anchor: BrowserOverlayAnchor) => void;
+  onAdjust?: () => void;
+  adjustments?: ReactNode;
 }
 
 // Codex 26.1218.102019 (49173), webview 80172 nFeD.s / t3, k, O.VJ.
 // Browser selection and admission stay with the existing native overlay.
-export function BrowserCommentEditor({ session, stage, value, busy, canSend, onChange, onSubmit, onCancel, onDelete, onHover, onRemove }: Props) {
+export function BrowserCommentEditor({
+  session, stage, value, busy, canSend, onChange, onSubmit, onCancel, onDelete, onHover, onRemove, onAdjust, adjustments,
+}: Props) {
   const { formatMessage } = useI18n();
   const card = useRef<HTMLFormElement>(null);
   const measure = useRef<HTMLSpanElement>(null);
@@ -33,6 +37,9 @@ export function BrowserCommentEditor({ session, stage, value, busy, canSend, onC
   const anchors = [session.primaryAnchor, ...session.additionalAnchors];
   const multi = anchors.length > 1;
   const editing = !!session.editCommentId;
+  const adjustable = !editing && !multi && !!onAdjust;
+  const adjusting = adjustable && !!adjustments;
+  const adjustLabel = formatMessage({ id: "browserSidebarCommentOverlay.tweak" });
   const focus = anchors.find(anchor => anchor.id === session.focusAnchorId) ?? session.primaryAnchor;
   const label = formatMessage({ id: "browserSidebarCommentOverlay.comment" });
   const placeholder = formatMessage({ id: "browserSidebarCommentOverlay.placeholder" });
@@ -59,12 +66,13 @@ export function BrowserCommentEditor({ session, stage, value, busy, canSend, onC
       const bounds = frame.getBoundingClientRect();
       const parent = node.offsetParent?.getBoundingClientRect();
       if (!bounds.width || !bounds.height || !parent) return;
-      const width = Math.max(1, Math.min(294, Math.floor(bounds.width) - 32));
+      const width = Math.max(1, Math.min(adjusting ? 344 : 294, Math.floor(bounds.width) - 32));
       const height = Math.max(44, Math.floor(bounds.height) - 32);
       node.style.width = width + "px";
       node.style.setProperty("--editor-limit", height + "px");
       const textWidth = measure.current?.getBoundingClientRect().width ?? 0;
-      node.dataset.expanded = String(editing || /\r?\n/.test(measure.current?.textContent ?? "") || textWidth + 4 > width - (multi ? 68 : 60));
+      const padding = adjustable ? 92 : multi ? 68 : 60;
+      node.dataset.expanded = String(editing || adjusting || /\r?\n/.test(measure.current?.textContent ?? "") || textWidth + 4 > width - padding);
       const size = node.getBoundingClientRect();
       const pos = browserCommentPlacement(bounds, size, focus);
       placement.current = { ...pos, width: bounds.width, height: bounds.height, cardWidth: size.width, cardHeight: size.height };
@@ -82,7 +90,7 @@ export function BrowserCommentEditor({ session, stage, value, busy, canSend, onC
     const children = new MutationObserver(update);
     children.observe(surface, { childList: true });
     return () => { reflow.current = null; observer.disconnect(); children.disconnect(); };
-  }, [stage, focus, editing, multi]);
+  }, [stage, focus, editing, multi, adjustable, adjusting]);
   useLayoutEffect(() => { reflow.current?.(); }, [value]);
 
   const release = (e: PointerEvent<HTMLFormElement>) => {
@@ -104,11 +112,13 @@ export function BrowserCommentEditor({ session, stage, value, busy, canSend, onC
       data-browser-comment-editor-surface="true"
       data-multi={multi}
       data-editing={editing}
+      data-adjustable={adjustable}
+      data-adjusting={adjusting}
       className="mc-browser-comment-editor"
       onSubmit={event => { event.preventDefault(); submit(false); }}
       onPointerDown={e => {
         if (e.defaultPrevented || !e.isPrimary || e.button !== 0 || !(e.target instanceof Element)
-          || e.target.closest("button,textarea,[data-browser-comment-annotation-selection]")) return;
+          || e.target.closest("button,textarea,[data-browser-comment-annotation-selection],[data-browser-design-overlay]")) return;
         drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: offset.current.x, dy: offset.current.y, moved: false };
         e.currentTarget.setPointerCapture(e.pointerId);
       }}
@@ -128,7 +138,7 @@ export function BrowserCommentEditor({ session, stage, value, busy, canSend, onC
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          if (!busy) onCancel();
+          if (!busy) { if (adjusting) onAdjust(); else onCancel(); }
           return;
         }
         if (!(event.target instanceof HTMLTextAreaElement)) return;
@@ -162,6 +172,13 @@ export function BrowserCommentEditor({ session, stage, value, busy, canSend, onC
           </span>;
         })}
       </div>}
+      {adjustable && <button type="button" className="mc-browser-comment-adjust"
+        aria-label={adjustLabel} title={adjustLabel} aria-pressed={adjusting} disabled={busy} onClick={onAdjust}>
+        {/* 49173 webview 80172 nFeD.s, leading Adjust action. */}
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none">
+          <path d="M7.9165 11.0012C9.43621 11.0012 10.7056 12.0728 11.0112 13.5012H16.6665L16.8013 13.5149C17.104 13.577 17.3314 13.8452 17.3315 14.1663C17.3315 14.4874 17.1041 14.7554 16.8013 14.8176L16.6665 14.8313H11.0112C10.7058 16.2601 9.43643 17.3313 7.9165 17.3313C6.39667 17.3311 5.12714 16.26 4.82178 14.8313H3.3335C2.96623 14.8313 2.66846 14.5335 2.66846 14.1663C2.66863 13.7991 2.96634 13.5012 3.3335 13.5012H4.82178C5.12738 12.0728 6.3969 11.0014 7.9165 11.0012ZM7.9165 12.3313C6.90332 12.3315 6.08172 13.1531 6.08154 14.1663C6.08154 15.1796 6.90321 16.001 7.9165 16.0012C8.92995 16.0012 9.75146 15.1797 9.75146 14.1663C9.75129 13.153 8.92984 12.3313 7.9165 12.3313ZM12.0835 2.66821C13.6033 2.66821 14.8727 3.73958 15.1782 5.16821H16.6665L16.8013 5.18188C17.1041 5.24406 17.3315 5.51204 17.3315 5.83325C17.3315 6.15446 17.1041 6.42245 16.8013 6.48462L16.6665 6.49829H15.1782C14.8727 7.92693 13.6033 8.99829 12.0835 8.99829C10.5637 8.99829 9.2943 7.92693 8.98877 6.49829H3.3335C2.96623 6.49829 2.66846 6.20052 2.66846 5.83325C2.66846 5.46598 2.96623 5.16821 3.3335 5.16821H8.98877C9.2943 3.73958 10.5637 2.66821 12.0835 2.66821ZM12.0835 3.99829C11.0701 3.99829 10.2485 4.81981 10.2485 5.83325C10.2485 6.84669 11.0701 7.66821 12.0835 7.66821C13.0969 7.66821 13.9185 6.84669 13.9185 5.83325C13.9185 4.81981 13.0969 3.99829 12.0835 3.99829Z" fill="currentColor" />
+        </svg>
+      </button>}
       <span ref={measure} className="mc-comment-measure" aria-hidden="true">{value}</span>
       <textarea
         autoFocus
@@ -173,6 +190,7 @@ export function BrowserCommentEditor({ session, stage, value, busy, canSend, onC
         onChange={event => onChange(event.target.value)}
         readOnly={busy}
       />
+      {adjusting && adjustments}
       {editing ? (
         <div className="mc-browser-comment-edit-actions">
           <button type="button" disabled={busy} onClick={onDelete}

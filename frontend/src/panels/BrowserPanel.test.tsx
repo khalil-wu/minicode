@@ -254,7 +254,7 @@ const testSelection = (selector = "#target") => ({
 
 const selectAnnotation = async () => {
   runtimeMocks.inspect.mockResolvedValueOnce(testSelection());
-  fireEvent.click(screen.getByRole("button", { name: "询问 ChatGPT" }));
+  fireEvent.contextMenu(screen.getByRole("button", { name: "询问 ChatGPT" }));
   return screen.findByRole("region", { name: "页面批注" });
 };
 
@@ -2325,6 +2325,34 @@ describe("BrowserPanel", () => {
     expect(panel.querySelector('[title="#stale"]')).toBeNull();
   });
 
+  it("opens an inline comment at once, cancels to a live picker and keeps the manual form off the page", async () => {
+    const target = { ...page("batch", "Batch", "https://example.com/", true), navigationGeneration: 4 };
+    const next = pending<ReturnType<typeof testSelection>>();
+    runtimeMocks.list.mockResolvedValueOnce([target]);
+    runtimeMocks.inspect.mockResolvedValueOnce(testSelection()).mockReturnValueOnce(next.promise);
+    render(<BrowserPanel />);
+    const trigger = await screen.findByRole("button", { name: "询问 ChatGPT" });
+    fireEvent.click(trigger);
+    const input = await screen.findByRole("textbox", { name: "添加评论…" });
+    expect(document.activeElement).toBe(input);
+    expect(screen.queryByRole("region", { name: "页面批注" })).toBeNull();
+    expect(screen.getByRole("button", { name: "调整" })).toBeTruthy();
+    expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
+      action: "open", primaryAnchor: expect.objectContaining({ selector: "#target" }), navigationGeneration: 4,
+    }));
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(runtimeMocks.inspect).toHaveBeenCalledTimes(2));
+    expect(trigger.getAttribute("aria-pressed")).toBe("true");
+    expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({ action: "cancel", sessionId: "sess-1" }));
+    expect(screen.queryByRole("region", { name: "页面批注" })).toBeNull();
+    await act(async () => next.resolve(testSelection("")));
+    await screen.findByRole("textbox", { name: "添加评论…" });
+    expect(screen.queryByRole("button", { name: "调整" })).toBeNull();
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByRole("region", { name: "页内评论气泡" })).toBeNull();
+  });
+
   it("opens annotation mode from the toolbar toggle, supports region capture, and previews saved screenshots via openAttachmentPreview", async () => {
     useAppStore.setState({ isConnected: true });
     const { captureBrowserAnnotationAttachments } = await import("./browser-annotation-capture");
@@ -2350,7 +2378,7 @@ describe("BrowserPanel", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "批注内容" }), { target: { value: "Fix contrast" } });
     fireEvent.click(screen.getByRole("button", { name: "加入对话" }));
     await waitFor(() => expect(useAppStore.getState().attachments.some((item) => item.artifactId === "art-shot")).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "询问 ChatGPT" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: "询问 ChatGPT" }), { key: "F10", shiftKey: true });
     const previewButton = await screen.findByRole("button", { name: "预览截图" });
     fireEvent.click(previewButton);
     expect(recentOpen.attachment).toHaveBeenCalledWith({

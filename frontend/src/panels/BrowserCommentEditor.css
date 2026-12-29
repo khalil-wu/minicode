@@ -147,7 +147,34 @@
 }
 #root .mc-browser-comment-edit-actions [data-browser-comment-submit]:not(:disabled):hover { background: var(--codex-background-primary-solid-hover); }
 
-.mc-browser-comment-overlay[data-editing="true"] { padding: 0; border: 0; }
+.mc-browser-comment-overlay[data-editing="true"],
+.mc-browser-comment-overlay[data-inline="true"] { padding: 0; border: 0; }
+.mc-browser-comment-editor[data-adjustable="true"] { padding-left: 48px; }
+.mc-browser-comment-editor .mc-browser-comment-adjust {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--codex-text-foreground-tertiary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 9999px;
+}
+.mc-browser-comment-editor .mc-browser-comment-adjust:is(:hover, [aria-pressed="true"]) {
+  background: var(--codex-background-secondary-ghost-hover);
+}
+.mc-browser-comment-editor .mc-browser-comment-adjust[aria-pressed="true"] { color: var(--text-primary); }
+.mc-browser-comment-editor .mc-browser-comment-adjust:active { background: var(--codex-background-secondary-ghost-active); }
+.mc-browser-comment-editor > .mc-browser-design-panel {
+  margin: 10px -16px 0 -48px;
+  max-height: min(244px, calc(var(--editor-limit, 336px) - 94px));
+  overflow: auto;
+  user-select: text;
+}
 
 .mc-comment-selections [role="listitem"] {
   display: flex;
@@ -209,6 +236,6 @@
 /* Keep the existing manual anchor and screenshot actions under the
    advanced disclosure while the native page is covered by the editor. */
 .mc-browser-annotation:has(+ [data-browser-comment-overlay="true"][data-comment-active="true"]) { display: none; }
-.mc-browser-comment-overlay[data-comment-active="true"] { padding-block: 4px; }
+.mc-browser-comment-overlay[data-comment-active="true"][data-inline="false"] { padding-block: 4px; }
 .mc-browser-comment-overlay[data-guest-pick="true"] .mc-browser-comment-editor { display: none; }
 .mc-browser-comment-overlay .mc-browser-element-details[open] > * + * { margin-top: 8px; }

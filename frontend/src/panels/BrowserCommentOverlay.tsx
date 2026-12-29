@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { BrowserCommentEditor } from "./BrowserCommentEditor";
+import { BrowserDesignPanel } from "./BrowserDesignPanel";
 import { ArrowUp, Crosshair, LoaderCircle, MessageSquarePlus, RefreshCw, Scan, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import {
@@ -19,6 +20,8 @@ export interface BrowserCommentOverlayProps {
   markerRequest: RefObject<string | null>;
   url: string;
   canSubmitToChat: boolean;
+  inline?: boolean;
+  onSendCssDiff?: (snippet: string) => void;
   initialSelection?: {
     anchors: Partial<BrowserOverlayAnchor>[];
     viewport: { width: number; height: number };
@@ -38,6 +41,8 @@ export function BrowserCommentOverlay({
   markerRequest,
   url,
   canSubmitToChat,
+  inline = false,
+  onSendCssDiff,
   initialSelection,
   onPickElement,
   onPickRegion,
@@ -50,6 +55,7 @@ export function BrowserCommentOverlay({
   const [savedComments, setSavedComments] = useState<BrowserSavedComment[]>([]);
   const [draftText, setDraftText] = useState("");
   const [manualSelector, setManualSelector] = useState("");
+  const [designSelector, setDesignSelector] = useState("");
   const [busy, setBusy] = useState<string | null>("opening");
   const [error, setError] = useState("");
   const finalizing = useRef(false);
@@ -238,7 +244,7 @@ export function BrowserCommentOverlay({
           onClose();
           if (!result.routedToSource) await onSubmitComment(comment, "send");
         } else {
-          if (session.editCommentId) onClose();
+          if (inline || session.editCommentId) onClose();
           else pushToast(isEn ? "Comment pinned on page." : "已在页面中固定评论气泡。", "success");
         }
       }
@@ -267,6 +273,20 @@ export function BrowserCommentOverlay({
       setBusy(null);
     }
   };
+
+  const pickDesignElement = async () => {
+    setBusy("element");
+    try {
+      const element = await onPickElement();
+      if (element?.selector) setDesignSelector(element.selector);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const adjustable = inline && session?.primaryAnchor.selector && !session.editCommentId &&
+    !session.additionalAnchors.length && desktop()?.embeddedBrowser?.designOverlay;
 
   const handleAttach = async (item: BrowserSavedComment) => {
     if (busy || !canSubmitToChat || finalizing.current) return;
@@ -313,6 +333,7 @@ export function BrowserCommentOverlay({
       aria-label={isEn ? "Page comment bubbles" : "页内评论气泡"}
       data-browser-comment-overlay="true"
       data-comment-active={Boolean(session)}
+      data-inline={inline}
       data-editing={Boolean(session?.editCommentId)}
       data-guest-pick={busy === "region" || busy === "element" || busy === "preview"}
     >
@@ -329,11 +350,26 @@ export function BrowserCommentOverlay({
           onSubmit={handleFinalize}
           onCancel={() => void handleCancelSession(true)}
           onDelete={() => { if (session.editCommentId) void handleDeleteSaved(session.editCommentId); }}
+          onAdjust={adjustable ? () => setDesignSelector(value => value ? "" : session.primaryAnchor.selector ?? "") : undefined}
+          adjustments={adjustable && designSelector ? (
+            <BrowserDesignPanel
+              conversationId={conversationId}
+              tabId={tabId}
+              selector={designSelector}
+              onPickElement={() => void pickDesignElement()}
+              onAttachCssDiff={snippet => {
+                handleDraftChange([draftText.trimEnd(), snippet].filter(Boolean).join("\n\n"));
+                setDesignSelector("");
+              }}
+              onSendCssDiff={onSendCssDiff}
+              onClose={() => setDesignSelector("")}
+            />
+          ) : null}
           onHover={handleHoverAnchor}
           onRemove={handleRemoveAnchor}
         />
       )}
-      <details className="mc-browser-element-details" hidden={!!session?.editCommentId} open={!session || undefined}>
+      <details className="mc-browser-element-details" hidden={!!session?.editCommentId || (inline && !error)} open={!session || undefined}>
         <summary>{t("高级元素信息")}</summary>
         <div className="mc-browser-comment-overlay-header">
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
