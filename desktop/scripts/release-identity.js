@@ -59,6 +59,22 @@ function files(directory, allow = () => true, descend = () => true) {
     return allow(file, entry) ? [file] : [];
   }).sort();
 }
+// The original macOS REH build can retain absolute source and object names
+// (N_SO / N_OSO) in its native dependencies, even with a valid receipt. Never
+// strip or patch a verified executable. Rebuild those dependencies upstream.
+function verifyMacWorkbenchBuildPaths(root, { targets, packager } = {}) {
+  // MacPackager.createTargets omits the dir target, leaving an empty array.
+  // The afterSign hook always rechecks the installed files without this exception.
+  if (targets?.every(target => target.name === "dir") && !packager?.forceCodeSigning) return;
+  const native = files(root, (file, entry) => entry.isFile()
+    && (file.endsWith(".node") || path.basename(file) === "spawn-helper"));
+  for (const file of native) {
+    const bytes = fs.readFileSync(file).toString("latin1");
+    if (/(?:^|\0)\/(?:Users|Volumes|private\/var\/folders)\/[^\0]+?\/node_modules\/[^\0]+(?:\/|\.o)\0/.test(bytes)) {
+      throw new Error("Rebuild the VS Code native dependency without local build paths: " + path.relative(root, file));
+    }
+  }
+}
 const hashes = (paths, digest = sha256) => Object.fromEntries(paths.map(file => [path.relative(project, file).replaceAll("\\", "/"), digest(file)]));
 const frontendInputs = () => hashes([
   ...selectedFiles(path.join(project, "frontend", "src"), ["**/*", ...sourceFiles]),
@@ -211,6 +227,9 @@ async function beforePack(context) {
   equal(buildEnvironment(), receipt.environment, "Frontend build environment");
   equal(frontendOutput(), receipt.output, "Frontend output");
   const captured = packageInputs(context.electronPlatformName, context.packager.config);
+  if (context.electronPlatformName === "darwin") {
+    verifyMacWorkbenchBuildPaths(path.join(desktop, ".tmp/vscode-workbench-production"), context);
+  }
   if (context.electronPlatformName === "win32" && context.packager.forceCodeSigning) {
     require("./windows-release-signing").deferResourceSigning(context.packager, project, captured.inputs);
   }
@@ -273,5 +292,6 @@ async function afterPack(context) {
   console.log(`Release source and payload identity verified: ${manifest.source_sha256}`);
 }
 module.exports = { beforePack, afterPack, buildEnvironment, equal, hashes, files, packageInputs, excludeLocalResources,
-  excludeLocalAppDependencies, verifyAppDependencies, windowsUpdateMarker, verifyWindowsUpdateMarker, verifyPackagedWorkbench };
+  excludeLocalAppDependencies, verifyAppDependencies, windowsUpdateMarker, verifyWindowsUpdateMarker, verifyPackagedWorkbench,
+  verifyMacWorkbenchBuildPaths };
 if (require.main === module) recordFrontend(process.argv[2]);

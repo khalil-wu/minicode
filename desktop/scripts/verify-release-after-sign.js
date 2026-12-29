@@ -4,7 +4,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { Arch } = require("builder-util");
 const { hostTarget, resolveAppServerRuntime } = require("./prepare-app-server-runtime");
-const { verifyPackagedWorkbench } = require("./release-identity");
+const { verifyMacWorkbenchBuildPaths, verifyPackagedWorkbench } = require("./release-identity");
 
 // The packaged account reader requires the exact upstream executable and
 // manifest at launch. Signing MiniCode must preserve those bytes and, on
@@ -22,6 +22,7 @@ module.exports = async function verifyReleaseAfterSign(context) {
     path.join(resourcesPath, "backend/agent/code_mode_resources", target), target);
   verifyPackagedWorkbench(resourcesPath, context);
   if (platform === "darwin") {
+    verifyMacWorkbenchBuildPaths(path.join(resourcesPath, "vscode-workbench"));
     require("./prepare-mac-icon").verifyPackagedMacIcon(context.packager, resourcesPath);
     require("./verify-release-after-pack").verifyPackagedMacPty(resourcesPath, arch);
     const bundle = path.join(resourcesPath, "native-app-server-runtime", target, "CodexCLI.app");

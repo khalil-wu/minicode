@@ -1,8 +1,8 @@
 Hook-load diagnostic ownership provenance
 
 Reference: Codex source revision
-37103d7f01e82162472c6fba7b4088d5a1303321, retained read-only in
-/Volumes/D/MiniCode/.tmp/codex-src. Original source and license declarations
+37103d7f01e82162472c6fba7b4088d5a1303321, retained read-only in the
+project's .tmp/codex-src directory. Original source and license declarations
 remain intact.
 
 codex-rs/app-server/src/request_processors/catalog_processor.rs:
