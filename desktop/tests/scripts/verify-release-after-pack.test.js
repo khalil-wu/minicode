@@ -59,6 +59,32 @@ test("macOS workbench releases reject local native build paths without rewriting
   }
 });
 
+test("release receipts reject changes to each Vite desktop renderer entry during compilation", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "release-entry-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const desktop = path.join(root, "desktop");
+  const frontend = path.join(root, "frontend");
+  const identity = releaseInventory(desktop, []);
+  for (const directory of ["src", "public", ".tmp/desktop-release"]) {
+    fs.mkdirSync(path.join(frontend, directory), { recursive: true });
+  }
+  const entries = ["index.html", "dictation-setup.html", "mini-quick-chat.html"];
+  for (const name of [...entries, "package.json", "package-lock.json", "vite.config.ts", "postcss.config.js",
+    "tailwind.config.js", "tsconfig.json", "unrelated.html"]) {
+    fs.writeFileSync(path.join(frontend, name), name);
+  }
+  identity.recordFrontend("frontend-before");
+  for (const name of entries) {
+    const file = path.join(frontend, name);
+    fs.appendFileSync(file, "<!-- changed -->");
+    assert.throws(() => identity.recordFrontend("frontend-after"), /Frontend source differs/);
+    fs.writeFileSync(file, name);
+  }
+  const receipt = JSON.parse(fs.readFileSync(path.join(desktop, ".tmp", "frontend-build-identity.json"), "utf8"));
+  assert.equal(receipt.source["frontend/unrelated.html"], undefined);
+  assert.equal(receipt.output, undefined);
+});
+
 test("release receipts bind the full ordered build environment without disclosing its keys or paths", () => {
   const { buildEnvironment, equal } = require("../../scripts/release-identity");
   const env = {

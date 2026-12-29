@@ -79,7 +79,8 @@ const hashes = (paths, digest = sha256) => Object.fromEntries(paths.map(file => 
 const frontendInputs = () => hashes([
   ...selectedFiles(path.join(project, "frontend", "src"), ["**/*", ...sourceFiles]),
   ...selectedFiles(path.join(project, "frontend", "public"), ["**/*", ...sourceFiles]),
-  ...["package.json", "package-lock.json", "index.html", "vite.config.ts", "postcss.config.js", "tailwind.config.js", "tsconfig.json"].map(name => path.join(project, "frontend", name)),
+  ...["index.html", "dictation-setup.html", "mini-quick-chat.html", "package.json", "package-lock.json",
+    "vite.config.ts", "postcss.config.js", "tailwind.config.js", "tsconfig.json"].map(name => path.join(project, "frontend", name)),
   ...[".env", ".env.local", ".env.desktop-release", ".env.desktop-release.local"].map(name => path.join(project, "frontend", name)).filter(file => fs.existsSync(file)),
 ]);
 function buildEnvironment(env = process.env) {
@@ -329,7 +330,7 @@ async function afterPack(context) {
   }
   console.log(`Release source and payload identity verified: ${manifest.source_sha256}`);
 }
-module.exports = { beforePack, afterPack, buildEnvironment, equal, hashes, files, packageInputs, excludeLocalResources,
+module.exports = { beforePack, afterPack, recordFrontend, buildEnvironment, equal, hashes, files, packageInputs, excludeLocalResources,
   excludeLocalAppDependencies, verifyAppDependencies, windowsUpdateMarker, verifyWindowsUpdateMarker, verifyPackagedWorkbench,
   verifyMacWorkbenchBuildPaths, verifyMacUnpackedAssets };
 if (require.main === module) recordFrontend(process.argv[2]);
