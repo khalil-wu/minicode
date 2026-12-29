@@ -112,12 +112,18 @@ class SkillManager:
         self.unified_skill_catalog = unified
         return unified
 
-    def clone_host_catalog(self) -> SkillManager:
-        self._ensure_discovered()
+    def clone_host_catalog(self, *, for_workspace_refresh: bool = False) -> SkillManager:
+        # A workspace refresh will scan the target in a worker. Refreshing
+        # the old workspace here would block the event loop on every invalidation.
+        if not for_workspace_refresh:
+            self._ensure_discovered()
         clone = SkillManager(deepcopy(self._loader))
         clone._discovered = self._discovered
         clone._is_snapshot = True
-        clone.runtime_roots = self.runtime_roots
+        if not for_workspace_refresh:
+            clone.runtime_roots = self.runtime_roots
+        elif self.runtime_roots is not None:
+            clone._loader.set_extra_roots(self.runtime_roots.roots)
         clone._runtime_roots_revision = self._runtime_roots_revision
         clone.executor_catalog = self.executor_catalog
         clone.cloud_skill_state = self.cloud_skill_state
@@ -172,14 +178,23 @@ class SkillManager:
 
     def adopt_project_snapshot(self, snapshot: SkillManager) -> None:
         """Publish a discovered workspace catalog without changing its owner."""
-        self._loader = snapshot._loader
+        loader = snapshot._loader
+        if isinstance(loader, SkillLoader) and loader._config_stack is not None:
+            # Keep the discovery fingerprint, but a live host must read the
+            # current policy on later invalidation or rollback.
+            loader = copy(loader)
+            loader._config_stack = None
+        self._loader = loader
         self._discovered = snapshot._discovered
         if self.runtime_roots is not None:
             self._runtime_roots_revision = self.runtime_roots.revision
 
     def snapshot(self, project_root: Path | str | None | object = _KEEP_PROJECT_ROOT, *, role_config: dict[str, Any] | None = None, role_features: dict[str, bool] | None = None, config_stack: Any = None, force_reload: bool = False, discovery_cache: SkillDiscoveryCache | None = None) -> SkillManager:
         """Capture discovery for a task without rebinding the window's loader."""
-        if discovery_cache is None:
+        # A forced detached snapshot will rediscover after rebinding its
+        # root. A cold source has no inventory to reuse.
+        detached_reload = force_reload and self._is_snapshot and self.runtime_roots is None
+        if discovery_cache is None and not detached_reload:
             self._ensure_discovered()
         source_loader = self._loader
         if isinstance(source_loader, SkillLoader) and config_stack is not None:
