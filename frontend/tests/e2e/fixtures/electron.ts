@@ -5,8 +5,12 @@ import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "../../../..");
 
-export const { isolatedElectronArgs }: { isolatedElectronArgs(entry: string, profile: string): string[] } =
-  createRequire(import.meta.url)(path.join(root, "desktop/tests/support/isolated-electron.js"));
+const { isolatedElectronArgs, isolatedCredentialEnv }: {
+  isolatedElectronArgs(entry: string, profile: string): string[];
+  isolatedCredentialEnv(): Record<string, string>;
+} = createRequire(import.meta.url)(path.join(root, "desktop/tests/support/isolated-electron.js"));
+
+export { isolatedElectronArgs };
 
 /** Select the exact build under test without replacing a running app's dist. */
 export function frontendFile(specFile?: string): string {
@@ -18,6 +22,7 @@ export function frontendFile(specFile?: string): string {
 export function electronFrontendEnv(developmentUrl = "", specFile?: string) {
   const override = specFile || process.env.MINICODE_E2E_FRONTEND_FILE || process.env.MINICODE_FRONTEND_DIST_FILE;
   return {
+    ...isolatedCredentialEnv(),
     MINICODE_FRONTEND_URL: override ? "" : developmentUrl,
     MINICODE_FRONTEND_DIST_FILE: frontendFile(specFile),
   };

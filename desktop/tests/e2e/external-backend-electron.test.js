@@ -1,6 +1,6 @@
 "use strict";
 const { desktopRoot, fixturesRoot } = require("../support/desktop");
-const { isolatedElectronArgs } = require("../support/isolated-electron");
+const { isolatedElectronArgs, isolatedCredentialEnv } = require("../support/isolated-electron");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -154,10 +154,17 @@ test("external FastAPI attests its native host and runs real WS, browser and LSP
   const nativeQuitFile = path.join(root, "native-quit.json");
   fs.writeFileSync(entry, `const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict'), fs = require('node:fs');
+require(${JSON.stringify(require.resolve("../support/isolated-electron"))}).configureIsolatedElectron(app);
 const quit = { explicitQuitRequested:false, beforeQuitWindows:[], willQuitEvents:0 };
 const recordQuit = () => fs.writeFileSync(${JSON.stringify(nativeQuitFile)}, JSON.stringify(quit), 'utf8');
 recordQuit();
 app.once('browser-window-created', (_, window) => {
+  if (process.env.MINICODE_E2E_ISOLATION_ROOT) {
+    // Exercise a real visible → hidden transition without taking keyboard focus.
+    window.setPosition(-16000, -16000);
+    window.show = () => window.showInactive();
+    window.setFocusable(false);
+  }
   const windowId = window.id;
   window.once('hide', () => {
     fs.writeFileSync(${JSON.stringify(nativeHideFile)}, JSON.stringify({ windowId, hidden: true }), 'utf8');
@@ -197,13 +204,19 @@ require(${JSON.stringify(path.join(desktopRoot, "main.js"))});
 `, "utf8");
   const projectRoot = path.resolve(desktopRoot, "..");
   const runtimeToken = crypto.randomBytes(32).toString("hex");
-  const env = {...process.env, ...peer.env, MINICODE_RUNTIME_TOKEN:runtimeToken, MINICODE_STATE_ROOT:state,
+  const env = {...process.env, ...peer.env, ...isolatedCredentialEnv(), MINICODE_RUNTIME_TOKEN:runtimeToken, MINICODE_STATE_ROOT:state,
     MINICODE_SYSTEM_CONFIG_FILE:path.join(root, "absent-system.toml"), MINICODE_REQUIREMENTS_FILE:path.join(root, "absent-requirements.toml"),
     MINICODE_MANAGED_SETTINGS_DIR:managed, MINICODE_EDITOR_NODE:process.execPath,
     MINICODE_EDITOR_LANGUAGE_SERVICES_DIR:path.join(desktopRoot, "language-services"),
     MINICODE_ORACLE_BACKEND_PORT:String(port), MINICODE_ORACLE_FRONTEND_FILE:html,
     PYTHONPATH:[projectRoot, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter), PYTHONUTF8:"1", PYTHONIOENCODING:"utf-8"};
   delete env.ELECTRON_RUN_AS_NODE;
+  // Like the controlled HTML flow, this opt-in is for an existing outer
+  // Seatbelt profile. macOS cannot apply a second one to the CUA child.
+  if (process.platform === "darwin" && process.env.MINICODE_E2E_ISOLATION_ROOT
+      && process.env.MINICODE_CONTROL_E2E_EXTERNAL_SANDBOX === "1") {
+    fs.writeFileSync(env.MINICODE_SYSTEM_CONFIG_FILE, 'sandbox_mode = "external-sandbox"\n');
+  }
   const backend = spawn(process.env.MINICODE_PYTHON || (process.platform === "win32" ? "python" : "python3"),
     ["-u", path.join(fixturesRoot, "external_backend_oracle.py")], {cwd:workspace, env, windowsHide:true, stdio:["ignore", "pipe", "pipe"]});
   const backendOutput = captureOutput(backend);

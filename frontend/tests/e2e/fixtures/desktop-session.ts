@@ -45,12 +45,17 @@ export const test = base.extend<{ desktop: Desktop }>({
       const ready = async (app: ElectronApplication) => {
         const isolation = await app.evaluate(({ app }) => ({
           testKeychain: app.commandLine.hasSwitch("use-mock-keychain"),
+          credentials: process.env.MINICODE_CREDENTIALS_STORE, codexCredentials: process.env.CODEX_CREDENTIALS_STORE,
+          pythonKeyring: process.env.PYTHON_KEYRING_BACKEND,
           requested: app.commandLine.getSwitchValue("user-data-dir"),
           profile: app.getPath("userData"), session: app.getPath("sessionData"),
           userData: process.env.MINICODE_USER_DATA_DIR, state: process.env.MINICODE_STATE_ROOT, config: process.env.MINICODE_CONFIG_DIR,
         }));
         expect(isolation).toMatchObject({ profile, userData: profile, state: profile, config: path.join(profile, "config") });
-        if (process.platform === "darwin") expect(isolation).toMatchObject({ testKeychain: true, requested: profile });
+        if (process.platform === "darwin") expect(isolation).toMatchObject({
+          testKeychain: true, requested: profile,
+          credentials: "ephemeral", codexCredentials: "ephemeral", pythonKeyring: "keyring.backends.null.Keyring",
+        });
         if (environment.MINICODE_E2E_ISOLATION_ROOT) expect(isolation.session).toBe(path.join(profile, "session-data"));
         const page = await app.firstWindow();
         page.on("pageerror", error => errors.push(error.message));
