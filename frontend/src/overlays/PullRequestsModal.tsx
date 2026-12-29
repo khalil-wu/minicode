@@ -15,6 +15,7 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  MessageSquare,
   MessageSquarePlus,
   Plus,
   RefreshCw,
@@ -74,7 +75,7 @@ export function PullRequestsModal({
   open: boolean;
   onClose: () => void;
 }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -108,6 +109,7 @@ export function PullRequestsModal({
   const [stateFilter, setStateFilter] = useState<PullRequestFilterState>("open");
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<WorkspacePullRequestItem[]>([]);
+  const [partial, setPartial] = useState(false);
   const [emptyReason, setEmptyReason] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -137,6 +139,7 @@ export function PullRequestsModal({
       listAbortRef.current = null;
       setLoading(false);
       setItems([]);
+      setPartial(false);
       setEmptyReason(tr("请先选择或打开一个工作区目录"));
       return;
     }
@@ -144,13 +147,15 @@ export function PullRequestsModal({
     listAbortRef.current = controller;
     setLoading(true);
     setError("");
+    setPartial(false);
     setEmptyReason("");
     try {
       const res = await fetchWorkspacePullRequests(workingDirectory, stateFilter, 30, controller.signal);
       if (controller.signal.aborted || requestSeq !== listRequestSeqRef.current) return;
       setItems(res.items);
+      setPartial(Boolean(res.partial));
       if (res.items.length === 0) {
-        setEmptyReason(res.message || tr("当前筛选条件下暂无 Pull Request"));
+        setEmptyReason(res.message || "");
         setSelectedNumber(null);
         setDetail(null);
       } else {
@@ -164,6 +169,7 @@ export function PullRequestsModal({
     } catch (err) {
       if (controller.signal.aborted || requestSeq !== listRequestSeqRef.current) return;
       setItems([]);
+      setPartial(false);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (!controller.signal.aborted && requestSeq === listRequestSeqRef.current) {
@@ -477,7 +483,7 @@ export function PullRequestsModal({
         <div className="mc-pr-topbar">
           <div className="mc-pr-title">
             <GitPullRequest size={16} aria-hidden="true" />
-            <strong>{tr("Pull Requests")}</strong>
+            <strong>{formatMessage({ id: "codex.review.pullRequests.label", defaultMessage: "Pull requests" })}</strong>
           </div>
           <input
             ref={inputRef}
@@ -631,38 +637,93 @@ export function PullRequestsModal({
 
         <div className="mc-pr-body">
           <div className="mc-pr-list" role="listbox" aria-label={tr("Pull Request 列表")}>
-            {loading ? (
-              <div className="command-palette-state">{tr("正在读取 Pull Requests...")}</div>
+            {loading && items.length === 0 ? (
+              <div className="command-palette-state" role="status">
+                {formatMessage({ id: "codex.review.pullRequests.loading", defaultMessage: "Loading pull requests…" })}
+              </div>
             ) : error ? (
-              <div className="command-palette-state mc-pr-error" role="alert">{error}</div>
-            ) : filteredItems.length === 0 ? (
-              <div className="command-palette-state">{emptyReason || tr("暂无匹配的 Pull Request")}</div>
-            ) : (
-              filteredItems.map((item) => (
+              <div className="command-palette-state mc-pr-error" role="alert" data-testid="pr-list-error">
+                <div>{formatMessage({ id: "codex.review.pullRequests.error", defaultMessage: "Unable to load pull requests" })}</div>
+                <div style={{ opacity: 0.8, fontSize: "12px", marginTop: "4px" }}>{error}</div>
                 <button
-                  key={item.number}
                   type="button"
-                  role="option"
-                  aria-selected={item.number === selectedNumber}
-                  className="mc-pr-row"
-                  data-active={item.number === selectedNumber ? "true" : "false"}
-                  onClick={() => setSelectedNumber(item.number)}
+                  data-testid="pr-list-retry"
+                  style={{ marginTop: "8px" }}
+                  onClick={() => { void loadList(); }}
                 >
-                  <div className="mc-pr-row-head">
-                    <PrStatusIcon item={item} />
-                    <span className="mc-pr-row-number">#{item.number}</span>
-                    <span className="mc-pr-row-title">{item.title}</span>
-                  </div>
-                  <div className="mc-pr-row-meta">
-                    <span className="mc-pr-row-branches">{item.headRefName} → {item.baseRefName}</span>
-                    {(typeof item.additions === "number" || typeof item.deletions === "number") && (
-                      <span className="mc-pr-row-stats">
-                        +{item.additions ?? 0} / -{item.deletions ?? 0}
-                      </span>
-                    )}
-                  </div>
+                  {formatMessage({ id: "codex.review.pullRequests.retry", defaultMessage: "Try again" })}
                 </button>
-              ))
+              </div>
+            ) : filteredItems.length === 0 && !partial ? (
+              <div className="command-palette-state">
+                {emptyReason || formatMessage({ id: "codex.review.pullRequests.empty", defaultMessage: "No open pull requests" })}
+              </div>
+            ) : (
+              <>
+                {partial && (
+                  <div className="command-palette-state" role="status" data-testid="pr-partial-banner">
+                    {formatMessage({ id: "codex.review.pullRequests.partial", defaultMessage: "Some related reviews could not be loaded" })}
+                  </div>
+                )}
+                {filteredItems.map((item) => {
+                  const branchLabel = item.isDraft
+                    ? formatMessage(
+                        { id: "codex.review.pullRequests.draftBranches", defaultMessage: "{head} → {base} · Draft" },
+                        { head: item.headRefName, base: item.baseRefName },
+                      )
+                    : formatMessage(
+                        { id: "codex.review.pullRequests.branches", defaultMessage: "{head} → {base}" },
+                        { head: item.headRefName, base: item.baseRefName },
+                      );
+                  const commentCount = typeof item.commentCount === "number" ? item.commentCount : null;
+                  return (
+                    <button
+                      key={item.number}
+                      type="button"
+                      role="option"
+                      aria-selected={item.number === selectedNumber}
+                      className="mc-pr-row"
+                      data-active={item.number === selectedNumber ? "true" : "false"}
+                      onClick={() => setSelectedNumber(item.number)}
+                    >
+                      <div className="mc-pr-row-head">
+                        <PrStatusIcon item={item} />
+                        <span className="mc-pr-row-number">#{item.number}</span>
+                        <span className="mc-pr-row-title">{item.title}</span>
+                        {commentCount !== null && (
+                          <span
+                            className="mc-pr-row-comments"
+                            data-testid={`pr-row-comments:${item.number}`}
+                            style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "11px", opacity: 0.75, fontVariantNumeric: "tabular-nums" }}
+                          >
+                            <MessageSquare size={11} aria-hidden="true" />
+                            <span aria-hidden="true">{commentCount}</span>
+                            <span className="sr-only">
+                              {formatMessage(
+                                { id: "codex.review.pullRequests.commentCount", defaultMessage: "{count, plural, one {# comment} other {# comments}}" },
+                                { count: commentCount },
+                              )}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="mc-pr-row-meta">
+                        <span className="mc-pr-row-branches">{branchLabel}</span>
+                        {(typeof item.additions === "number" || typeof item.deletions === "number") && (
+                          <span className="mc-pr-row-stats">
+                            +{item.additions ?? 0} / -{item.deletions ?? 0}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+                {loading && (
+                  <div className="command-palette-state" role="status">
+                    {formatMessage({ id: "codex.review.pullRequests.loading", defaultMessage: "Loading pull requests…" })}
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -677,9 +738,37 @@ export function PullRequestsModal({
                     <strong>#{activeSummary.number} {activeSummary.title}</strong>
                   </div>
                   <div className="mc-pr-detail-meta">
-                    <span>{activeSummary.headRefName} → {activeSummary.baseRefName}</span>
+                    <span>
+                      {activeSummary.isDraft
+                        ? formatMessage(
+                            { id: "codex.review.pullRequests.draftBranches", defaultMessage: "{head} → {base} · Draft" },
+                            { head: activeSummary.headRefName, base: activeSummary.baseRefName },
+                          )
+                        : formatMessage(
+                            { id: "codex.review.pullRequests.branches", defaultMessage: "{head} → {base}" },
+                            { head: activeSummary.headRefName, base: activeSummary.baseRefName },
+                          )}
+                    </span>
                     {activeSummary.author?.login && <span>@{activeSummary.author.login}</span>}
                     {activeSummary.reviewDecision && <span>{activeSummary.reviewDecision}</span>}
+                    {(() => {
+                      const count = typeof detail?.commentCount === "number"
+                        ? detail.commentCount
+                        : Array.isArray(detail?.comments)
+                          ? detail.comments.length
+                          : typeof activeSummary.commentCount === "number"
+                            ? activeSummary.commentCount
+                            : null;
+                      if (count === null) return null;
+                      return (
+                        <span data-testid="pr-detail-comment-count">
+                          {formatMessage(
+                            { id: "codex.review.pullRequests.commentCount", defaultMessage: "{count, plural, one {# comment} other {# comments}}" },
+                            { count },
+                          )}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <div className="mc-pr-detail-actions">
                     <button type="button" onClick={() => handleOpenInBrowser(activeSummary.url)} disabled={!activeSummary.url}>
