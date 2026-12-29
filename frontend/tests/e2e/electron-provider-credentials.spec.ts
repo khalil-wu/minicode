@@ -175,4 +175,116 @@ test.describe("macOS provider storage", () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
+
+  test("built-in provider credentials stay on their own wire format and Bedrock never saves a cancelled login", async ({ desktop }, info) => {
+    test.setTimeout(90_000);
+    const calls: Array<{ endpoint: string; bearer: boolean; anthropic: boolean; version: boolean }> = [];
+    const server = createServer((request, response) => {
+      if (request.url?.endsWith("/models")) {
+        const openai = request.url.startsWith("/openai/");
+        calls.push({
+          endpoint: request.url,
+          bearer: openai ? request.headers.authorization === "Bearer " + synthetic.first : !request.headers.authorization,
+          anthropic: openai ? !request.headers["x-api-key"] : request.headers["x-api-key"] === synthetic.second,
+          version: Boolean(request.headers["anthropic-version"]),
+        });
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ object: "list", data: [{ id: "fixture-model", object: "model" }] }));
+    });
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const page = desktop.page;
+      await openProviders(page);
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const field = page.getByLabel("API 密钥", { exact: true });
+      for (const [provider, label, key] of [["openai", "OpenAI", synthetic.first], ["anthropic", "Anthropic", synthetic.second]] as const) {
+        await button("添加提供商").click();
+        await field.fill(synthetic.draft);
+        await button("提供商类型，当前：自定义").click();
+        await page.getByRole("option", { name: label, exact: true }).click();
+        await expect(field).toHaveValue("");
+        await expect(field).toHaveAttribute("type", "password");
+        await page.getByLabel("提供商显示名称", { exact: true }).fill("Fixture " + label);
+        await page.getByLabel("接口地址", { exact: true }).fill("http://127.0.0.1:" + port + "/" + provider + "/v1");
+        await field.fill(key);
+        await button("添加模型").click();
+        const model = page.getByPlaceholder("实际请求模型 ID");
+        await model.fill("fixture-model");
+        await model.blur();
+        const { body, request } = await receive(page, "PUT", settings, () => button("保存").click());
+        expect(request.postDataJSON()[provider].api_key === key).toBe(true);
+        expect((body.provider_profiles?.[body.saved_profile_id] ?? body[provider]).has_api_key).toBe(true);
+        await expect(field).not.toBeVisible();
+      }
+      for (const [provider, label] of [["openai", "OpenAI"], ["anthropic", "Anthropic"]] as const) {
+        await button("编辑 Fixture " + label).click();
+        await expect(field).toHaveValue("");
+        await expect(field).toHaveAttribute("placeholder", masked);
+        const mark = calls.length;
+        const { body, request } = await receive(page, "POST", refresh, () => button("获取模型列表").click());
+        expect(containsKey(request.postData() ?? "")).toBe(false);
+        expect(body.source).toBe("live");
+        expect(calls.slice(mark)).toEqual([{
+          endpoint: "/" + provider + "/v1/models", bearer: true, anthropic: true, version: provider === "anthropic",
+        }]);
+        await button("返回提供商列表").click();
+      }
+
+      // Do not inspect a workstation's AWS settings. Only discovery is
+      // substituted. The credential form, submission and storage are real.
+      await page.route("**/api/llm/bedrock/discover", route => route.fulfill({
+        json: { profiles: [], environmentCredentials: [] },
+      }));
+      const setup = "/api/llm/bedrock/setup";
+      let submissions = 0;
+      page.on("request", request => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === setup) submissions++;
+      });
+      await button("添加提供商").click();
+      await field.fill(synthetic.draft);
+      await button("使用 Amazon Bedrock").click();
+      const form = page.getByRole("region", { name: "设置 Amazon Bedrock" });
+      const choose = (name: string) => form.getByRole("button", { name, exact: true }).click();
+      await choose("AWS 访问密钥");
+      for (const label of ["AWS 秘密访问密钥", "AWS 会话 Token（非必填）"]) {
+        await expect(form.getByLabel(label)).toHaveAttribute("type", "password");
+        await form.getByLabel(label).fill(synthetic.second);
+      }
+      await choose("选择其他登录方式");
+      await choose("返回");
+      await expect(field).toHaveValue(synthetic.draft);
+      expect(submissions).toBe(0);
+      await button("使用 Amazon Bedrock").click();
+      await choose("Bedrock API 密钥");
+      const apiKey = form.getByLabel("Bedrock API 密钥");
+      await expect(apiKey).toHaveAttribute("type", "password");
+      await expect(apiKey).toHaveValue("");
+      await apiKey.fill(synthetic.first);
+      await form.getByLabel("AWS 区域").fill("us-west-2");
+      await form.screenshot({ path: info.outputPath("bedrock-key.png") });
+      const { request, body } = await receive(page, "POST", setup, () => choose("继续"));
+      const sent = request.postDataJSON();
+      expect(sent.type).toBe("amazonBedrock");
+      expect(sent.apiKey === synthetic.first).toBe(true);
+      expect(sent.confirm_sensitive_change).toBe(true);
+      expect(sent.secretAccessKey).toBeUndefined();
+      expect(sent.sessionToken).toBeUndefined();
+      const saved = body.provider_profiles[body.saved_profile_id];
+      expect(saved.aws.region).toBe("us-west-2");
+      expect(saved.api_key).toBe("");
+      expect(submissions).toBe(1);
+      await expect(form).not.toBeVisible();
+      await button("编辑 Amazon Bedrock").click();
+      await expect(field).not.toBeVisible();
+      await expect(button("提供商类型，当前：Amazon Bedrock")).toBeVisible();
+      for (const file of ["settings.json", ".minicode/vault.json"]) {
+        expect(containsKey(await readFile(path.join(desktop.profile, file), "utf8"))).toBe(false);
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
 });
