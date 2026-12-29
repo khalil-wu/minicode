@@ -4,8 +4,7 @@ import { useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { mountDialog } from "../overlays/DialogService";
-import { synchronizeVisibleSpin } from "../components/loading-animation";
-import { CompactDialogClose, SidebarCompactDialog } from "./SidebarCompactDialog";
+import { CompactDialogClose, CompactDialogSavingIndicator, SidebarCompactDialog } from "./SidebarCompactDialog";
 import "./SidebarRenameDialog.css";
 
 export interface SidebarRenameDialogMessages {
@@ -22,14 +21,6 @@ interface SidebarRenameDialogOptions {
   trimOnSave: boolean;
   messages: SidebarRenameDialogMessages;
   onSave: (value: string) => Promise<boolean | void> | boolean | void;
-}
-
-function SavingIndicator() {
-  const element = useRef<HTMLSpanElement>(null);
-  useEffect(() => synchronizeVisibleSpin(element.current!), []);
-  return <span ref={element} className="mc-sidebar-rename-spinner animate-spin" data-loading-indicator="" aria-hidden="true">
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" data-sidebar-rename-source-icon="uXmq"><path opacity=".3" d="M18 12C18 8.68629 15.3137 6 12 6C8.68629 6 6 8.68629 6 12C6 15.3137 8.68629 18 12 18C15.3137 18 18 15.3137 18 12ZM20 12C20 16.4183 16.4183 20 12 20C7.58172 20 4 16.4183 4 12C4 7.58172 7.58172 4 12 4C16.4183 4 20 7.58172 20 12Z" fill="currentColor" /><path d="M12 4C16.4183 4 20 7.58172 20 12C20 16.4183 16.4183 20 12 20C7.58172 20 4 16.4183 4 12H6C6 15.3137 8.68629 18 12 18C15.3137 18 18 15.3137 18 12C18 8.68629 15.3137 6 12 6V4Z" fill="currentColor" /></svg>
-  </span>;
 }
 
 /** CjgN.p → gbnW.SidebarRenameDialog; section saves stay in the dialog. */
@@ -97,7 +88,7 @@ export function SidebarRenameDialog({ initialValue, requireNonEmpty, trimOnSave,
     actions={<>
       <button type="button" className="mc-sidebar-compact-button" data-color="outline" disabled={saving} onClick={close}>{formatMessage({ id: "sidebarElectron.renameThreadDialogCancel" })}</button>
       <button type="submit" className="mc-sidebar-compact-button" data-color="primary" disabled={saving || invalid} aria-busy={saving || undefined}>
-        {saving && <SavingIndicator />}{formatMessage(messages.submit)}
+        {saving && <CompactDialogSavingIndicator />}{formatMessage(messages.submit)}
       </button>
     </>}
     closeButton={!saving && <CompactDialogClose buttonRef={closeRef} onClose={close} />}>

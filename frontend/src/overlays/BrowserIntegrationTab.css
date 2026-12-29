@@ -442,6 +442,10 @@
   font-weight: var(--fw-medium);
   line-height: var(--text-sm--line-height, calc(1.25 / .875));
 }
+.settings-browser-permission-field input:disabled {
+  background: color-mix(in oklab, var(--text-primary) 5%, transparent);
+  color: var(--text-secondary);
+}
 .settings-browser-permission-select-form { width: 100%; font-weight: var(--fw-regular); }
 .settings-browser-permission-select-form .mc-select-trigger {
   height: 36px;
@@ -477,3 +481,14 @@
 }
 .settings-browser-more-permissions { margin-inline-end: auto; }
 .settings-browser-permission-dialog .mc-sidebar-compact-button[data-color="outline"]:first-child { width: 100%; }
+/* 49173 apPt.W, settings-row variant. */
+.settings-browser-unavailable {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--height-token-settings-row, 64px);
+  padding-inline: 16px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  text-align: center;
+}

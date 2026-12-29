@@ -629,6 +629,81 @@ test("adding a website preserves untouched in-app decisions including hidden CDP
   await expect(restored.getByRole("button", { name: /的下载权限/ })).toHaveText("阻止");
 });
 
+test("permission dialogs retain failed drafts and can close while a dispatched write finishes", async ({ desktop: { app, page } }) => {
+  test.setTimeout(60_000);
+  const panel = await openBrowserSettings(page);
+  const origin = "https://permission-draft.example.test";
+  // Keep the production guarded IPC path. Pause only the native commit and
+  // deliberately lose the first acknowledgement in this isolated process.
+  const gate = await app.evaluateHandle(() => {
+    const load = process.getBuiltinModule("node:module").createRequire(process.cwd() + "/main.js");
+    const manager = load("./embedded-browser-manager.js");
+    const save = manager.setBrowserSettings;
+    let release: ((commit: boolean) => void) | undefined;
+    let attempts = 0;
+    manager.setBrowserSettings = (patch: { browserUse?: unknown }) => {
+      if (!patch.browserUse) return save(patch);
+      attempts++;
+      if (release) throw new Error("Unexpected second write");
+      return new Promise(resolve => {
+        release = commit => {
+          release = undefined;
+          resolve(commit ? save(patch) : undefined);
+        };
+      });
+    };
+    return {
+      attempts: () => attempts,
+      finish: (commit: boolean) => release?.(commit),
+      restore: () => { release?.(false); manager.setBrowserSettings = save; },
+    };
+  });
+  try {
+    const add = panel.locator("#browser-website-permissions").getByRole("button", { name: "添加" });
+    const dialog = page.getByRole("dialog");
+    const input = dialog.getByRole("textbox");
+    const submit = dialog.getByRole("button", { name: "添加", exact: true });
+    const site = panel.getByRole("row").filter({ hasText: origin });
+    const close = dialog.getByRole("button", { name: "关闭对话框" });
+    const pending = async (attempt: number) => {
+      await expect.poll(() => gate.evaluate(state => state.attempts())).toBe(attempt);
+      await expect(dialog.locator('button[aria-busy="true"] [data-loading-indicator]')).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "取消" })).toBeDisabled();
+      await expect(close).toBeEnabled();
+    };
+    await add.click();
+    await input.fill(origin);
+    await dialog.getByRole("button", { name: /网站的浏览权限/ }).click();
+    await page.getByRole("option", { name: "阻止" }).click();
+    await submit.click();
+    await pending(1);
+    await gate.evaluate(state => state.finish(false));
+    await expect(page.getByText("无法保存网站权限", { exact: true })).toBeVisible();
+    await expect(input).toHaveValue(origin);
+    await expect(site).toHaveCount(0);
+    await submit.click();
+    await pending(2);
+    await close.click();
+    await expect(dialog).toBeHidden();
+    await gate.evaluate(state => state.finish(true));
+    await expect(site).toBeVisible();
+    await site.getByRole("button", { name: /移除/ }).click();
+    await dialog.getByRole("button", { name: "移除", exact: true }).click();
+    await pending(3);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await gate.evaluate(state => state.finish(true));
+    await expect(site).toHaveCount(0);
+    await expect(add).toBeEnabled();
+    expect(await gate.evaluate(state => state.attempts())).toBe(3);
+    expect(await page.evaluate(async () =>
+      (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSettings({ url: "" })).browserUse.sites)).toEqual([]);
+  } finally {
+    await gate.evaluate(state => state.restore());
+    await gate.dispose();
+  }
+});
+
 test("the Chrome settings page writes only the authenticated extension and refreshes after a conflict", async ({ desktop: { app, page } }) => {
   test.setTimeout(70_000);
   page.on("dialog", dialog => { if (dialog.type() !== "beforeunload") void dialog.dismiss(); });

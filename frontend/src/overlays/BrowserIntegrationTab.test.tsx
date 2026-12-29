@@ -289,6 +289,120 @@ it("reflects a committed setting from another window without losing it to an old
   expect(screen.getByRole("switch", { name: "允许 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("false");
 });
 
+it("handles a missing browser bridge, then allows a committed event or a new visit to recover", async () => {
+  settings.mockReturnValueOnce(undefined);
+  const view = render(<LanguageProvider locale="zh-CN"><BrowserIntegrationTab /></LanguageProvider>);
+  expect((await screen.findByRole("alert")).textContent).toBe("无法加载浏览器设置");
+  expect(screen.queryByRole("switch", { name: "允许 MiniCode 控制内置浏览器" })).toBeNull();
+  act(() => { for (const listener of settingsListeners) listener(embeddedBrowserSettingsSnapshot({ browserEnabled: false })); });
+  expect(screen.queryByRole("alert")).toBeNull();
+  const control = () => screen.getByRole("switch", { name: "允许 MiniCode 控制内置浏览器" });
+  expect(control().getAttribute("aria-checked")).toBe("false");
+  view.rerender(<LanguageProvider locale="zh-CN"><BrowserIntegrationTab active={false} /></LanguageProvider>);
+  settings.mockRejectedValueOnce(new Error("private-file"));
+  view.rerender(<LanguageProvider locale="zh-CN"><BrowserIntegrationTab /></LanguageProvider>);
+  expect((await screen.findByRole("alert")).textContent).toBe("无法加载浏览器设置");
+  expect(screen.queryByRole("switch", { name: "允许 MiniCode 控制内置浏览器" })).toBeNull();
+  view.rerender(<LanguageProvider locale="zh-CN"><BrowserIntegrationTab active={false} /></LanguageProvider>);
+  view.rerender(<LanguageProvider locale="zh-CN"><BrowserIntegrationTab /></LanguageProvider>);
+  await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("true"));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("ignores an obsolete load failure and a late directory picker after leaving browser settings", async () => {
+  let reject!: (error: Error) => void;
+  let finish!: (path: string) => void;
+  settings.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+  pickDirectory.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const view = render(<BrowserIntegrationTab />);
+  act(() => { for (const listener of settingsListeners) listener(embeddedBrowserSettingsSnapshot()); });
+  await act(async () => reject(new Error("outdated")));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "更改" }));
+  view.rerender(<BrowserIntegrationTab active={false} />);
+  view.rerender(<BrowserIntegrationTab />);
+  await act(async () => finish("/Volumes/D/never-used"));
+  expect(update).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "更改" })).toHaveProperty("disabled", false);
+});
+
+it("retains valid controls on missing write acknowledgments and ignores late receipts after re-entry", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const notify = vi.spyOn(toast, "pushToast").mockReturnValue(null);
+  let finish!: (settings: unknown) => void;
+  update.mockReturnValueOnce(undefined).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  try {
+    const view = render(<BrowserIntegrationTab />);
+    const query = { name: "允许 MiniCode 控制内置浏览器" };
+    const toggle = await screen.findByRole("switch", query);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("无法保存浏览器设置。", "error"));
+    expect(screen.getByRole("switch", query).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    view.rerender(<BrowserIntegrationTab active={false} />);
+    view.rerender(<BrowserIntegrationTab />);
+    const restored = await screen.findByRole("switch", query);
+    expect(restored).toHaveProperty("disabled", false);
+    await act(async () => finish(embeddedBrowserSettings({ browserEnabled: false })));
+    expect(restored.getAttribute("aria-checked")).toBe("true");
+    expect(notify).toHaveBeenCalledTimes(1);
+  } finally {
+    error.mockRestore();
+    notify.mockRestore();
+  }
+});
+
+it("localizes permission failures and keeps the dialog open when a save has no receipt", async () => {
+  const notify = vi.spyOn(toast, "pushToast").mockReturnValue(null);
+  const origin = "https://example.test";
+  const value = embeddedBrowserSettings();
+  value.browserUse.sites.push({ origin, values: {
+    origin: "block", upload: "default", download: "default", webMcp: "default", fullCdp: "default",
+  } });
+  settings.mockResolvedValueOnce(value);
+  update.mockRejectedValueOnce(new Error("EACCES private-file")).mockResolvedValueOnce(undefined).mockResolvedValueOnce(embeddedBrowserSettings());
+  try {
+    render(<LanguageProvider locale="zh-CN"><BrowserIntegrationTab /></LanguageProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: /移除 https:\/\/example.test 的自定义权限/ }));
+    const dialog = screen.getByRole("dialog");
+    const remove = within(dialog).getByRole("button", { name: "移除" });
+    for (const attempt of [1, 2]) {
+      fireEvent.click(remove);
+      await waitFor(() => expect(notify).toHaveBeenCalledTimes(attempt));
+      expect(notify).toHaveBeenLastCalledWith("无法保存网站权限", "error");
+      expect(document.body.textContent).not.toMatch(/EACCES|private-file/);
+      expect(screen.getByRole("dialog")).toBe(dialog);
+      expect(remove).toHaveProperty("disabled", false);
+    }
+    fireEvent.click(remove);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(origin)).toBeNull();
+    expect(notify).toHaveBeenCalledTimes(2);
+  } finally {
+    notify.mockRestore();
+  }
+});
+
+it("distinguishes rejected history and approval choices without displaying the IPC error", async () => {
+  const notify = vi.spyOn(toast, "pushToast").mockReturnValue(null);
+  update.mockRejectedValue(new Error("private-file"));
+  try {
+    render(<BrowserIntegrationTab />);
+    const history = await screen.findByRole("button", { name: /^浏览器历史记录权限/ });
+    fireEvent.click(history);
+    fireEvent.click(screen.getByRole("option", { name: "禁用" }));
+    await waitFor(() => expect(notify).toHaveBeenLastCalledWith("无法保存历史记录设置", "error"));
+    expect(history.textContent).toBe("始终询问");
+    const tools = screen.getByRole("switch", { name: "默认使用网站工具" });
+    fireEvent.click(tools);
+    await waitFor(() => expect(notify).toHaveBeenLastCalledWith("无法保存审批设置", "error"));
+    expect(tools.getAttribute("aria-checked")).toBe("true");
+    expect(document.body.textContent).not.toContain("private-file");
+  } finally {
+    notify.mockRestore();
+  }
+});
+
 it("keeps a newer committed window setting when its own delayed write settles", async () => {
   let settle!: (settings: unknown) => void;
   update.mockReturnValueOnce(new Promise(resolve => { settle = resolve; }));

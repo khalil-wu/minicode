@@ -1,4 +1,7 @@
 {
+  "settings.browserUse.historyApproval.saveError": "无法保存历史记录设置",
+  "settings.browserUse.approval.saveError": "无法保存审批设置",
+  "settings.browserUse.sitePermissions.saveError": "无法保存网站权限",
   "settings.chromeExtension.conflict": "浏览器设置已在其他位置更改。请查看最新设置，然后重新尝试修改。",
   "settings.chromeExtension.loadError": "无法加载浏览器扩展程序设置",
   "settings.chromeExtension.saveError": "无法保存更改。请检查设置后重试。",
