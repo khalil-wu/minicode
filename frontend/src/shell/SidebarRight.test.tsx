@@ -224,6 +224,7 @@ const resetSidebarState = () => {
   });
   useAppStore.setState({
     messages: [],
+    appMode: "cowork",
     rightStackTab: "diagnostics",
     rightStackTabLocked: false,
     rightPanelOpen: true,
@@ -927,8 +928,66 @@ describe("SidebarRight activity", () => {
     expect(screen.getByText("Browser Control panel")).toBe(panel);
   });
 
-  it("reveals the current tab after its container shrinks and offers an overflow chooser", async () => {
-    useAppStore.setState({ rightStackTab: "browser" });
+  it("keeps a clipped workspace row reachable with arrows, Home/End, numbered and adjacent commands", async () => {
+    browserFixtureCount = 12;
+    const owner = "workspace-overflow";
+    useAppStore.setState({ appMode: "cowork", conversationId: owner, rightStackTab: "browser", draft: "Keep narrow draft" });
+    render(<SidebarRight />);
+    const last = await screen.findByRole("tab", { name: "浏览器 12" });
+    const first = screen.getByRole("tab", { name: "浏览器" });
+    const track = screen.getByRole("tablist", { name: "聊天选项卡" });
+    Object.defineProperty(track, "scrollWidth", { configurable: true, value: 1080 });
+    Object.defineProperty(track, "clientWidth", { configurable: true, value: 201 });
+    act(() => notifyTabResize());
+    expect(track.getAttribute("data-overflow")).toBe("true");
+    expect(screen.queryByRole("button", { name: "已打开的面板" })).toBeNull();
+    const selected = async (target: HTMLElement) => {
+      await waitFor(() => expect(target.getAttribute("aria-selected")).toBe("true"));
+      expect(track.querySelectorAll('[role="tab"][aria-selected="true"]')).toHaveLength(1);
+      expect(document.activeElement).toBe(target);
+      expect(scrollIntoViewMock.mock.instances.at(-1)).toBe(target.closest("[data-workspace-tab-key]"));
+    };
+    first.focus();
+    fireEvent.keyDown(first, { key: "End" });
+    await selected(last);
+    fireEvent.keyDown(last, { key: "ArrowRight" });
+    await selected(first);
+    fireEvent(window, new CustomEvent("select-numbered-tab", { detail: { index: 8, conversationId: owner } }));
+    await selected(last);
+    fireEvent(window, new Event("previous-tab"));
+    await selected(screen.getByRole("tab", { name: "浏览器 11" }));
+    fireEvent(window, new Event("next-tab"));
+    await selected(last);
+    fireEvent.keyDown(last, { key: "Home" });
+    await selected(first);
+    expect(browserFixtureMounts).toBe(1);
+    expect(useAppStore.getState().draft).toBe("Keep narrow draft");
+  });
+
+  it("removes the Code chooser on a mode change without re-opening the menu on return", async () => {
+    browserFixtureCount = 6;
+    useAppStore.setState({ appMode: "code", rightStackTab: "browser" });
+    render(<SidebarRight />);
+    const tab = await screen.findByRole("tab", { name: "浏览器 5" });
+    const track = screen.getByRole("tablist", { name: "聊天选项卡" });
+    Object.defineProperty(track, "scrollWidth", { configurable: true, value: 540 });
+    Object.defineProperty(track, "clientWidth", { configurable: true, value: 148 });
+    act(() => notifyTabResize());
+    fireEvent.click(screen.getByRole("button", { name: "已打开的面板" }));
+    expect(screen.getByRole("menu")).toBeTruthy();
+    act(() => useAppStore.setState({ appMode: "cowork" }));
+    expect(screen.queryByRole("button", { name: "已打开的面板" })).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(tab);
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    act(() => useAppStore.setState({ appMode: "code" }));
+    expect(screen.getByRole("button", { name: "已打开的面板" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(browserFixtureMounts).toBe(1);
+  });
+
+  it("reveals the current tab after its Code container shrinks and offers an overflow chooser", async () => {
+    useAppStore.setState({ appMode: "code", rightStackTab: "browser" });
     render(<SidebarRight />);
     await screen.findByText("Browser Control panel");
     act(() => useAppStore.getState().setRightStackTab("artifacts"));
@@ -937,7 +996,7 @@ describe("SidebarRight activity", () => {
     Object.defineProperty(track, "clientWidth", { configurable: true, value: 260 });
     scrollIntoViewMock.mockClear();
     act(() => notifyTabResize());
-    expect(scrollIntoViewMock.mock.instances.at(-1)?.getAttribute("data-sidebar-tab-frame")).toBe("artifacts");
+    await waitFor(() => expect(scrollIntoViewMock.mock.instances.at(-1)?.getAttribute("data-sidebar-tab-frame")).toBe("artifacts"));
     fireEvent.click(screen.getByRole("button", { name: "已打开的面板" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "浏览器" }));
     expect(useAppStore.getState().rightStackTab).toBe("browser");
@@ -946,7 +1005,7 @@ describe("SidebarRight activity", () => {
   it("follows the actual opened-panels trigger on window resize while retaining tab contents and drafts", async () => {
     terminalFixtureCount = 1;
     const dirtyTab = { id: "menu-buffer", path: "C:/menu-buffer.ts", content: "Unsaved menu buffer", original: "Disk", loading: false };
-    useAppStore.setState({ conversationId: "menu-resize-owner", rightStackTab: "terminal", activeTerminalSessionId: "fixture-terminal-1", draft: "Keep resize draft", editorTabs: [dirtyTab] });
+    useAppStore.setState({ appMode: "code", conversationId: "menu-resize-owner", rightStackTab: "terminal", activeTerminalSessionId: "fixture-terminal-1", draft: "Keep resize draft", editorTabs: [dirtyTab] });
     render(<SidebarRight />);
     const reading = await screen.findByLabelText("terminal fixture reading state") as HTMLTextAreaElement;
     fireEvent.change(reading, { target: { value: "Retained terminal reading" } });
@@ -981,7 +1040,7 @@ describe("SidebarRight activity", () => {
   });
 
   it("retires the opened-panels menu when widening removes its overflow trigger", async () => {
-    useAppStore.setState({ rightStackTab: "browser", draft: "Keep overflow draft" });
+    useAppStore.setState({ appMode: "code", rightStackTab: "browser", draft: "Keep overflow draft" });
     render(<SidebarRight />);
     const content = await screen.findByText("Browser Control panel");
     act(() => useAppStore.getState().setRightStackTab("artifacts"));
@@ -1006,7 +1065,7 @@ describe("SidebarRight activity", () => {
   });
 
   it("toggles the opened-panels menu with a full mouse sequence on its own anchor and returns focus on Escape", async () => {
-    useAppStore.setState({ rightStackTab: "browser" });
+    useAppStore.setState({ appMode: "code", rightStackTab: "browser" });
     render(<SidebarRight />);
     await screen.findByText("Browser Control panel");
     act(() => useAppStore.getState().setRightStackTab("artifacts"));
@@ -1030,7 +1089,7 @@ describe("SidebarRight activity", () => {
   });
 
   it.each(["visible", "open", "ancestor", "conversation"])("retires header menus when their %s owner changes and keeps retained panels", async (source) => {
-    useAppStore.setState({ conversationId: "menu-owner", rightStackTab: "diff", draft: "Keep panel draft" });
+    useAppStore.setState({ appMode: "code", conversationId: "menu-owner", rightStackTab: "diff", draft: "Keep panel draft" });
     const panel = (visible: boolean) => <PanelVisibilityContext.Provider value={source === "ancestor" ? visible : true}>
       <SidebarRight visible={source === "visible" ? visible : true} />
     </PanelVisibilityContext.Provider>;
@@ -1616,7 +1675,7 @@ describe("SidebarRight activity", () => {
 
   it("shares measured widths across ordinary, browser and terminal slots while retaining overflow navigation", async () => {
     terminalFixtureCount = 1;
-    useAppStore.setState({ rightStackTab: "diff" });
+    useAppStore.setState({ appMode: "code", rightStackTab: "diff" });
     render(<SidebarRight />);
     await screen.findByText("Diff panel");
     const track = screen.getByRole("tablist", { name: "聊天选项卡" });

@@ -5,6 +5,56 @@ import path from "node:path";
 import { test } from "./fixtures/desktop-session";
 import { installNativeContextMenuProbe } from "./fixtures/native-context-menu";
 
+test("a clipped workspace strip scrolls, switches tabs and reveals the selection after narrowing", async ({ desktop: { app, page } }, info) => {
+  test.setTimeout(60_000);
+  const composer = page.locator("[data-composer-input]:visible").first();
+  await composer.fill("Narrow workspace draft");
+  const track = page.locator(".mc-sidebar-right-tabs");
+  const tabs = track.locator('[data-panel-tab-present="true"] [role="tab"]');
+  for (let count = 1; count <= 10; count++) {
+    await composer.press("ControlOrMeta+t");
+    await expect(tabs).toHaveCount(count);
+  }
+  await expect(track).toHaveAttribute("data-overflow", "true");
+  await expect(page.locator("[data-panel-tab-overflow]")).toHaveCount(0);
+  await expect(track).toHaveCSS("mask-image", /linear-gradient/);
+  const checkSelected = async (index: number) => {
+    await expect(tabs.nth(index)).toHaveAttribute("aria-selected", "true");
+    await expect(track.locator('[role="tab"][aria-selected="true"]')).toHaveCount(1);
+    await expect.poll(() => tabs.nth(index).evaluate(tab => {
+      const rect = tab.getBoundingClientRect(), strip = tab.closest('[role="tablist"]')!.getBoundingClientRect();
+      return Math.max(strip.left - rect.left, rect.right - strip.right);
+    })).toBeLessThanOrEqual(0.5);
+  };
+  await checkSelected(9);
+  await tabs.last().press("Home");
+  await checkSelected(0);
+  await expect.poll(() => track.evaluate(el => el.scrollLeft)).toBe(0);
+  const position = (await track.boundingBox())!;
+  await page.mouse.move(position.x + 45, position.y + position.height / 2);
+  await page.mouse.wheel(0, 92);
+  await expect.poll(() => track.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+  await page.mouse.wheel(0, 2000);
+  await expect.poll(() => track.evaluate(el => Math.abs(el.scrollLeft + el.clientWidth - el.scrollWidth))).toBeLessThan(1);
+  await tabs.last().click();
+  await checkSelected(9);
+  await tabs.last().press("ArrowRight");
+  await checkSelected(0);
+  await tabs.first().press("End");
+  await checkSelected(9);
+  const owner = await app.browserWindow(page);
+  await owner.evaluate(win => win.setContentSize(990, 850));
+  await expect.poll(() => track.evaluate(el => el.clientWidth)).toBeLessThan(position.width);
+  await checkSelected(9);
+  await tabs.last().press("ControlOrMeta+1");
+  await checkSelected(0);
+  await tabs.first().press("ControlOrMeta+9");
+  await checkSelected(9);
+  await page.mouse.move(8, 580);
+  await page.screenshot({ path: info.outputPath("workspace-tabs-narrow.png") });
+  await expect(composer).toHaveText("Narrow workspace draft");
+});
+
 test("pressing the upper half of a sidebar close button keeps the icon and hit target centered", async ({ desktop: { app, page, profile } }, info) => {
   test.setTimeout(60_000);
   const workspace = path.join(profile, "workspace");
