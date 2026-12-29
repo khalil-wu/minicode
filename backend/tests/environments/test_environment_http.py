@@ -2,79 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from contextlib import asynccontextmanager
-import json
 import os
 import sys
 
 import pytest
-from websockets.asyncio.server import serve
 
 from backend.environments import (
     EnvironmentManager, ExecutorClosed, ExecutorProtocolError, HttpHeader, HttpRequestParams,
 )
 from backend.environments.http import handle_http_body_delta
-
-
-def _config(tmp_path, spec):
-    def literal(value):
-        if isinstance(value, dict):
-            return "{ " + ", ".join(f"{json.dumps(key)} = {literal(item)}" for key, item in value.items()) + " }"
-        return json.dumps(value)
-    (tmp_path / "environments.toml").write_text('default="remote"\ninclude_local=false\n[[environments]]\n'
-        + "\n".join(f"{key}={literal(value)}" for key, value in {"id": "remote", **spec}.items()), encoding="utf-8")
-
-
-async def _reply(socket, message, *, status=200, body=b"", headers=()):
-    await socket.send(json.dumps({"id": message["id"], "result": {
-        "status": status, "headers": list(headers), "bodyBase64": base64.b64encode(body).decode("ascii"),
-    }}))
-
-
-async def _delta(socket, request_id, seq, chunk=b"", *, done=False, error=None):
-    await socket.send(json.dumps({"method": "http/request/bodyDelta", "params": {
-        "requestId": request_id, "seq": seq, "deltaBase64": base64.b64encode(chunk).decode("ascii"),
-        "done": done, "error": error,
-    }}))
-
-
-@asynccontextmanager
-async def _environment(tmp_path, http_handler, *, env_capability=True):
-    requests, tasks = [], []
-
-    async def peer(socket):
-        async for raw in socket:
-            message = json.loads(raw)
-            requests.append(message)
-            method = message["method"]
-            if method == "initialized":
-                continue
-            if method == "initialize":
-                result = {"sessionId": "http-session", "environmentInfo": {"providerId": "owned-http-peer",
-                          "capabilities": {"httpHeaderEnvVars": env_capability}}}
-            elif method == "http/request":
-                tasks.append(asyncio.create_task(http_handler(socket, message)))
-                continue
-            elif method == "environment/info":
-                result = {"providerId": "owned-http-peer", "capabilities": {"httpHeaderEnvVars": env_capability}}
-            else:
-                result = {"status": "ready"}
-            await socket.send(json.dumps({"id": message["id"], "result": result}))
-
-    async with serve(peer, "127.0.0.1", 0) as server:
-        _config(tmp_path, {"url": f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"})
-        manager = EnvironmentManager(tmp_path)
-        try:
-            yield manager, manager.get_environment("remote"), requests
-        finally:
-            await manager.close()
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            failures = [result for result in results if isinstance(result, Exception)]
-            if failures:
-                raise ExceptionGroup("owned HTTP peer failed", failures)
+from backend.tests.support.environment_http_peer import http_environment, send_body_delta, send_http_reply
+from backend.tests.support.environment_peer import configure_remote
 
 
 @pytest.mark.asyncio
@@ -85,10 +23,10 @@ async def test_buffered_executor_http_preserves_bytes_duplicate_headers_and_sour
             {"name": "x-multi", "value": "one"}, {"name": "x-multi", "value": "two"}],
             "bodyBase64": base64.b64encode(b"\x00\xffrequest").decode(), "redirectPolicy": "stop",
             "requestId": "buffered-owner", "streamResponse": False}
-        await _reply(socket, message, status=201, body=b"\x00\xffresponse", headers=[
+        await send_http_reply(socket, message, status=201, body=b"\x00\xffresponse", headers=[
             {"name": "x-answer", "value": "a"}, {"name": "x-answer", "value": "b"}])
 
-    async with _environment(tmp_path, handler) as (_manager, environment, _requests):
+    async with http_environment(tmp_path, handler) as (_manager, environment, _requests):
         response = await environment.http.http_request(HttpRequestParams("POST", "https://remote.invalid/mcp",
             headers=(HttpHeader("x-multi", "one"), HttpHeader("x-multi", "two")), body=b"\x00\xffrequest",
             redirect_policy="stop", request_id="buffered-owner"))
@@ -103,13 +41,13 @@ async def test_body_before_headers_is_routed_and_stream_ids_never_reuse_caller_i
     async def handler(socket, message):
         request_id = message["params"]["requestId"]
         ids.append(request_id)
-        await _delta(socket, request_id, 1, b"before-headers")
-        await _reply(socket, message)
+        await send_body_delta(socket, request_id, 1, b"before-headers")
+        await send_http_reply(socket, message)
         if len(ids) == 2:
-            await _delta(socket, ids[0], 9, b"late-abandoned-data", done=True)
-        await _delta(socket, request_id, 2, b"tail", done=True)
+            await send_body_delta(socket, ids[0], 9, b"late-abandoned-data", done=True)
+        await send_body_delta(socket, request_id, 2, b"tail", done=True)
 
-    async with _environment(tmp_path, handler) as (manager, environment, _requests):
+    async with http_environment(tmp_path, handler) as (manager, environment, _requests):
         for _index in range(2):
             response, stream = await environment.http.http_request_stream(HttpRequestParams("GET", "https://remote.invalid/sse", request_id="caller-reused"))
             assert response.body == b""
@@ -133,13 +71,13 @@ async def test_cancel_removes_only_original_route_without_cancel_rpc_or_post_rep
     async def handler(socket, message):
         admitted.set()
         if phase == "body":
-            await _reply(socket, message)
+            await send_http_reply(socket, message)
         await release.wait()
         if phase == "headers":
-            await _reply(socket, message)
-        await _delta(socket, message["params"]["requestId"], 1, b"late", done=True)
+            await send_http_reply(socket, message)
+        await send_body_delta(socket, message["params"]["requestId"], 1, b"late", done=True)
 
-    async with _environment(tmp_path, handler) as (_manager, environment, requests):
+    async with http_environment(tmp_path, handler) as (_manager, environment, requests):
         pending = asyncio.create_task(environment.http.http_request_stream(HttpRequestParams("POST", "https://remote.invalid/mcp")))
         await asyncio.wait_for(admitted.wait(), 5)
         if phase == "headers":
@@ -167,12 +105,12 @@ async def test_disconnect_fails_original_http_body_and_recovers_connection_witho
     release = asyncio.Event()
 
     async def handler(socket, message):
-        await _reply(socket, message)
-        await _delta(socket, message["params"]["requestId"], 1, b"prefix")
+        await send_http_reply(socket, message)
+        await send_body_delta(socket, message["params"]["requestId"], 1, b"prefix")
         await release.wait()
         await socket.close()
 
-    async with _environment(tmp_path, handler) as (_manager, environment, requests):
+    async with http_environment(tmp_path, handler) as (_manager, environment, requests):
         _response, stream = await environment.http.http_request_stream(HttpRequestParams("POST", "https://remote.invalid/mcp"))
         assert await stream.recv() == b"prefix"
         release.set()
@@ -187,11 +125,11 @@ async def test_disconnect_fails_original_http_body_and_recovers_connection_witho
 @pytest.mark.parametrize("failure", ["sequence", "remote_error"])
 async def test_actual_stream_sequence_and_terminal_errors_are_exposed(tmp_path, failure):
     async def handler(socket, message):
-        await _reply(socket, message)
-        await _delta(socket, message["params"]["requestId"], 2 if failure == "sequence" else 1,
+        await send_http_reply(socket, message)
+        await send_body_delta(socket, message["params"]["requestId"], 2 if failure == "sequence" else 1,
                      done=True, error="executor read failed" if failure == "remote_error" else None)
 
-    async with _environment(tmp_path, handler) as (_manager, environment, _requests):
+    async with http_environment(tmp_path, handler) as (_manager, environment, _requests):
         _response, stream = await environment.http.http_request_stream(HttpRequestParams("GET", "https://remote.invalid/sse"))
         with pytest.raises(ExecutorProtocolError):
             await stream.recv()
@@ -202,9 +140,9 @@ async def test_actual_stream_sequence_and_terminal_errors_are_exposed(tmp_path, 
 @pytest.mark.parametrize("limit", ["frames", "bytes"])
 async def test_source_frame_and_shared_byte_budget_fail_stream_without_blocking_rpc_reader(tmp_path, limit):
     async def handler(socket, message):
-        await _reply(socket, message)
+        await send_http_reply(socket, message)
 
-    async with _environment(tmp_path, handler) as (_manager, environment, _requests):
+    async with http_environment(tmp_path, handler) as (_manager, environment, _requests):
         _response, first = await environment.http.http_request_stream(HttpRequestParams("GET", "https://remote.invalid/a"))
         _response, second = await environment.http.http_request_stream(HttpRequestParams("GET", "https://remote.invalid/b"))
         rpc = environment.client.connection
@@ -230,7 +168,7 @@ async def test_header_env_var_gate_never_resolves_host_environment_or_sends_unsu
     monkeypatch.setenv("MINICODE_OWNED_EXECUTOR_HTTP_TOKEN", "host-must-not-be-read")
     async def handler(socket, message):
         raise AssertionError("unsupported env header request was sent")
-    async with _environment(tmp_path, handler, env_capability=False) as (_manager, environment, requests):
+    async with http_environment(tmp_path, handler, env_capability=False) as (_manager, environment, requests):
         with pytest.raises(ExecutorProtocolError, match="httpHeaderEnvVars"):
             await environment.http.http_request(HttpRequestParams("GET", "https://remote.invalid", headers=(
                 HttpHeader("authorization", "Bearer ", "MINICODE_OWNED_EXECUTOR_HTTP_TOKEN"),)))
@@ -240,8 +178,8 @@ async def test_header_env_var_gate_never_resolves_host_environment_or_sends_unsu
 @pytest.mark.asyncio
 async def test_http_stream_retains_old_environment_until_sdk_close_and_host_close_wakes_body(tmp_path):
     async def handler(socket, message):
-        await _reply(socket, message)
-    async with _environment(tmp_path, handler) as (manager, original, _requests):
+        await send_http_reply(socket, message)
+    async with http_environment(tmp_path, handler) as (manager, original, _requests):
         lease = manager.borrow("remote")
         _response, stream = await original.http.http_request_stream(HttpRequestParams("GET", "https://remote.invalid/sse"))
         manager.upsert({"id": "remote", "program": sys.executable, "args": ["-c", "pass"]})
@@ -250,7 +188,7 @@ async def test_http_stream_retains_old_environment_until_sdk_close_and_host_clos
         await stream.aclose()
         await original.close_task
         assert original.closed
-    async with _environment(tmp_path, handler) as (manager, environment, _requests):
+    async with http_environment(tmp_path, handler) as (manager, environment, _requests):
         _response, stream = await environment.http.http_request_stream(HttpRequestParams("GET", "https://remote.invalid/sse"))
         waiting = asyncio.create_task(stream.recv())
         await asyncio.wait_for(manager.close(), 5)
@@ -282,7 +220,7 @@ async def test_source_native_executor_http_buffered_stream_and_remote_header_env
     monkeypatch.setenv("MINICODE_OWNED_EXECUTOR_HTTP_TOKEN", "host-must-not-be-used")
     child_home = tmp_path / "owned-http-codex-home"
     child_home.mkdir()
-    _config(tmp_path, {"program": os.environ["MINICODE_SOURCE_EXECUTOR"],
+    configure_remote(tmp_path, {"program": os.environ["MINICODE_SOURCE_EXECUTOR"],
         "args": ["exec-server", "--listen", "stdio", "--concurrent-requests", "4"], "cwd": str(tmp_path),
         "env": {"CODEX_HOME": str(child_home), "MINICODE_OWNED_EXECUTOR_HTTP_TOKEN": "executor-owned-value"}})
     async with await asyncio.start_server(endpoint, "127.0.0.1", 0) as server:

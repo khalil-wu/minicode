@@ -21,7 +21,8 @@ from backend.mcp.environment_runtime import remote_mcp_environment_policy
 from backend.skills.environment_catalog import (
     ExecutorCapabilityRoot, ExecutorRootDiscovery, ExecutorSkillCatalog, discover_executor_roots,
 )
-from backend.tests.environments.test_environments_http import _config, _delta, _environment, _reply
+from backend.tests.support.environment_http_peer import http_environment, send_body_delta, send_http_reply
+from backend.tests.support.environment_peer import configure_remote
 
 
 @pytest.mark.asyncio
@@ -32,18 +33,18 @@ async def test_mcp_sdk_http_preserves_protocol_cookie_session_and_original_execu
     async def handler(socket, message):
         params = message["params"]
         if params["method"] == "GET":
-            await _reply(socket, message, status=405)
-            await _delta(socket, params["requestId"], 1, done=True)
+            await send_http_reply(socket, message, status=405)
+            await send_body_delta(socket, params["requestId"], 1, done=True)
             return
         if params["method"] == "DELETE":
-            await _reply(socket, message, status=204)
-            await _delta(socket, params["requestId"], 1, done=True)
+            await send_http_reply(socket, message, status=204)
+            await send_body_delta(socket, params["requestId"], 1, done=True)
             return
         body = json.loads(base64.b64decode(params["bodyBase64"]))
         methods.append(body["method"])
         if "id" not in body:
-            await _reply(socket, message, status=202)
-            await _delta(socket, params["requestId"], 1, done=True)
+            await send_http_reply(socket, message, status=202)
+            await send_body_delta(socket, params["requestId"], 1, done=True)
             return
         if body["method"] == "initialize":
             result = {"protocolVersion": body["params"]["protocolVersion"], "capabilities": {"tools": {}},
@@ -65,11 +66,11 @@ async def test_mcp_sdk_http_preserves_protocol_cookie_session_and_original_execu
             result = {"content": [{"type": "text", "text": body["params"]["arguments"]["text"]}]}
             headers = []
         encoded = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result}, ensure_ascii=False).encode()
-        await _delta(socket, params["requestId"], 1, encoded[:7])
-        await _reply(socket, message, headers=[{"name": "content-type", "value": "application/json"}, *headers])
-        await _delta(socket, params["requestId"], 2, encoded[7:], done=True)
+        await send_body_delta(socket, params["requestId"], 1, encoded[:7])
+        await send_http_reply(socket, message, headers=[{"name": "content-type", "value": "application/json"}, *headers])
+        await send_body_delta(socket, params["requestId"], 2, encoded[7:], done=True)
 
-    async with _environment(tmp_path, handler) as (manager, original, requests):
+    async with http_environment(tmp_path, handler) as (manager, original, requests):
         lease = manager.borrow("remote")
         factory = executor_mcp_http_client_factory(lease, bearer_token_env_var=bearer_env)
         try:
@@ -115,7 +116,7 @@ while True:
 def _native_manager(tmp_path):
     home = tmp_path / "source-home"
     home.mkdir()
-    _config(tmp_path, {"program": os.environ["MINICODE_SOURCE_EXECUTOR"],
+    configure_remote(tmp_path, {"program": os.environ["MINICODE_SOURCE_EXECUTOR"],
         "args": ["exec-server", "--listen", "stdio", "--concurrent-requests", "8"],
         "cwd": str(tmp_path), "env": {"CODEX_HOME": str(home)}})
     return EnvironmentManager(tmp_path)

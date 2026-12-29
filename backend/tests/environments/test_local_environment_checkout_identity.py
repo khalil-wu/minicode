@@ -4,7 +4,7 @@ import subprocess
 import pytest
 
 from backend.services import local_environment_settings as settings
-from backend.tests.environments.test_local_environments_chain import repository
+from backend.tests.support.local_environment import repository
 
 
 @pytest.mark.parametrize("marker_kind", ["invalid-directory", "broken-gitdir"])

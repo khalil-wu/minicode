@@ -33,8 +33,9 @@ from backend.mcp.config_file import read_mcp_config, write_mcp_config
 from backend.services import mcp_service
 from backend.sandbox.policy import PermissionProfile
 from backend.tests.code_execution.test_code_execution import ScriptModel, run_model
-from backend.tests.environments.test_environments_http import _config, _reply, _delta, _environment
 from backend.tests.mcp.test_remote_mcp_skill_consumers import _catalog
+from backend.tests.support.environment_http_peer import http_environment, send_body_delta, send_http_reply
+from backend.tests.support.environment_peer import configure_remote
 from backend.tools.base import ToolResult
 from backend.tools.registry import ToolRegistry
 from backend.tools.skill_tools import ListSkillsTool, ReadSkillTool
@@ -49,7 +50,7 @@ async def _resolve(selection, config, environment, peer_info):
 def _configure_source(tmp_path, *, required=()):
     home = tmp_path / "owned-source-home"
     home.mkdir()
-    _config(tmp_path, {"program": os.environ["MINICODE_SOURCE_EXECUTOR"],
+    configure_remote(tmp_path, {"program": os.environ["MINICODE_SOURCE_EXECUTOR"],
         "args": ["exec-server", "--listen", "stdio", "--concurrent-requests", "8"],
         "cwd": str(tmp_path), "env": {"CODEX_HOME": str(home)}, "skills": {"required": list(required)}})
     return home, EnvironmentManager(tmp_path)
@@ -212,7 +213,7 @@ async def test_restricted_selected_root_caches_diagnostics_and_retries_transport
             await socket.send(json.dumps({"id": message["id"], "result": result}))
 
     async with serve(peer, "127.0.0.1", 0) as server:
-        _config(tmp_path, {"url": f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"})
+        configure_remote(tmp_path, {"url": f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"})
         manager = EnvironmentManager(tmp_path)
         root = {"id": "owner-selected", "location": {"type": "environment", "environmentId": "remote", "path": "file:///executor/skills"}}
         profile = PermissionProfile.managed(FileSystemSandboxPolicy.restricted(()), network=NetworkSandboxPolicy.RESTRICTED)
@@ -293,7 +294,7 @@ async def test_required_skill_failed_or_starting_attachment_blocks_real_query_en
     monkeypatch.setattr(PreparedEnvironmentCapabilities, "validate_required_skills", observe_actual_gate)
 
     async with serve(peer, "127.0.0.1", 0) as server:
-        _config(tmp_path, {"url": f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}", "skills": {"required": ["exact"]}})
+        configure_remote(tmp_path, {"url": f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}", "skills": {"required": ["exact"]}})
         manager = EnvironmentManager(tmp_path)
         model = ScriptModel("")
         budget = TokenBudget(total=96000)
@@ -372,7 +373,7 @@ async def test_missing_environment_ambient_local_http_and_old_peer_host_credenti
         raise AssertionError("Credential admission must complete before sending HTTP")
 
     monkeypatch.setenv("OWNED_HOST_BEARER", "host-owned-token")
-    async with _environment(tmp_path, no_http, env_capability=False) as (environments, _original, _requests):
+    async with http_environment(tmp_path, no_http, env_capability=False) as (environments, _original, _requests):
         runtime = MCPEnvironmentRuntime(environments, None, local_cwd=tmp_path.as_uri())
         config = MCPServerConfig("host-owned", transport="http", url="https://remote.example/mcp", environment_id="remote",
             bearer_token_env_var="OWNED_HOST_BEARER", credential_policy="HostFallbackAllowed")
@@ -680,15 +681,15 @@ async def test_source_wire_config_read_http_mcp_resources_keep_original_json_met
                     response = await http.request(params["method"], params["url"],
                         headers=[(row["name"], row["value"]) for row in params["headers"]],
                         content=base64.b64decode(params["bodyBase64"]) if params.get("bodyBase64") is not None else None)
-                    await _reply(socket, message, status=response.status_code, headers=[{"name": name, "value": value} for name, value in response.headers.multi_items()])
-                    await _delta(socket, params["requestId"], 1, response.content, done=True)
+                    await send_http_reply(socket, message, status=response.status_code, headers=[{"name": name, "value": value} for name, value in response.headers.multi_items()])
+                    await send_body_delta(socket, params["requestId"], 1, response.content, done=True)
                     continue
                 else:
                     raise AssertionError(f"Unexpected executor method {method}")
                 await socket.send(json.dumps({"id": message["id"], "result": result}))
 
     executor_server = await serve(peer, "127.0.0.1", 0)
-    _config(tmp_path, {"url": f"ws://127.0.0.1:{executor_server.sockets[0].getsockname()[1]}"})
+    configure_remote(tmp_path, {"url": f"ws://127.0.0.1:{executor_server.sockets[0].getsockname()[1]}"})
     manager = EnvironmentManager(tmp_path)
     owner, snapshot = await _capture(manager, tmp_path.as_uri())
     prepared = None

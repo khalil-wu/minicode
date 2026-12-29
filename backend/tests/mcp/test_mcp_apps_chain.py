@@ -15,7 +15,7 @@ from backend.agent.context import ContextBuilder
 from backend.agent.run_context import RunContext
 from backend.agent.state import AgentState
 from backend.mcp.app_runtime import MCPAppRuntime
-from backend.mcp.app_ui import MCPAppError, parse_app_resource, registered_app_declaration, resource_csp
+from backend.mcp.app_ui import MCPAppError, parse_app_resource, registered_app_declaration
 from backend.mcp.manager import MCPServerConfig, MCPServerManager
 from backend.mcp.registry import MCPToolRegistry
 from backend.permissions.context import PermissionContext, ToolExecutionContext
@@ -197,7 +197,7 @@ async def test_committed_real_tool_event_reconnect_and_next_provider_receive_app
 async def test_app_keeps_original_executor_session_after_same_id_replacement_and_retirement(tmp_path):
     import base64
     from backend.mcp.environment_runtime import MCPEnvironmentRuntime, PreparedEnvironmentCapabilities
-    from backend.tests.environments.test_environments_http import _environment, _reply, _delta
+    from backend.tests.support.environment_http_peer import http_environment, send_body_delta, send_http_reply
     from backend.tests.mcp.test_remote_mcp_skill_runtime import _capture
 
     nonce, calls, methods = "original-executor-session", 0, []
@@ -206,14 +206,14 @@ async def test_app_keeps_original_executor_session_after_same_id_replacement_and
         nonlocal calls
         params = message["params"]
         if params["method"] in {"GET", "DELETE"}:
-            await _reply(socket, message, status=405 if params["method"] == "GET" else 204)
-            await _delta(socket, params["requestId"], 1, done=True)
+            await send_http_reply(socket, message, status=405 if params["method"] == "GET" else 204)
+            await send_body_delta(socket, params["requestId"], 1, done=True)
             return
         request = json.loads(base64.b64decode(params["bodyBase64"]))
         methods.append(request["method"])
         if "id" not in request:
-            await _reply(socket, message, status=202)
-            await _delta(socket, params["requestId"], 1, done=True)
+            await send_http_reply(socket, message, status=202)
+            await send_body_delta(socket, params["requestId"], 1, done=True)
             return
         if request["method"] == "initialize":
             result = {"protocolVersion": request["params"]["protocolVersion"], "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "original", "version": "1"}}
@@ -230,11 +230,11 @@ async def test_app_keeps_original_executor_session_after_same_id_replacement_and
                     entered.set()
                     await release.wait()
                 result = {"content": [{"type": "text", "text": nonce}], "structuredContent": {"nonce": nonce, "calls": calls}}
-        await _reply(socket, message, headers=[{"name": "content-type", "value": "application/json"}, {"name": "mcp-session-id", "value": nonce}])
+        await send_http_reply(socket, message, headers=[{"name": "content-type", "value": "application/json"}, {"name": "mcp-session-id", "value": nonce}])
         body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
-        await _delta(socket, params["requestId"], 1, body, done=True)
+        await send_body_delta(socket, params["requestId"], 1, body, done=True)
 
-    async with _environment(tmp_path, handler) as (environments, original, requests):
+    async with http_environment(tmp_path, handler) as (environments, original, requests):
         thread, snapshot = await _capture(environments, "file:///workspace")
         environment_runtime = MCPEnvironmentRuntime(environments, snapshot, local_cwd="file:///workspace")
         source = MCPServerManager(config_path=tmp_path / "mcp.json", workspace_root=tmp_path,
