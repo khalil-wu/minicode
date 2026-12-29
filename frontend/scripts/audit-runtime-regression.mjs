@@ -24,6 +24,26 @@ exports._electron = { async launch({ env, args }) {
   if (args.includes("--use-mock-keychain") !== isolated || args.includes("--user-data-dir=" + profile) !== isolated) {
     throw new Error("Wrong Electron keychain scope for " + mode);
   }
+  const stores = ["MINICODE_CREDENTIALS_STORE", "CODEX_CREDENTIALS_STORE", "PYTHON_KEYRING_BACKEND"];
+  if (mode === "external") {
+    for (const key of [...stores, "CODEX_HOME", "GIT_ALLOW_PROTOCOL", "GIT_TERMINAL_PROMPT"]) {
+      if (env[key] !== process.env[key]) throw new Error("Changed external profile setting " + key);
+    }
+  } else {
+    const path = require("node:path");
+    const home = fs.realpathSync(env.HOME);
+    const expected = mode === "isolated-runner" ? process.env.CODEX_HOME : path.join(home, ".codex");
+    if (env.CODEX_HOME !== expected || fs.realpathSync(env.CODEX_HOME) !== expected) {
+      throw new Error("Temporary desktop used an unrelated Codex home");
+    }
+    if (env.GIT_ALLOW_PROTOCOL !== (mode === "profiling" ? "" : "file") || env.GIT_TERMINAL_PROMPT !== "0") {
+      throw new Error("Unrestricted audit Git transport");
+    }
+    if (isolated && (env.MINICODE_CREDENTIALS_STORE !== "ephemeral" || env.CODEX_CREDENTIALS_STORE !== "ephemeral"
+      || env.PYTHON_KEYRING_BACKEND !== "keyring.backends.null.Keyring")) {
+      throw new Error("Temporary desktop must not use a system keychain");
+    }
+  }
   if (process.cwd().startsWith("/Volumes/")) {
     const path = require("node:path");
     const home = fs.realpathSync(env.HOME);
@@ -194,13 +214,21 @@ require("node:module").syncBuiltinESMExports();
 `);
     args.unshift("--require", guard);
   }
+  const { MINICODE_E2E_ISOLATION_ROOT, ...parent } = process.env;
+  const codexHome = path.join(root, "fixture-codex");
+  await mkdir(codexHome);
   const result = spawnSync(process.execPath, args, {
     cwd: root, timeout: 12000, killSignal: "SIGKILL", encoding: "utf8",
-    env: { ...process.env, CI: "true", TMPDIR: tmp, TEMP: tmp, TMP: tmp, MINICODE_UI_AUDIT_OUTPUT: output, SCENARIO: mode,
+    env: { ...parent, CI: "true", TMPDIR: tmp, TEMP: tmp, TMP: tmp, MINICODE_UI_AUDIT_OUTPUT: output, SCENARIO: mode,
+      MINICODE_CREDENTIALS_STORE: "fixture-store", CODEX_CREDENTIALS_STORE: "fixture-store",
+      PYTHON_KEYRING_BACKEND: "fixture.keyring", CODEX_HOME: codexHome,
+      ...(mode === "isolated-runner" ? { MINICODE_E2E_ISOLATION_ROOT: base } : {}),
+      GIT_ALLOW_PROTOCOL: mode === "profiling" ? "" : "file", GIT_TERMINAL_PROMPT: "1",
       MINICODE_PERF_PROFILE_BACKEND: mode === "profiling" ? "1" : "0",
       ...(mode === "setup-error" ? { PATH: tmp } : {}) },
   });
   assert.ifError(result.error);
+  assert.deepEqual(await readdir(codexHome), []);
   const read = file => readFile(path.join(evidence, file), "utf8");
   assert.equal(await read("prior"), "preserve");
   if (rejected[mode]) {
@@ -249,7 +277,7 @@ if (new URL(import.meta.url).pathname.startsWith("/Volumes/")) {
 }
 
 for (const [mode, status] of Object.entries({
-  success: 0, profiling: 0, "backend-drain": 0, "unknown-child": 1, external: 0, unrelated: 1, failure: 1, "write-error": 1, "launch-error": 1,
+  success: 0, profiling: 0, "isolated-runner": 0, "backend-drain": 0, "unknown-child": 1, external: 0, unrelated: 1, failure: 1, "write-error": 1, "launch-error": 1,
   "setup-error": 1, replaced: 1, "unexpected-git": 1, deadline: 1, "stuck-close": 1, ...(process.platform === "win32" ? {} : { interrupt: 130, "late-launch": 143 }),
 })) {
   test(`desktop audit cleanup on ${mode}`, async t => {

@@ -100,6 +100,23 @@ test("explicitly isolated launchers constrain native Git probes and keep stricte
   assert.deepEqual({ ...ordinary.env, ...ordinary.isolatedCredentialEnv() }, inherited);
 });
 
+test("a temporary audit can isolate its child environment without changing the parent", t => {
+  const { root, temp } = fixture(t);
+  const home = path.join(root, "audit-home");
+  fs.mkdirSync(home);
+  const parent = { HOME: temp, CODEX_HOME: temp, GIT_TERMINAL_PROMPT: "1", GIT_ALLOW_PROTOCOL: "file" };
+  const session = helpers(undefined, { overrides: parent });
+  const launch = { HOME: home, MINICODE_E2E_ISOLATION_ROOT: root, GIT_ALLOW_PROTOCOL: "" };
+  const settings = session.isolatedCredentialEnv(launch);
+  assert.equal(settings.CODEX_HOME, path.join(home, ".codex"));
+  assert.equal(settings.GIT_TERMINAL_PROMPT, "0");
+  assert.equal(settings.GIT_ALLOW_PROTOCOL, "");
+  assert.equal(settings.PYTHON_KEYRING_BACKEND, "keyring.backends.null.Keyring");
+  assert.throws(() => session.isolatedCredentialEnv({ ...launch, CODEX_HOME: temp }), /escapes/);
+  assert.throws(() => session.isolatedCredentialEnv({ ...launch, HOME: temp }), /escapes/);
+  assert.deepEqual(session.env, parent);
+});
+
 test("an isolated native app-server cannot inherit an unrelated or redirected Codex home", t => {
   const { root, temp } = fixture(t);
   const home = path.join(root, "home"), selected = path.join(root, "native"), file = path.join(root, "file");

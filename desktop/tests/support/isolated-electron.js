@@ -38,8 +38,8 @@ function isolatedElectronArgs(entry, profile) {
   return ["--use-mock-keychain", "--user-data-dir=" + directory, entry];
 }
 
-function testDirectories() {
-  const requested = process.env.MINICODE_E2E_ISOLATION_ROOT;
+function testDirectories(launch = process.env) {
+  const requested = launch.MINICODE_E2E_ISOLATION_ROOT;
   if (requested === undefined) return null;
   if (!path.isAbsolute(requested)) throw new Error("Expected an absolute test root");
   const root = fs.realpathSync(requested);
@@ -59,12 +59,12 @@ function testDirectories() {
     fs.mkdirSync(directory, { recursive: true });
     return ownedDirectory(directory);
   }
-  return { home: ownedDirectory(process.env.HOME), ownedDirectory, subdirectory };
+  return { home: ownedDirectory(launch.HOME), ownedDirectory, subdirectory };
 }
 
 // --use-mock-keychain is Chromium-only. The Python sidecar inherits the
 // launch environment and has its own keyring backend.
-function isolatedCredentialEnv(paths = testDirectories()) {
+function isolatedCredentialEnv(launch = process.env, paths = testDirectories(launch)) {
   const env = process.platform === "darwin" ? {
     MINICODE_CREDENTIALS_STORE: "ephemeral",
     CODEX_CREDENTIALS_STORE: "ephemeral",
@@ -74,11 +74,11 @@ function isolatedCredentialEnv(paths = testDirectories()) {
   // The native app-server probes the public plugin repository on startup,
   // even when signed out. Keep local-only tests from starting Git transports
   // or credential prompts. An inherited ban on file transport must stay in place.
-  const allowed = process.env.GIT_ALLOW_PROTOCOL;
+  const allowed = launch.GIT_ALLOW_PROTOCOL;
   return {
     ...env,
-    CODEX_HOME: process.env.CODEX_HOME === undefined
-      ? paths.subdirectory(paths.home, ".codex") : paths.ownedDirectory(process.env.CODEX_HOME),
+    CODEX_HOME: launch.CODEX_HOME === undefined
+      ? paths.subdirectory(paths.home, ".codex") : paths.ownedDirectory(launch.CODEX_HOME),
     GIT_ALLOW_PROTOCOL: allowed === undefined || allowed.split(":").includes("file") ? "file" : "",
     GIT_TERMINAL_PROMPT: "0",
   };
@@ -103,7 +103,7 @@ function configureIsolatedElectron(app) {
     throw new Error("Set MAC_CHROMIUM_TMPDIR before launch to the same short ASCII directory as TMPDIR");
   }
   const profile = ownedDirectory(process.env.MINICODE_USER_DATA_DIR);
-  Object.assign(process.env, isolatedCredentialEnv(paths));
+  Object.assign(process.env, isolatedCredentialEnv(process.env, paths));
   app.setPath("home", home);
   app.setPath("temp", temporary);
   app.setPath("appData", subdirectory(home, "app-data"));
