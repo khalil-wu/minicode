@@ -24,6 +24,8 @@ def execution_vault(tmp_path, monkeypatch):
     monkeypatch.setattr(keyring, "get_password", lambda service, name: secrets.get((service, name)))
     monkeypatch.setattr(keyring, "set_password", lambda service, name, value: secrets.__setitem__((service, name), value))
     monkeypatch.setattr(keyring, "delete_password", lambda service, name: secrets.pop((service, name), None))
+    # Exercise the mocked keyring even when the parent runs in ephemeral mode.
+    monkeypatch.setenv("MINICODE_CREDENTIALS_STORE", "keyring")
     vault = EnvVault()
     vault.set("VAULT_GLOBAL", "global")
     vault.set("VAULT_SHARED", "saved")
