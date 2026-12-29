@@ -101,8 +101,7 @@
 .mc-browser-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); }
 
 .mc-browser-new-tab,
-.mc-browser-trailing > button,
-.mc-browser-toolbar .mc-browser-options-button {
+.mc-browser-trailing > button {
   display: grid;
   width: 30px;
   height: 30px;
@@ -141,8 +140,7 @@
   gap: 6px;
 }
 
-.mc-browser-trailing > button,
-.mc-browser-toolbar .mc-browser-options-button {
+.mc-browser-trailing > button {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-full);
   background: var(--surface-panel);
@@ -208,8 +206,7 @@
 
 .context-menu-surface.mc-browser-history-menu .mc-menu-leading-icon { opacity: 1; }
 .context-menu-surface.mc-browser-history-menu .mc-menu-item { border-radius: 12px; }
-.mc-browser-trailing > button,
-.mc-browser-toolbar .mc-browser-options-button { width: 32px; height: 32px; }
+.mc-browser-trailing > button { width: 32px; height: 32px; }
 
 .mc-browser-selected-target {
   display: flex;

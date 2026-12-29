@@ -1,3 +1,66 @@
+/* Codex 49173 LTJV.l → PaxY.D, 900f986371e1.css button-p4QQIY and
+   controlSurface-VUAmap. The translucent face stays in place on press. */
+#root .mc-browser-options-button {
+  --viewer-control-bg: var(--color-background-viewer-control, light-dark(
+    var(--codex-surface-elevated, var(--codex-background-control)), var(--codex-surface-elevated-secondary)
+  ));
+  -webkit-app-region: no-drag;
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0 solid currentColor;
+  border-radius: var(--radius-full);
+  background: linear-gradient(var(--viewer-control-bg), var(--viewer-control-bg));
+  box-shadow: var(--codex-shadow-viewer-surface);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 20px;
+  white-space: nowrap;
+  user-select: none;
+  cursor: var(--cursor-interaction, pointer);
+}
+.mc-browser-options-button:not(:where([data-minicode-window-type="browser"] *)) {
+  backdrop-filter: blur(24px);
+}
+#root .mc-browser-options-button:where([data-theme="dark"]) {
+  box-shadow: 0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread);
+}
+@container style(--theme-variant: dark) {
+  #root .mc-browser-options-button:where(:not([data-theme])) {
+    box-shadow: 0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread);
+  }
+}
+.mc-browser-options-button::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: -10;
+  border-radius: inherit;
+  corner-shape: inherit;
+}
+.mc-browser-options-button:is(:hover, [aria-expanded="true"])::after {
+  background-color: var(--codex-background-secondary-ghost-hover);
+}
+.mc-browser-options-button:active::after {
+  background-color: light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, var(--text-primary) 16%, transparent));
+}
+#root .mc-browser-options-button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+@media (forced-colors: active) {
+  #root .mc-browser-options-button:focus-visible { outline: 2px solid transparent; }
+}
+
 /* Codex Desktop 49173 LTJV.l → lwCJ.y. The menu itself supplies the zoom group role. */
 .context-menu-surface.mc-browser-options-menu[role="menu"] {
   border-radius: var(--radius-2xl);
