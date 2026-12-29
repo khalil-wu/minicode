@@ -28,7 +28,7 @@ const deferred = <T,>() => {
 
 // General, the shared menu, preference owner and HTTP projection remain real.
 // Only the desktop preference API and HTTP transport are controlled boundaries.
-function bindEffortBoundary(enabled = [...reasoningEffortOptions.default]) {
+function bindEffortBoundary(enabled = [...reasoningEffortOptions.default], declared = ["focused", ...reasoningEffortOptions.levels].reverse()) {
   const initial: DesktopPreferences = {
     ...dictationPreferencesOf(defaultWorkbenchPreferences),
     defaultTaskDirectory: "/projects/tasks", taskDirectoryOverride: null,
@@ -57,7 +57,7 @@ function bindEffortBoundary(enabled = [...reasoningEffortOptions.default]) {
       listeners.add(listener); return () => { listeners.delete(listener); };
     }, getTargets: async () => ({ fileOpenTargets: [{ id: "minicode", label: "MiniCode", kind: "editor" }], terminalShellTargets: [] }) },
   } } as never;
-  const modelOptions = [{ model: "project-model", reasoningEffortLevels: ["focused", ...reasoningEffortOptions.levels].reverse(), defaultReasoningEffort: "high" }];
+  const modelOptions = [{ model: "project-model", reasoningEffortLevels: declared, defaultReasoningEffort: "high" }];
   const capability = { model: "project-model", configured_reasoning_effort: "max", effective_reasoning_effort: "max",
     reasoning_effort_supported: true, reasoning_effort_levels: [...reasoningEffortOptions.levels] };
   const attachment = { id: "unsent-image", name: "reference.png", type: "image/png", size: 23, status: "ready" as const,
@@ -171,6 +171,19 @@ it("allows newly declared levels without restoring explicitly hidden levels", as
   fireEvent.click(await screen.findByRole("button", { name: "可用推理级别，当前：已选择 1 个" }));
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "focused" }));
   await waitFor(() => expect(native.set).toHaveBeenCalledExactlyOnceWith({ enabledReasoningEfforts: ["high", "focused"] }));
+  native.assertDraftsRetained();
+});
+
+it("changes one available tier without clearing undisplayed effort preferences or resetting global Ultra", async () => {
+  const native = bindEffortBoundary(["low", "medium", "high", "xhigh", "ultra", "persistent", "custom-hidden"], ["low", "medium", "high", "xhigh"]);
+  const http = bindHttp(globalSelection("ultra"));
+  renderGeneral();
+  fireEvent.click(await screen.findByRole("button", { name: "可用推理级别，当前：已选择 4 个" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "高" }));
+  await waitFor(() => expect(native.set).toHaveBeenCalledExactlyOnceWith({
+    enabledReasoningEfforts: ["low", "medium", "xhigh", "ultra", "persistent", "custom-hidden"],
+  }));
+  expect(http).not.toHaveBeenCalled();
   native.assertDraftsRetained();
 });
 

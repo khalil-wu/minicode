@@ -1884,6 +1884,85 @@ describe("FooterRow permission picker", () => {
     }
   });
 
+  it("preserves only the current hidden tier and keeps matching model IDs isolated by connection", async () => {
+    const connections = ["primary", "other"].map(id => ({ ...antigravity, id }));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ connections, providers: [] })));
+    const account = { connectionId: "primary", provider: antigravity.provider, label: antigravity.name, model: "n1" };
+    reasoningPreference.enabled = ["low", "medium"];
+    useAppStore.setState({
+      conversationId: null, composerDraftsReady: true, activeConversationDraftId: "tiers",
+      currentModel: account.model, currentProvider: account.provider, availableModels: [],
+      conversationDrafts: { tiers: {
+        id: "tiers", workspaceRoot: "", bindWorkspace: false, appMode: "cowork", permissionMode: "confirm",
+        permissionEdited: false, modelSelection: { mode: "default" }, selectionLoading: false, selectionError: null,
+        officialAccount: account,
+      } },
+    });
+    const mounted = render(<FooterRow sendState="idle" onSend={() => {}} />);
+    const trigger = await screen.findByRole("button", { name: "模型与推理强度：Gemini Neon，高" });
+    fireEvent.click(trigger);
+    expect(reasoningThumb().getAttribute("aria-valuenow")).toBe("2");
+    const openList = () => fireEvent.click(screen.getByRole("menuitem", { name: "选择模型" }));
+    const rows = () => screen.getAllByRole("menuitemradio", { name: /Gemini/ });
+    const ids = () => rows().map(row => row.querySelector("[title]")?.getAttribute("title"));
+    openList();
+    expect(ids()).toEqual(["n1", "c1", "n3", "c1"]);
+    expect(rows().filter(item => item.getAttribute("aria-checked") === "true")).toEqual([rows()[0]]);
+    fireEvent.click(rows()[0]);
+    expect(useAppStore.getState().conversationDrafts.tiers.officialAccount).toBe(account);
+    expect(document.activeElement).toBe(reasoningControl());
+    fireEvent.keyDown(reasoningControl(), { key: "ArrowLeft" });
+    expect(useAppStore.getState().conversationDrafts.tiers.officialAccount?.model).toBe("n3");
+    expect(reasoningThumb().getAttribute("aria-valuemax")).toBe("1");
+    expect(document.activeElement).toBe(reasoningControl());
+    fireEvent.keyDown(reasoningControl(), { key: "ArrowLeft" });
+    openList();
+    expect(ids()).toEqual(["n4", "c3", "n3", "c1"]);
+    reasoningPreference.enabled = [];
+    mounted.rerender(<FooterRow sendState="idle" onSend={() => {}} />);
+    expect(ids()).toEqual(["n4"]);
+    fireEvent.click(rows()[0]);
+    expect(document.activeElement).toBe(rows()[0]);
+    expect(trigger.getAttribute("aria-label")).toBe("模型与推理强度：Gemini Neon，轻度");
+    expect(useAppStore.getState().conversationDrafts.tiers.officialAccount?.model).toBe("n4");
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
+  });
+
+  it("removes an open tier slider when refreshed discovery adds an ambiguous base model", async () => {
+    let models = antigravity.models;
+    const connection = { ...antigravity, id: "refresh" };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ connections: [{ ...connection, models }], providers: [] })));
+    const account = { connectionId: connection.id, provider: connection.provider, label: connection.name, model: "n4" };
+    useAppStore.setState({
+      conversationId: null, activeConversationDraftId: "refresh", composerDraftsReady: true,
+      currentModel: "n4", currentProvider: antigravity.provider, availableModels: [],
+      conversationDrafts: { refresh: {
+        id: "refresh", workspaceRoot: "", bindWorkspace: false, appMode: "cowork", permissionMode: "confirm",
+        permissionEdited: false, modelSelection: { mode: "default" }, selectionLoading: false, selectionError: null,
+        officialAccount: account,
+      } },
+    });
+    render(<FooterRow sendState="idle" onSend={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "模型与推理强度：Gemini Neon，轻度" }));
+    const oldControl = reasoningControl();
+    const refresh = () => act(() => { window.dispatchEvent(new Event("official-agents:connections-changed")); });
+    models = [...models, { id: "base", name: "Gemini Neon" }];
+    refresh();
+    const current = await screen.findByRole("menuitemradio", { name: "Gemini Neon (Low)" });
+    expect(document.activeElement).toBe(current);
+    expect(current.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getAllByRole("menuitemradio", { name: /Gemini Neon/ })).toHaveLength(5);
+    expect(screen.queryByRole("menuitemradio", { name: "n4" })).toBeNull();
+    expect(oldControl.isConnected).toBe(false);
+    fireEvent.keyDown(oldControl, { key: "ArrowRight" });
+    expect(useAppStore.getState().conversationDrafts.refresh.officialAccount).toBe(account);
+    models = antigravity.models;
+    refresh();
+    await waitFor(() => expect(document.activeElement).toBe(reasoningControl()));
+    expect(reasoningThumb().getAttribute("aria-valuenow")).toBe("0");
+    expect(useAppStore.getState().conversationDrafts.refresh.officialAccount).toBe(account);
+  });
+
   it("uses shared overlay classes for permission menu, marks selection with checkmark only, and supports arrow/escape keys", async () => {
     useAppStore.setState({ permissionMode: "confirm" });
     render(<FooterRow sendState="idle" onSend={() => {}} />);

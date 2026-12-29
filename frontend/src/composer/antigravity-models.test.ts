@@ -80,6 +80,17 @@ describe("Antigravity Gemini model IDs as effort tiers", () => {
     expect(antigravityTiers(connection, []).size).toBe(0);
     expect(antigravityTiers(connection, models.slice(1)).has("bravo")).toBe(false);
     expect(antigravityTiers(connection, models, "alpha").has("delta")).toBe(false);
-    expect(antigravityTiers(connection, models, undefined, ["low"]).size).toBe(0);
+  });
+
+  it("limits other families to visible IDs while preserving a hidden current tier", () => {
+    const rows = (enabled: string[], selected?: string) =>
+      pickerModels(models, antigravityTiers(connection, models, undefined, enabled), selected).map(model => model.id);
+    expect(rows(["low", "medium"])).toEqual(["charlie", "echo"]);
+    expect(rows(["low", "medium"], "alpha")).toEqual(["alpha", "echo"]);
+    expect(rows(["low", "medium"], "delta")).toEqual(["delta", "golf"]);
+    expect(rows(["low"], "india")).toEqual(["delta", "golf", "india"]);
+    expect(rows(["xhigh"], "echo")).toEqual(["bravo", "echo", "india"]);
+    expect(rows([])).toEqual([]);
+    expect(rows([], "delta")).toEqual(["delta"]);
   });
 });

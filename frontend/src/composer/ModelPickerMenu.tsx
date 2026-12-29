@@ -220,7 +220,7 @@ export function ModelPickerMenu({
         ?? panel?.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)');
     target?.focus({ preventScroll: !advanced });
     if (advanced) target?.scrollIntoView({ block: "nearest" });
-  }, [advanced, currentModel, selectionMode, placementReady]);
+  }, [advanced, currentModel, selectionMode, placementReady, effortOwner]);
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
@@ -369,6 +369,7 @@ export function ModelPickerMenu({
                 const connModels = conn.models.length > 0
                   ? pickerModels(conn.models, tiersByConnection?.get(conn.id), isConnActive ? activeOfficialBinding?.model : undefined)
                   : [{ id: "", name: tr("默认模型"), reasoning_efforts: [] }];
+                if (!connModels.length) return null;
                 const accountIdentity = conn.auth.label && conn.auth.label !== conn.name ? conn.auth.label : "";
                 const quotaChip = formatQuotaInlineChip(conn.quota, quotaMode, tr);
                 const quotaTitle = conn.quota?.windows.map(win => {
