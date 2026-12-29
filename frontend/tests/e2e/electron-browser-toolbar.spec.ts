@@ -1063,7 +1063,11 @@ test("browser comment cards follow the native target, move, expand, keep selecti
     await expect(preview).toHaveCount(0);
     await comments.getByRole("button", { name: "重新截图" }).click();
     await expect(preview).toBeVisible();
-    await expect.poll(() => preview.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight])).toEqual([290, 214]);
+    const scale = await guest.evaluate(() => window.devicePixelRatio);
+    const dimensions = () => preview.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight]);
+    await expect.poll(dimensions, { message: `Retaken 121×83 area with 12px padding on each side at DPR ${scale}` })
+      .toEqual([Math.round((121 + 24) * scale), Math.round((83 + 24) * scale)]);
+    const retake = { scale, dimensions: await dimensions() };
     await input.press("Enter");
     await expect(comments.locator("[data-saved-comments]")).toContainText(note);
     await comments.getByRole("button", { name: "删除评论气泡" }).click();
@@ -1077,7 +1081,7 @@ test("browser comment cards follow the native target, move, expand, keep selecti
     await expect(comments.locator("[data-saved-comments]")).toHaveCount(0);
     await expect(snapshot).toHaveCount(0);
     await expect(guest.locator("output")).toHaveText("0");
-    await writeFile(info.outputPath("panel.json"), JSON.stringify({ samples, bounds, before, initialHeight, live }));
+    await writeFile(info.outputPath("panel.json"), JSON.stringify({ samples, bounds, before, initialHeight, live, retake }));
   } finally {
     await fixture.close();
   }
