@@ -7,10 +7,16 @@ const path = require("node:path");
 const test = require("node:test");
 const crypto = require("node:crypto");
 const { WinPackager } = require("app-builder-lib");
+const { Arch, serializeToYaml } = require("builder-util");
+const { WindowsSignToolManager } = require("app-builder-lib/out/codeSign/windowsSignToolManager");
+const { getAppUpdatePublishConfiguration } = require("app-builder-lib/out/publish/PublishManager");
+const { createUpdateInfoTasks, writeUpdateInfoFiles } = require("app-builder-lib/out/publish/updateInfoBuilder");
+const { buildBlockMap } = require("app-builder-lib/out/targets/blockmap/blockmap");
 const { copyFiles, getFileMatchers } = require("app-builder-lib/out/fileMatcher");
 const { doMergeConfigs, validateConfiguration } = require("app-builder-lib/out/util/config/config");
 const { windowsUpdateMarker, verifyWindowsUpdateMarker } = require("../../scripts/release-identity");
 const { deferResourceSigning, signPackagedRuntimes, projectExecutables } = require("../../scripts/windows-release-signing");
+const { verifyWindowsRelease } = require("../../scripts/verify-windows-release");
 const { desktopRoot } = require("../support/desktop");
 const pkg = require("../../package.json");
 
@@ -134,4 +140,62 @@ test("builder copies exact resource inputs, signs only staged project helpers an
     assert.equal(receipt.files[path.basename(file)], final["resources/" + file]);
   }
   assert.equal(final["resources/github-runtime/bin/gh.exe"], hash("third-party"));
+});
+
+test("release verification consumes builder metadata, detects mismatches and cleans up on failure", async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "update-bundle-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const resources = path.join(root, "win-unpacked", "resources");
+  fs.mkdirSync(resources, { recursive: true });
+  fs.writeFileSync(path.join(root, "win-unpacked", pkg.build.productName + ".exe"), "application fixture");
+  for (const file of projectExecutables) {
+    fs.mkdirSync(path.dirname(path.join(resources, file)), { recursive: true });
+    fs.writeFileSync(path.join(resources, file), "helper fixture");
+  }
+  const feed = "https://updates.example.com/minicode";
+  for (const signed of [true, false]) {
+    const config = doMergeConfigs([loadReleaseConfig(signed)]);
+    config.publish[0].url = feed;
+    const packager = new WinPackager({ config, metadata: pkg, projectDir: root });
+    packager.info.appInfo = packager.appInfo;
+    // Resolve the configured publisher without initializing a certificate store.
+    packager.signingManager = { value: Promise.resolve(new WindowsSignToolManager(packager)) };
+    packager.getResource = async () => null;
+    const update = await getAppUpdatePublishConfiguration(packager, null, Arch.x64, false);
+    const updatePath = path.join(resources, "app-update.yml");
+    fs.writeFileSync(updatePath, serializeToYaml(update));
+    if (!signed) fs.copyFileSync(path.join(desktopRoot, "build/UNSIGNED_BUILD"), path.join(resources, "UNSIGNED_BUILD"));
+    const file = path.join(root, packager.expandArtifactNamePattern(config.nsis, "exe", Arch.x64));
+    const body = Buffer.alloc(128 * 1024, signed ? 1 : 2);
+    fs.writeFileSync(file, body);
+    const map = file + ".blockmap";
+    const updateInfo = await buildBlockMap(file, "gzip", map);
+    const event = { file, updateInfo, target: { outDir: root }, arch: Arch.x64, packager };
+    const tasks = await createUpdateInfoTasks(event, config.publish);
+    await writeUpdateInfoFiles(tasks, { emitArtifactCreated: async () => {} });
+    const latest = path.join(root, "latest.yml");
+    fs.writeFileSync(path.join(root, "builder-debug.yml"), "internal: true");
+    const verify = () => verifyWindowsRelease(root, config, feed);
+    const result = await verify();
+    assert.deepEqual(result.artifacts, [file, latest, map]);
+    assert.equal(result.publisher, signed ? pkg.build.win.signtoolOptions.publisherName : null);
+    assert.equal(result.binaries.length, 7);
+    fs.writeFileSync(path.join(root, "stale.exe"), "other build");
+    await assert.rejects(verify(), /one Windows installer/);
+    fs.unlinkSync(path.join(root, "stale.exe"));
+    await assert.rejects(verifyWindowsRelease(root, config, "https://wrong.example.com"), /feed/);
+    fs.writeFileSync(updatePath, serializeToYaml({ ...update, publisherName: "Other Publisher" }));
+    await assert.rejects(verify(), /publisher/);
+    fs.writeFileSync(updatePath, serializeToYaml(update));
+    const original = fs.readFileSync(latest, "utf8");
+    fs.writeFileSync(latest, original.replace(pkg.version, "wrong"));
+    await assert.rejects(verify(), /version/);
+    fs.writeFileSync(latest, original);
+    fs.writeFileSync(file, Buffer.alloc(body.length, 3));
+    await assert.rejects(verify(), /SHA-512/);
+    fs.writeFileSync(file, body);
+    fs.appendFileSync(map, "stale blockmap");
+    await assert.rejects(verify(), /blockmap/);
+    assert.deepEqual(fs.readdirSync(root).filter(name => name.startsWith(".verify-")), []);
+  }
 });

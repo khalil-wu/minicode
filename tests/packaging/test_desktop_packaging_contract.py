@@ -115,6 +115,16 @@ def test_release_workflow_builds_the_update_bundle_with_optional_signing() -> No
     assert "CSC_IDENTITY_AUTO_DISCOVERY" in workflow
     assert "MINICODE_CODE_SIGNING" in workflow
     assert "--config release-build.config.cjs" in package["scripts"]["dist:win"]
+    installer_arguments = package["scripts"]["dist:win"].split("electron-builder ", 1)[1]
+    assert installer_arguments in workflow
+    assert installer_arguments.endswith("--publish never")
+    assert workflow.index("npm run predist:win") < workflow.index("npm run prepare:windows") < workflow.index("Prepare signing certificate")
+    assert "finally {" in workflow and "Remove-Item -LiteralPath $certificatePath" in workflow
+    assert "CSC_LINK=$certificatePath" not in workflow
+    assert "verify-windows-release.js" in workflow and "$verified.binaries" in workflow
+    assert "$publisher -cne $verified.publisher" in workflow
+    assert "desktop/release/*.yml" not in workflow
+    assert workflow.count("desktop/release/latest.yml") == 2
     # Unsigned builds drop publisherName from the update metadata and carry a marker
     # the updater reads to switch its verification policy.
     assert "verifyUpdateCodeSignature: false" in build_config
@@ -139,6 +149,7 @@ def test_release_publishes_only_verified_tags_with_explicit_manual_consent() -> 
     assert "contents: write" in publish
     assert "actions/checkout" not in publish
     assert "actions/download-artifact" in publish
+    assert publish.index("sha256sum --check --strict SHA256SUMS.txt") < publish.index("action-gh-release")
     assert "tag_name: ${{ github.ref_name }}" in publish
     assert "github.run_number" not in publish
     assert "fail_on_unmatched_files: true" in publish
