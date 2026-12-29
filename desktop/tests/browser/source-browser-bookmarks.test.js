@@ -38,7 +38,7 @@ test("source actions migrate the existing file only on mutation, retain legacy I
   assert.deepEqual(bookmarks.list(), legacy.map(({ importNote, ...item }) => item));
   assert.equal(bookmarks.getLibrary().bookmarks[0].id, "old-root");
   assert.equal(fs.readFileSync(file, "utf8"), initialBytes);
-  await act({ type: "update", id: "old-work", title: "Renamed work" });
+  await act({ type: "update", id: "old-work", expectedUrl: legacy[0].url, title: "Renamed work" });
   const persisted = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.equal(persisted.version, 2);
   assert.equal(byId("old-work", persisted.tree).importNote, "preserved");
@@ -60,7 +60,7 @@ test("source save deduplicates URLs globally while legacy import retains folder 
   assert.equal(bookmarks.list()[0].id, "imported");
   assert.equal(bookmarks.importBookmarks([{ url: first.url, folder: "B" }]).skippedExisting, 1);
   assert.deepEqual(await bookmarks.action({ type: "save", title: "Bad", url: "javascript:alert(1)" }), { ok: false, reason: "invalid-url" });
-  assert.deepEqual(await bookmarks.action({ type: "update", id: first.id, title: "  " }), { ok: false, reason: "invalid-title" });
+  assert.deepEqual(await bookmarks.action({ type: "update", id: first.id, expectedUrl: first.url, title: "  " }), { ok: false, reason: "invalid-title" });
   assert.deepEqual(await bookmarks.action({ type: "create-folder", title: " " }), { ok: false, reason: "invalid-title" });
   assert.deepEqual(await bookmarks.action({ type: "rename-folder", id: a.id, title: " " }), { ok: false, reason: "invalid-title" });
 });
@@ -115,7 +115,7 @@ test("source editability rejects roots, protected child moves and folders contai
   const persisted = JSON.parse(fs.readFileSync(file, "utf8"));
   byId(one.id, persisted.tree).editable = false;
   fs.writeFileSync(file, JSON.stringify(persisted)); bookmarks.init(file);
-  for (const request of [{ type: "remove", id: one.id }, { type: "update", id: one.id, title: "Changed" },
+  for (const request of [{ type: "remove", id: one.id, expectedUrl: one.url }, { type: "update", id: one.id, expectedUrl: one.url, title: "Changed" },
     { type: "remove-folder", id: a.id }, { type: "rename-folder", id: "bookmarks-bar", title: "Changed" },
     { type: "move", id: a.id, parentId: "root" }, { type: "remove-folder", id: "bookmarks-bar" }]) {
     assert.deepEqual(await bookmarks.action(request), { ok: false, reason: "not-editable" });
@@ -126,9 +126,9 @@ test("source editability rejects roots, protected child moves and folders contai
 test("source update keeps omitted folder, null moves to default, and legacy consumers update the same library", async t => {
   fixture(t);
   const a = await folder("A"), one = await save("one", a.id);
-  await act({ type: "update", id: one.id, title: "First" });
+  await act({ type: "update", id: one.id, expectedUrl: one.url, title: "First" });
   assert.equal(byId(one.id).parentId, a.id);
-  await act({ type: "update", id: one.id, folderId: null });
+  await act({ type: "update", id: one.id, expectedUrl: one.url, folderId: null });
   assert.equal(bookmarks.getLibrary().bookmarks[0].folderId, undefined);
   const existing = bookmarks.add({ title: "From star", url: one.url });
   assert.equal(existing.id, one.id);
@@ -202,4 +202,45 @@ test("guarded native IPC publishes full source library and legacy views to both 
   assert.deepEqual(deliveries, []);
   bookmarks.init(file);
   assert.equal(bookmarks.getLibrary().bookmarks[0].id, added.id);
+});
+
+test("bookmark edits normalize web URLs and keep the original file intact on invalid input or stale requests", async t => {
+  const { file } = fixture(t), entry = await save("start"), folderId = (await folder("Research")).id;
+  const stale = { id: entry.id, expectedUrl: entry.url };
+  const original = fs.readFileSync(file);
+  for (const url of ["", "missing scheme", "ftp://docs.example/"]) {
+    assert.deepEqual(await bookmarks.action({ type: "update", ...stale, title: "Ignore", folderId, url }),
+      { ok: false, reason: "invalid-url" });
+    assert.deepEqual(fs.readFileSync(file), original);
+  }
+  const [saved, changed, removed] = await Promise.all([
+    bookmarks.action({ type: "update", ...stale, title: " Final ", folderId, url: " HTTPS://Example.Test:443/new page " }),
+    bookmarks.action({ type: "update", ...stale, url: "https://different.example/" }),
+    bookmarks.action({ type: "remove", ...stale }),
+  ]);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.completedOperation, "edit-and-move");
+  assert.deepEqual(saved.value, { ...entry, title: "Final", folderId, url: "https://example.test/new%20page" });
+  for (const result of [changed, removed]) assert.deepEqual(result, { ok: false, reason: "url-conflict" });
+  bookmarks.init(file);
+  assert.deepEqual(bookmarks.getLibrary().bookmarks, [saved.value]);
+  await act({ type: "remove", id: entry.id, expectedUrl: saved.value.url });
+  assert.deepEqual(bookmarks.list(), []);
+});
+
+test("a move followed by a failed edit reports partial-update and retains the durable folder", async t => {
+  const { file } = fixture(t), entry = await save("before"), destination = await folder("Moved");
+  const { SourceBrowserBookmarkModel } = require("../../source-browser-bookmark-model");
+  const owner = new SourceBrowserBookmarkModel({
+    getTree: () => bookmarks.getLibrary().tree,
+    move: async (id, { parentId }) => {
+      await act({ type: "move", id, parentId });
+      return byId(id);
+    },
+    update: () => { throw new Error("write failed after move"); },
+  });
+  assert.deepEqual(await owner.updateBookmark(entry.id, { expectedUrl: entry.url, title: "After", folderId: destination.id }),
+    { ok: false, reason: "partial-update" });
+  bookmarks.init(file);
+  assert.deepEqual(bookmarks.getLibrary().bookmarks, [{ ...entry, folderId: destination.id }]);
 });

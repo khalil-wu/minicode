@@ -48,17 +48,66 @@ it("submits source folder action, keeps failure visible, and cancels Escape with
   expect(screen.getByTestId("browser-bookmarks-settings")).toBeTruthy();
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "New folder" })));
 });
-it("renames through authoritative update and never submits an edited URL or optimistic local projection", async () => {
+it("renames without sending unchanged fields or rendering an optimistic local projection", async () => {
   render(<BrowserBookmarksSettings />); await screen.findByRole("button", { name: "Manage Alpha" });
   fireEvent.click(screen.getByRole("button", { name: "Manage Alpha" }));
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed" } });
-  expect(screen.queryByLabelText(/URL/)).toBeNull();
+  expect((screen.getByLabelText("URL") as HTMLInputElement).value).toBe("https://example.test/alpha");
   fireEvent.click(screen.getByRole("button", { name: "Save bookmark changes" }));
-  await waitFor(() => expect(bridge.action).toHaveBeenCalledWith({ type: "update", id: "first", title: "Renamed", folderId: null }));
+  await waitFor(() => expect(bridge.action).toHaveBeenCalledWith({ type: "update", id: "first", title: "Renamed", expectedUrl: "https://example.test/alpha" }));
   expect(screen.getByRole("link", { name: "Alpha" })).toBeTruthy();
   const next = library(); next.tree[0].children![0].children![0].title = "Renamed"; next.bookmarks[0].title = "Renamed";
   act(() => bridge.listener?.(next)); expect(screen.getByRole("link", { name: "Renamed" })).toBeTruthy();
 });
+it("rejects invalid URLs locally, then submits only the changed URL and original identity", async () => {
+  render(<BrowserBookmarksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage Alpha" }));
+  const input = screen.getByLabelText("URL");
+  const save = screen.getByRole("button", { name: "Save bookmark changes" });
+  for (const value of ["", "no scheme", "ftp://example.test/"]) {
+    fireEvent.change(input, { target: { value } });
+    fireEvent.click(save);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+    expect(bridge.action).not.toHaveBeenCalled();
+  }
+  const url = "http://example.test/new?q=1#anchor";
+  fireEvent.change(input, { target: { value: url } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect((screen.getByRole("button", { name: "Open in new tab" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(save);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(bridge.action).toHaveBeenCalledWith({ type: "update", id: "first", expectedUrl: "https://example.test/alpha", url });
+});
+
+it.each(["url-conflict", "partial-update", "missing-bookmark"])("retains a copyable draft after %s without allowing another mutation", async reason => {
+  render(<BrowserBookmarksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage Alpha" }));
+  const input = screen.getByLabelText("URL") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "https://example.test/draft" } });
+  bridge.action.mockResolvedValueOnce({ ok: false, reason });
+  const save = screen.getByRole("button", { name: "Save bookmark changes" }) as HTMLButtonElement;
+  fireEvent.click(save);
+  await screen.findByRole("alert");
+  expect(input.value).toBe("https://example.test/draft");
+  expect(input.readOnly).toBe(true);
+  expect(input.disabled).toBe(false);
+  expect(save.disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel bookmark changes" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(bridge.action).toHaveBeenCalledTimes(1);
+});
+
+it("opens the saved URL in a new tab and closes the unmodified editor", async () => {
+  render(<BrowserBookmarksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage Alpha" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open in new tab" }));
+  expect(bridge.open).toHaveBeenCalledWith("https://example.test/alpha", { disposition: "new-tab" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(bridge.action).not.toHaveBeenCalled();
+});
+
 it("nested folder editor cancels before outer bookmark editor and leaves the main draft intact", async () => {
   render(<BrowserBookmarksSettings />); await screen.findByRole("button", { name: "Manage Alpha" }); fireEvent.click(screen.getByRole("button", { name: "Manage Alpha" }));
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Draft" } });

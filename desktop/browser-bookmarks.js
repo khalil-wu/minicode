@@ -260,16 +260,18 @@ function importBookmarks(itemsOrPayload, options = {}) {
 function getLibrary() { return bookmarksFile ? projectBookmarkLibrary(structuredClone(tree)) : null; }
 function action(request) {
   if (!model || !bookmarksFile) return Promise.resolve({ ok: false, reason: "storage-unavailable" });
-  // Nb8b dispatches these exact seven source actions to RFUB/P6.
-  return model.run(() => true, () => {
+  // Capture the store when enqueuing. Its serialized source model checks the editor’s original URL.
+  const owner = model;
+  return owner.run(() => owner === model, () => {
     switch (request?.type) {
-      case "save": return model.saveBookmark(request);
-      case "update": return model.updateBookmark(request.id, { title: request.title, folderId: request.folderId });
-      case "move": return model.moveBookmark(request.id, { parentId: request.parentId, beforeId: request.beforeId });
-      case "remove": return model.removeBookmark(request.id);
-      case "create-folder": return model.createFolder(request.title);
-      case "rename-folder": return model.renameFolder(request.id, request.title);
-      case "remove-folder": return model.removeFolder(request.id);
+      case "save": return owner.saveBookmark(request);
+      case "update": return owner.updateBookmark(request.id, { expectedUrl: request.expectedUrl,
+        title: request.title, url: request.url, folderId: request.folderId });
+      case "move": return owner.moveBookmark(request.id, { parentId: request.parentId, beforeId: request.beforeId });
+      case "remove": return owner.removeBookmark(request.id, request.expectedUrl);
+      case "create-folder": return owner.createFolder(request.title);
+      case "rename-folder": return owner.renameFolder(request.id, request.title);
+      case "remove-folder": return owner.removeFolder(request.id);
       default: return { ok: false, reason: "storage-unavailable" };
     }
   });

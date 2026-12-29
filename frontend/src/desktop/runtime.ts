@@ -1319,15 +1319,16 @@ export interface BrowserBookmarkLibrary {
 }
 export type BrowserBookmarkLibraryAction =
   | { type: "save"; title: string; url: string; folderId?: string | null }
-  | { type: "update"; id: string; title?: string; folderId?: string | null }
+  | { type: "update"; id: string; expectedUrl: string; title?: string; url?: string; folderId?: string | null }
   | { type: "move"; id: string; parentId: string; beforeId?: string | null }
-  | { type: "remove"; id: string }
+  | { type: "remove"; id: string; expectedUrl: string }
   | { type: "create-folder"; title: string }
   | { type: "rename-folder"; id: string; title: string }
   | { type: "remove-folder"; id: string };
 export type BrowserBookmarkActionResult =
   | { ok: true; value?: BrowserBookmarkLibraryBookmark | BrowserBookmarkLibraryFolder }
   | { ok: false; reason: "invalid-url" | "invalid-title" | "missing-bookmark" | "missing-folder"
+      | "url-conflict" | "partial-update"
       | "not-editable" | "invalid-destination" | "disabled" | "storage-unavailable" };
 
 export type ArtifactSessionType = "spreadsheet" | "presentation" | "document";

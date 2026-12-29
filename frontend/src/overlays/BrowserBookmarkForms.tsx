@@ -1,3 +1,4 @@
+// URL edits and conflict handling follow Codex Desktop 26.1218.102019, 764860.4f73ddce71.js.
 // Codex Desktop 26.1201.41126: pKMN.h / pKMN.y and gPzM.Y, source chunk
 // 140694.a3a96fcec0.js. nzx4.hl supplies the non-modal, end-aligned w-96 popover.
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -9,7 +10,7 @@ import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import type { BrowserBookmarkActionResult, BrowserBookmarkLibrary, BrowserBookmarkLibraryAction, BrowserBookmarkLibraryBookmark, BrowserBookmarkLibraryFolder } from "../desktop/runtime";
 
 type Action = (action: BrowserBookmarkLibraryAction) => Promise<BrowserBookmarkActionResult>;
-type Reason = Extract<BrowserBookmarkActionResult, { ok: false }>["reason"];
+type Reason = Extract<BrowserBookmarkActionResult, { ok: false }>["reason"] | "unconfirmed-save";
 const selectable = 'button:not(:disabled),input:not(:disabled),[href],[tabindex="0"]';
 export function BookmarkPopover({ anchor, pending, onClose, restoreFocus, children }: {
   anchor: HTMLButtonElement; pending: boolean; onClose: () => void; restoreFocus: () => void; children: ReactNode;
@@ -80,7 +81,10 @@ export function BookmarkPopover({ anchor, pending, onClose, restoreFocus, childr
 function BookmarkError({ reason }: { reason: Reason | null }) {
   const { locale } = useI18n();
   if (reason == null) return null;
-  const labels = reason === "missing-bookmark" ? ["This bookmark no longer exists", "此书签已不存在"]
+  const labels = reason === "url-conflict" ? ["The saved URL changed. Copy any edits you want to keep, close the editor, and check Bookmarks in Browser settings.", "保存的网址已更改。请复制要保留的修改，关闭编辑器，然后在浏览器设置中检查书签。"]
+    : reason === "partial-update" ? ["Some bookmark changes may have been saved. Copy any edits you want to keep, close the editor, and check Bookmarks in Browser settings.", "部分书签更改可能已保存。请复制要保留的修改，关闭编辑器，然后在浏览器设置中检查书签。"]
+    : reason === "unconfirmed-save" ? ["The previous change could not be confirmed. Copy any edits you want to keep, close the editor, and check Bookmarks in Browser settings.", "无法确认上一次更改。请复制要保留的修改，关闭编辑器，然后在浏览器设置中检查书签。"]
+    : reason === "missing-bookmark" ? ["This bookmark no longer exists", "此书签已不存在"]
     : reason === "missing-folder" ? ["This folder is unavailable — choose another folder", "此文件夹不可用，请选择其他文件夹"]
       : reason === "not-editable" ? ["These changes are not allowed", "不允许进行这些更改"]
         : ["Changes could not be saved — try again", "未能保存更改，请重试"];
@@ -133,32 +137,75 @@ function folderPath(folder: BrowserBookmarkLibraryFolder, folders: Map<string, B
   while (parent != null && !visited.has(parent)) { visited.add(parent); const node = folders.get(parent); if (!node) break; names.push(node.title); parent = node.folderId; }
   return names.reverse().join(" / ");
 }
-export function BookmarkEditor({ bookmark, library, onAction, onClose }: { bookmark: BrowserBookmarkLibraryBookmark; library: BrowserBookmarkLibrary; onAction: Action; onClose: () => void }) {
+// Original pWYp.eD: only navigable web URLs become anchors.
+export function bookmarkUrl(value: string) {
+  try { const url = new URL(value); return url.protocol === "http:" || url.protocol === "https:" ? url.href : null; } catch { return null; }
+}
+export function BookmarkEditor({ bookmark, library, onAction, onClose, onOpenSaved }: {
+  bookmark: BrowserBookmarkLibraryBookmark; library: BrowserBookmarkLibrary; onAction: Action;
+  onClose: () => void; onOpenSaved: (url: string) => void;
+}) {
   const { locale } = useI18n(); const text = (en: string, zh: string) => locale === "en-US" ? en : zh;
-  const nameId = useId(); const folderLabel = useId(); const [title, setTitle] = useState(bookmark.title);
+  // 49173 keeps the URL at editor-open time even if another window updates the library.
+  const [initial] = useState(bookmark);
+  const nameId = useId(), urlId = useId(), urlErrorId = useId(), folderLabel = useId();
+  const [title, setTitle] = useState(initial.title);
+  const [url, setUrl] = useState(initial.url);
   const folderTrigger = useRef<HTMLButtonElement>(null); const [folderMenu, setFolderMenu] = useState(false);
-  const [folderId, setFolderId] = useState<string | null>(bookmark.folderId ?? null);
+  const [chosenFolder, setFolderId] = useState<string | null>();
+  const folderId = chosenFolder === undefined ? bookmark.folderId ?? null : chosenFolder;
   const [folderEditor, setFolderEditor] = useState<"new" | BrowserBookmarkLibraryFolder | null>(null);
   const [pending, setPending] = useState(false); const [reason, setReason] = useState<Reason | null>(null);
+  const retryTitle = useRef(false);
   const folders = new Map(library.folders.map(folder => [folder.id, folder]));
   const selected = folderId == null ? undefined : folders.get(folderId);
-  const destinationEditable = folderId == null ? library.defaultFolderChildrenEditable : selected?.childrenEditable ?? true;
   const parentEditable = selected?.folderId == null ? library.defaultFolderChildrenEditable : folders.get(selected.folderId)?.childrenEditable ?? false;
+  const blocked = reason === "missing-bookmark" || reason === "url-conflict" || reason === "partial-update" || reason === "unconfirmed-save";
+  const busy = pending || !!folderEditor;
+  const canEdit = bookmark.editable && !blocked;
+  const invalid = reason === "invalid-url";
+  const titleChanged = title !== initial.title;
+  const urlChanged = url !== initial.url;
+  const saveDisabled = busy || (bookmark.editable && (!canEdit || (titleChanged && !title.trim())));
   const perform = async (action: BrowserBookmarkLibraryAction) => {
     setPending(true); setReason(null);
-    try { const result = await onAction(action); if (!result.ok) setReason(result.reason); return result.ok; }
-    catch { setReason("storage-unavailable"); return false; } finally { setPending(false); }
+    try {
+      const result = await onAction(action).catch(() => ({ ok: false, reason: "storage-unavailable" } as const));
+      if (result.ok) return true;
+      const unavailable = result.reason === "storage-unavailable";
+      if (unavailable && action.type === "update" && action.title !== undefined) retryTitle.current = true;
+      setReason(unavailable && action.type === "remove" ? "unconfirmed-save" : result.reason);
+      return false;
+    } finally { setPending(false); }
   };
   const save = async () => {
-    if (pending || folderEditor) return;
+    if (saveDisabled) return;
     if (!bookmark.editable) { onClose(); return; }
-    if (destinationEditable && title.trim() && await perform({ type: "update", id: bookmark.id, title, folderId })) onClose();
+    if (urlChanged && !bookmarkUrl(url)) { setReason("invalid-url"); return; }
+    if (await perform({ type: "update", id: initial.id, expectedUrl: initial.url,
+      ...((titleChanged || retryTitle.current) && { title }), ...(urlChanged && { url }),
+      ...(chosenFolder !== undefined && { folderId: chosenFolder }),
+    })) onClose();
   };
   return <form className="bookmark-editor" onSubmit={event => { event.preventDefault(); void save(); }}>
+    {bookmark.url === initial.url && bookmarkUrl(initial.url) && <button type="button" className="bookmark-button ghost"
+      disabled={busy || blocked || titleChanged || urlChanged || folderId !== (bookmark.folderId ?? null)}
+      onClick={() => onOpenSaved(initial.url)}>{text("Open in new tab", "在新标签页中打开")}</button>}
     <div className="bookmark-popover-title">{text("Bookmark", "书签")}</div>
-    <div className="bookmark-form-field"><label htmlFor={nameId}>{text("Name", "名称")}</label><input id={nameId} autoFocus required value={title} disabled={pending || !bookmark.editable} onChange={event => setTitle(event.target.value)} onFocus={event => event.target.select()} /></div>
+    <div className="bookmark-form-field"><label htmlFor={nameId}>{text("Name", "名称")}</label>
+      <input id={nameId} autoFocus value={title} disabled={pending} readOnly={!canEdit}
+        onChange={event => setTitle(event.target.value)} onFocus={event => event.target.select()} /></div>
+    <div className="bookmark-form-field">
+      <label htmlFor={urlId}>URL</label>
+      <input id={urlId} inputMode="url" spellCheck={false} value={url} disabled={pending} readOnly={!canEdit}
+        aria-invalid={invalid} aria-describedby={invalid ? urlErrorId : undefined}
+        onChange={event => { setUrl(event.target.value); if (invalid) setReason(null); }} />
+      {invalid && <p id={urlErrorId} role="alert" className="bookmark-error">
+        {text("Enter a valid HTTP or HTTPS URL", "请输入有效的 HTTP 或 HTTPS 网址")}
+      </p>}
+    </div>
     <div className="bookmark-form-field"><span id={folderLabel} className="bookmark-field-label">{text("Folder", "文件夹")}</span>
-      <button ref={folderTrigger} type="button" className="bookmark-folder-trigger" aria-labelledby={folderLabel} aria-haspopup="menu" aria-expanded={folderMenu} disabled={pending || !bookmark.editable || folderEditor != null} onClick={() => setFolderMenu(true)}>
+      <button ref={folderTrigger} type="button" className="bookmark-folder-trigger" aria-labelledby={folderLabel} aria-haspopup="menu" aria-expanded={folderMenu} disabled={busy || !canEdit} onClick={() => setFolderMenu(true)}>
         <span>{selected ? folderPath(selected, folders) : folderId != null ? text("Folder unavailable", "文件夹不可用") : text("All bookmarks", "所有书签")}</span><ChevronDown size={16} />
       </button>
       {folderMenu && <ContextMenu anchor={folderTrigger.current!} returnFocusTo={folderTrigger.current!} side="bottom" align="start" position={{ x: 0, y: 0 }} style={{ minWidth: folderTrigger.current?.getBoundingClientRect().width }} ariaLabel={text("Folder", "文件夹")} className="bookmark-folder-options" onClose={() => setFolderMenu(false)} items={[
@@ -174,9 +221,9 @@ export function BookmarkEditor({ bookmark, library, onAction, onClose }: { bookm
     </div>
     {folderEditor && <BookmarkFolderEditor key={folderEditor === "new" ? "new" : folderEditor.id} folder={folderEditor === "new" ? null : folderEditor} available={!pending} defaultFolderChildrenEditable={library.defaultFolderChildrenEditable} onAction={onAction} onCancel={() => setFolderEditor(null)} onSaved={folder => { setFolderId(folder.id); setFolderEditor(null); }} />}
     {!bookmark.editable && <p className="bookmark-help">{text("This bookmark cannot be edited", "无法编辑此书签")}</p>}
-    <BookmarkError reason={reason} />
-    <div className="bookmark-form-actions">{bookmark.editable ? <button type="button" className="bookmark-button ghost danger" disabled={pending || !!folderEditor} onClick={() => { void perform({ type: "remove", id: bookmark.id }).then(ok => { if (ok) onClose(); }); }}>{text("Remove", "移除")}</button> : <span />}
-      <div className="bookmark-form-end">{bookmark.editable && <button type="button" className="bookmark-button" aria-label={text("Cancel bookmark changes", "取消对书签所做的更改")} disabled={pending || !!folderEditor} onClick={onClose}>{text("Cancel", "取消")}</button>}<button type="submit" className="bookmark-button primary" aria-label={bookmark.editable ? text("Save bookmark changes", "保存对书签所做的更改") : text("Close bookmark editor", "关闭书签编辑器")} disabled={pending || (bookmark.editable && (!destinationEditable || !title.trim())) || !!folderEditor}>{bookmark.editable ? text("Save", "保存") : text("Close", "关闭")}</button></div>
+    {!invalid && <BookmarkError reason={reason} />}
+    <div className="bookmark-form-actions">{bookmark.editable ? <button type="button" className="bookmark-button ghost danger" disabled={busy || !canEdit} onClick={() => { void perform({ type: "remove", id: initial.id, expectedUrl: initial.url }).then(ok => { if (ok) onClose(); }); }}>{text("Remove", "移除")}</button> : <span />}
+      <div className="bookmark-form-end">{bookmark.editable && <button type="button" className="bookmark-button" aria-label={text("Cancel bookmark changes", "取消对书签所做的更改")} disabled={pending || !!folderEditor} onClick={onClose}>{text("Cancel", "取消")}</button>}<button type="submit" className="bookmark-button primary" aria-label={bookmark.editable ? text("Save bookmark changes", "保存对书签所做的更改") : text("Close bookmark editor", "关闭书签编辑器")} disabled={saveDisabled}>{bookmark.editable ? text("Save", "保存") : text("Close", "关闭")}</button></div>
     </div>
   </form>;
 }
