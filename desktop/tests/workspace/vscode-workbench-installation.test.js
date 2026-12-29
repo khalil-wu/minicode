@@ -11,8 +11,83 @@ const production = require("../../vscode-workbench-production.json");
 const source = require("../../vscode-workbench-source.json");
 const gallery = require("../../vscode-workbench-gallery.json");
 const { productionArtifactFiles, installProductionArtifact, withProductionWorkspace, runProductionCommand } = require("../../scripts/prepare-vscode-workbench");
+const { lockedPackage, extractVerified, stageNativeOutput, nativeBuildArgs, verifyMacWorkbenchOutputs } = require("../../scripts/rebuild-vscode-mac-native");
 const { WEBVIEW_CONSUMERS } = require("../../vscode-webview-protocol");
 const sha256 = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
+
+test("macOS uses the upstream Node and Electron targets separately and links Kerberos through the SDK", () => {
+  const remote = { runtime: "node", target: source.nodeVersion, forceProcessConfig: true };
+  const extension = { runtime: "electron", target: "43.8.13" };
+  const kerberos = nativeBuildArgs("kerberos", "node-headers", remote);
+  const pty = nativeBuildArgs("node-pty", "node-headers", remote);
+  const git = nativeBuildArgs("@vscode/fs-copyfile", "electron-headers", extension);
+  assert.deepEqual(kerberos, [...pty, "--kerberos_use_rtld=false"]);
+  assert.ok(pty.includes("--force-process-config") && pty.includes("--nodedir=node-headers"));
+  assert.ok(pty.includes("--target=" + source.nodeVersion) && pty.includes("--runtime=node"));
+  assert.ok(git.includes("--runtime=electron") && git.includes("--target=43.8.13") && git.includes("--nodedir=electron-headers"));
+  assert.ok(!git.includes("--force-process-config") && !git.includes("--kerberos_use_rtld=false"));
+});
+
+test("the macOS native build checks the lock and source bytes before extracting anything", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "workbench-native-source-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const { readPinnedLock } = require("../../scripts/prepare-vscode-workbench");
+  const lockfile = "pnpm-lock.yaml";
+  await fs.writeFile(path.join(root, lockfile), "changed");
+  await assert.rejects(readPinnedLock(root, process.execPath, {}, undefined, { lockfile, lockfileSHA256: sha256("pinned") }), /lockfile differs/);
+  assert.throws(() => lockedPackage({ packages: {} }, "node-pty", "1.2.0-beta.18"), /integrity/);
+  const tar = require("tar");
+  const manifest = { name: "@vscode/fs-copyfile", version: "2.0.0" };
+  await fs.mkdir(path.join(root, "package/prebuilds"), { recursive: true });
+  await fs.writeFile(path.join(root, "package/package.json"), JSON.stringify(manifest));
+  await fs.writeFile(path.join(root, "package/prebuilds/old.node"), "stale");
+  const file = path.join(root, "source.tgz");
+  await tar.c({ cwd: root, gzip: true, file }, ["package"]);
+  const archive = await fs.readFile(file), integrity = "sha512-" + crypto.createHash("sha512").update(archive).digest("base64");
+  const lock = { packages: { "@vscode/fs-copyfile@2.0.0": { resolution: { integrity } } } };
+  const pin = lockedPackage(lock, manifest.name, manifest.version);
+  const cache = new Map(), output = path.join(root, "verified");
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://registry.npmjs.org/@vscode/fs-copyfile/-/fs-copyfile-2.0.0.tgz");
+    assert.equal(options.redirect, "error");
+    return new Response(archive);
+  });
+  await assert.rejects(extractVerified(tar, cache, root, { ...pin, sha256: sha256("wrong") }, output), /integrity differs/);
+  await assert.rejects(extractVerified(tar, cache, root, { ...pin, integrity: "sha512-wrong" }, output), /integrity differs/);
+  await assert.rejects(fs.stat(output), { code: "ENOENT" });
+  await extractVerified(tar, cache, root, pin, output);
+  assert.deepEqual(await fs.readdir(output), ["package.json"]);
+  await fs.writeFile(path.join(root, sha256(pin.url) + ".tgz"), "changed");
+  await assert.rejects(extractVerified(tar, cache, root, pin, output), /archive changed/);
+});
+
+test("only the matching dependency inside the private pnpm snapshot receives a native build", async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "workbench-native-output-")));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const snapshot = path.join(root, "vscode"), output = path.join(root, "mac-native/pty.node");
+  const relative = "node_modules/node-pty/build/Release/pty.node";
+  const pin = { name: "node-pty", version: "1.2.0-beta.18" };
+  const original = path.join(root, "original"), isolated = path.join(snapshot, "node_modules/.pnpm/pty/node_modules/node-pty");
+  for (const dir of [original, isolated]) {
+    await fs.mkdir(path.join(dir, "build/Release"), { recursive: true });
+    await fs.writeFile(path.join(dir, "package.json"), JSON.stringify(pin));
+    await fs.writeFile(path.join(dir, "build/Release/pty.node"), "original");
+  }
+  await fs.mkdir(path.dirname(output));
+  await fs.writeFile(output, "recompiled");
+  const alias = path.join(snapshot, "node_modules/node-pty");
+  await fs.symlink(original, alias, "junction");
+  await assert.rejects(stageNativeOutput(snapshot, relative, output, pin), /isolated build/);
+  await fs.unlink(alias);
+  await fs.symlink(isolated, alias, "junction");
+  await assert.rejects(stageNativeOutput(snapshot, relative, output, { ...pin, version: "wrong" }), /dependency differs/);
+  assert.equal(await stageNativeOutput(snapshot, relative, output, pin), sha256("recompiled"));
+  assert.equal(await fs.readFile(path.join(snapshot, relative), "utf8"), "recompiled");
+  assert.equal(await fs.readFile(path.join(original, "build/Release/pty.node"), "utf8"), "original");
+  assert.throws(() => verifyMacWorkbenchOutputs({}, {}), /native dependency differs/);
+  const kerberos = "node_modules/kerberos/build/Release/kerberos.node";
+  assert.throws(() => verifyMacWorkbenchOutputs({ [kerberos]: "previous" }, { [kerberos]: "compiled" }), /kerberos\.node/);
+});
 
 async function createArtifact(root, marker) {
   const frame = "out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html";
