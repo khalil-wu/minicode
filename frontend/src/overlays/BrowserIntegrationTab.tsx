@@ -15,7 +15,8 @@ import {
   saveBookmarksBarVisibility,
   subscribeBookmarksBarVisibility,
 } from "../panels/browser-bookmarks";
-import { BrowserProfileImportDialog, isBrowserProfileImportAllowed } from "./BrowserProfileImportDialog";
+import { BrowserProfileImportDialog } from "./BrowserProfileImportDialog";
+import { useBrowserProfileImportPolicy } from "./useBrowserProfileImportPolicy";
 import "./BrowserIntegrationTab.css";
 import { BrowserPersonalDataSettings } from "./BrowserPersonalDataSettings";
 import { BrowserUsePermissions } from "./BrowserUsePermissions";
@@ -34,10 +35,11 @@ function BrowserControlIcon() {
   </svg>;
 }
 
-export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks }: {
+export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks, importPolicy }: {
   active?: boolean;
   panelToolbar?: HTMLDivElement | null;
   pluginLinks?: BrowserPluginLinkGroups;
+  importPolicy?: ReturnType<typeof useBrowserProfileImportPolicy>;
 }) => {
   const { t, locale, formatMessage } = useI18n();
   const { preferences, error: preferencesError, update } = useDesktopPreferences();
@@ -52,7 +54,8 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
     return () => window.removeEventListener("settings:browser-subpage-back", back);
   }, [active, section, setSection]);
   const [importOpen, setImportOpen] = useState(false);
-  const [importAllowed, setImportAllowed] = useState(false);
+  const localImportPolicy = useBrowserProfileImportPolicy(active && isDesktop() && importPolicy === undefined);
+  const { allowed: importAllowed, recheck } = importPolicy ?? localImportPolicy;
   const [browserSettings, setBrowserSettings] = useState<EmbeddedBrowserSettings>();
   const [browserError, setBrowserError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -63,7 +66,6 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
   useEffect(() => {
     if (active) return;
     setImportOpen(false);
-    setImportAllowed(false);
     if (section !== "general") setSection("general");
   }, [active, section, setSection]);
   useEffect(() => active ? subscribeBookmarksBarVisibility(setBookmarksBarVisibility) : undefined, [active]);
@@ -85,8 +87,8 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
   const formatPreferenceSaveError = (patch: DesktopPreferencesPatch): string => {
     if ("urlOpenTarget" in patch) return formatMessage({ id: "settings.general.openLinkInTargetPreference.saveError" });
     if ("localUrlOpenTarget" in patch) return formatMessage({ id: "settings.browserUse.localUrlOpenTarget.saveError" });
-    if ("annotationScreenshotsMode" in patch) return t("无法保存批注截图偏好");
-    if ("showFullUrl" in patch) return t("无法保存完整网址设置");
+    if ("annotationScreenshotsMode" in patch) return formatMessage({ id: "settings.browserUse.browser.annotationScreenshots.saveError" });
+    if ("showFullUrl" in patch) return formatMessage({ id: "settings.browserUse.showFullUrl.saveError" });
     return t("无法保存浏览器设置。");
   };
   const updatePreference = (patch: DesktopPreferencesPatch) => {
@@ -107,10 +109,6 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
       if (mounted) setBrowserError(tRef.current("无法加载浏览器设置。"));
     });
     const unsubscribe = onEmbeddedBrowserSettingsChanged(settings => { settingsRevision.current++; setBrowserSettings({ ...settings, origin: "", permissions: [] }); });
-    setImportAllowed(false);
-    void isBrowserProfileImportAllowed().then(allowed => {
-      if (mounted) setImportAllowed(allowed);
-    });
     return () => { mounted = false; unsubscribe?.(); };
   }, [active]);
   const saveBrowserSettings = async (patch: EmbeddedBrowserSettingsPatch) => {
@@ -163,24 +161,36 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
     {browserError && <p role="alert">{browserError}</p>}
     {browserSettings && <div className="settings-card settings-browser-control-card"><div className="settings-row"><div className="settings-row-copy"><BrowserControlIcon /><div><div className="settings-row-title">{t("浏览器")}</div><div className="settings-row-description">{t("允许 MiniCode 控制内置浏览器")}</div></div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("允许 MiniCode 控制内置浏览器")} aria-checked={browserSettings.browserEnabled} data-active={browserSettings.browserEnabled} disabled={saving} onClick={() => updateBrowserSettings({ browserEnabled: !browserSettings.browserEnabled })}><span /></button></div></div>}
     <section className="settings-group settings-browser-group">
-      <div className="settings-browser-group-heading">
+      <div className="settings-section-heading settings-section-heading-row settings-browser-group-heading">
         <h3 className="settings-group-title">{t("常规")}</h3>
-        {isDesktop() && (
+        {/* 49173 CBcf.eY returns null until o2Kf.p authorizes this action. */}
+        {isDesktop() && importAllowed && (
           <button
             type="button"
+            id="browser-import-profile"
+            data-settings-search-entry=""
             className="settings-action-button"
-            disabled={!importAllowed}
-            title={!importAllowed ? (locale === "en-US" ? "Browser profile import is disabled by managed policy." : "管理员策略已禁用浏览器配置导入。") : undefined}
-            onClick={() => { if (importAllowed) setImportOpen(true); }}
+            onClick={() => setImportOpen(true)}
           >
-            {t("导入…")}
+            {formatMessage({ id: "settings.browserUse.profileImport.open" })}
           </button>
         )}
       </div>
       <div className="settings-card">
         {preferences && <>
           <BrowserLinkRows preferences={preferences} update={updatePreference} onManage={() => setSection("link-destinations")} />
-          <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("显示完整 URL")}</div><div className="settings-row-description">{t("在地址栏中显示路径、查询参数和片段")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("显示完整 URL")} aria-checked={preferences.showFullUrl} data-active={preferences.showFullUrl} onClick={() => updatePreference({ showFullUrl: !preferences.showFullUrl })}><span /></button></div>
+          <div id="browser-show-full-url" data-settings-search-entry="" tabIndex={-1} className="settings-row">
+            <div className="settings-row-copy">
+              <div className="settings-row-title">{formatMessage({ id: "settings.browserUse.showFullUrl.label" })}</div>
+              <div className="settings-row-description">{t("在地址栏中显示路径、查询参数和片段")}</div>
+            </div>
+            <div className="settings-row-control">
+              <button type="button" className="settings-toggle" role="switch"
+                aria-label={formatMessage({ id: "settings.browserUse.showFullUrl.label" })}
+                aria-checked={preferences.showFullUrl} data-active={preferences.showFullUrl}
+                onClick={() => updatePreference({ showFullUrl: !preferences.showFullUrl })}><span /></button>
+            </div>
+          </div>
         </>}
         <div id="browser-bookmarks-bar" data-settings-search-entry="" tabIndex={-1} className="settings-row">
           <div className="settings-row-copy">
@@ -195,7 +205,16 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
           </div>
         </div>
         <BrowserDataSettings />
-        {isDesktop() && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("浏览历史记录")}</div><div className="settings-row-description">{t("查看和管理在内置浏览器中访问过的页面")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理浏览历史")} onClick={() => setSection("history")}>{t("管理")}</button></div>}
+        {isDesktop() && <div className="settings-row">
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{t("浏览历史记录")}</div>
+            <div className="settings-row-description">{t("查看和管理在内置浏览器中访问过的页面")}</div>
+          </div>
+          <div className="settings-row-control">
+            <button type="button" className="settings-action-button" aria-label={t("管理浏览历史")}
+              onClick={() => setSection("history")}>{t("管理")}</button>
+          </div>
+        </div>}
         <div className="settings-row">
           <div className="settings-row-copy">
             <div className="settings-row-title">{locale === "en-US" ? "Bookmarks" : "书签"}</div>
@@ -203,17 +222,30 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
               {locale === "en-US" ? "View and manage saved pages and folders" : "查看和管理已保存的页面和文件夹"}
             </div>
           </div>
-          <button
-            type="button"
-            className="settings-action-button"
-            data-testid="browser-open-bookmarks-manager"
-            aria-label={locale === "en-US" ? "Manage bookmarks" : "管理书签"}
-            onClick={() => setSection("bookmarks")}
-          >
-            {t("管理")}
-          </button>
+          <div className="settings-row-control">
+            <button type="button" className="settings-action-button" data-testid="browser-open-bookmarks-manager"
+              aria-label={locale === "en-US" ? "Manage bookmarks" : "管理书签"}
+              onClick={() => setSection("bookmarks")}>{t("管理")}</button>
+          </div>
         </div>
-        {preferences && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("批注截图")}</div><div className="settings-row-description">{t("截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量")}</div></div><SelectMenu ariaLabel={t("批注截图")} className="settings-select settings-select-regular" align="end" value={preferences.annotationScreenshotsMode} onValueChange={value => updatePreference({ annotationScreenshotsMode: value as typeof preferences.annotationScreenshotsMode })}><option value="always">{t("始终包含")}</option><option value="necessary">{t("仅限拖拽选中区域")}</option></SelectMenu></div>}
+        {preferences && <div id="browser-annotation-screenshots" data-settings-search-entry="" tabIndex={-1} className="settings-row">
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{formatMessage({ id: "settings.browserUse.browser.annotationScreenshots.label" })}</div>
+            <div className="settings-row-description">{t("截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量")}</div>
+          </div>
+          <div className="settings-row-control">
+            <SelectMenu ariaLabel={formatMessage({ id: "settings.browserUse.browser.annotationScreenshots.label" })}
+              className="settings-select settings-select-regular settings-browser-annotation-select" align="end"
+              itemRole="menuitem" menuWidth={240} sideOffset={5} popoverClassName="settings-browser-destination-menu"
+              value={preferences.annotationScreenshotsMode}
+              onValueChange={value => {
+                if (value === "always" || value === "necessary") updatePreference({ annotationScreenshotsMode: value });
+              }}>
+              <option value="always">{formatMessage({ id: "settings.browserUse.browser.annotationScreenshots.always.label" })}</option>
+              <option value="necessary">{formatMessage({ id: "settings.browserUse.browser.annotationScreenshots.necessary.label" })}</option>
+            </SelectMenu>
+          </div>
+        </div>}
       </div>
     </section>
     {isDesktop() && <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("自动填充和密码")}</h3><div className="settings-card">
@@ -295,7 +327,7 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
       </div>
     </section>}
     {isDesktop() && browserSettings && <BrowserUsePermissions settings={browserSettings.browserUse} active={active} saving={saving} onChange={mutation => saveBrowserSettings({ browserUse: mutation })} onManageSites={() => setSection("sites")} />}
-    {active && importOpen && <BrowserProfileImportDialog onClose={() => setImportOpen(false)} />}
+    {active && importOpen && <BrowserProfileImportDialog onClose={() => { setImportOpen(false); recheck(); }} />}
   </div>;
 };
 
@@ -326,7 +358,7 @@ function BrowserDataSettings() {
     }
   };
   return (
-    <div className="settings-row">
+    <div id="browser-browsing-data" data-settings-search-entry="" tabIndex={-1} className="settings-row">
       <div className="settings-row-copy">
         <div className="settings-row-title">{t("浏览数据")}</div>
         <div className="settings-row-description">{t("清除应用内浏览器中的浏览历史记录、网站数据、缓存和下载历史记录")}</div>

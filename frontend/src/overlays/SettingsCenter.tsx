@@ -12,6 +12,7 @@ import { XmarkCircleFill } from "../lib/codex-source-icons";
 import { desktop, isDesktop, runtime, type DesktopPetState } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
+import { useBrowserProfileImportPolicy } from "./useBrowserProfileImportPolicy";
 import { openDictationProviderSettings } from "../lib/dictation-preferences";
 import { browserSettingsSectionForPath, openModelsAccounts, consumePendingIntegrationSearch, consumePendingSettingsQuery, consumePendingReturnFocus, consumePendingSettingsDeepLink, captureMarketplaceReturnFocus, handleInstructionsHistory, type SettingsDeepLinkIntent, type SettingsReturnFocus } from "../lib/settings-navigation";
 import { pushToast } from "./ToastContainer";
@@ -830,6 +831,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const currentPlatform = isDesktop() ? desktop()?.platformInfo?.platform : undefined;
   const bottomPanelVisible = desktopPreferences?.showBottomPanel;
   const hasExternalShortcut = isDesktop() && desktopPreferences?.externalBrowserLinkShortcut != null;
+  const browserImportPolicy = useBrowserProfileImportPolicy(isDesktop() && settingsOpen && availableTabIds.has("browser")
+    && (activeTab === "browser" || Boolean(settingsQuery.trim())));
+  const browserImportAllowed = browserImportPolicy.allowed;
   const petApi = desktop()?.pets;
   const searchPets = settingsOpen && availableTabIds.has("pets") && Boolean(settingsQuery.trim());
   const [petOptions, setPetOptions] = useState({ size: false, visibility: false });
@@ -863,6 +867,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       if (option.settingId === EXTERNAL_BROWSER_SHORTCUT_SETTING.settingId && !hasExternalShortcut) return false;
       if (option.settingId === BROWSER_LINK_SETTINGS.pluginLinks.settingId && !pluginLinks.length) return false;
       if (option.settingId === "browser-browsing-history" && !isDesktop()) return false;
+      if (option.settingId === "browser-import-profile" && !browserImportAllowed) return false;
       if (option.tab === "personalization"
         && !isPersonalizationMemorySearchSettingAvailable(option.settingId, personalizationMemorySearchReady[settingsHostId] === true)) return false;
       if (isRemoteSettingsHost && option.settingId === STORAGE_SETTINGS.cleanup.settingId) return false;
@@ -901,7 +906,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
           };
         })
       : []),
-  ], [availableTabIds, petApi, petOptions, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableModelOptions, speedAvailable, personalizationMemorySearchReady, settingsHostId, pluginLinks.length]);
+  ], [availableTabIds, petApi, petOptions, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableModelOptions, speedAvailable, personalizationMemorySearchReady, settingsHostId, pluginLinks.length, browserImportAllowed]);
   const matchingOptions = rankSettingsSearchResults(
     availableTabs.map(tab => ({ tab: tab.id, label: tab.label, terms: tab.terms })), searchableOptions, settingsQuery, locale,
   );
@@ -1280,7 +1285,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
               {tab === "connectors" && <ConnectorsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} search={integrationSearch} editorRequest={mcpEditorRequest}
                 onEditorChange={onMcpEditorChange} />}
               {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} deepLinkIntent={connectionsDeepLink} onDeepLinkHandled={() => setConnectionsDeepLink(null)} />}
-              {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} panelToolbar={panelToolbar} pluginLinks={pluginLinks} />}
+              {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} panelToolbar={panelToolbar} pluginLinks={pluginLinks} importPolicy={browserImportPolicy} />}
               {tab === "scheduler" && <SchedulerTab active={settingsOpen && tab === activeTab} title={tr("定时任务")} description={tr("自动运行的任务和最近结果。")} />}
               {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} />}
               {tab === "features" && <FeatureFlagsTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "features" ? searchTarget.title : undefined} />}

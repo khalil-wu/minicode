@@ -182,6 +182,10 @@ describe("Native Settings search destinations", () => {
     });
     expect(browser.find(entry => entry.title === "本地 URL 打开位置")?.description).toBe("本地开发站点默认打开位置");
     expect(browser.find(entry => entry.title === "显示完整 URL")?.description).toBe("在地址栏中显示路径、查询参数和片段");
+    expect(browser.find(entry => entry.title === "导入…")?.settingId).toBe("browser-import-profile");
+    expect(browser.find(entry => entry.title === "显示完整 URL")?.settingId).toBe("browser-show-full-url");
+    expect(browser.find(entry => entry.title === "浏览数据")?.settingId).toBe("browser-browsing-data");
+    expect(browser.find(entry => entry.title === "批注截图")?.settingId).toBe("browser-annotation-screenshots");
     expect(browser.find(entry => entry.title === "书签")?.settingId).toBe("browser-bookmarks");
     expect(browser.find(entry => entry.title === "浏览历史记录")?.settingId).toBe("browser-browsing-history");
     expect(browser.find(entry => entry.title === "显示书签栏")?.settingId).toBe("browser-bookmarks-bar");

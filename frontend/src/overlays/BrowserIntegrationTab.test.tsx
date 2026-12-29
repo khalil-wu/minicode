@@ -122,7 +122,7 @@ it("leaves the saved bookmark bar mode unchanged and broadcasts only after a suc
 const importableProfile = { source: "chrome", appName: "Google Chrome", profileName: "Personal", profileDirectoryName: "Default", profilePath: "C:/Chrome/Default", rootPath: "C:/Chrome", hasHistory: true };
 
 async function openImportDialog() {
-  const trigger = screen.getByRole("button", { name: "导入…" });
+  const trigger = await screen.findByRole("button", { name: "导入…" });
   await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
   fireEvent.click(trigger);
 }
@@ -131,10 +131,10 @@ it("does not enumerate profiles while checking policy or after an unavailable po
   let reject!: (reason: Error) => void;
   isImportAllowed.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
   const view = render(<BrowserIntegrationTab />);
-  const trigger = screen.getByRole("button", { name: "导入…" });
-  expect(trigger).toHaveProperty("disabled", true);
+  // CBcf.eY only mounts the action once the managed policy allows it.
+  expect(screen.queryByRole("button", { name: "导入…" })).toBeNull();
   await act(async () => reject(new Error("policy unavailable")));
-  expect(trigger).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("button", { name: "导入…" })).toBeNull();
   view.unmount();
   isImportAllowed.mockRejectedValueOnce(new Error("policy unavailable"));
   const close = vi.fn();
@@ -146,6 +146,22 @@ it("does not enumerate profiles while checking policy or after an unavailable po
   expect(close).toHaveBeenCalledTimes(1);
 });
 
+it("shares the search policy with the import button and rechecks after a denied dialog", async () => {
+  const recheck = vi.fn();
+  const view = render(<BrowserIntegrationTab importPolicy={{ allowed: false, recheck }} />);
+  expect(screen.queryByRole("button", { name: "导入…" })).toBeNull();
+  view.rerender(<BrowserIntegrationTab importPolicy={{ allowed: true, recheck }} />);
+  const trigger = screen.getByRole("button", { name: "导入…" });
+  expect(trigger).toHaveProperty("disabled", false);
+  expect(isImportAllowed).not.toHaveBeenCalled();
+  isImportAllowed.mockResolvedValueOnce(false);
+  fireEvent.click(trigger);
+  expect((await screen.findByRole("alert")).textContent).toContain("管理员策略");
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(recheck).toHaveBeenCalledOnce();
+  expect(importProfiles).not.toHaveBeenCalled();
+  expect(importBrowserProfile).not.toHaveBeenCalled();
+});
 it("rechecks policy before submitting an existing import dialog", async () => {
   importProfiles.mockResolvedValue([importableProfile]);
   render(<BrowserProfileImportDialog onClose={vi.fn()} />);
@@ -610,13 +626,13 @@ it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: localizes all 4 browser prefe
     // 3. showFullUrl (zh-CN)
     expect(screen.getByText("在地址栏中显示路径、查询参数和片段")).toBeTruthy();
     fireEvent.click(screen.getByRole("switch", { name: "显示完整 URL" }));
-    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存完整网址设置", "error"));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存完整 URL 显示设置", "error"));
 
     // 4. annotationScreenshotsMode (zh-CN)
     expect(screen.getByText("截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^批注截图/ }));
-    fireEvent.click(screen.getByRole("option", { name: "仅限拖拽选中区域" }));
-    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存批注截图偏好", "error"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "仅限拖拽选中区域" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("未能保存标注截图偏好设置", "error"));
 
     // 5. Change downloads folder cancel (null) -> no error, no save; failure -> localized Codex copy
     pickDirectory.mockResolvedValueOnce(null);
@@ -645,7 +661,7 @@ it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: localizes all 4 browser prefe
     await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("Could not save full URL setting", "error"));
 
     fireEvent.click(screen.getByRole("button", { name: /^Annotation screenshots/ }));
-    fireEvent.click(screen.getByRole("option", { name: "Only on drag selection" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Only on drag selection" }));
     await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("Could not save annotation screenshot preference", "error"));
 
     pickDirectory.mockResolvedValueOnce("/tmp/blocked-downloads-en");
@@ -714,7 +730,7 @@ it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: re-selecting the already-sele
 
     // 3. Re-select already-selected annotationScreenshotsMode ("Always include" / always)
     fireEvent.click(screen.getByRole("button", { name: /^Annotation screenshots/ }));
-    fireEvent.click(screen.getByRole("option", { name: "Always include" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Always include" }));
     expect(preferenceUpdate).not.toHaveBeenCalled();
     expect(toastSpy).not.toHaveBeenCalled();
 
@@ -732,7 +748,11 @@ it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: re-selecting the already-sele
 it("W10SELF-10: supports bookmark import toggle and enforces managed isImportAllowed policy", async () => {
   isImportAllowed.mockResolvedValueOnce(false);
   const blockedView = render(<BrowserIntegrationTab />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "导入…" })).toHaveProperty("disabled", true));
+  await act(async () => { await isImportAllowed.mock.results.at(-1)?.value; });
+  expect(isImportAllowed).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("button", { name: "导入…" })).toBeNull();
+  expect(importProfiles).not.toHaveBeenCalled();
+  expect(importBrowserProfile).not.toHaveBeenCalled();
   blockedView.unmount();
 
   isImportAllowed.mockResolvedValue(true);

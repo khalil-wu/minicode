@@ -1,5 +1,5 @@
 import { expect, type ElectronApplication, type Page } from "@playwright/test";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "./fixtures/desktop-session";
 
@@ -57,10 +57,13 @@ test("download folder survives a cancelled picker and restart, then resets indep
   await expect.poll(loadSettings).toMatchObject({ downloadDirectory: null, promptForDownloadLocation: true });
 });
 
-test("browser settings search reveals and focuses the matching download row", async ({ desktop: { page } }) => {
+test("browser settings search reveals and focuses general and download controls", async ({ desktop: { page } }) => {
   await page.keyboard.press("ControlOrMeta+,");
   const sidebar = page.locator(".settings-workspace-sidebar");
   for (const [input, anchor] of [
+    ["显示完整 URL", "browser-show-full-url"],
+    ["浏览数据", "browser-browsing-data"],
+    ["批注截图", "browser-annotation-screenshots"],
     ["下载位置", "browser-download-location"],
     ["下载前询问保存位置", "browser-prompt-for-download-location"],
     ["下载历史记录", "browser-download-history"],
@@ -78,6 +81,52 @@ test("browser settings search reveals and focuses the matching download row", as
   await expect(page.locator(".settings-browser-download-history")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(manage).toBeVisible();
+});
+
+test("settings search can launch import and stops offering it when the policy is revoked", async ({ desktop: { page, profile } }) => {
+  await page.keyboard.press("ControlOrMeta+,");
+  const sidebar = page.locator(".settings-workspace-sidebar");
+  const result = sidebar.locator(".settings-search-result").filter({ hasText: "导入…" });
+  await sidebar.getByRole("searchbox").fill("导入…");
+  await result.click();
+  const trigger = page.locator("#browser-import-profile");
+  await expect(trigger).toBeFocused();
+  // Revoke before pressing the trigger, so the dialog must not enumerate profiles.
+  const policy = path.join(profile, "requirements.toml");
+  await writeFile(policy, "in_app_browser.allow_external_browser_settings_import = false\n", { flag: "wx" });
+  try {
+    await trigger.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "从浏览器导入" });
+    await expect(dialog.getByRole("alert")).toContainText("管理员策略");
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toHaveCount(0);
+    await sidebar.getByRole("searchbox").fill("导入…");
+    await expect(result).toHaveCount(0);
+  } finally {
+    await unlink(policy);
+  }
+});
+
+test("annotation screenshots menu supports cancellation, keyboard selection and restart", async ({ desktop }) => {
+  const settings = await openBrowserSettings(desktop.page);
+  const trigger = settings.getByRole("button", { name: /^批注截图/ });
+  const item = desktop.page.getByRole("menuitem", { name: "仅限拖拽选中区域" });
+  await expect(trigger).toHaveText("始终包含");
+  await trigger.click();
+  await expect(item).toBeVisible();
+  await desktop.page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveText("始终包含");
+  await trigger.press("ArrowDown");
+  await expect(desktop.page.getByRole("menuitem", { name: "始终包含" })).toBeFocused();
+  await desktop.page.keyboard.press("End");
+  await expect(item).toBeFocused();
+  await item.press("Enter");
+  await expect(trigger).toHaveText("仅限拖拽选中区域");
+  await expect(trigger).toBeFocused();
+  const restored = await openBrowserSettings(await desktop.restart());
+  await expect(restored.getByRole("button", { name: /^批注截图/ })).toHaveText("仅限拖拽选中区域");
 });
 
 test("link destinations, local URLs, address display and the external shortcut persist independently", async ({ desktop }) => {
