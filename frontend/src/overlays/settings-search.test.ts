@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { browserSectionForSearch } from "./settings-search";
+import { browserSiteEntries, browserSitePageForRoute, browserSiteSearchCategory } from "./browser-site-navigation";
 import { AVAILABLE_REASONING_SETTING_ID, NOTIFICATION_SETTINGS, PERSONALIZATION_SETTING_IDS, SETTINGS_OPTIONS, isPersonalizationMemorySetting, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, translateSettingsOptionDescription, type SearchableSettingsOption, type SettingsSearchPanel } from "./settings-search";
 import { formatSourceMessage, formatSourceRichMessage, translate } from "../i18n";
 
@@ -14,6 +15,27 @@ const panels: SettingsSearchPanel[] = [
 const option = (tab: SearchableSettingsOption["tab"], title: string, description = "", keywords = ""): SearchableSettingsOption => ({ tab, title, sourceTitle: title, description, keywords });
 
 describe("Native Settings search destinations", () => {
+  it("routes the browser permission catalog to the matching local category", () => {
+    const entries = catalog.filter(entry => entry.tab === "browser");
+    expect(browserSiteEntries).toHaveLength(19);
+    expect(new Set(browserSiteEntries.map(entry => entry.settingId)).size).toBe(19);
+    for (const { settingId, path, category, title } of browserSiteEntries) {
+      expect(entries.find(entry => entry.settingId === settingId)?.title).toBe(title);
+      expect(browserSiteSearchCategory(settingId)).toBe(category);
+      expect(browserSectionForSearch(settingId)).toBe("sites");
+      expect(browserSitePageForRoute(path)).toEqual({ category, origin: "" });
+    }
+    expect(browserSiteSearchCategory("browser-site-clipboard")).toBe("clipboard-read");
+    expect(browserSiteSearchCategory("browser-site-usb-devices")).toBe("usb");
+    expect(browserSiteSearchCategory("browser-site-protected-content")).toBe("mediaKeySystem");
+    expect(browserSitePageForRoute("third-party-cookies").category).toBe("cookies");
+    expect(browserSitePageForRoute("protocol-handlers").category).toBe("handlers");
+    expect(browserSitePageForRoute("camera", "https://fixture.invalid:7443/a?q=1#fragment")).toEqual({ category: null, origin: "https://fixture.invalid:7443" });
+    for (const invalid of ["file:///example", "https://user:secret@fixture.invalid", "not a URL", "javascript:alert(1)"]) {
+      expect(browserSitePageForRoute("unknown", invalid)).toEqual({ category: null, origin: "" });
+    }
+  });
+
   it.each([
     ["联系信息", "browser-contact-info", "contacts"],
     ["密码管理器", "browser-password-manager", "passwords"],

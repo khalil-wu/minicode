@@ -2,6 +2,7 @@ import type { Tab } from "./settings-shared";
 import type { TranslationKey, useI18n } from "../i18n";
 import { createNativeTextMatcher } from "../lib/native-text-matcher";
 import { notificationSoundOptions } from "../desktop/notification-sounds";
+import { browserSiteEntries, browserSiteSearchCategory } from "./browser-site-navigation";
 
 export type SettingsSearchPlatform = "darwin" | "win32" | "linux";
 export type SettingsOptionMeta = {
@@ -220,6 +221,7 @@ export function browserToolbarSection(settingId?: string) {
 }
 
 export function browserSectionForSearch(settingId?: string) {
+  if (browserSiteSearchCategory(settingId)) return "sites";
   const toolbar = browserToolbarSection(settingId);
   if (toolbar) return toolbar;
   if (settingId === "browser-browsing-history") return "history";
@@ -425,6 +427,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["网站设置", "管理内置浏览器中的摄像头和麦克风权限", "site settings permissions camera microphone popups pdf 网站 设置", {
       settingId: BROWSER_TOOLBAR_TARGETS.sites, enTitle: "Site settings", enDescription: "Control camera and microphone permissions in the built-in browser",
     }],
+    ...browserSiteEntries.map(({ title, enTitle, settingId }): OptionEntry => [title, "", "", { settingId, enTitle, enDescription: "" }]),
     ["默认使用网站工具", "允许 MiniCode 发现并调用网站提供的工具（包括 WebMCP），除非你为某个站点设置了其他权限", "site tools browser extension 网站 工具"],
     ["网站权限", "设置默认权限，并为特定网站单独配置例外", "site permissions defaults exceptions 网站 权限"],
     ["启用完整 CDP 访问权限", "允许 MiniCode 在已连接的 Browser Use 会话中使用完整的 Chrome DevTools Protocol（CDP）访问权限。完整 CDP 访问权限可让 MiniCode 检查并控制敏感的浏览器内部功能，可能使你的数据面临风险。", "cdp devtools developer mode 开发者 调试"],

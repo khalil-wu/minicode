@@ -6,6 +6,7 @@ import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { BROWSER_TOOLBAR_TARGETS } from "./settings-search";
+import type { BrowserSitePage } from "./browser-site-navigation";
 import { BrowserHistorySettings, BrowserDownloadHistory, BrowserSettingsToolbar } from "./BrowserHistorySettings";
 import { BrowserLinkDestinations, BrowserLinkRows } from "./BrowserLinkSettings";
 import type { BrowserPluginLinkGroups } from "./BrowserPluginLinks";
@@ -35,7 +36,8 @@ function BrowserControlIcon() {
   </svg>;
 }
 
-export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks, importPolicy }: {
+export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks, importPolicy, sitePage }: {
+  sitePage?: BrowserSitePage;
   active?: boolean;
   panelToolbar?: HTMLDivElement | null;
   pluginLinks?: BrowserPluginLinkGroups;
@@ -157,7 +159,7 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
   if (section === "extensions") return <BrowserExtensionsSettings active={active} panelToolbar={panelToolbar} onBack={() => setSection("general")} />;
   if (section === "passwords" || section === "contacts" || section === "sites") {
     const toBrowser = () => setSection("general");
-    return <BrowserPersonalDataSettings key={section} section={section} active={active}
+    return <BrowserPersonalDataSettings key={section} section={section} active={active} sitePage={sitePage}
       breadcrumb={(current, navigation) => <BrowserSettingsToolbar
         active={active} panelToolbar={panelToolbar} current={current} ancestor={navigation?.ancestor}
         searchTargetId={navigation?.ancestor ? undefined : BROWSER_TOOLBAR_TARGETS[section]}
