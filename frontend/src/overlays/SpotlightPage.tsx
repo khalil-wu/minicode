@@ -71,8 +71,13 @@ export function SpotlightPage({
   standalone?: boolean;
   onClose?: () => void;
 }) {
-  const { locale } = useI18n();
+  const { locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
+  const fmt = useCallback(
+    (id: string, zh: string, en: string) =>
+      formatMessage({ id, defaultMessage: isEn ? en : zh }),
+    [formatMessage, isEn],
+  );
   const initialScope = useSpotlightStore((state) => state.initialScope);
   const initialQuery = useSpotlightStore((state) => state.initialQuery);
   const returnFocusTo = useSpotlightStore((state) => state.returnFocusTo);
@@ -95,6 +100,7 @@ export function SpotlightPage({
   const [textResults, setTextResults] = useState<WorkspaceSearchFile[]>([]);
   const [textLoading, setTextLoading] = useState(false);
   const [textError, setTextError] = useState("");
+  const [openError, setOpenError] = useState(false);
   const [optionsFocused, setOptionsFocused] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -240,9 +246,43 @@ export function SpotlightPage({
   }, [scope, trimmedQuery, effectiveRoot, fileMask, caseSensitive, regexMode]);
 
   const finishClose = useCallback(() => {
+    setOpenError(false);
     if (onClose) onClose();
     else useSpotlightStore.getState().closeSpotlight();
   }, [onClose]);
+
+  const runSpotlightItem = useCallback((item: SpotlightItem) => {
+    setOpenError(false);
+    try {
+      const maybePromise = item.run();
+      if (maybePromise && typeof maybePromise.then === "function") {
+        void maybePromise.catch(() => {
+          setOpenError(true);
+        });
+      }
+    } catch {
+      setOpenError(true);
+    }
+  }, []);
+
+  const getScopeLabel = useCallback((tabScope: UnifiedSearchScope) => {
+    switch (tabScope) {
+      case "all":
+        return fmt("codex.commandMenu.scope.everywhere", SCOPE_LABELS.all.zh, SCOPE_LABELS.all.en);
+      case "chats":
+        return fmt("codex.commandMenu.scope.chats", SCOPE_LABELS.chats.zh, SCOPE_LABELS.chats.en);
+      case "actions":
+        return fmt("codex.commandMenu.scope.actions", SCOPE_LABELS.actions.zh, SCOPE_LABELS.actions.en);
+      case "files":
+        return fmt("codex.commandMenu.scope.files", SCOPE_LABELS.files.zh, SCOPE_LABELS.files.en);
+      case "text":
+        return fmt("codex.commandMenu.scope.text", SCOPE_LABELS.text.zh, SCOPE_LABELS.text.en);
+      case "browser":
+        return formatMessage({ id: "codex.commandMenu.browserTabs", defaultMessage: SCOPE_LABELS.browser.en });
+      case "skills":
+        return fmt("codex.spotlight.scope.skills", SCOPE_LABELS.skills.zh, SCOPE_LABELS.skills.en);
+    }
+  }, [fmt, formatMessage]);
 
   const browserTabs = useMemo<BrowserWorkbenchTab[]>(() => {
     const state = useAppStore.getState();
@@ -357,12 +397,16 @@ export function SpotlightPage({
         badge: isForeignHost ? hostLabel : (hit.message_id ? (isEn ? "Match" : "内容匹配") : undefined),
         hostId: targetHostId,
         run: async () => {
-          await navigateToHostConversation({
+          const result = await navigateToHostConversation({
             conversationId: target.id,
             hostId: targetHostId,
             hostName: hostLabel,
             messageId: hit.message_id || undefined,
           });
+          if (!result.ok) {
+            setOpenError(true);
+            return;
+          }
           finishClose();
         },
       });
@@ -381,10 +425,14 @@ export function SpotlightPage({
         subtitle: conv.workspaceRoot || (isEn ? "Standalone chat" : "独立聊天"),
         hostId: currentHostId,
         run: async () => {
-          await navigateToHostConversation({
+          const result = await navigateToHostConversation({
             conversationId: conv.id,
             hostId: currentHostId,
           });
+          if (!result.ok) {
+            setOpenError(true);
+            return;
+          }
           finishClose();
         },
       });
@@ -395,7 +443,7 @@ export function SpotlightPage({
         preview.push({
           id: "chat:view-all",
           scope: "chats",
-          title: isEn ? "View all chat results…" : "查看全部聊天结果…",
+          title: fmt("codex.spotlight.viewAllChats", "查看全部聊天结果…", "View all chat results…"),
           subtitle: isEn
             ? `Switch to Chats to browse all ${items.length}${chatSearch.hasMore ? "+" : ""} results`
             : `切换到“聊天”查看全部 ${items.length}${chatSearch.hasMore ? "+" : ""} 条结果`,
@@ -575,7 +623,7 @@ export function SpotlightPage({
     } else if (event.key === "Enter" && document.activeElement !== maskInputRef.current) {
       if (items[clampedIndex]) {
         event.preventDefault();
-        void items[clampedIndex].run();
+        runSpotlightItem(items[clampedIndex]);
       }
     }
   };
@@ -589,265 +637,301 @@ export function SpotlightPage({
     return <Sparkles size={14} aria-hidden="true" />;
   };
 
+  const searchPlaceholder = scope === "text"
+    ? fmt("codex.spotlight.textSearchPlaceholder", "在文件中全文搜索…", "Search text in files…")
+    : scope === "files"
+      ? fmt("codex.commandMenu.fileSearchPlaceholder", "搜索工作区文件…", "Search files")
+      : scope === "chats"
+        ? fmt("codex.commandMenu.chatSearchPlaceholder", "搜索聊天…", "Search chats")
+        : scope === "actions"
+          ? fmt("codex.commandMenu.actionSearchPlaceholder", "搜索命令…", "Search actions")
+          : fmt("codex.commandMenu.desktopSearchPlaceholder", "搜索聊天、命令、文件、文本、浏览器标签页与技能…", "Search");
+
   const content = (
     <div
-      ref={standalone ? undefined : dialogRef}
-      className={`mc-spotlight-surface${standalone ? " mc-spotlight-standalone" : ""}`}
-      role={standalone ? "main" : "dialog"}
-      aria-modal={standalone ? undefined : true}
-      aria-label={isEn ? "Spotlight Search" : "全局 Spotlight 搜索"}
-      tabIndex={-1}
+      className={`command-menu-dialog global-command-menu-dialog unified-search-dialog mc-spotlight-dialog-frame${standalone ? " mc-spotlight-dialog-standalone" : ""}`}
       onClick={(event) => event.stopPropagation()}
-      onKeyDown={handleSurfaceKeyDown}
     >
-      <div className="mc-spotlight-input-row">
-        <Search size={16} aria-hidden="true" />
-        <input
-          ref={inputRef}
-          type="text"
-          role="combobox"
-          aria-expanded="true"
-          aria-controls="mc-spotlight-listbox"
-          aria-activedescendant={items[clampedIndex] ? `spotlight-option-${items[clampedIndex].id}` : undefined}
-          aria-label={isEn ? "Spotlight search query" : "Spotlight 搜索内容"}
-          placeholder={
-            scope === "text"
-              ? (isEn ? "Search text in files…" : "在文件中全文搜索…")
-              : scope === "files"
-                ? (isEn ? "Search workspace files…" : "搜索工作区文件…")
-                : (isEn ? "Search chats, actions, files, text, browser tabs, skills…" : "搜索聊天、命令、文件、文本、浏览器标签页与技能…")
-          }
-          value={query}
-          autoFocus
-          onFocus={() => setOptionsFocused(false)}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        {query && (
-          <button
-            type="button"
-            className="mc-spotlight-icon-btn"
-            aria-label={isEn ? "Clear query" : "清除搜索"}
-            onClick={() => {
-              setQuery("");
-              inputRef.current?.focus();
+      <div className="mc-spotlight-motion" data-open="true">
+        <div
+          ref={standalone ? undefined : dialogRef}
+          className={`mc-spotlight-surface unified-search-surface${standalone ? " mc-spotlight-standalone" : ""}`}
+          data-command-menu-variant={standalone ? "standalone" : undefined}
+          data-desktop-search=""
+          data-desktop-search-query={trimmedQuery ? "" : undefined}
+          role={standalone ? "main" : "dialog"}
+          aria-modal={standalone ? undefined : true}
+          aria-label={fmt("codex.spotlight.title", "全局 Spotlight 搜索", "Spotlight Search")}
+          tabIndex={-1}
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={handleSurfaceKeyDown}
+        >
+          <div className="mc-spotlight-input-row">
+            <Search size={16} aria-hidden="true" />
+            <input
+              ref={inputRef}
+              type="text"
+              role="combobox"
+              aria-expanded="true"
+              aria-controls="mc-spotlight-listbox"
+              aria-activedescendant={items[clampedIndex] ? `spotlight-option-${items[clampedIndex].id}` : undefined}
+              aria-label={fmt("codex.spotlight.queryLabel", "Spotlight 搜索内容", "Spotlight search query")}
+              placeholder={searchPlaceholder}
+              value={query}
+              autoFocus
+              onFocus={() => setOptionsFocused(false)}
+              onChange={(event) => {
+                setOpenError(false);
+                setQuery(event.target.value);
+              }}
+            />
+            {query && (
+              <button
+                type="button"
+                className="mc-spotlight-icon-btn"
+                aria-label={fmt("codex.spotlight.clearQuery", "清除搜索", "Clear query")}
+                onClick={() => {
+                  setOpenError(false);
+                  setQuery("");
+                  inputRef.current?.focus();
+                }}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <div
+            ref={scopeTabListRef}
+            className="mc-spotlight-scopes"
+            data-search-tabs=""
+            role="tablist"
+            aria-label={fmt("codex.commandMenu.searchScopes", "搜索作用域", "Search in")}
+          >
+            {UNIFIED_SEARCH_SCOPES.map((tabScope) => {
+              const selected = scope === tabScope;
+              return (
+                <button
+                  key={tabScope}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  className="mc-spotlight-scope-pill"
+                  data-active={selected ? "true" : undefined}
+                  onClick={() => {
+                    setOpenError(false);
+                    setScope(tabScope);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  {getScopeLabel(tabScope)}
+                </button>
+              );
+            })}
+          </div>
+
+          {(scope === "files" || scope === "text") && (
+            <div
+              className="mc-spotlight-options-bar"
+              data-testid="spotlight-search-options"
+              data-search-options=""
+              role="toolbar"
+              tabIndex={-1}
+              aria-label={fmt("codex.commandMenu.searchOptions", "搜索选项", "Search options")}
+            >
+              {scope === "text" && (
+                <label className="mc-spotlight-mask-field">
+                  <span>{isEn ? "File types" : "文件掩码"}</span>
+                  <input
+                    ref={maskInputRef}
+                    type="text"
+                    aria-label={isEn ? "File types glob filter" : "文件类型掩码"}
+                    placeholder="*.ts, *.tsx"
+                    value={fileMask}
+                    onFocus={() => setOptionsFocused(true)}
+                    onChange={(event) => setFileMask(event.target.value)}
+                  />
+                </label>
+              )}
+              {scope === "text" && (
+                <>
+                  <button
+                    type="button"
+                    className="mc-spotlight-option-toggle"
+                    aria-pressed={caseSensitive}
+                    data-active={caseSensitive ? "true" : undefined}
+                    onClick={() => setCaseSensitive((value) => !value)}
+                  >
+                    Aa
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-spotlight-option-toggle"
+                    aria-pressed={regexMode}
+                    data-active={regexMode ? "true" : undefined}
+                    onClick={() => setRegexMode((value) => !value)}
+                  >
+                    .*
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="mc-spotlight-folder-btn"
+                title={effectiveRoot || fmt("codex.commandMenu.chooseSearchFolder", "选择要搜索的文件夹", "Choose a folder to search files")}
+                onClick={() => { void handleChooseSearchFolder(); }}
+              >
+                <FolderOpen size={13} aria-hidden="true" />
+                <span>{effectiveRoot ? effectiveRoot.split(/[/\\]/).filter(Boolean).pop() || effectiveRoot : (isEn ? "Choose folder" : "选择文件夹")}</span>
+              </button>
+            </div>
+          )}
+
+          {scope === "text" && maskHistory.length > 0 && (
+            <div className="mc-spotlight-mask-history" aria-label={isEn ? "Previous file types" : "历史文件掩码"}>
+              <History size={12} aria-hidden="true" />
+              <span className="mc-spotlight-mask-history-label">{isEn ? "Previous:" : "最近掩码："}</span>
+              {maskHistory.map((mask) => (
+                <button
+                  key={mask}
+                  type="button"
+                  className="mc-spotlight-mask-chip"
+                  onClick={() => setFileMask(mask)}
+                >
+                  {mask}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div
+            id="mc-spotlight-listbox"
+            className="mc-spotlight-results"
+            role="listbox"
+            aria-label={fmt("codex.spotlight.resultsLabel", "Spotlight 搜索结果", "Spotlight results")}
+            onScroll={(event) => {
+              if (scope !== "chats" || !chatSearch.hasMore || chatSearch.loading || chatSearch.error) return;
+              const list = event.currentTarget;
+              if (list.scrollHeight - list.scrollTop - list.clientHeight < 80) {
+                chatSearch.loadMore();
+              }
             }}
           >
-            <X size={14} aria-hidden="true" />
-          </button>
+            {(() => {
+              const scopeLoading = scope === "chats"
+                ? chatSearch.loading
+                : scope === "files"
+                  ? filesLoading
+                  : scope === "text"
+                    ? textLoading
+                    : scope === "all"
+                      ? (filesLoading || chatSearch.loading)
+                      : false;
+              const showChatError = (scope === "chats" || scope === "all") && Boolean(chatSearch.error);
+              const showTextError = scope === "text" && Boolean(textError);
+              const hasScopeError = showChatError || showTextError;
+              return (
+                <>
+                  {scopeLoading && items.length === 0 && (
+                    <div className="mc-spotlight-status" role="status">
+                      {fmt("codex.spotlight.searching", "正在搜索…", "Searching…")}
+                    </div>
+                  )}
+                  {showTextError && <div className="mc-spotlight-error" role="alert">{textError}</div>}
+                  {showChatError && (
+                    <div
+                      className="mc-spotlight-error"
+                      role="alert"
+                      data-testid="spotlight-chat-search-error"
+                      style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, flexWrap: "wrap" }}
+                    >
+                      <span>{chatSearch.error}</span>
+                      <button
+                        type="button"
+                        className="mc-spotlight-option-toggle"
+                        data-testid="spotlight-chat-search-retry"
+                        onClick={() => chatSearch.retry()}
+                      >
+                        {fmt("codex.spotlight.retry", "重试", "Retry")}
+                      </button>
+                    </div>
+                  )}
+                  {!scopeLoading && !hasScopeError && items.length === 0 && (
+                    <div className="mc-spotlight-empty">
+                      {scope === "text" && !trimmedQuery
+                        ? (isEn ? "Type text to search across workspace files (supports glob masks like *.ts)." : "输入关键词以全文检索工作区文件（支持 *.ts 等文件掩码）。")
+                        : scope === "browser"
+                          ? (isEn ? "No matching browser tabs open." : "当前没有匹配的内置浏览器标签页。")
+                          : fmt("codex.spotlight.noMatches", "未找到匹配结果。", "No matching results.")}
+                    </div>
+                  )}
+                  {items.map((item, idx) => {
+                    const selected = idx === clampedIndex;
+                    return (
+                      <button
+                        key={item.id}
+                        id={`spotlight-option-${item.id}`}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className="mc-spotlight-option"
+                        data-selected={selected ? "true" : undefined}
+                        data-host-id={item.hostId}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => runSpotlightItem(item)}
+                      >
+                        <span className="mc-spotlight-option-icon">{renderScopeIcon(item.scope)}</span>
+                        <span className="mc-spotlight-option-copy">
+                          <span className="mc-spotlight-option-title">{item.title}</span>
+                          {item.subtitle && <span className="mc-spotlight-option-subtitle">{item.subtitle}</span>}
+                        </span>
+                        {item.badge && <kbd className="mc-kbd">{item.badge}</kbd>}
+                      </button>
+                    );
+                  })}
+                  {scope === "chats" && chatSearch.hasMore && !chatSearch.error && (
+                    <div style={{ display: "flex", justifyContent: "center", padding: "8px 0" }}>
+                      <button
+                        type="button"
+                        className="mc-spotlight-option-toggle"
+                        data-testid="spotlight-chat-load-more"
+                        disabled={chatSearch.loading}
+                        onClick={() => chatSearch.loadMore()}
+                      >
+                        {chatSearch.loading
+                          ? fmt("codex.spotlight.loadingMore", "正在加载更多…", "Loading more…")
+                          : fmt("codex.spotlight.loadMore", "加载更多", "Load more")}
+                      </button>
+                    </div>
+                  )}
+                  {scopeLoading && items.length > 0 && !(scope === "chats" && chatSearch.hasMore) && (
+                    <div className="mc-spotlight-status" role="status">
+                      {fmt("codex.spotlight.searching", "正在搜索…", "Searching…")}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+
+          <footer className="mc-spotlight-footer" aria-hidden="true">
+            <span><kbd className="mc-kbd">Tab</kbd> {isEn ? "Switch scope" : "切换作用域"}</span>
+            <span><kbd className="mc-kbd">F6</kbd> {isEn ? "Focus options" : "聚焦选项"}</span>
+            <span><kbd className="mc-kbd">↑↓</kbd> {isEn ? "Navigate" : "选择"}</span>
+            <span><kbd className="mc-kbd">↵</kbd> {isEn ? "Open" : "打开"}</span>
+            {!standalone && <span><kbd className="mc-kbd">Esc</kbd> {isEn ? "Close" : "关闭"}</span>}
+          </footer>
+        </div>
+        {openError && (
+          <div className="mc-spotlight-open-error" role="alert">
+            {fmt(
+              "codex.spotlight.openError",
+              "无法打开此项目，请重试。",
+              "Could not open this item. Try again",
+            )}
+          </div>
         )}
       </div>
-
-      <div
-        ref={scopeTabListRef}
-        className="mc-spotlight-scopes"
-        role="tablist"
-        aria-label={isEn ? "Search scopes" : "搜索作用域"}
-      >
-        {UNIFIED_SEARCH_SCOPES.map((tabScope) => {
-          const selected = scope === tabScope;
-          return (
-            <button
-              key={tabScope}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              className="mc-spotlight-scope-pill"
-              data-active={selected ? "true" : undefined}
-              onClick={() => {
-                setScope(tabScope);
-                inputRef.current?.focus();
-              }}
-            >
-              {isEn ? SCOPE_LABELS[tabScope].en : SCOPE_LABELS[tabScope].zh}
-            </button>
-          );
-        })}
-      </div>
-
-      {(scope === "files" || scope === "text") && (
-        <div className="mc-spotlight-options-bar" data-testid="spotlight-search-options">
-          {scope === "text" && (
-            <label className="mc-spotlight-mask-field">
-              <span>{isEn ? "File types" : "文件掩码"}</span>
-              <input
-                ref={maskInputRef}
-                type="text"
-                aria-label={isEn ? "File types glob filter" : "文件类型掩码"}
-                placeholder="*.ts, *.tsx"
-                value={fileMask}
-                onFocus={() => setOptionsFocused(true)}
-                onChange={(event) => setFileMask(event.target.value)}
-              />
-            </label>
-          )}
-          {scope === "text" && (
-            <>
-              <button
-                type="button"
-                className="mc-spotlight-option-toggle"
-                aria-pressed={caseSensitive}
-                data-active={caseSensitive ? "true" : undefined}
-                onClick={() => setCaseSensitive((value) => !value)}
-              >
-                Aa
-              </button>
-              <button
-                type="button"
-                className="mc-spotlight-option-toggle"
-                aria-pressed={regexMode}
-                data-active={regexMode ? "true" : undefined}
-                onClick={() => setRegexMode((value) => !value)}
-              >
-                .*
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            className="mc-spotlight-folder-btn"
-            title={effectiveRoot || (isEn ? "Choose a folder to search files" : "选择要搜索的文件夹")}
-            onClick={() => { void handleChooseSearchFolder(); }}
-          >
-            <FolderOpen size={13} aria-hidden="true" />
-            <span>{effectiveRoot ? effectiveRoot.split(/[/\\]/).filter(Boolean).pop() || effectiveRoot : (isEn ? "Choose folder" : "选择文件夹")}</span>
-          </button>
-        </div>
-      )}
-
-      {scope === "text" && maskHistory.length > 0 && (
-        <div className="mc-spotlight-mask-history" aria-label={isEn ? "Previous file types" : "历史文件掩码"}>
-          <History size={12} aria-hidden="true" />
-          <span className="mc-spotlight-mask-history-label">{isEn ? "Previous:" : "最近掩码："}</span>
-          {maskHistory.map((mask) => (
-            <button
-              key={mask}
-              type="button"
-              className="mc-spotlight-mask-chip"
-              onClick={() => setFileMask(mask)}
-            >
-              {mask}
-            </button>
-          ))}
-        </div>
-      )}
-
-      <div
-        id="mc-spotlight-listbox"
-        className="mc-spotlight-results"
-        role="listbox"
-        aria-label={isEn ? "Spotlight results" : "Spotlight 搜索结果"}
-        onScroll={(event) => {
-          if (scope !== "chats" || !chatSearch.hasMore || chatSearch.loading || chatSearch.error) return;
-          const list = event.currentTarget;
-          if (list.scrollHeight - list.scrollTop - list.clientHeight < 80) {
-            chatSearch.loadMore();
-          }
-        }}
-      >
-        {(() => {
-          const scopeLoading = scope === "chats"
-            ? chatSearch.loading
-            : scope === "files"
-              ? filesLoading
-              : scope === "text"
-                ? textLoading
-                : scope === "all"
-                  ? (filesLoading || chatSearch.loading)
-                  : false;
-          const showChatError = (scope === "chats" || scope === "all") && Boolean(chatSearch.error);
-          const showTextError = scope === "text" && Boolean(textError);
-          const hasScopeError = showChatError || showTextError;
-          return (
-            <>
-              {scopeLoading && items.length === 0 && (
-                <div className="mc-spotlight-status" role="status">
-                  {isEn ? "Searching…" : "正在搜索…"}
-                </div>
-              )}
-              {showTextError && <div className="mc-spotlight-error" role="alert">{textError}</div>}
-              {showChatError && (
-                <div
-                  className="mc-spotlight-error"
-                  role="alert"
-                  data-testid="spotlight-chat-search-error"
-                  style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, flexWrap: "wrap" }}
-                >
-                  <span>{chatSearch.error}</span>
-                  <button
-                    type="button"
-                    className="mc-spotlight-option-toggle"
-                    data-testid="spotlight-chat-search-retry"
-                    onClick={() => chatSearch.retry()}
-                  >
-                    {isEn ? "Retry" : "重试"}
-                  </button>
-                </div>
-              )}
-              {!scopeLoading && !hasScopeError && items.length === 0 && (
-                <div className="mc-spotlight-empty">
-                  {scope === "text" && !trimmedQuery
-                    ? (isEn ? "Type text to search across workspace files (supports glob masks like *.ts)." : "输入关键词以全文检索工作区文件（支持 *.ts 等文件掩码）。")
-                    : scope === "browser"
-                      ? (isEn ? "No matching browser tabs open." : "当前没有匹配的内置浏览器标签页。")
-                      : (isEn ? "No matching results." : "未找到匹配结果。")}
-                </div>
-              )}
-              {items.map((item, idx) => {
-                const selected = idx === clampedIndex;
-                return (
-                  <button
-                    key={item.id}
-                    id={`spotlight-option-${item.id}`}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    className="mc-spotlight-option"
-                    data-selected={selected ? "true" : undefined}
-                    data-host-id={item.hostId}
-                    onMouseEnter={() => setActiveIndex(idx)}
-                    onClick={() => { void item.run(); }}
-                  >
-                    <span className="mc-spotlight-option-icon">{renderScopeIcon(item.scope)}</span>
-                    <span className="mc-spotlight-option-copy">
-                      <span className="mc-spotlight-option-title">{item.title}</span>
-                      {item.subtitle && <span className="mc-spotlight-option-subtitle">{item.subtitle}</span>}
-                    </span>
-                    {item.badge && <kbd className="mc-kbd">{item.badge}</kbd>}
-                  </button>
-                );
-              })}
-              {scope === "chats" && chatSearch.hasMore && !chatSearch.error && (
-                <div style={{ display: "flex", justifyContent: "center", padding: "8px 0" }}>
-                  <button
-                    type="button"
-                    className="mc-spotlight-option-toggle"
-                    data-testid="spotlight-chat-load-more"
-                    disabled={chatSearch.loading}
-                    onClick={() => chatSearch.loadMore()}
-                  >
-                    {chatSearch.loading
-                      ? (isEn ? "Loading more…" : "正在加载更多…")
-                      : (isEn ? "Load more" : "加载更多")}
-                  </button>
-                </div>
-              )}
-              {scopeLoading && items.length > 0 && !(scope === "chats" && chatSearch.hasMore) && (
-                <div className="mc-spotlight-status" role="status">
-                  {isEn ? "Searching…" : "正在搜索…"}
-                </div>
-              )}
-            </>
-          );
-        })()}
-      </div>
-
-      <footer className="mc-spotlight-footer" aria-hidden="true">
-        <span><kbd className="mc-kbd">Tab</kbd> {isEn ? "Switch scope" : "切换作用域"}</span>
-        <span><kbd className="mc-kbd">F6</kbd> {isEn ? "Focus options" : "聚焦选项"}</span>
-        <span><kbd className="mc-kbd">↑↓</kbd> {isEn ? "Navigate" : "选择"}</span>
-        <span><kbd className="mc-kbd">↵</kbd> {isEn ? "Open" : "打开"}</span>
-        {!standalone && <span><kbd className="mc-kbd">Esc</kbd> {isEn ? "Close" : "关闭"}</span>}
-      </footer>
     </div>
   );
 
@@ -856,7 +940,15 @@ export function SpotlightPage({
   }
 
   return (
-    <div className="mc-spotlight-backdrop" onClick={finishClose}>
+    <div
+      className="mc-spotlight-backdrop"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) finishClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) finishClose();
+      }}
+    >
       {content}
     </div>
   );

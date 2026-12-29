@@ -1179,4 +1179,91 @@ describe("SessionRow hydration status", () => {
     fireEvent.keyDown(button, { key: "F10", shiftKey: true });
     expect(onSetMenuFor).toHaveBeenCalledTimes(2);
   });
+
+  it("supports archivePreview mode: opens archived preview, keeps unarchive, and disables pin/drag/menu/rename/hover-card/status indicators", () => {
+    vi.useFakeTimers();
+    const onOpenArchived = vi.fn();
+    const onArchive = vi.fn();
+    const onPin = vi.fn();
+    const onStartRename = vi.fn();
+    const onSwitch = vi.fn();
+    const onSetMenuFor = vi.fn();
+    const archivedConversation = {
+      id: "arch-preview-1",
+      title: "Archived Preview Thread",
+      updatedAt: "2026-12-20T10:00:00Z",
+      archived: true,
+      hasUnreadTurn: true,
+      summary: "Should not appear in hover card",
+    };
+    try {
+      const { container } = render(
+        <SessionRow
+          {...callbacks}
+          conversation={archivedConversation}
+          sessionStatus="running"
+          active={false}
+          archivePreview
+          onOpenArchived={onOpenArchived}
+          onArchive={onArchive}
+          onPin={onPin}
+          onStartRename={onStartRename}
+          onSwitch={onSwitch}
+          onSetMenuFor={onSetMenuFor}
+          dictationPhase="recording"
+          menuOpen={false}
+          renaming={false}
+          renameValue=""
+          waitingLabel={null}
+        />,
+      );
+
+      const row = container.querySelector<HTMLElement>('[data-session-row="true"]')!;
+      const button = screen.getByRole("button", { name: "Archived Preview Thread" }) as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      expect(button.hasAttribute("aria-haspopup")).toBe(false);
+      expect(button.hasAttribute("aria-expanded")).toBe(false);
+      expect(button.hasAttribute("aria-keyshortcuts")).toBe(false);
+      expect(row.hasAttribute("draggable")).toBe(false);
+      expect(row.hasAttribute("data-unread")).toBe(false);
+      expect(row.hasAttribute("data-sidebar-cycle-item")).toBe(true);
+
+      // Status, unread, and dictation indicators suppressed on archive preview rows.
+      expect(screen.queryByLabelText("任务运行中")).toBeNull();
+      expect(screen.queryByLabelText("未读")).toBeNull();
+      expect(screen.queryByTestId("session-row-dictation-badge")).toBeNull();
+
+      // Clicking opens archived preview instead of switching live thread.
+      fireEvent.click(button);
+      expect(onOpenArchived).toHaveBeenCalledExactlyOnceWith(archivedConversation);
+      expect(onSwitch).not.toHaveBeenCalled();
+
+      // Double-click does not trigger rename.
+      fireEvent.doubleClick(screen.getByText("Archived Preview Thread"));
+      expect(onStartRename).not.toHaveBeenCalled();
+
+      // Context menu and keyboard shortcuts are suppressed.
+      fireEvent.contextMenu(row);
+      fireEvent.keyDown(row, { key: "ContextMenu" });
+      fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+      expect(onSetMenuFor).not.toHaveBeenCalled();
+      expect(screen.queryByRole("menu")).toBeNull();
+
+      // Pin button hidden; unarchive button stays available.
+      expect(row.querySelector(".session-row-pin")).toBeNull();
+      const unarchiveBtn = row.querySelector<HTMLButtonElement>(".session-row-archive button")!;
+      expect(unarchiveBtn).toBeTruthy();
+      fireEvent.pointerEnter(row);
+      fireEvent.pointerEnter(unarchiveBtn);
+      fireEvent.pointerLeave(unarchiveBtn, { relatedTarget: row });
+      act(() => { vi.advanceTimersByTime(600); });
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+
+      fireEvent.click(unarchiveBtn);
+      expect(onArchive).toHaveBeenCalledExactlyOnceWith("arch-preview-1", false);
+      expect(onPin).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

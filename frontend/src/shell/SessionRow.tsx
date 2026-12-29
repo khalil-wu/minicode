@@ -36,6 +36,8 @@ export type SessionRowProps = {
   sessionStatus: "running" | "waiting" | "idle" | "error";
   active: boolean;
   deleting?: boolean;
+  archivePreview?: boolean;
+  onOpenArchived?: (conversation: ConversationMeta) => void;
   menuOpen: boolean;
   renaming: boolean;
   renameValue: string;
@@ -159,6 +161,8 @@ const SessionRowComponent = ({
   sessionStatus,
   active,
   deleting,
+  archivePreview = false,
+  onOpenArchived,
   menuOpen,
   renaming,
   renameValue,
@@ -254,7 +258,7 @@ const SessionRowComponent = ({
   const rowMenu = (c.environment ?? "local") === "local";
   const host = menuOpen && rowMenu && contextInvocation && !contextInvocation.webFallback ? desktop() : undefined;
   const nativeMenu = host?.platformInfo?.platform === "darwin" ? host.menu?.showContextMenu : undefined;
-  const showPinAction = showArchiveAction && !c.archived && Boolean(onPin || onRemoveFromSection);
+  const showPinAction = showArchiveAction && !archivePreview && !c.archived && Boolean(onPin || onRemoveFromSection);
   const previewActionCount = Number(showArchiveAction) + Number(showPinAction);
   const archiveActionLabel = formatMessage({ id: "chatgptConversations.sidebar.archive", defaultMessage: "Archive chat" });
   const pinLabel = onRemoveFromSection
@@ -312,6 +316,7 @@ const SessionRowComponent = ({
   }, []);
 
   const scheduleHoverOpen = useCallback(() => {
+    if (archivePreview) return;
     pointerInsideRef.current = true;
     if (renaming || menuOpen || deleting) return;
     if (closeTimerRef.current !== null) {
@@ -325,7 +330,7 @@ const SessionRowComponent = ({
       const pos = computeHoverCardPosition();
       if (pos) setHoverCardPosition(pos);
     }, HOVER_CARD_OPEN_DELAY_MS);
-  }, [computeHoverCardPosition, deleting, hoverCardOpen, menuOpen, renaming]);
+  }, [archivePreview, computeHoverCardPosition, deleting, hoverCardOpen, menuOpen, renaming]);
 
   const scheduleHoverClose = useCallback(() => {
     pointerInsideRef.current = false;
@@ -353,8 +358,8 @@ const SessionRowComponent = ({
 
   useEffect(() => clearHoverTimers, [clearHoverTimers]);
   useEffect(() => {
-    if (renaming || menuOpen || deleting) closeHoverCardImmediately();
-  }, [closeHoverCardImmediately, deleting, menuOpen, renaming]);
+    if (archivePreview || renaming || menuOpen || deleting) closeHoverCardImmediately();
+  }, [archivePreview, closeHoverCardImmediately, deleting, menuOpen, renaming]);
   useEffect(() => {
     if (!hoverCardOpen) return;
     const onEscape = (event: KeyboardEvent) => {
@@ -519,29 +524,29 @@ const SessionRowComponent = ({
       className="session-row-hover"
       data-session-row="true"
       data-recent-row={recentRow || undefined}
-      data-sidebar-cycle-item={!deleting && !renaming && !c.archived ? "" : undefined}
+      data-sidebar-cycle-item={!deleting && !renaming && (!c.archived || archivePreview) ? "" : undefined}
       data-session-thread-id={!deleting && !renaming ? c.id : undefined}
       data-session-presentation={presentationId}
       data-active={active || undefined}
       data-app-action-sidebar-thread-selected={active || selection.has(c.id)}
-      data-unread={c.hasUnreadTurn && !active || undefined}
+      data-unread={(!archivePreview && c.hasUnreadTurn && !active) || undefined}
       data-preview-actions="row-hover"
-      draggable={!isSortableRow && !renaming && !deleting ? true : undefined}
-      onDragStart={!isSortableRow ? handleThreadDragStart : undefined}
+      draggable={!archivePreview && !isSortableRow && !renaming && !deleting ? true : undefined}
+      onDragStart={!archivePreview && !isSortableRow ? handleThreadDragStart : undefined}
       onFocus={handleRowFocus}
-      onPointerEnter={scheduleHoverOpen}
-      onPointerLeave={scheduleHoverClose}
-      onMouseEnter={scheduleHoverOpen}
-      onMouseLeave={scheduleHoverClose}
+      onPointerEnter={archivePreview ? undefined : scheduleHoverOpen}
+      onPointerLeave={archivePreview ? undefined : scheduleHoverClose}
+      onMouseEnter={archivePreview ? undefined : scheduleHoverOpen}
+      onMouseLeave={archivePreview ? undefined : scheduleHoverClose}
       onContextMenu={event => {
-        if (renaming || deleting) return;
+        if (archivePreview || renaming || deleting) return;
         closeHoverCardImmediately();
         event.preventDefault(); event.stopPropagation();
         const target = rowRef.current!.querySelector<HTMLButtonElement>(":scope > button")!;
         openMenu(target, { x: event.clientX, y: event.clientY }, true);
       }}
       onKeyDown={event => {
-        if (renaming || deleting || isImeComposingEvent(event)
+        if (archivePreview || renaming || deleting || isImeComposingEvent(event)
           || !(event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)) return;
         const target = event.currentTarget.querySelector<HTMLButtonElement>(":scope > button")!;
         // nJ1j.ar opens at the row's bottom left only from its navigation target.
@@ -605,13 +610,17 @@ const SessionRowComponent = ({
           aria-current={active ? "page" : undefined}
           ref={dragActivatorRef}
           {...dragAttributes}
-          aria-haspopup={deleting ? undefined : "menu"}
-          aria-expanded={deleting ? undefined : menuOpen}
-          aria-controls={menuOpen && !nativeMenu ? menuId : undefined}
-          aria-keyshortcuts={deleting ? undefined : "Shift+F10 ContextMenu"}
-          disabled={c.archived || deleting}
+          aria-haspopup={archivePreview || deleting ? undefined : "menu"}
+          aria-expanded={archivePreview || deleting ? undefined : menuOpen}
+          aria-controls={!archivePreview && menuOpen && !nativeMenu ? menuId : undefined}
+          aria-keyshortcuts={archivePreview || deleting ? undefined : "Shift+F10 ContextMenu"}
+          disabled={(c.archived && !archivePreview) || deleting}
           onClick={event => {
             closeHoverCardImmediately();
+            if (archivePreview) {
+              onOpenArchived?.(c);
+              return;
+            }
             if (canOpenThreadWindow(c) && threadWindowModifier(event)) {
               event.preventDefault(); event.stopPropagation();
               void openThreadWindow(c.id);
@@ -627,7 +636,11 @@ const SessionRowComponent = ({
           <div style={{ flex: 1, minWidth: 0 }}>
             <SidebarMarqueeText key={displayTitle}
               data-thread-title="true"
-              onDoubleClick={(e) => { e.stopPropagation(); onStartRename(c.id, c.title, presentationId); }}
+              onDoubleClick={(e) => {
+                if (archivePreview) return;
+                e.stopPropagation();
+                onStartRename(c.id, c.title, presentationId);
+              }}
               style={sessionTitleStyle}
             >
               {displayTitle}
@@ -653,7 +666,7 @@ const SessionRowComponent = ({
         </button>
       )}
 
-      {!deleting && (pullRequest || pullRequestStatus?.pr || pullRequestStatus?.fallbackUrl) && (
+      {!archivePreview && !deleting && (pullRequest || pullRequestStatus?.pr || pullRequestStatus?.fallbackUrl) && (
         <ThreadPullRequestBadge
           pr={pullRequest ?? pullRequestStatus?.pr}
           fallbackUrl={pullRequestStatus?.fallbackUrl}
@@ -661,7 +674,7 @@ const SessionRowComponent = ({
           error={pullRequestStatus?.error}
         />
       )}
-      {!deleting && dictationPhase && (
+      {!archivePreview && !deleting && dictationPhase && (
         <span
           className="mc-session-status-icon"
           data-testid="session-row-dictation-badge"
@@ -691,14 +704,14 @@ const SessionRowComponent = ({
           <Mic size={13} aria-hidden="true" />
         </span>
       )}
-      {!deleting && sessionStatus === "running" && (
+      {!archivePreview && !deleting && sessionStatus === "running" && (
         <LoadingIndicator
           size={16}
           className="session-status-spinner mc-session-status-icon"
           aria-label={tr("任务运行中")}
         />
       )}
-      {!deleting && sessionStatus === "waiting" && (
+      {!archivePreview && !deleting && sessionStatus === "waiting" && (
         <span
           className="mc-session-status-pill"
           data-waiting-kind={resolvedWaitingKind}
@@ -717,7 +730,7 @@ const SessionRowComponent = ({
           {waitingLabel && waitingLabel !== waitingPillLabel && <span className="sr-only">{waitingLabel}</span>}
         </span>
       )}
-      {showErrorIndicator && (
+      {!archivePreview && showErrorIndicator && (
         <CircleAlert
           size={14}
           className="mc-session-status-icon mc-session-status-error"
@@ -725,7 +738,7 @@ const SessionRowComponent = ({
         />
       )}
 
-      {(c.hasUnreadTurn || hasDotUnread) && !active && !deleting && (
+      {!archivePreview && (c.hasUnreadTurn || hasDotUnread) && !active && !deleting && (
         <span
           className="mc-session-unread-dot"
           data-dot-notification={hasDotUnread && !c.hasUnreadTurn ? "true" : undefined}
@@ -757,7 +770,7 @@ const SessionRowComponent = ({
           </IconAction>
         </span>}
       </span>}
-      {!deleting && menuOpen && (
+      {!archivePreview && !deleting && menuOpen && (
         <ConversationMenu
           anchor={contextInvocation?.target ?? rowRef.current?.querySelector<HTMLButtonElement>(":scope > button") ?? null}
           position={contextInvocation?.position}
@@ -794,7 +807,7 @@ const SessionRowComponent = ({
           onClose={() => onSetMenuFor(null)}
         />
       )}
-      {!deleting && !renaming && !menuOpen && hoverCardPosition && typeof document !== "undefined" && createPortal(
+      {!archivePreview && !deleting && !renaming && !menuOpen && hoverCardPosition && typeof document !== "undefined" && createPortal(
         <div
           ref={hoverCardRef}
           className="mc-task-hover-card"

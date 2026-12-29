@@ -233,4 +233,84 @@ describe("SpotlightPage FE-016 & FE-017 regression suite", () => {
       trigger.remove();
     }
   });
+
+  it("renders 49173 ZaWL/UnifiedSearchDialog desktop shell attributes, motion wrapper, and variant markers", async () => {
+    const onClose = vi.fn();
+    const { container, rerender } = render(<SpotlightPage onClose={onClose} />);
+    const frame = container.querySelector<HTMLElement>(".command-menu-dialog.global-command-menu-dialog.unified-search-dialog");
+    expect(frame).toBeTruthy();
+    const motion = frame?.querySelector<HTMLElement>(".mc-spotlight-motion");
+    expect(motion?.getAttribute("data-open")).toBe("true");
+    const dialog = screen.getByRole("dialog", { name: "全局 Spotlight 搜索" });
+    expect(dialog.hasAttribute("data-desktop-search")).toBe(true);
+    expect(dialog.hasAttribute("data-desktop-search-query")).toBe(false);
+    expect(dialog.hasAttribute("data-command-menu-variant")).toBe(false);
+    expect(dialog.querySelector("[data-search-tabs]")).toBeTruthy();
+
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "needle" } });
+    expect(dialog.hasAttribute("data-desktop-search-query")).toBe(true);
+
+    fireEvent.click(within(dialog).getByRole("tab", { name: "文本" }));
+    const optionsBar = within(dialog).getByTestId("spotlight-search-options");
+    expect(optionsBar.hasAttribute("data-search-options")).toBe(true);
+    expect(optionsBar.getAttribute("role")).toBe("toolbar");
+
+    // Clicking inner surface must NOT close overlay; pointerDown on backdrop closes overlay.
+    fireEvent.pointerDown(dialog);
+    fireEvent.click(dialog);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.pointerDown(container.querySelector<HTMLElement>(".mc-spotlight-backdrop")!);
+    expect(onClose).toHaveBeenCalledOnce();
+
+    rerender(<SpotlightPage standalone />);
+    const main = screen.getByRole("main", { name: "全局 Spotlight 搜索" });
+    expect(main.getAttribute("data-command-menu-variant")).toBe("standalone");
+    expect(main.hasAttribute("data-desktop-search")).toBe(true);
+  });
+
+  it("shows codex.spotlight.openError alert when opening a selected item fails", async () => {
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = {
+      ...(prevRuntime ?? {}),
+      desktop: {
+        ...(prevRuntime?.desktop ?? {}),
+        chatSearch: {
+          query: async () => ({
+            query: "boom",
+            results: [{
+              hostId: "ssh-boom",
+              hostName: "Broken Host",
+              threadId: "t-boom",
+              title: "Failing Remote Chat",
+              snippet: "boom",
+              updatedAt: Date.now(),
+              archived: false,
+            }],
+            total: 1,
+            hasMore: false,
+            nextOffset: null,
+            cancelled: false,
+          }),
+          onChunk: () => () => {},
+        },
+        connections: {
+          open: async () => { throw new Error("connection refused"); },
+        },
+      } as never,
+    };
+    try {
+      render(<SpotlightPage onClose={vi.fn()} />);
+      const dialog = screen.getByRole("dialog", { name: "全局 Spotlight 搜索" });
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "boom" } });
+      const option = await within(dialog).findByRole("option", { name: /Failing Remote Chat/ });
+      await act(async () => {
+        fireEvent.click(option);
+      });
+      const alert = await screen.findByRole("alert");
+      expect(alert.classList.contains("mc-spotlight-open-error")).toBe(true);
+      expect(alert.textContent).toContain("无法打开此项目");
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
+  });
 });

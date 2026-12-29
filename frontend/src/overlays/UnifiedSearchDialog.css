@@ -18,9 +18,10 @@
 .unified-search-dialog.command-palette-surface {
   --command-menu-list-max-height: min(440px, max(120px, calc(90vh / var(--codex-window-zoom, 1) - 64px)));
   --command-menu-max-height: calc(var(--command-menu-list-max-height) + 64px);
+  --command-menu-space-above: calc(4 / 9);
   margin-top: max(
     calc(16px / var(--codex-window-zoom, 1)),
-    calc((100vh / var(--codex-window-zoom, 1) - var(--command-menu-max-height)) * 4 / 9)
+    calc((100vh / var(--codex-window-zoom, 1) - var(--command-menu-max-height)) * var(--command-menu-space-above))
   );
   width: min(48rem, calc(92vw / var(--codex-window-zoom, 1)));
   max-width: calc(100vw - 16px);
@@ -32,9 +33,54 @@
   border-radius: 16px;
   border: 1px solid var(--codex-border-default);
   background: color-mix(in oklab, var(--surface-base) 65%, transparent);
+  -webkit-backdrop-filter: blur(24px);
   backdrop-filter: blur(24px);
   box-shadow: 0px 16px 32px -8px rgba(0, 0, 0, 0.19);
   padding-bottom: 0;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  #root .unified-search-dialog.quick-open-surface,
+  #root .unified-search-dialog.command-palette-surface,
+  .unified-search-dialog.quick-open-surface,
+  .unified-search-dialog.command-palette-surface {
+    background: var(--surface-elevated);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* Codex 49173 329b114c7b79.css desktop-search variant (680px width, 56px field, 424px max-height) */
+.unified-search-dialog:has([data-desktop-search]) {
+  --command-menu-max-height: min(424px, calc(90dvh / var(--codex-window-zoom, 1)));
+}
+
+.unified-search-dialog [data-desktop-search] {
+  --desktop-search-field-height: 56px;
+  width: min(680px, calc(92vw / var(--codex-window-zoom, 1)));
+  gap: 0;
+  padding: 0;
+}
+
+.unified-search-dialog [data-desktop-search] [role="listbox"] {
+  margin-block-start: 0;
+  padding: 8px 12px 0;
+  scroll-padding-block-start: 0;
+}
+
+.unified-search-dialog [data-desktop-search]:not([data-desktop-search-query]) [role="listbox"] {
+  margin-block-end: 6px;
+  padding-inline: 6px;
+}
+
+.unified-search-dialog [data-desktop-search][data-desktop-search-query] [role="option"] {
+  min-height: 56px;
+  border-radius: var(--radius-2xl, 16px);
+}
+
+.unified-search-dialog [data-desktop-search]:not([data-desktop-search-query]) [role="option"] {
+  min-height: 34px;
+  padding-block: 0;
 }
 
 .unified-search-dialog .quick-open-input,
@@ -61,7 +107,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 4px 8px;
+  padding: 8px 12px 6px;
 }
 
 .unified-search-dialog .command-palette-listbox {
@@ -70,7 +116,7 @@
 
 .unified-search-dialog .quick-open-group,
 .unified-search-dialog .command-palette-group {
-  padding-inline-start: 6px;
+  padding-inline-start: 3px;
 }
 
 .unified-search-dialog .quick-open-state:only-child,
@@ -116,6 +162,14 @@
 .unified-search-dialog .mc-file-content-search-history[aria-selected="true"] {
   background: var(--surface-hover);
   color: var(--text-primary);
+}
+
+@media (forced-colors: active) {
+  .unified-search-dialog .quick-open-option[aria-selected="true"],
+  .unified-search-dialog .command-palette-option[aria-selected="true"] {
+    outline: 2px solid highlight;
+    outline-offset: -2px;
+  }
 }
 
 .unified-search-dialog .quick-open-footer,
