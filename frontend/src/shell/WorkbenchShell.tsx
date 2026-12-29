@@ -412,8 +412,11 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
       data-app-shell-page-surface={nativeTitlebar || undefined}
       data-app-shell-application-menu-header={isDesktop() ? "true" : undefined}
       style={{
-        position: "fixed",
-        inset: 0,
+        // 49173 uses a relative viewport frame. A fixed layer composites
+        // the translucent sidebar independently of the window underlay.
+        ...(nativeTitlebar && appMode !== "code"
+          ? { position: "relative", width: "100vw", height: "100svh", zIndex: 0 }
+          : { position: "fixed", inset: 0 }),
         display: "flex",
         flexDirection: "column",
         background: "var(--native-shell-background, var(--desktop-shell-background))",

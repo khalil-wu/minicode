@@ -211,9 +211,18 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
   --native-sidebar-background: transparent;
 }
 
-html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surface="true"]),
-html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surface="true"]) :where(body, #root) {
+html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surface="true"]) {
   background: var(--desktop-shell-background);
+}
+
+/* Once Electron reports the native surface, retire the inline startup fill
+   from index.html and the light theme's #root fill beneath the frame. */
+html[data-native-window-opaque]:has(.mc-desktop-shell[data-app-shell-page-surface="true"]:not([data-app-mode="code"])) body {
+  background: inherit !important;
+}
+
+html[data-native-window-opaque]:has(.mc-desktop-shell[data-app-shell-page-surface="true"]:not([data-app-mode="code"])) #root {
+  background: transparent;
 }
 
 .mc-desktop-shell::after {
