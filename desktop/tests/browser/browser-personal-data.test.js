@@ -103,6 +103,59 @@ test("contact persistence rejects malformed non-empty emails on add and edit wit
   assert.equal(reopen().listContacts()[0].email, "r59@example.invalid");
 });
 
+test("empty contact cleanup and passive autofill queries skip every secure storage operation", t => {
+  const calls = [];
+  const { store, filePath } = fixture(t, {
+    isEncryptionAvailable() { calls.push("probe"); return true; },
+    getSelectedStorageBackend() { calls.push("backend"); return "keychain"; },
+    encryptString() { calls.push("encrypt"); throw new Error("unexpected encryption"); },
+    decryptString() { calls.push("decrypt"); throw new Error("unexpected decryption"); },
+  });
+  assert.equal(store.clearContacts({ since: Date.now() - 3600000 }), true);
+  assert.equal(store.clearContacts(), true);
+  assert.deepEqual(store.passwordsForOrigin("https://example.test"), []);
+  assert.deepEqual(store.contactChoices(), []);
+  assert.equal(store.canClearContacts(), true);
+  assert.deepEqual(calls, []);
+  assert.equal(fs.existsSync(filePath), false);
+  assert.equal(store.listPasswords().available, true, "explicit settings still check secure storage");
+  assert.deepEqual(calls, ["probe", "backend"]);
+});
+
+test("permission to clear contacts is independent of records and never decrypts data just to render a summary", t => {
+  let allowed = true;
+  let probes = 0;
+  const { store, filePath, reopen } = fixture(t, { isEncryptionAvailable() { probes++; return allowed; } });
+  store.saveContact(contact);
+  const original = fs.readFileSync(filePath);
+  const protectedStore = reopen();
+  probes = 0;
+  assert.equal(protectedStore.canClearContacts(), true);
+  assert.equal(probes, 0);
+  allowed = false;
+  assert.throws(() => protectedStore.clearContacts(), /secure storage is unavailable/);
+  assert.equal(protectedStore.canClearContacts(), false);
+  assert.deepEqual(fs.readFileSync(filePath), original);
+  assert.equal(probes, 1);
+  allowed = true;
+  assert.equal(protectedStore.listContacts().length, 1);
+  assert.equal(protectedStore.canClearContacts(), true);
+  protectedStore.clearContacts();
+  assert.deepEqual(protectedStore.listContacts(), []);
+  assert.equal(protectedStore.canClearContacts(), true);
+  assert.equal(createBrowserPersonalData({ filePath }).canClearContacts(), false);
+});
+
+test("platform storage refusal never falls back to plaintext or writes a replacement file", t => {
+  const { store, filePath } = fixture(t, {
+    isEncryptionAvailable() { throw new Error("denied by platform"); },
+  });
+  assert.equal(store.listPasswords().available, false);
+  assert.equal(store.canClearContacts(), false);
+  assert.throws(() => store.saveContact(contact), /secure storage is unavailable/);
+  assert.equal(fs.existsSync(filePath), false);
+});
+
 test("unavailable or plaintext OS storage never writes a personal-data file", t => {
   for (const settings of [{ isEncryptionAvailable: () => false }, { getSelectedStorageBackend: () => "basic_text" }]) {
     const { store, filePath } = fixture(t, settings);

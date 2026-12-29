@@ -1976,7 +1976,7 @@ async function handlePasswordSubmission(event, payload) {
     || payload.oldPassword !== undefined && typeof payload.oldPassword !== "string" || entry.passwordSavePending) return false;
   entry.passwordSavePending = true;
   try {
-    const status = browserPersonalData.listPasswords();
+    const status = browserPersonalData.listPasswords({ forSavePrompt: true });
     // DTX-07: strictly respect passwordAutofillEnabled; silently ignore submissions when disabled.
     if (!status.available || status.passwordAutofillEnabled === false) return false;
     let username = payload.username.trim();
@@ -5391,7 +5391,9 @@ async function getBrowsingDataSummary(timeRange = "lastHour") {
       siteData: true,
       cache: true,
       downloads: true,
-      formData: Boolean(browserPersonalData && browserPersonalData.listPasswords().available),
+      // Codex 49173 webview 560234, clearBrowsingData.x.y: the form-data
+      // option does not depend on the number of saved records.
+      formData: Boolean(browserPersonalData?.canClearContacts?.()),
       siteSettings: true,
     },
     boundedStoragePreservesOlderSites: cutoff > 0 && browserSession?.supportsTimeRangeClearData !== true,

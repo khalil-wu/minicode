@@ -1709,6 +1709,42 @@ test("USB chooser grants only the selected real device and removal revokes futur
   assert.equal(h.session.devicePermission({ deviceType: "usb", origin: "https://example.com", device }), false);
 });
 
+test("opening clear data and cancelling a first password save never unlock an empty browser profile", async t => {
+  const dir = makeTestDirectory(path.join(os.tmpdir(), "mc-no-keychain-"));
+  const filePath = path.join(dir, "personal.enc");
+  let probes = 0, prompts = 0, response = 0;
+  const personal = require("../../browser-personal-data").createBrowserPersonalData({
+    filePath, safeStorage: {
+      isEncryptionAvailable() { probes++; return false; },
+      encryptString() { assert.fail("access denied"); },
+      decryptString() { assert.fail("there is no store to decrypt"); },
+    },
+  });
+  const h = browserHarness({ async showMessageBox() { prompts++; return { response }; } });
+  t.after(() => h.manager.disposeAll());
+  h.manager.init({ browserPersonalData: personal, lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }] });
+  assert.equal((await h.manager.getBrowsingDataSummary("lastHour")).capabilities.formData, true);
+  await h.manager.clearBrowsingData({ dataTypes: ["formData"], timeRange: "allTime" });
+  assert.equal(probes, 0);
+  const target = { id: "login", conversation_id: "owner", window_instance_id: "fixture-window" };
+  await h.manager.create({ ...target, url: "https://example.com/login" });
+  h.manager.setBounds({ ...target, x: 0, y: 0, width: 400, height: 400 });
+  h.manager.activate(target.id, target.conversation_id, target.window_instance_id);
+  const contents = h.views[0].webContents;
+  const submit = () => h.manager.handlePasswordSubmission({ sender: contents, senderFrame: contents.mainFrame }, {
+    origin: "https://example.com", documentUrl: contents.url, username: "fixture", password: "fixture-only",
+  });
+  assert.equal(await submit(), false);
+  assert.equal(prompts, 1);
+  assert.equal(probes, 0);
+  response = 1;
+  assert.equal(await submit(), false, "explicit Save still needs authorization from the system");
+  assert.equal(prompts, 2);
+  assert.equal((await h.manager.getBrowsingDataSummary("lastHour")).capabilities.formData, false);
+  assert.equal(probes, 1);
+  assert.equal(fs.existsSync(filePath), false);
+});
+
 test("trusted guest password submissions require an owner Save or Update and never expose password values in the prompt", async () => {
   const prompts = []; const writes = []; let response = 0;
   const h = browserHarness({ showMessageBox: async (_owner, options) => { prompts.push(options); return { response }; } });
