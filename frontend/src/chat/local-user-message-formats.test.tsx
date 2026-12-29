@@ -120,6 +120,28 @@ describe("local user message format ownership", () => {
     expect(await readLocalUserMessageFormat("local", oldMessage)).toBeNull();
   });
 
+  it("shares one read transaction per mounted window without crossing a write or a later task", async () => {
+    const id = messageId(), next = messageId();
+    await saveLocalUserMessageFormat("local", messageId(), "plain");
+    const db = await openExistingDatabase(FORMATS_DATABASE);
+    await writeStoredFormat(db, "local", id, "plain");
+    await writeStoredFormat(db, "remote", id, "markdown");
+    const transactions = vi.spyOn(IDBDatabase.prototype, "transaction");
+    expect(await Promise.all([
+      readLocalUserMessageFormat("local", id),
+      readLocalUserMessageFormat("remote", id),
+      readLocalUserMessageFormat("local", messageId()),
+    ])).toEqual(["plain", "markdown", null]);
+    expect(transactions).toHaveBeenCalledExactlyOnceWith("formats", "readonly");
+    await Promise.all([
+      readLocalUserMessageFormat("local", messageId()),
+      saveLocalUserMessageFormat("local", next, "markdown"),
+      readLocalUserMessageFormat("local", next),
+    ]);
+    expect(transactions.mock.calls.map(([, mode]) => mode)).toEqual(["readonly", "readonly", "readwrite", "readonly"]);
+    expect(await readLocalUserMessageFormat("local", next)).toBe("markdown");
+  });
+
   it("keeps a saved format when an older real IndexedDB read finishes after the save", async () => {
     const id = messageId();
     await saveLocalUserMessageFormat("local", messageId(), "plain");

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "../stores/types";
 import { ThreadNavigation } from "./ThreadNavigation";
-import { createNavigationUserSelector, groupNavigationItems, hasNavigationGutter, threadNavigationItems, type ThreadNavigationItem } from "./thread-navigation";
+import { createNavigationUserSelector, groupNavigationItems, hasNavigationGutter, threadNavigationItems, waitForNavigationMessage, type ThreadNavigationItem } from "./thread-navigation";
 import { inheritMessageTopology } from "../lib/message-changes";
 
 const bounds = (left: number, top: number, width: number, height: number) => ({
@@ -331,6 +331,34 @@ describe("ThreadNavigation native behavior chain", () => {
     expect(fixture.rows[0].scrollIntoView).not.toHaveBeenCalled();
     fireEvent.click(first);
     expect(fixture.rows[0].scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "start", behavior: "smooth" });
+  });
+
+  it("waits for two frames on the same mounted prompt after a delayed or replaced row", async () => {
+    const items = navigationItems(4);
+    const { scroll, content, rows } = transcript(items);
+    rows[0].remove();
+    const request = new AbortController();
+    const settled = vi.fn();
+    const result = waitForNavigationMessage(scroll, items[0].id, request.signal, 2).then(settled);
+    flushFrames();
+    flushFrames();
+    content.append(rows[0]);
+    flushFrames();
+    flushFrames();
+    const replacement = rows[0].cloneNode(true);
+    rows[0].replaceWith(replacement);
+    flushFrames();
+    flushFrames();
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    flushFrames();
+    await result;
+    expect(settled).toHaveBeenCalledExactlyOnceWith(replacement);
+    const cancelled = waitForNavigationMessage(scroll, items[0].id, request.signal, 2);
+    flushFrames();
+    request.abort();
+    expect(await cancelled).toBeNull();
+    expect(frames.size).toBe(0);
   });
 
   it("aborts an earlier reveal when a newer navigation target is selected", async () => {

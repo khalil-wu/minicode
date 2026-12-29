@@ -34,3 +34,21 @@ and composition guards are hauU and nVmK in 182679.3d3ec8027c.js.
 while hidden. See paused-rkSVW2 in 0e65d6372d03.css near 2865.
 MiniCode requests an opacity layer only while the button is visible so
 the shadow stays isolated from the scrolling transcript during hover.
+
+Virtual history navigation, Codex Desktop 26.1218.102019 (49173)
+
+Adapted from webview.asar, webview/assets/async/. No separate license or
+copyright declaration appears in these factories.
+
+949519.513f6129d0.js near 18464 and 234070.ccf08e7c41.js near 236546
+carry the active request's abort signal through reveal and use an instant
+final alignment for a previously unmounted marker. 742669.126e3b5261.js
+near 9190, 14148, 17720 and 28129 replaces the previous request, renders
+the destination window by turn key and positions the target with a 10px
+inset before completing the request. See Sk4V.H in 509236.6d399853fc.js
+near 7567300 and xBls.n in 182679.3d3ec8027c.js near 1437812 for the two
+animation frames before the final alignment. MiniCode uses its existing
+TanStack range extractor and defers the scroll write past React's commit.
+MiniCode batches same-turn IndexedDB reads of local prompt formats before
+measuring the mounted prompts. This is a local storage optimization, with
+the existing host and message keys, saved format and pending state unchanged.

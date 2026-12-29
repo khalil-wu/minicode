@@ -28,12 +28,23 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
-async function readStoredFormat(hostId: string, clientUserMessageId: string): Promise<LocalUserMessageFormat | null> {
-  const db = await openDatabase();
+// Rows mounted together can share the commit that releases their pending
+// prompts. Never reuse a transaction across tasks or an intervening write.
+let pendingReads: { store: IDBObjectStore; completion: Promise<void> } | undefined;
+
+function formatReads(db: IDBDatabase) {
+  if (pendingReads?.store.transaction.db === db) return pendingReads;
   const transaction = db.transaction("formats", "readonly");
-  const completion = committed(transaction);
+  const batch = { store: transaction.objectStore("formats"), completion: committed(transaction) };
+  pendingReads = batch;
+  queueMicrotask(() => { if (pendingReads === batch) pendingReads = undefined; });
+  return batch;
+}
+
+async function readStoredFormat(hostId: string, clientUserMessageId: string): Promise<LocalUserMessageFormat | null> {
+  const { store, completion } = formatReads(await openDatabase());
   const [value] = await Promise.all([
-    result<unknown>(transaction.objectStore("formats").get([hostId, clientUserMessageId])), completion,
+    result<unknown>(store.get([hostId, clientUserMessageId])), completion,
   ]);
   return value === "plain" || value === "markdown" ? value : null;
 }
@@ -135,6 +146,7 @@ export async function saveLocalUserMessageFormat(hostId: string, clientUserMessa
   const query = formatQuery(hostId, clientUserMessageId);
   try {
     const db = await openDatabase();
+    pendingReads = undefined;
     const transaction = db.transaction("formats", "readwrite");
     const completion = committed(transaction);
     transaction.objectStore("formats").put(format, [hostId, clientUserMessageId]);

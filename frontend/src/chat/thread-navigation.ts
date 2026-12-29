@@ -142,6 +142,57 @@ export function findNavigationMessage(scroll: HTMLElement, id: string): HTMLElem
   return [...scroll.querySelectorAll<HTMLElement>("[data-message-id]")].find(element => element.dataset.messageId === id) ?? null;
 }
 
+export async function waitForNavigationMessage(
+  scroll: HTMLElement,
+  itemId: string,
+  signal: AbortSignal,
+  paintFrames = 0,
+): Promise<HTMLElement | null> {
+  const immediate = findNavigationMessage(scroll, itemId);
+  if (signal.aborted || !scroll.isConnected || typeof requestAnimationFrame !== "function") return null;
+  if (immediate && !paintFrames) return immediate;
+  const deadline = performance.now() + 1500;
+  let mounted = immediate;
+  let frames = 0;
+  return new Promise<HTMLElement | null>(resolve => {
+    let frameId: number | null = null;
+    const finish = (node: HTMLElement | null) => {
+      if (frameId !== null) {
+        cancelAnimationFrame(frameId);
+        frameId = null;
+      }
+      signal.removeEventListener("abort", onAbort);
+      resolve(node);
+    };
+    const onAbort = () => finish(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+    const tick = () => {
+      frameId = null;
+      if (signal.aborted || !scroll.isConnected) {
+        finish(null);
+        return;
+      }
+      const found = findNavigationMessage(scroll, itemId);
+      if (found !== mounted) {
+        mounted = found;
+        frames = 0;
+      } else if (found) {
+        frames++;
+      }
+      if (found && frames >= paintFrames) {
+        finish(found);
+        return;
+      }
+      if (performance.now() >= deadline) {
+        finish(null);
+        return;
+      }
+      frameId = requestAnimationFrame(tick);
+    };
+    frameId = requestAnimationFrame(tick);
+  });
+}
+
 // eHCS.nY/nJ: choose the adjacent prompt by its bubble or attachment's actual
 // viewport position, including loaded rows separated by virtualized history.
 export function keyboardNavigationTarget(row: HTMLElement): { measureElement: HTMLElement; scrollElement: HTMLElement } {
