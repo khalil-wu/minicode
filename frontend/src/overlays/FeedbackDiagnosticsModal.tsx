@@ -52,7 +52,7 @@ export function FeedbackDiagnosticsModal({
   const [category, setCategory] = useState<FeedbackCategory>(initialCategory);
   const [summary, setSummary] = useState(initialSummary);
   const [includeContext, setIncludeContext] = useState(true);
-  const [phase, setPhase] = useState<"idle" | "exporting" | "done" | "error">("idle");
+  const [phase, setPhase] = useState<"idle" | "exporting" | "done" | "desktop-error" | "backend-error">("idle");
   const [progress, setProgress] = useState<DesktopDiagnosticProgressEvent | null>(null);
   const [archive, setArchive] = useState<DesktopDiagnosticArchiveResult | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
@@ -167,7 +167,7 @@ export function FeedbackDiagnosticsModal({
       const result = await diagnosticsApi.export({ extraAttachments });
       if (result?.disabled) {
         setArchive(result);
-        setPhase("error");
+        setPhase("desktop-error");
         setErrorMessage(
           result.disabledReason
             || (isEn
@@ -187,7 +187,7 @@ export function FeedbackDiagnosticsModal({
       );
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      setPhase("error");
+      setPhase("desktop-error");
       setErrorMessage(msg);
       pushToast(msg, "error", 5000);
     }
@@ -258,7 +258,7 @@ export function FeedbackDiagnosticsModal({
       );
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      setPhase("error");
+      setPhase("backend-error");
       setErrorMessage(msg);
       pushToast(msg, "error", 5000);
     } finally {
@@ -427,7 +427,7 @@ export function FeedbackDiagnosticsModal({
           </div>
         )}
 
-        {phase === "error" && (
+        {(phase === "desktop-error" || phase === "backend-error") && (
           <div className="mc-feedback-banner" data-tone="error" data-testid="feedback-error-panel" role="alert">
             <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
               <AlertTriangle size={14} aria-hidden="true" />
@@ -440,7 +440,7 @@ export function FeedbackDiagnosticsModal({
                   type="button"
                   className="mc-feedback-btn"
                   data-testid="feedback-retry-btn"
-                  onClick={() => void handleExportDiagnostics()}
+                  onClick={() => void (phase === "backend-error" ? handleSaveBackendFeedbackZip() : handleExportDiagnostics())}
                 >
                   <RefreshCw size={13} aria-hidden="true" />
                   <span>{tr("重试")}</span>
