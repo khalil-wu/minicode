@@ -556,7 +556,7 @@ def test_real_native_terminal_input_keeps_cwd_variables_and_restart_shell(tmp_pa
         ansi_re = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
         async def wait_output(marker):
-            pattern = re.compile(rf"(?:^|[\r\n]){re.escape(marker)}(?:\r?\n|$)")
+            pattern = re.compile(rf"(?:^|[\r\n>]){re.escape(marker)}(?:\r?\n|$)")
             while True:
                 cleaned = ansi_re.sub("", "".join(output))
                 if pattern.search(cleaned):

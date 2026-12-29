@@ -145,7 +145,18 @@ class _ProcessReader:
             self.last_seq = max(self.last_seq, response.next_seq - 1)
             if response.failure is not None:
                 logger.warning("Remote MCP server process failed (%s): %s", self.program, response.failure)
+            if response.exited and response.exit_code not in (None, 0):
+                logger.warning(
+                    "Remote MCP server exited (%s): exit_code=%s sandbox_denied=%s",
+                    self.program,
+                    response.exit_code,
+                    response.sandbox_denied,
+                )
             self.closed = response.closed or response.failure is not None
+            if self.closed:
+                tail = self.stderr.take(partial=True)
+                if tail is not None:
+                    logger.info("MCP server stderr (%s): %s", self.program, tail.decode("utf-8", errors="replace"))
         except Exception as exc:
             logger.warning("Failed to recover lagged remote MCP output (%s): %s", self.program, exc)
             self.stdout.discard_pending_line()
@@ -153,6 +164,8 @@ class _ProcessReader:
             self.closed = True
 
     async def messages(self):
+        if callable(getattr(self.process, "read", None)):
+            await self.recover()
         while True:
             line = self.stdout.take(partial=self.closed)
             if line is not None:
@@ -179,6 +192,13 @@ class _ProcessReader:
             if kind == "process/output":
                 self.output(event["seq"], event["stream"], event["chunk"])
             elif kind in {"process/exited", "process/closed"}:
+                if kind == "process/exited" and event.get("exitCode") not in (None, 0):
+                    logger.warning(
+                        "Remote MCP server exited (%s): exit_code=%s sandbox_denied=%s",
+                        self.program,
+                        event.get("exitCode"),
+                        event.get("sandboxDenied"),
+                    )
                 self.last_seq = max(self.last_seq, event["seq"])
                 self.closed = kind == "process/closed"
             elif kind == "process/failed":
