@@ -7,7 +7,9 @@ const path = require("node:path");
 const test = require("node:test");
 const { WinPackager } = require("app-builder-lib");
 const { MacTargetHelper } = require("app-builder-lib/out/mac/MacTargetHelper");
-const { copyFiles, getFileMatchers, getMainFileMatchers, getNodeModuleFileMatcher } = require("app-builder-lib/out/fileMatcher");
+const { FileMatcher, copyFiles, getFileMatchers, getMainFileMatchers, getNodeModuleFileMatcher } = require("app-builder-lib/out/fileMatcher");
+const { NodeModuleCopyHelper } = require("app-builder-lib/out/util/NodeModuleCopyHelper");
+const { excludeLocalAppDependencies, verifyAppDependencies } = require("../../scripts/release-identity");
 const { doMergeConfigs } = require("app-builder-lib/out/util/config/config");
 const { preparePackagedMacPty } = require("../../scripts/verify-release-after-pack");
 const { prepareWindowsCodeMode, verifyCodeModeRuntime } = require("../../scripts/prepare-code-mode-runtime");
@@ -261,8 +263,49 @@ test("the afterSign hook requires the packaged CLI receipt and refuses a differe
   await assert.rejects(afterSign(ctx), /runtime identity mismatch/);
 });
 
+test("ASAR dependency collection omits local data but preserves licenses, templates, and runtime configuration", async t => {
+  const asar = require("@electron/asar");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "app-deps-"));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  const name = "@test/fixture";
+  const modulePath = path.join("node_modules", name);
+  const app = path.join(root, "app"), source = path.join(app, modulePath);
+  const kept = ["LICENSE", "NOTICE.md", "data/cacert.pem", "lib/index.js", "package.json",
+    "templates/config.json", "templates/auth.schema.json", "templates/prompt.md"];
+  const local = [".env", "sub/.ENV.development", ".npmrc", ".ssh/id_rsa", "state.db", "cache.sqlite-wal",
+    "user/auth.json", "Credentials.JSON", "config.local.toml", "cert.key", "secret.pem"];
+  for (const file of [...kept, ...local]) {
+    const target = path.join(source, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, file.endsWith(".json") ? "{}" : "fixture");
+  }
+  const raw = path.join(root, "raw.asar");
+  await asar.createPackage(app, raw);
+  assert.throws(() => verifyAppDependencies(raw), /packaged dependency contains local data/);
+  for (const platform of ["darwin", "win32"]) {
+    const out = path.join(root, platform), dest = path.join(out, modulePath);
+    const config = doMergeConfigs([structuredClone(build)]);
+    const info = { config, debugLogger: { isEnabled: false }, appInfo: { type: "commonjs" }, getWorkspaceRoot: async () => app };
+    excludeLocalAppDependencies(config);
+    const options = platform === "darwin" ? config.mac : config.win;
+    const expand = s => s.replaceAll("${platform}", platform).replaceAll("${arch}", platform === "darwin" ? "arm64" : "x64");
+    const patterns = getNodeModuleFileMatcher(app, out, expand, options, info).patterns;
+    const copier = new NodeModuleCopyHelper(new FileMatcher(source, dest, expand, patterns), info);
+    const files = await copier.collectNodeModules({ dir: source, name }, [], modulePath);
+    assert.deepEqual(files.map(file => path.relative(source, file).replaceAll("\\", "/")).sort(), [...kept].sort());
+    for (const file of files) {
+      const target = path.join(dest, path.relative(source, file));
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(file, target);
+    }
+    await asar.createPackage(out, out + ".asar");
+    verifyAppDependencies(out + ".asar");
+  }
+});
+
 test("electron-builder keeps the active PTY binary and helper without broadening the application file list", () => {
   const config = doMergeConfigs([structuredClone(build)]);
+  excludeLocalAppDependencies(config);
   const info = { projectDir: desktopRoot, buildResourcesDir: "build", config, debugLogger: { isEnabled: false } };
   const out = path.join(desktopRoot, "release");
   const stat = { isDirectory: () => false };
@@ -274,6 +317,12 @@ test("electron-builder keeps the active PTY binary and helper without broadening
     assert.equal(includes("darwin-arm64/spawn-helper"), platform === "darwin");
     assert.equal(includes("win32-x64/conpty.node"), platform === "win32");
     assert.equal(includes("win32-arm64/conpty.node"), false);
+    if (platform === "win32") {
+      for (const binary of ["conpty.dll", "OpenConsole.exe"]) {
+        assert.equal(filter(path.join(desktopRoot, "node_modules/node-pty/third_party/conpty/v/win10-x64", binary), stat), true);
+      }
+    }
+    assert.equal(filter(path.join(desktopRoot, "node_modules/node-pty/.env.local"), stat), false);
     const matchers = getMainFileMatchers(desktopRoot, out, expand, options, { info }, out, false);
     const packaged = file => matchers.some(m => m.createFilter()(path.join(desktopRoot, file), stat));
     assert.equal(packaged("main.js"), true);

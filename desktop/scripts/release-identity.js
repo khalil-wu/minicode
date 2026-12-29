@@ -33,6 +33,25 @@ function excludeLocalResources(resources) {
     if (exclusions) resource.filter = [...new Set([...(resource.filter || ["**/*"]), ...exclusions])];
   }
 }
+// electron-builder collects production dependencies separately from
+// extraResources. Extend the existing root file set: a second, negative-only
+// matcher would implicitly include every file in the desktop directory.
+const dependencyExclusions = localFiles.map(pattern => "!node_modules/" + pattern.slice(1));
+function excludeLocalAppDependencies(config) {
+  const root = config.files.find(entry => typeof entry === "object" && (entry.from == null || entry.from === "."));
+  const filters = root ? root.filter : config.files;
+  if (!Array.isArray(filters) || !filters.every(pattern => typeof pattern === "string")) {
+    throw new Error("Expected a root application file filter for dependency packaging");
+  }
+  for (const pattern of dependencyExclusions) if (!filters.includes(pattern)) filters.push(pattern);
+}
+function verifyAppDependencies(archive) {
+  const excluded = dependencyExclusions.map(pattern => new Minimatch(pattern.slice(1), { dot: true }));
+  for (const entry of require("@electron/asar").listPackage(archive)) {
+    const file = entry.replaceAll("\\", "/").replace(/^\/+/, "");
+    if (excluded.some(rule => rule.match(file))) throw new Error("A packaged dependency contains local data");
+  }
+}
 function files(directory, allow = () => true, descend = () => true) {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
     const file = path.join(directory, entry.name);
@@ -183,6 +202,7 @@ function packageInputs(platform, config) {
 }
 async function beforePack(context) {
   // PlatformPackager creates the copy matchers after this hook returns.
+  excludeLocalAppDependencies(context.packager.config);
   excludeLocalResources(context.packager.config.extraResources);
   excludeLocalResources(context.packager.platformSpecificBuildOptions.extraResources || []);
   await require("./verify-windows-sandbox-runtime")(context);
@@ -229,6 +249,7 @@ async function afterPack(context) {
     ? path.join(context.appOutDir, context.packager.appInfo.productFilename + ".app", "Contents", "Resources")
     : path.join(context.appOutDir, "resources");
   const archive = path.join(resources, "app.asar");
+  verifyAppDependencies(archive);
   if (context.electronPlatformName === "win32") verifyWindowsUpdateMarker(resources, context.packager.config);
   const asar = require("@electron/asar");
   for (const [file, digest] of Object.entries(manifest.payload)) {
@@ -251,5 +272,6 @@ async function afterPack(context) {
   }
   console.log(`Release source and payload identity verified: ${manifest.source_sha256}`);
 }
-module.exports = { beforePack, afterPack, buildEnvironment, equal, hashes, files, packageInputs, excludeLocalResources, windowsUpdateMarker, verifyWindowsUpdateMarker, verifyPackagedWorkbench };
+module.exports = { beforePack, afterPack, buildEnvironment, equal, hashes, files, packageInputs, excludeLocalResources,
+  excludeLocalAppDependencies, verifyAppDependencies, windowsUpdateMarker, verifyWindowsUpdateMarker, verifyPackagedWorkbench };
 if (require.main === module) recordFrontend(process.argv[2]);
