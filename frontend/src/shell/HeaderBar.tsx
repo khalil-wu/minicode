@@ -1,4 +1,5 @@
 import { useI18n } from "../i18n";
+import { isNewChatPlaceholder } from "./conversation-title";
 import { TemporaryChatIndicator, useTemporaryChatTitle } from "./TemporaryChat";
 import {
   Check,
@@ -122,8 +123,10 @@ export const HeaderBar = ({
     )),
   );
   const archivedPreviewTitle = useArchivedPreviewStore((state) => state.conversation?.title);
-  const activeConversationTitle = useAppStore((state) =>
-    state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.title);
+  const activeConversationTitle = useAppStore((state) => {
+    const active = state.conversations.find(item => item.id === (state.pendingConversationSwitchId || state.conversationId));
+    return isNewChatPlaceholder(active) ? tr("新聊天") : active?.title;
+  });
   const temporaryTitle = useTemporaryChatTitle();
   const showTemporaryTitle = archivedPreviewTitle == null && temporaryTitle != null;
   const conversationTitle = archivedPreviewTitle ?? temporaryTitle ?? activeConversationTitle;

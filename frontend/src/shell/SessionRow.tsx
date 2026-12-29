@@ -16,6 +16,7 @@ import { IconAction, ConversationMenu } from "./sidebar-components";
 import type { SelectedChatMenu } from "./ConversationMenu";
 import { canOpenThreadWindow, openThreadWindow, threadWindowModifier } from "./thread-window-actions";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
+import { isNewChatPlaceholder } from "./conversation-title";
 import { SidebarThreadSelection, writeThreadDragData } from "./sidebar-thread-drag";
 import { canUpdateThreadReadState } from "../chat/thread-read-state";
 import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
@@ -191,6 +192,7 @@ const SessionRowComponent = ({
   const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const c = conversation;
+  const displayTitle = isNewChatPlaceholder(c) ? tr("新聊天") : c.title;
   const selection = useContext(SidebarThreadSelection);
   const resolvedWaitingKind: SessionRowWaitingKind = waitingKind
     ?? (waitingLabel && /批准|approval|approve|permission/i.test(waitingLabel)
@@ -498,7 +500,7 @@ const SessionRowComponent = ({
     computeHoverCardPosition,
     hoverCardOpen,
     cardRenaming,
-    c.title,
+    displayTitle,
     resolvedProjectName,
     c.gitBranch,
     hoverEnvLabel,
@@ -564,7 +566,7 @@ const SessionRowComponent = ({
             <input
               autoFocus
               value={renameValue}
-              aria-label={tr("重命名 {name}", { name: c.title })}
+              aria-label={tr("重命名 {name}", { name: displayTitle })}
               onChange={(e) => onSetRenameValue(e.target.value)}
               onBlur={onCommitRename}
               onKeyDown={(e) => {
@@ -623,12 +625,12 @@ const SessionRowComponent = ({
           style={sessionMainButtonStyle}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <SidebarMarqueeText key={c.title}
+            <SidebarMarqueeText key={displayTitle}
               data-thread-title="true"
               onDoubleClick={(e) => { e.stopPropagation(); onStartRename(c.id, c.title, presentationId); }}
               style={sessionTitleStyle}
             >
-              {c.title}
+              {displayTitle}
               {c.branchKind === "context_fork" && (
                 <span
                   title={tr("上下文分支")}
@@ -799,7 +801,7 @@ const SessionRowComponent = ({
           data-testid="session-row-hover-card"
           data-session-id={c.id}
           role="region"
-          aria-label={c.title}
+          aria-label={displayTitle}
           style={{ left: hoverCardPosition.left, top: hoverCardPosition.top }}
           onPointerEnter={keepHoverOpen}
           onPointerLeave={scheduleHoverClose}
@@ -848,7 +850,7 @@ const SessionRowComponent = ({
                   title={isEn ? "Click to rename" : "点击重命名"}
                   onClick={startCardInlineRename}
                 >
-                  {c.title}
+                  {displayTitle}
                 </button>
               )}
             </div>

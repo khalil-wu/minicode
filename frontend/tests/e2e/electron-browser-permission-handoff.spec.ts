@@ -53,6 +53,9 @@ for (const decision of ["block", "allow-once"] as const) {
       const old = await page.evaluate(requestId =>
         (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.respondPermission({ requestId, decision: "allow" }), prompt.requestId);
       expect(old.handled).toBe(false);
+      await expect(receiver.locator(".mc-header-thread-title-text")).toHaveText("新聊天");
+      await expect(receiver.locator("[data-session-row][data-active=true] [data-thread-title]").first()).toHaveText("新聊天");
+      await expect(receiver.getByRole("textbox", { name: "消息输入", exact: true })).toBeVisible();
       const next = receiver.getByTestId("browser-permission-prompt");
       await expect(next).toContainText(origin, { timeout: 15_000 });
       // Holding the original renderer checks that transfer neither replaced nor reloaded the requesting document.

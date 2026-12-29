@@ -29,6 +29,7 @@ describe("ChatPane search shortcuts", () => {
       conversationId: "conv-chat-pane",
       pendingConversationSwitchId: null,
       conversationHydration: {},
+      conversations: [], conversationMessages: {},
       messages: [],
       appMode: "cowork",
       panelSlots: [{ id: "main-chat", kind: "chat", focused: true }],
@@ -223,6 +224,36 @@ describe("ChatPane search shortcuts", () => {
     expect(screen.getByRole("status").textContent).toContain("正在恢复会话上下文、运行状态和工具记录");
     expect(screen.getByText("messages")).toBeTruthy();
     expect(screen.getByRole("status").querySelector(".animate-spin")).toBeNull();
+  });
+
+  it("keeps the verified empty thread editable while the backend restores its execution context", () => {
+    const id = "conv-chat-pane";
+    useAppStore.setState({
+      conversations: [{ id, title: "New chat", messageCount: 0, updatedAt: "today" }],
+      conversationHydration: { [id]: { isHydrating: true, updatedAt: 1 } },
+      conversationMessages: { [id]: [] },
+    });
+    const { container } = render(<ChatPane />);
+    const composer = screen.getByRole("textbox", { name: "composer" });
+    expect(container.querySelector(".chat-pane-switch-status")).toBeNull();
+    fireEvent.change(composer, { target: { value: "未发送的草稿" } });
+    act(() => useAppStore.setState({ conversationHydration: {} }));
+    expect(screen.getByRole("textbox", { name: "composer" })).toBe(composer);
+    expect((composer as HTMLTextAreaElement).value).toBe("未发送的草稿");
+    act(() => useAppStore.setState({ pendingConversationSwitchId: "other" }));
+    expect(screen.getByRole("status").textContent).toContain("正在打开会话");
+  });
+
+  it.each([undefined, 7])("does not treat a missing page as empty with %s reported messages", (messageCount) => {
+    const id = "conv-chat-pane";
+    useAppStore.setState({
+      conversations: [{ id, title: "New chat", messageCount, updatedAt: "today" }],
+      conversationHydration: { [id]: { isHydrating: true, updatedAt: 1 } },
+      conversationMessages: { [id]: [] },
+    });
+    render(<ChatPane />);
+    expect(screen.getByRole("status").textContent).toContain("正在打开会话");
+    expect(screen.queryByRole("textbox", { name: "composer" })).toBeNull();
   });
 
   it("centers cold-loading progress in the entire chat pane while its retained composer is hidden", () => {

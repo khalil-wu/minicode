@@ -147,6 +147,13 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
     conversationId && state.conversationHydration[conversationId]?.isHydrating,
   ));
   const hasMessages = useAppStore((state) => state.messages.length > 0);
+  // A restored public page can already establish that the thread is empty
+  // while the backend is still recovering its private execution context.
+  const emptyPageReady = useAppStore((state) => Boolean(
+    isHydrating && !hasMessages && conversationId
+    && state.conversationMessages[conversationId]?.length === 0
+    && state.conversations.find(item => item.id === conversationId)?.messageCount === 0,
+  ));
   const archivedPreview = useArchivedPreviewStore((state) => state.conversation);
   const archivedPreviewLoading = useArchivedPreviewStore((state) => state.loading);
   const archivedPreviewError = useArchivedPreviewStore((state) => state.error);
@@ -182,7 +189,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
   }, [floating, composerRegionEl, switchPreviewId]);
   const showLoading = archivedPreview
     ? (archivedPreviewLoading && !hasCachedArchivedPreview)
-    : (!pendingDraftMessage && !switchPreviewId && (Boolean(pendingConversationSwitchId) || (isHydrating && !hasMessages)));
+    : (!pendingDraftMessage && !switchPreviewId && (Boolean(pendingConversationSwitchId) || (isHydrating && !hasMessages && !emptyPageReady)));
   const switching = showLoading || Boolean(switchPreviewId);
 
   const handleUnarchivePreview = useCallback(async () => {
