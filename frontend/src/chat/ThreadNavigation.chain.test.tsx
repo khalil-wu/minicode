@@ -250,9 +250,16 @@ describe("ThreadNavigation native behavior chain", () => {
     vi.stubGlobal("IntersectionObserver", class {
       constructor(callback: IntersectionObserverCallback, private options: IntersectionObserverInit) {
         if (options.root === fixture.scroll) reportRows = (visible, hidden = []) => {
-          const entries = [...hidden, ...visible].map(index => ({
-            target: fixture.rows[index], isIntersecting: visible.includes(index),
-          } as IntersectionObserverEntry));
+          const entries = [...hidden, ...visible].map((index): IntersectionObserverEntry => {
+            const target = fixture.rows[index];
+            const rect = target.getBoundingClientRect();
+            const isIntersecting = visible.includes(index);
+            return {
+              target, isIntersecting, time: performance.now(), boundingClientRect: rect,
+              rootBounds: fixture.scroll.getBoundingClientRect(), intersectionRatio: isIntersecting ? 1 : 0,
+              intersectionRect: isIntersecting ? rect : bounds(0, 0, 0, 0),
+            };
+          });
           callback(entries, this as unknown as IntersectionObserver);
         };
       }
