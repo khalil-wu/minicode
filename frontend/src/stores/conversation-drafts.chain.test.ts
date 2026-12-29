@@ -282,6 +282,36 @@ it("deduplicates resource creation and confirms explicit owner settings before t
   expect(useAppStore.getState().conversationWorkbenchStates[create.conversation_id!].draft).toBe("first prompt");
 });
 
+it("isolates a Pinned draft from Home, then submits its target exactly once across an uncertain receipt", async () => {
+  const open = (sidebarSectionId?: string) => useAppStore.getState().startConversationDraft({ bindWorkspace: false, sidebarSectionId });
+  const home = open();
+  useAppStore.getState().setDraft("Ordinary home text");
+  const id = open("pinned");
+  expect(id).not.toBe(home);
+  expect(useAppStore.getState().draft).toBe("");
+  useAppStore.getState().setDraft("Pinned first prompt");
+  expect(open()).toBe(home);
+  expect(useAppStore.getState().draft).toBe("Ordinary home text");
+  expect(open("pinned")).toBe(id);
+  expect(useAppStore.getState().draft).toBe("Pinned first prompt");
+  expect(wire.order).toEqual([]);
+  wire.rpc.mockRejectedValueOnce(new Error("Disconnected before receipt"));
+  expect(await useAppStore.getState().materializeConversationDraft(id)).toBeNull();
+  expect(useAppStore.getState().draft).toBe("Pinned first prompt");
+  expect(await useAppStore.getState().materializeConversationDraft(id)).toBeTruthy();
+  const creates = wire.rpc.mock.calls.map(([command]) => command).filter(command => command.type === "conversation.create");
+  expect(creates).toHaveLength(2);
+  expect(creates[0].client_command_id).toBeTruthy();
+  for (const create of creates) {
+    expect(create.sidebar_section_id).toBe("pinned");
+    expect(create.workspace_root).toBeUndefined();
+    expect(create.client_command_id).toBe(creates[0].client_command_id);
+  }
+  expect(wire.order).not.toContain("conversation.pin.set");
+  expect(open()).toBe(home);
+  expect(useAppStore.getState().draft).toBe("Ordinary home text");
+});
+
 it("shares the projectless preference read with model selection before creating its owner", async () => {
   const get = vi.fn(async () => ({ defaultTaskDirectory: "C:/tasks", defaultPermissionMode: "confirm", defaultWorkspaceFullView: false }));
   window.__MINICODE_RUNTIME__ = { windowOwnerId: "primary", desktop: { preferences: { get } } } as never;

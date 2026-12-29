@@ -231,7 +231,9 @@ it("starts an unbound draft in the selected section from its compact new chat bu
   render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
   const button = within(group).getByRole("button", { name: "在 Source section 中新建聊天" });
-  const icon = button.querySelector('[data-source-icon="square-and-pencil-light-16"]');
+  const icon = button.querySelector('[data-source-icon="sidebar-new-chat"]');
+  expect(icon?.getAttribute("viewBox")).toBe("0 0 20 20");
+  expect(icon?.querySelectorAll("path")).toHaveLength(2);
   expect(icon?.getAttribute("width")).toBe("16");
   expect(icon?.getAttribute("height")).toBe("16");
   fireEvent.click(button);

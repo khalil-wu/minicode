@@ -687,11 +687,13 @@ export interface ConversationPinReorderCommand {
   visible_conversation_ids: string[];
 }
 
-export interface SidebarSortSetCommand {
+export type SidebarSortSetCommand = {
   type: "sidebar.sort.set";
   mode: "manual" | "updated_at";
-  project_thread_seeds: Record<string, string[]>;
-}
+} & (
+  | { scope: "pinned"; project_thread_seeds?: never }
+  | { scope?: never; project_thread_seeds: Record<string, string[]> }
+);
 
 export interface SidebarProjectReorderCommand {
   type: "sidebar.project.reorder";

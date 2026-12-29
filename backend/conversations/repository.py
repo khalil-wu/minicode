@@ -324,9 +324,17 @@ class ConversationRepository:
         )
         if creation_command_id and candidate_id != requested_id:
             candidate_id = command_conversation_id
+        from backend.conversations.thread_sections import is_builtin_pinned_section_id
+
+        if sidebar_section_id is not None and not isinstance(sidebar_section_id, str):
+            raise ValueError("sidebar_section_id must be a string")
+        pinned_section = is_builtin_pinned_section_id(sidebar_section_id)
+        pin_on_create = pinned_section and not ephemeral and normalized_conversation_type == "main"
         # Creation owns ID allocation, including replacement of an occupied ID.
         with self._store_lock(), file_mutation_locks([self.thread_sections.path]):
-            if sidebar_section_id is not None and not any(section["id"] == sidebar_section_id for section in self.thread_sections.list()):
+            if sidebar_section_id is not None and not pinned_section and not any(
+                section["id"] == sidebar_section_id for section in self.thread_sections.list()
+            ):
                 raise ValueError("The requested sidebar section no longer exists")
             if creation_command_id:
                 for owned_id in dict.fromkeys((candidate_id, command_conversation_id)):
@@ -435,12 +443,16 @@ class ConversationRepository:
                 agent_role=str(agent_role or "").strip(),
                 model_selection=dict(model_selection or {}),
                 creation_command_id=creation_command_id,
+                # _ordered_pinned_ids appends new pins by timestamp after saved slots.
+                # Commit membership with the record so a failed create cannot leave a pin.
+                pinned=pin_on_create,
+                pinned_at=utc_now_iso() if pin_on_create else "",
             )
             if worktree_path:
                 from backend.conversations.thread_resources import set_worktree_reference
                 set_worktree_reference(record, worktree_path, workspace_root)
             self._commit_record(record)
-            if sidebar_section_id is not None and not ephemeral:
+            if sidebar_section_id is not None and not pinned_section and not ephemeral:
                 self.thread_sections.move("thread:" + record.id, sidebar_section_id)
             self._cache_record(record)
             if not ephemeral:
@@ -2496,7 +2508,11 @@ class ConversationRepository:
     def _read_pinned_order(self) -> dict[str, Any]:
         if not self._pinned_order_path.exists():
             return {"thread_ids": [], "sort_mode": "manual"}
-        return json.loads(self._pinned_order_path.read_text(encoding="utf-8"))
+        saved = json.loads(self._pinned_order_path.read_text(encoding="utf-8"))
+        # djvB.w migrates the retired priority preference on read only.
+        mode = saved.get("sort_mode")
+        saved["sort_mode"] = "updated_at" if mode == "priority" else mode or "manual"
+        return saved
 
     @staticmethod
     def _ordered_pinned_ids(conversations: list[ConversationSummary], saved_ids: list[str]) -> list[str]:
@@ -2531,6 +2547,17 @@ class ConversationRepository:
                 else:
                     identifiers.append(conversation_id)
             atomic_write_text(self._pinned_order_path, json.dumps({**saved, "thread_ids": identifiers}, ensure_ascii=False), encoding="utf-8")
+
+    def set_pinned_sort_mode(self, mode: str) -> None:
+        if mode not in {"manual", "updated_at"}:
+            raise ValueError("Pinned sort mode must be manual or updated_at")
+        with self._store_lock(), file_mutation_locks([self._pinned_order_path]):
+            saved = self._read_pinned_order()
+            if saved["sort_mode"] == mode:
+                return
+            saved["sort_mode"] = mode
+            atomic_write_text(self._pinned_order_path, json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+            self.directory.reordered(self._advance_store_revision_unlocked())
 
     def reorder_pinned_conversations(self, moved_id: str, before_id: str | None, visible_ids: list[str]) -> list[str]:
         # Source _P / WNi replaces the visible slots; a hidden pinned thread

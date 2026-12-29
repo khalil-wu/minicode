@@ -274,10 +274,16 @@ async def handle_sort_mode(session, data: dict[str, Any]) -> bool:
     command = "sidebar.sort.set"
     try:
         mode = _require_non_empty_str(data, "mode")
-        if "project_thread_seeds" not in data:
-            raise ValueError("project_thread_seeds is required")
-        seeds = data.get("project_thread_seeds")
-        await to_thread_cancel_safe(session.conversation_repo.set_sidebar_sort_mode, mode, seeds)
+        if data.get("scope") == "pinned":
+            if "project_thread_seeds" in data:
+                raise ValueError("Pinned sorting does not accept project_thread_seeds")
+            await to_thread_cancel_safe(session.conversation_repo.set_pinned_sort_mode, mode)
+        else:
+            if "scope" in data:
+                raise ValueError("Unknown sidebar sort scope")
+            if "project_thread_seeds" not in data:
+                raise ValueError("project_thread_seeds is required")
+            await to_thread_cancel_safe(session.conversation_repo.set_sidebar_sort_mode, mode, data["project_thread_seeds"])
     except ValueError as error:
         await emit_command_error(session, command, error)
         return True

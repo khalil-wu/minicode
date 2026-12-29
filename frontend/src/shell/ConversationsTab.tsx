@@ -1624,7 +1624,14 @@ export const ConversationsTab = memo(function ConversationsTab({
     else setRecentLimit(count => count + 20);
   };
   const addProjectLabel = formatMessage({ id: "sidebarElectron.addGenericWorkspaceRoot" });
-  const projectlessLabel = formatMessage({ id: "sidebarElectron.newChatOutsideProject" });
+  const projectlessChatButton = (sidebarSectionId?: "pinned") => {
+    const label = formatMessage({ id: sidebarSectionId ? "sidebarElectron.pinnedThreads.newChat" : "sidebarElectron.newChatOutsideProject" });
+    return <button type="button" className="mc-icon-button mc-sidebar-projectless-chat"
+      aria-label={label} title={label} onClick={() => {
+        startConversationDraft({ appMode: "cowork", bindWorkspace: false, sidebarSectionId });
+        onNavigateRef.current?.();
+      }}><SidebarNewChatIcon compact /></button>;
+  };
   const addProjectButton = <button type="button" className="mc-icon-button mc-sidebar-project-add"
     aria-label={addProjectLabel} title={addProjectLabel} aria-haspopup="dialog" data-app-action-sidebar-project-create=""
     onClick={() => {
@@ -2255,7 +2262,11 @@ export const ConversationsTab = memo(function ConversationsTab({
           })) !== undefined} onMoveAcrossSections={moveItemAcrossSections} />}
         {!activityView && (pinnedConversations.length > 0 || hasPinnedFiles) && <SidebarSectionFrame heading="Pinned"
           label={formatMessage({ id: "sidebarElectron.pinnedThreads" })} className="mc-sidebar-pinned"
-          collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")}>
+          collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")} actions={<>
+            {pinnedConversations.length > 0 && <SidebarSortMenu section="pinned" mode={pinnedConversationSortMode}
+              onSelect={mode => { void runMenuCommand({ type: "sidebar.sort.set", scope: "pinned", mode }); }} />}
+            {projectlessChatButton("pinned")}
+          </>}>
           {renderPinnedRows(pinnedConversations)}
         </SidebarSectionFrame>}
         {!activityView && organizeMode === "project" && <SidebarSectionFrame heading="Projects"
@@ -2428,12 +2439,7 @@ export const ConversationsTab = memo(function ConversationsTab({
               showArchivedChats={showArchivedChats} onToggleArchivedChats={() => setShowArchivedChats(current => !current)}
               onNewSection={() => { void editSection(); }} />
             {organizeMode === "list" && addProjectButton}
-            <button type="button" className="mc-icon-button mc-sidebar-projectless-chat"
-              aria-label={projectlessLabel} title={projectlessLabel}
-              onClick={() => {
-                startConversationDraft({ appMode: "cowork", bindWorkspace: false });
-                onNavigateRef.current?.();
-              }}><SidebarNewChatIcon compact /></button>
+            {projectlessChatButton()}
           </>}>
           {showArchivedChats ? <SidebarArchivedChats
             showProjectChats={organizeMode !== "project" || showProjectChats}

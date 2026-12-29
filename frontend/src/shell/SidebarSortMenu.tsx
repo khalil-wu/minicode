@@ -10,7 +10,7 @@ export type SidebarSortMode = "manual" | "updated_at";
 export type SidebarOrganizeMode = "project" | "connection" | "list";
 
 type SidebarSortMenuProps = {
-  section: "projects" | "chats";
+  section: "projects" | "chats" | "pinned";
   mode: SidebarSortMode;
   onSelect: (mode: SidebarSortMode) => void;
   organizeMode?: SidebarOrganizeMode;
@@ -29,7 +29,16 @@ export const SidebarSortMenu = ({
   const { formatMessage } = useI18n();
   const trigger = useRef<HTMLButtonElement>(null);
   const [opening, setOpening] = useState<"pointer" | "first" | "last" | null>(null);
-  const label = formatMessage({ id: section === "projects" ? "sidebarElectron.flatProjectSidebar.projectOptionsLabel" : "sidebarElectron.flatProjectSidebar.chatOptionsLabel" });
+  const label = formatMessage({ id: {
+    projects: "sidebarElectron.flatProjectSidebar.projectOptionsLabel",
+    chats: "sidebarElectron.flatProjectSidebar.chatOptionsLabel",
+    pinned: "sidebarElectron.pinnedThreads.optionsLabel",
+  }[section] });
+  // gTtB.k supplies the same radios directly in Pinned and inside Sort elsewhere.
+  const sortItems: ContextMenuItem[] = [
+    { id: "sort-updated_at", label: formatMessage({ id: "sidebarElectron.sortMenu.updated" }), icon: <SidebarSortSourceIcon kind="updated" />, checkType: "radio", checked: mode === "updated_at", onClick: () => onSelect("updated_at") },
+    { id: "sort-manual", label: formatMessage({ id: "sidebarElectron.sortMenu.manual" }), icon: <SidebarSortSourceIcon kind="manual" />, checkType: "radio", checked: mode === "manual", onClick: () => onSelect("manual") },
+  ];
 
   // ZmyD → eJrd. The non-Pages Show submenu has no leading icons on its checkboxes.
   const showItems: ContextMenuItem[] = [];
@@ -80,10 +89,10 @@ export const SidebarSortMenu = ({
 
   return <>
     {button}
-    {opening && <ContextMenu position={{ x: 0, y: 0 }} anchor={trigger.current!} align="start" onClose={() => setOpening(null)}
+    {opening && <ContextMenu position={{ x: 0, y: 0 }} anchor={trigger.current!} align={section === "pinned" ? "end" : "start"} onClose={() => setOpening(null)}
       ariaLabel={label} initialFocus={opening === "last" ? "last" : "first"} escapeBehavior="back"
       compactDropdown={opening === "pointer" ? "pointer" : "keyboard"} className="mc-sidebar-sort-menu"
-      items={[
+      items={section === "pinned" ? sortItems : [
         ...(organizeMode && onSelectOrganize ? [{
           id: "organize-sidebar", label: formatMessage({ id: "sidebarElectron.groupByMenu.submenuTitle" }), icon: <SidebarSortSourceIcon kind="organize" />,
           submenu: [
@@ -92,10 +101,7 @@ export const SidebarSortMenu = ({
             { id: "organize-list", label: formatMessage({ id: "sidebarElectron.flatProjectSidebar.inOneList" }), icon: <SidebarSortSourceIcon kind="list" />, checkType: "radio" as const, checked: organizeMode === "list", onClick: () => onSelectOrganize("list") },
           ],
         }] : []),
-        ...(section === "chats" && showArchivedChats ? [] : [{ id: "sort-sidebar", label: formatMessage({ id: section === "projects" ? "sidebarElectron.chatsSortMenu.title" : "sidebar.recents.sort" }), icon: <SidebarSortSourceIcon kind="sort" />, submenu: [
-          { id: "sort-updated_at", label: formatMessage({ id: "sidebarElectron.sortMenu.updated" }), icon: <SidebarSortSourceIcon kind="updated" />, checkType: "radio" as const, checked: mode === "updated_at", onClick: () => onSelect("updated_at") },
-          { id: "sort-manual", label: formatMessage({ id: "sidebarElectron.sortMenu.manual" }), icon: <SidebarSortSourceIcon kind="manual" />, checkType: "radio" as const, checked: mode === "manual", onClick: () => onSelect("manual") },
-        ] }]),
+        ...(section === "chats" && showArchivedChats ? [] : [{ id: "sort-sidebar", label: formatMessage({ id: section === "projects" ? "sidebarElectron.chatsSortMenu.title" : "sidebar.recents.sort" }), icon: <SidebarSortSourceIcon kind="sort" />, submenu: sortItems }]),
         ...(showItems.length ? [{
           id: "recents-show", label: formatMessage({ id: "sidebar.recents.show" }),
           icon: <SidebarSortSourceIcon kind="show" />, submenu: showItems,
