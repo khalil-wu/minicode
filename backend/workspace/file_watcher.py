@@ -13,9 +13,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
+import unicodedata
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Set, Optional
 from watchdog.observers import Observer
+from watchdog.observers.api import ObservedWatch
 from watchdog.events import FileSystemEventHandler, FileSystemEvent
 
 from backend.workspace.file_state_cache import get_global_file_cache
@@ -54,6 +60,53 @@ if Observer.__module__ == "watchdog.observers.fsevents":
             BaseObserver.__init__(self, _ShallowEmitter)
 else:
     _ShallowObserver = Observer
+
+
+@dataclass
+class _DirectoryObserver:
+    observer: Observer
+    watch: ObservedWatch
+    subscribers: int = 1
+
+
+_observers: dict[tuple[Path, bool], _DirectoryObserver] = {}
+_observer_lock = threading.Lock()
+
+
+@contextmanager
+def _watch_directory(root: Path, recursive: bool, handler: FileSystemEventHandler) -> Iterator[Observer]:
+    # FSEvents keys registrations process-wide by the normalized watch, even
+    # across Observer instances. Each handler keeps its own event loop and filters.
+    if Observer.__module__ == "watchdog.observers.fsevents":
+        root = Path(unicodedata.normalize("NFC", str(root)))
+    key = root, recursive
+    with _observer_lock:
+        entry = _observers.get(key)
+        if entry is None:
+            observer = Observer() if recursive else _ShallowObserver()
+            watch = observer.schedule(handler, str(root), recursive=recursive)
+            try:
+                observer.start()
+            except BaseException:
+                observer.stop()
+                if observer.is_alive():
+                    observer.join(timeout=2.0)
+                raise
+            entry = _observers[key] = _DirectoryObserver(observer, watch)
+        else:
+            entry.observer.add_handler_for_watch(handler, entry.watch)
+            entry.subscribers += 1
+    try:
+        yield entry.observer
+    finally:
+        with _observer_lock:
+            entry.subscribers -= 1
+            if entry.subscribers:
+                entry.observer.remove_handler_for_watch(handler, entry.watch)
+            else:
+                del _observers[key]
+                entry.observer.stop()
+                entry.observer.join(timeout=2.0)
 
 
 class WorkspaceFileWatcher:
@@ -123,12 +176,11 @@ class WorkspaceFileWatcher:
             self.ignore_patterns.update(ignore_patterns)
 
         self.observer: Optional[Observer] = None
-        self._handler: Optional[FileSystemEventHandler] = None
+        self._resources = ExitStack()
         self._debounce_tasks: dict[str, asyncio.Task] = {}
         self._running = False
         self._closed = False
         self._loop = asyncio.get_running_loop()
-        self._unsubscribe_index: Callable[[], None] | None = None
         self._index_tasks: set[asyncio.Task] = set()
         self._dependency_roots: set[Path] = set()
         self._dependency_refresh_task: asyncio.Task | None = None
@@ -325,20 +377,25 @@ class WorkspaceFileWatcher:
             logger.error(f"Workspace root does not exist: {self.workspace_root}")
             return
 
-        self._handler = self._create_handler()
-        self.observer = Observer() if self.recursive else _ShallowObserver()
-        self.observer.schedule(
-            self._handler,
-            str(self.workspace_root),
-            recursive=self.recursive
-        )
-        self.observer.start()
-        if self.invalidate_workspace_caches:
-            from backend.workspace.project_index_runtime import project_index_runtime
+        try:
+            with ExitStack() as resources:
+                observer = resources.enter_context(
+                    _watch_directory(self.workspace_root, self.recursive, self._create_handler())
+                )
+                if self.invalidate_workspace_caches:
+                    from backend.workspace.project_index_runtime import project_index_runtime
 
-            project_index_runtime.retain_workspace(self.workspace_root)
-            if self.on_index_invalidated is not None:
-                self._unsubscribe_index = project_index_runtime.subscribe_invalidation(self.workspace_root, self._index_invalidated)
+                    project_index_runtime.retain_workspace(self.workspace_root)
+                    resources.callback(project_index_runtime.release_workspace, self.workspace_root)
+                    if self.on_index_invalidated is not None:
+                        resources.callback(
+                            project_index_runtime.subscribe_invalidation(self.workspace_root, self._index_invalidated)
+                        )
+                self._resources = resources.pop_all()
+                self.observer = observer
+        except BaseException:
+            self._closed = True
+            raise
         self._running = True
         self._closed = False
 
@@ -350,13 +407,6 @@ class WorkspaceFileWatcher:
             return
         self._running = False
         self._closed = True
-        if self._unsubscribe_index is not None:
-            self._unsubscribe_index()
-            self._unsubscribe_index = None
-        if self.invalidate_workspace_caches:
-            from backend.workspace.project_index_runtime import project_index_runtime
-
-            project_index_runtime.release_workspace(self.workspace_root)
         if self._dependency_refresh_task is not None:
             self._dependency_refresh_task.cancel()
         self._dependency_roots.clear()
@@ -369,11 +419,8 @@ class WorkspaceFileWatcher:
             task.cancel()
         self._debounce_tasks.clear()
 
-        # 停止观察者
-        if self.observer:
-            self.observer.stop()
-            self.observer.join(timeout=2.0)
-            self.observer = None
+        self.observer = None
+        self._resources.close()
 
         logger.info("File watcher stopped")
 

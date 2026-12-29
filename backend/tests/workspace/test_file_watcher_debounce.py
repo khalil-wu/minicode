@@ -159,3 +159,74 @@ def test_windows_index_reads_are_not_modifications_but_writes_and_renames_are(tm
             watcher.stop()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recursive", [False, True])
+@pytest.mark.parametrize("stop_first", [0, 1])
+async def test_same_directory_watchers_survive_peer_detach_and_rejoin(tmp_path, recursive, stop_first):
+    changes = [set(), set()]
+
+    def watch(index):
+        return WorkspaceFileWatcher(
+            tmp_path,
+            lambda path, _event: changes[index].add(path.name),
+            recursive=recursive, stability_threshold=0, invalidate_workspace_caches=False,
+            ignore_patterns={"filtered.py"} if index else None,
+        )
+
+    async def change(name, *listeners):
+        target = tmp_path / name
+        target.write_text(name, encoding="utf-8")
+
+        async def delivered():
+            while not all(name in changes[i] for i in listeners):
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(delivered(), timeout=3)
+
+    watchers = [watch(0), watch(1)]
+    try:
+        for watcher in watchers:
+            watcher.start()
+        await change("filtered.py", 0)
+        await change("both.py", 0, 1)
+        assert "filtered.py" not in changes[1]
+        remaining = 1 - stop_first
+        observer = watchers[remaining].observer
+        watchers[stop_first].stop()
+        watchers[stop_first].stop()
+        await change("one.py", remaining)
+        watchers[stop_first] = watch(stop_first)
+        watchers[stop_first].start()
+        await change("back.py", 0, 1)
+        assert "one.py" not in changes[stop_first]
+        assert watchers[stop_first].observer is observer
+    finally:
+        for watcher in watchers:
+            watcher.stop()
+    assert not observer.is_alive()
+
+
+@pytest.mark.asyncio
+async def test_failed_index_subscription_releases_its_shared_observer(tmp_path, monkeypatch):
+    from backend.workspace.project_index_runtime import project_index_runtime
+
+    active = WorkspaceFileWatcher(tmp_path, Mock(), invalidate_workspace_caches=False)
+    failed = WorkspaceFileWatcher(tmp_path, Mock(), on_index_invalidated=Mock())
+    release = Mock(wraps=project_index_runtime.release_workspace)
+    monkeypatch.setattr(project_index_runtime, "release_workspace", release)
+    monkeypatch.setattr(project_index_runtime, "subscribe_invalidation", Mock(side_effect=OSError("subscribe failed")))
+    active.start()
+    observer = active.observer
+    try:
+        with pytest.raises(OSError, match="subscribe failed"):
+            failed.start()
+        assert not failed.is_running()
+        assert failed.observer is None
+        release.assert_called_once_with(tmp_path.resolve())
+        assert observer.is_alive()
+    finally:
+        failed.stop()
+        active.stop()
+    assert not observer.is_alive()
