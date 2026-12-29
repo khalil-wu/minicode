@@ -164,6 +164,9 @@ it("shows the canonical declared order and count with Persistent disabled and De
   fireEvent.click(trigger);
   const menu = screen.getByRole("menu", { name: "可用推理级别" });
   expect(menu.style.width).toBe("240px");
+  expect(menu.style.margin).toBe("1px");
+  expect(menu.classList.contains("settings-reasoning-menu")).toBe(true);
+  expect(menu.getAttribute("aria-orientation")).toBe("vertical");
   expect(screen.getAllByRole("menuitemcheckbox").map(item => item.textContent)).toEqual(["无", "最低", "轻度", "中", "高", "极高", "Max", "Ultra", "focused"]);
   expect(screen.getAllByRole("menuitemcheckbox").filter(item => item.getAttribute("aria-checked") === "true")).toHaveLength(5);
   expect(screen.getByRole("menuitemcheckbox", { name: "focused" }).getAttribute("aria-checked")).toBe("false");

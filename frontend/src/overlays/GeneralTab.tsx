@@ -339,6 +339,7 @@ const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
   return <>
     {available.length > 0 && <SettingsRow title={label} description={description} searchAnchor={AVAILABLE_REASONING_SETTING_ID}>
       <SelectMenu multiple ariaLabel={label} className="settings-select settings-select-regular" align="end" menuWidth={240}
+        popoverClassName="settings-reasoning-menu" popoverMargin={1} sideOffset={4} menuMaxHeight="viewport"
         disabled={!active || saving} value={displayedSelected}
         selectedLabel={formatMessage({ id: "settings.agent.modelFeatures.reasoningEfforts.selectedCount" }, { count: displayedSelected.length })}
         onValueChange={next => void save(next)} optionActions={{ default: () => void save([...reasoningEffortOptions.default], true) }}>

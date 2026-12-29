@@ -38,7 +38,7 @@
 
 /* 49173 G6yb.m.Content → p2IL uses surface-elevated-secondary/90,
    a single .5px ring (inset in dark mode) and --shadow-xl. */
-.mc-select-popover:is(.settings-send-shortcut-menu, .settings-speed-menu, .settings-shortcut-external-menu, .settings-notification-menu, .settings-browser-destination-menu, .settings-browser-permission-menu)[data-settings-select="true"] {
+.mc-select-popover:is(.settings-reasoning-menu, .settings-send-shortcut-menu, .settings-speed-menu, .settings-shortcut-external-menu, .settings-notification-menu, .settings-browser-destination-menu, .settings-browser-permission-menu)[data-settings-select="true"] {
   --menu-surface: var(--codex-surface-elevated-secondary);
   --settings-menu-ring: 0 0 0 .5px var(--codex-border-default);
   --settings-menu-shadow: var(--settings-menu-ring), 0 8px 16px -4px rgb(0 0 0 / 12%);
@@ -47,8 +47,12 @@
   outline: none;
 }
 
-:where([data-theme="dark"]) .mc-select-popover:is(.settings-send-shortcut-menu, .settings-speed-menu, .settings-shortcut-external-menu, .settings-notification-menu, .settings-browser-destination-menu, .settings-browser-permission-menu)[data-settings-select="true"] {
+:where([data-theme="dark"]) .mc-select-popover:is(.settings-reasoning-menu, .settings-send-shortcut-menu, .settings-speed-menu, .settings-shortcut-external-menu, .settings-notification-menu, .settings-browser-destination-menu, .settings-browser-permission-menu)[data-settings-select="true"] {
   --settings-menu-shadow: inset var(--settings-menu-ring), 0 8px 16px -4px rgb(0 0 0 / 12%);
+}
+
+.mc-select-popover.settings-reasoning-menu[data-settings-select="true"] .mc-select-check {
+  opacity: 1;
 }
 
 /* 950469.so keeps the icon on the label line only. */
