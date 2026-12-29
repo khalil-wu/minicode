@@ -1255,13 +1255,20 @@ class SessionLifecycle:
     async def send_runtime_capabilities(self, *, source: str = "session", include_catalogs: bool = True) -> None:
         if self.is_shutting_down:
             return
+        generation = self._workspace_generation
         workspace = self.workspace_root_for_conversation()
+        # A switch changes the mount before it replaces the active record.
+        # A queued capture can start in that gap, or finish after a remount
+        # of the same path. Neither may rebind the session's MCP registry.
+        if generation and workspace != self._workspace_root:
+            return
         permission = self._session.permission_context
         scope = self._current_sandbox_capability_scope()
 
         def scope_is_current() -> bool:
             return (
                 not self.is_shutting_down
+                and generation == self._workspace_generation
                 and scope == self._current_sandbox_capability_scope()
             )
 
