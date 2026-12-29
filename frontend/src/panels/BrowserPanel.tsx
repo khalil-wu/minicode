@@ -1031,11 +1031,21 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   useLayoutEffect(() => setCommentBubblePage(null), [activeTab.navigationGeneration]);
 
   const markerRequest = useRef<string | null>(null);
+  const markerTheme = useAppStore(state => state.resolvedTheme);
+  // Electron also reports "loading" for subframes. Once this document has
+  // loaded, keep its marker mount until the main frame or owner changes.
+  const markerDocument = JSON.stringify([pageKey, activeTab.navigationGeneration]);
+  const [loadedMarkerDocument, setLoadedMarkerDocument] = useState<string | null>(null);
+  useEffect(() => {
+    if (!annotationOpen) setLoadedMarkerDocument(null);
+    else if (!activeTab.loading) setLoadedMarkerDocument(markerDocument);
+  }, [activeTab.loading, annotationOpen, markerDocument]);
+  const markerReady = !activeTab.loading || loadedMarkerDocument === markerDocument;
   // 49173 5038 exposes numbered pins while comment mode is active. Only an
   // explicit marker event for this mount may bring back a closed editor.
   useEffect(() => {
     const fn = desktop()?.embeddedBrowser?.commentOverlay;
-    if (!fn || !annotationOpen || !annotationsEnabled || !browserVisible || designModeOpen || !activeTab.url || activeTab.loading) return;
+    if (!fn || !annotationOpen || !annotationsEnabled || !browserVisible || designModeOpen || !activeTab.url || !markerReady) return;
     const requestId = crypto.randomUUID();
     markerRequest.current = requestId;
     const payload = {
@@ -1049,7 +1059,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       setCommentBubblePage(pageKey);
     });
     void fn({
-      ...payload, visible: true,
+      ...payload, visible: true, theme: markerTheme,
       markerLabel: formatMessage({ id: "browserSidebarCommentRuntime.commentMarkerLabel" }, { commentNumber: "{commentNumber}" }),
       draftMarkerLabel: formatMessage({ id: "browserSidebarCommentRuntime.draftCommentMarkerLabel" }),
     }).catch(() => {});
@@ -1058,8 +1068,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       unsubscribe?.();
       void fn({ ...payload, visible: false }).catch(() => {});
     };
-  }, [activeTab.id, activeTab.url, activeTab.navigationGeneration, activeTab.loading, annotationOpen, annotationsEnabled,
-    browserVisible, conversationId, designModeOpen, formatMessage, pageKey]);
+  }, [activeTab.id, activeTab.url, activeTab.navigationGeneration, markerReady, annotationOpen, annotationsEnabled,
+    browserVisible, conversationId, designModeOpen, formatMessage, markerTheme, pageKey]);
 
   const [resizeScale, setResizeScale] = useState<number | null>(null);
   const viewportScale = viewport ? activeDeviceLayout?.scale ?? 1 : 1;

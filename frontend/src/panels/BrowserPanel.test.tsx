@@ -3577,6 +3577,9 @@ describe("BrowserPanel", () => {
     await selectAnnotation();
     const mount = runtimeMocks.commentOverlay.mock.calls.find(([call]) => call.action === "set-markers")?.[0];
     expect(mount).toMatchObject({ visible: true, expectedUrl: target.url, navigationGeneration: 7 });
+    act(() => emitNative({ ...target, type: "loading", loading: true }));
+    act(() => emitNative({ ...target, type: "updated", loading: false }));
+    expect(runtimeMocks.commentOverlay.mock.calls.filter(([call]) => call.action === "set-markers")).toHaveLength(1);
     const event: EmbeddedBrowserState = {
       ...target, type: "comment-overlay-opened", fromMarker: true, markerRequestId: String(mount?.requestId),
       commentOverlay: {

@@ -2313,6 +2313,15 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
   refused({ markerContext: "different" });
   refused({}, { ...markerEvent, senderFrame: { url: expectedUrl } });
   refused({}, { ...markerEvent, sender: { id: createdContents.id } });
+  const preview = { type: "browser-sidebar-runtime-open-comment-preview", point: { x: 85, y: 90, width: 800, height: 600 } };
+  for (const type of [preview.type, "browser-sidebar-runtime-close-comment-preview"]) {
+    refused({ ...preview, type }, { ...markerEvent, senderFrame: { url: expectedUrl } });
+    refused({ ...preview, type }, { ...markerEvent, sender: { id: createdContents.id } });
+    refused({ ...preview, type, id: "absent" });
+    refused({ ...preview, type, anchorId: "unknown" });
+    refused({ ...preview, type, documentUrl: "https://other.example/" });
+    refused({ ...preview, type, markerContext: "different" });
+  }
   assert.equal(manager.handleAnnotationEvent(markerEvent, click), true);
   const edit = hostSends.at(-1).payload;
   assert.equal(edit.type, "comment-overlay-opened");
@@ -2320,6 +2329,7 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
   assert.equal(edit.commentOverlay.editCommentId, savedRes.comment.id);
   assert.equal(edit.commentOverlay.focusAnchorId, mark.markers[1].anchorId);
   assert.equal(edit.commentOverlay.text, "Increase contrast");
+  refused(preview);
   const editing = { ...target, sessionId: edit.commentOverlay.sessionId };
   assert.equal((await manager.commentOverlay({ ...editing, action: "submit-direct", text: "unexpected" })).stale, true);
   await manager.commentOverlay({ ...editing, action: "update-text", text: "temporary draft" });

@@ -28,6 +28,8 @@ const {
 } = require("./browser-webmcp");
 const { canonicalJson, publicBrowserCommand } = require("./browser-command-capture");
 const { browserNumberShortcut } = require("./browser-shortcuts");
+const { createCommentPreviews } = require("./browser-comment-preview");
+const commentPreviews = createCommentPreviews(BrowserWindow);
 const { isConnectorOAuthCallbackUrl } = require("./deep-link");
 const {
   normalizeHostnameForPolicy: normalizeNetworkHost,
@@ -2408,7 +2410,8 @@ function getAnnotationPolicy(_event, _payload) {
 function handleAnnotationEvent(event, payload) {
   const entry = entriesByWebContentsId.get(event.sender.id);
   if (!entry || views.get(entry.key) !== entry || !payload || typeof payload !== "object") return false;
-  if (payload.type === "annotation-marker-clicked") return openCommentFromMarker(entry, event, payload);
+  if (payload.type === "annotation-marker-clicked" || payload.type === "browser-sidebar-runtime-open-comment-preview"
+    || payload.type === "browser-sidebar-runtime-close-comment-preview") return handleCommentMarker(entry, event, payload);
   emit(entry, "annotation-runtime", { annotationEvent: payload });
   return true;
 }
@@ -4460,6 +4463,7 @@ function syncViewPresentation(entry) {
   const wasPresented = entry.presented;
   entry.presented = entry.layoutBound && activeViewIds.get(entry.windowInstanceId) === entry.id && bounds.width > 0 && bounds.height > 0;
   if (wasPresented && !entry.presented) {
+    commentPreviews.dispose(entry);
     entry.presentationVersion = (entry.presentationVersion ?? 0) + 1;
     entry.usbChooser?.controller.abort();
   }
@@ -5199,8 +5203,8 @@ function attachViewEvents(entry) {
     if (browserHistory) entry.historyId = browserHistory.recordVisit(url, entry.title || "", entry.visitSource);
     emit(entry, "updated");
   });
-  webContents.on("did-navigate-in-page", (_event, url) => {
-    if (entry.view?.webContents !== webContents) return;
+  webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+    if (isMainFrame === false || entry.view?.webContents !== webContents) return;
     dismissGuestPermissions(entry);
     if (entry.blobDownload && normalizeOrigin(url) !== entry.blobDownload.origin) entry.blobDownload = null;
     entry.navigationVersion++;
@@ -7453,6 +7457,7 @@ function runMenuCommand(window, focusedContents, action, source = "button") {
       : action === "zoom-in" ? levels.find(value => value > current) ?? 500
         : levels.findLast(value => value < current) ?? 25;
     contents.setZoomFactor(percent / 100);
+    if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
     emit(entry, "zoom-changed", { zoomFactor: percent / 100, zoomPercent: percent });
   } else if (action === "back" || action === "forward") {
     if (!entry.agentControls.size) entry.manualNavigation = true;
@@ -7627,6 +7632,7 @@ function activeMarkerContext(entry) {
 // but a saved comment has one number, irrespective of the number of targets.
 // The page receives only geometry and labels. Text and previews stay in the host.
 function syncGuestCommentMarkers(entry) {
+  commentPreviews.dispose(entry);
   const contents = entry?.view?.webContents;
   if (!contents || contents.isDestroyed?.()) return;
   const context = activeMarkerContext(entry);
@@ -7652,10 +7658,11 @@ function syncGuestCommentMarkers(entry) {
   }
   contents.send("minicode:browserAnnotation:command", {
     type: "set-state", markersVisible: markers.length > 0, markers, markerContext: context?.token,
+    zoom: contents.getZoomFactor?.() || 1,
   });
 }
 
-function openCommentFromMarker(entry, event, payload) {
+function handleCommentMarker(entry, event, payload) {
   const contents = entry.view?.webContents;
   if (!contents || contents.isDestroyed?.() || contents !== event.sender || !contents.mainFrame
     || event.senderFrame !== contents.mainFrame || !entry.presented || entry.awaitingHandoff || entry.pendingCommentSubmission
@@ -7670,6 +7677,23 @@ function openCommentFromMarker(entry, event, payload) {
   if (!source || source.url !== context.url || ![source.primaryAnchor, ...source.additionalAnchors]
     .some(item => item.id === payload.anchorId && (item.selector || item.rect))) return false;
 
+  if (payload.type === "browser-sidebar-runtime-close-comment-preview") {
+    commentPreviews.hide(entry, payload.anchorId);
+    return true;
+  }
+  if (payload.type === "browser-sidebar-runtime-open-comment-preview") {
+    if (active || !comment) return false;
+    const owner = entry.window, { anchorId, point } = payload;
+    void commentPreviews.show(entry, {
+      anchorId, point, text: comment.text, dark: context.dark,
+      live: () => views.get(entry.key) === entry && entry.window === owner && !owner.isDestroyed()
+        && entry.view?.webContents === contents && !contents.isDestroyed() && entry.presented
+        && activeViewIds.get(entry.windowInstanceId) === entry.id && getWindowByInstanceId(entry.windowInstanceId) === owner
+        && activeMarkerContext(entry) === context && entry.savedComments.get(comment.id) === comment,
+    });
+    return true;
+  }
+  commentPreviews.dispose(entry);
   // A click while a draft exists only refocuses it. Start an editor for a
   // saved comment from the host copy, retaining the original until Save.
   const record = active ?? {
@@ -7755,7 +7779,7 @@ async function commentOverlay(payload = {}, sendToSource) {
       if (payload.expectedUrl !== contents.getURL() || activeViewIds.get(entry.windowInstanceId) !== entry.id) return staleResult();
       entry.commentMarkerContext = {
         url: contents.getURL(), navigationGeneration, ownershipVersion, documentVersion,
-        token: randomUUID(), requestId: payload.requestId,
+        token: randomUUID(), requestId: payload.requestId, dark: payload.theme === "dark",
         label: String(payload.markerLabel || "Browser comment {commentNumber}").slice(0, 128),
         draftLabel: String(payload.draftMarkerLabel || "Focus unsaved browser comment").slice(0, 128),
       };
@@ -8148,6 +8172,7 @@ async function runPageCommand(payload = {}) {
     if (payload.zoomFactor !== undefined) {
       if (!Number.isFinite(payload.zoomFactor) || payload.zoomFactor < .25 || payload.zoomFactor > 5) throw new Error("zoomFactor must be between .25 and 5");
       contents.setZoomFactor(payload.zoomFactor);
+      if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
       const zoomPercent = Math.round(payload.zoomFactor * 100);
       emit(entry, "zoom-changed", { zoomFactor: payload.zoomFactor, zoomPercent, ...(payload.showBanner === false && { showBanner: false }) });
     }
@@ -8376,6 +8401,7 @@ async function runPageCommand(payload = {}) {
 }
 
 function closeEntry(entry, { deleteSnapshot = true } = {}) {
+  commentPreviews.dispose(entry);
   const requestedId = entry.id;
   if (deleteSnapshot) {
     pageSnapshotStore.deleteClosedPageAndFlush(entry);
@@ -8473,6 +8499,7 @@ function transferOwner(fromOwner, toOwner, windowInstanceId) {
     pauseGuestPermission(entry);
     entry.usbChooser?.controller.abort();
     entry.annotationPicker?.cancel();
+    commentPreviews.dispose(entry);
     entry.conversationId = target;
     entry.ownershipVersion = (entry.ownershipVersion ?? 0) + 1;
     clearAgentDownloadGrants(entry);
@@ -8572,6 +8599,7 @@ function transferViewToWindow({
   entry.windowInstanceId = toWindowInstanceId;
   entry.ownershipVersion = (entry.ownershipVersion ?? 0) + 1;
   clearAgentDownloadGrants(entry);
+  commentPreviews.dispose(entry);
   entry.window = targetWindow;
   entry.key = nextKey;
   entry.transferredFromWindowInstanceId = fromWindowInstanceId;
