@@ -1178,6 +1178,16 @@ test("DESKTOP-03 & W9FDR-05: detachTarget preserves initialWorkspaceRoot, remote
   // 4) focusSource and restoreDetachedTarget return focus and transfer the browser view back to source
   const browserWin = manager.getWindowByInstanceId(browserDetached.windowInstanceId);
   const detachedSender = { sender: browserWin.webContents, senderFrame: browserWin.webContents.mainFrame };
+  let pinned = false;
+  browserWin.isAlwaysOnTop = () => pinned;
+  browserWin.setAlwaysOnTop = (next) => { pinned = next; };
+  const setPinned = handlers.get("minicode:window:setAlwaysOnTop");
+  assert.equal(manager.getWindowState(browserWin).isAlwaysOnTop, false);
+  assert.equal(setPinned(detachedSender, true), true);
+  assert.equal(manager.getWindowState(browserWin).isAlwaysOnTop, true);
+  assert.equal(manager.getWindowState(primary).isAlwaysOnTop, undefined);
+  assert.equal(setPinned(detachedSender, false), false);
+  assert.equal(manager.getWindowState(browserWin).isAlwaysOnTop, false);
   assert.equal(handlers.get("minicode:window:focusSource")(detachedSender), true);
   assert.equal(manager.getFocusedMainWindow(), primary);
 
