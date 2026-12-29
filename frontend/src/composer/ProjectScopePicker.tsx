@@ -1,14 +1,15 @@
 import { useI18n } from "../i18n";
 import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
+import { ProjectSearchOptions } from "./ProjectSearchOptions";
 import { WorkLocationMenu } from "./WorkLocationMenu";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Check, Folder, FolderPlus, GitBranch, Laptop, LoaderCircle, Search, X } from "../lib/icons";
+import { Check, Folder, GitBranch, Laptop, LoaderCircle, X } from "../lib/icons";
 import { openWorkspaceGitView } from "../shell/code-sidebar-store";
 import { Tip } from "../components/Tooltip";
 import { useAppStore } from "../stores";
 import * as workspaceFolder from "../workspace/open-workspace-folder";
-import { projectDisplayLabel, projectExecutionRoot, projectOwnsWorkspace, selectedWorkspaceProject, projectWorkspaceRoots } from "../lib/project-registry";
+import { projectDisplayLabel, projectExecutionRoot, projectOwnsWorkspace, selectedWorkspaceProject } from "../lib/project-registry";
 import { canonicalWorkspacePath, workspaceDisplayName } from "../lib/workspace-display";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { isDesktop } from "../desktop/runtime";
@@ -46,7 +47,8 @@ const focusComposerInput = () => {
 };
 
 export function ProjectScopePicker({ variant = "composer", children }: ProjectScopePickerProps = {}) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
+  const chooseProject = formatMessage({ id: "composer.localCwdDropdown.chooseProjectAccessibleLabel" });
   const isEn = locale === "en-US";
   const visible = usePanelVisible();
   const sourceThemeStyle = useCodeSourceThemeStyle();
@@ -75,7 +77,6 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
   const [targetPos, setTargetPos] = useState<ProjectMenuPosition | null>(null);
   const targetMenuId = useId();
   const targetMenuReady = targetPos !== null;
-  const [query, setQuery] = useState("");
   const [menuPosition, setMenuPosition] = useState<ProjectMenuPosition | null>(null);
   const menuReady = menuPosition !== null;
   const [clearSuppressed, setClearSuppressed] = useState(false);
@@ -93,7 +94,7 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
   };
   useEffect(() => {
     if (!visible || variant !== "composer") return;
-    const openPicker = () => { setLocationOpen(false); setQuery(""); setOpen(true); };
+    const openPicker = () => { setLocationOpen(false); setOpen(true); };
     window.addEventListener("composer:open-project-picker", openPicker);
     return () => window.removeEventListener("composer:open-project-picker", openPicker);
   }, [variant, visible]);
@@ -230,7 +231,11 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
       const desiredLeft = align === "center" ? rect.left + (rect.width - width) / 2 : rect.left;
       const left = Math.max(viewportLeft + 6, Math.min(desiredLeft, viewportRight - width - 6));
       const top = Math.max(viewportTop + 6, Math.min(opensAbove ? rect.top - height - 5 : rect.bottom + 5, viewportBottom - height - 6));
-      const next: ProjectMenuPosition = { left, top, minWidth, maxWidth, maxHeight, side: opensAbove ? "top" : "bottom" };
+      const dpr = window.devicePixelRatio || 1;
+      const next: ProjectMenuPosition = {
+        left: Math.round(left * dpr) / dpr, top: Math.round(top * dpr) / dpr,
+        minWidth, maxWidth, maxHeight, side: opensAbove ? "top" : "bottom",
+      };
       setMenuPosition(previous => previous && Object.keys(next).every(key => previous[key as keyof ProjectMenuPosition] === next[key as keyof ProjectMenuPosition]) ? previous : next);
     };
     place();
@@ -269,7 +274,6 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
   }, [open, visible]);
   const selectedProject = selectedWorkspaceProject(projects, conversation?.projectId, workspaceRoot);
   const selectedLabel = projectDisplayLabel(selectedProject, workspaceRoot);
-  const filtered = projects.filter(project => `${project.name} ${project.path} ${projectWorkspaceRoots(project).join(" ")}`.toLowerCase().includes(query.toLowerCase()));
   const branch = workspaceRoot && workspaceGit && workspaceRootsEqual(workspaceGit.currentPath, workspaceRoot)
     ? workspaceGit.branch
     : workspaceRoot && conversation && workspaceRootsEqual(conversation.worktreePath || conversation.workspaceRoot, workspaceRoot) ? conversation.gitBranch : undefined;
@@ -283,7 +287,7 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
   const menuOrigin = align === "center"
     ? (menuPosition?.side === "top" ? "bottom center" : "top center")
     : (menuPosition?.side === "top" ? "bottom left" : "top left");
-  const dropdownMenu = open && visible ? createPortal(<div ref={menu} id={menuId} className="mc-dropdown-menu composer-project-menu" role="dialog" aria-label={tr("选择项目")}
+  const dropdownMenu = open && visible ? createPortal(<div ref={menu} id={menuId} className="mc-dropdown-menu composer-project-menu" role="dialog" aria-label={chooseProject}
     data-source-code-theme={sourceThemeStyle ? "true" : undefined}
     data-side={menuPosition?.side ?? "bottom"} style={{ ...sourceThemeStyle, position: "fixed", left: menuPosition?.left ?? 0, top: menuPosition?.top ?? 0,
       bottom: "auto", right: "auto", minWidth: menuPosition?.minWidth, maxWidth: menuPosition?.maxWidth, maxHeight: menuPosition?.maxHeight,
@@ -296,32 +300,22 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
       if (!event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); close(); }
       return;
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    if (event.target instanceof HTMLInputElement && event.key !== "ArrowDown") return;
-    event.preventDefault(); event.stopPropagation();
-    const buttons = Array.from(menu.current!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
-    if (!buttons.length) return;
-    const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
-      : (current + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
-    buttons[next].focus();
   }}>
-    <label><Search size={15} /><input aria-label={tr("搜索项目")} placeholder={tr("搜索项目")} value={query} onChange={event => setQuery(event.target.value)} /></label>
-    <div className="composer-project-options">
-      {filtered.map(project => <button type="button" key={project.path} aria-pressed={project.path === selectedProject?.path} title={projectWorkspaceRoots(project).join("\n")} onClick={() => {
+    <ProjectSearchOptions
+      projects={projects}
+      selectedPath={selectedProject?.path}
+      inProject={Boolean(workspaceRoot)}
+      onSelect={project => {
         setOpen(false);
         if (!projectOwnsWorkspace(project, workspaceRoot)) {
           if (draftId) useAppStore.getState().startConversationDraft({ bindWorkspace: true, workspaceRoot: projectExecutionRoot(project), appMode: "cowork" });
           else void workspaceFolder.activateWorkspaceFolder(projectExecutionRoot(project), "cowork");
         }
         if (!focusComposerInput()) trigger.current?.focus({ preventScroll: true });
-      }}><Folder size={16} /><span>{projectDisplayLabel(project)}</span>{project.path === selectedProject?.path && <Check size={16} className="composer-project-selected" aria-hidden="true" />}</button>)}
-      {!filtered.length && <p className="composer-add-status">{tr("没有匹配的项目")}</p>}
-    </div>
-    <div className="composer-project-actions">
-      <button type="button" onClick={() => { close(); useAppStore.setState({ projectEditTarget: "create" }); }}><FolderPlus size={16} /><span>{tr("新建项目")}</span></button>
-      <button type="button" aria-pressed={!workspaceRoot} onClick={clearProject}><X size={16} /><span>{tr("不在项目中工作")}</span></button>
-    </div>
+      }}
+      onCreate={() => { close(); useAppStore.setState({ projectEditTarget: "create" }); }}
+      onClear={clearProject}
+    />
   </div>, document.body) : null;
 
   if (variant === "hero") {
@@ -339,7 +333,7 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
           aria-haspopup="dialog"
           data-state={open && visible ? "open" : "closed"}
           title={workspaceRoot || undefined}
-          onClick={() => { setOpen(value => !value); setQuery(""); }}
+          onClick={() => { setOpen(value => !value); }}
         >
           {children ?? selectedLabel}
         </button>
@@ -711,11 +705,11 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
       onPointerDownCapture={event => {
         if (!(event.target instanceof Element) || !event.target.closest("[data-clear-selector-button]")) setClearSuppressed(true);
       }}>
-      <button ref={trigger} type="button" className="composer-project-trigger" aria-label={tr("选择项目")} aria-describedby={selectedValueId}
+      <button ref={trigger} type="button" className="composer-project-trigger" aria-label={chooseProject} aria-describedby={selectedValueId}
         aria-expanded={open && visible} aria-controls={open && visible ? menuId : undefined} aria-haspopup="dialog" data-composer-navigation-target="workspace-project" title={workspaceRoot}
-        onClick={() => { setLocationOpen(false); setTargetOpen(false); setOpen(value => !value); setQuery(""); }}>
+        onClick={() => { setLocationOpen(false); setTargetOpen(false); setOpen(value => !value); }}>
         <Folder size={16} className="composer-project-icon" data-clear-selector-icon="" aria-hidden="true" />
-        <span id={selectedValueId} className="composer-project-label">{selectedLabel || tr("选择项目")}</span>
+        <span id={selectedValueId} className="composer-project-label">{selectedLabel || chooseProject}</span>
       </button>
       {workspaceRoot && <Tip content={clearAvailable ? tr("不在项目中工作") : null} open={clearAvailable ? undefined : false}>
         <button type="button" className="composer-project-clear" tabIndex={-1} aria-label={tr("不在项目中工作")}

@@ -194,7 +194,7 @@ async function exerciseDesktop(
     if (process.env.MINICODE_CORE_UI_TAIL_ONLY !== "1") {
     const approvalOwner = await create("confirm");
     await page.getByRole("button", { name: "选择项目", exact: true }).click();
-    await expect(page.getByRole("textbox", { name: "搜索项目", exact: true })).toBeFocused();
+    await expect(page.getByRole("combobox", { name: "搜索项目", exact: true })).toBeFocused();
     await capture("00-project-picker");
     await page.keyboard.press("Escape");
     await expect(page.locator(".composer-model-controls .composer-model-select")).toHaveCount(1);

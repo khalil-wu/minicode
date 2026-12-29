@@ -49,6 +49,15 @@ const selection = (workspaceRoot: string): DraftModelSelection => ({
   available_permission_modes: ["confirm", "auto", "bypass"], feature_flags: {}, composer_commands: [],
   config_version: "fixture", config_cwd: workspaceRoot,
 });
+const expectActiveProject = (option: HTMLElement) => {
+  const input = screen.getByRole("combobox", { name: "搜索项目" });
+  const list = screen.getByRole("listbox");
+  expect(document.activeElement).toBe(input);
+  expect(input.getAttribute("aria-controls")).toBe(list.id);
+  expect(input.getAttribute("aria-activedescendant")).toBe(option.id);
+  expect(option.getAttribute("aria-selected")).toBe("true");
+  expect(within(list).getAllByRole("option", { selected: true })).toHaveLength(1);
+};
 beforeEach(async () => {
   await waitComposerDraftRecovery();
   window.__MINICODE_RUNTIME__ = originalRuntime;
@@ -69,8 +78,8 @@ it("uses the named project's current source after its original identity folder w
   useAppStore.setState({workingDirectory:"C:/first",recentWorkspaces:[{path:"C:/first",name:"Named research",sourceFolders:["C:/replacement"],named:true}]});
   render(<ProjectScopePicker />);
   fireEvent.click(screen.getByRole("button",{name:"选择项目"}));
-  fireEvent.change(screen.getByRole("textbox",{name:"搜索项目"}),{target:{value:"Named research"}});
-  fireEvent.click(screen.getByRole("button",{name:"Named research"}));
+  fireEvent.change(screen.getByRole("combobox",{name:"搜索项目"}),{target:{value:"Named research"}});
+  fireEvent.click(screen.getByRole("option",{name:"Named research"}));
   expect(activateWorkspaceFolder).toHaveBeenCalledExactlyOnceWith("C:/replacement","cowork");
   expect(useAppStore.getState()).toMatchObject({conversationId:"scope-owner",workingDirectory:"C:/first",draft:"Preserve this task"});
 });
@@ -79,7 +88,7 @@ it("opens a zero-source project's managed root and keeps its actual source list 
   useAppStore.setState({recentWorkspaces:[{path:"C:/stable-id",name:"Managed research",sourceFolders:[],managedWorkspaceRoot:"C:/app-data/projects/id/workspace",named:true}]});
   render(<ProjectScopePicker />);
   fireEvent.click(screen.getByRole("button",{name:"选择项目"}));
-  fireEvent.click(screen.getByRole("button",{name:"Managed research"}));
+  fireEvent.click(screen.getByRole("option",{name:"Managed research"}));
   expect(activateWorkspaceFolder).toHaveBeenCalledExactlyOnceWith("C:/app-data/projects/id/workspace","cowork");
   expect(useAppStore.getState().recentWorkspaces[0].sourceFolders).toEqual([]);
 });
@@ -88,8 +97,8 @@ it("retains a selected secondary source instead of switching an already selected
   useAppStore.setState({workingDirectory:"C:/second",recentWorkspaces:[{path:"C:/first",name:"Multi-source",sourceFolders:["C:/first","C:/second"],named:true}]});
   render(<ProjectScopePicker />);
   fireEvent.click(screen.getByRole("button",{name:"选择项目"}));
-  const selected=screen.getByRole("button",{name:"Multi-source"});
-  expect(selected.getAttribute("aria-pressed")).toBe("true");
+  const selected=screen.getByRole("option",{name:"Multi-source"});
+  expect(selected.querySelector(".composer-project-selected")).not.toBeNull();
   fireEvent.click(selected);
   expect(activateWorkspaceFolder).not.toHaveBeenCalled();
 });
@@ -97,8 +106,8 @@ it("selects a registered project through workspace activation without editing th
   useAppStore.setState({workingDirectory:"C:/first",draft:"Preserve this task",recentWorkspaces:[{path:"C:/first"},{path:"C:/selected"}]});
   render(<ProjectScopePicker />);
   fireEvent.click(screen.getByRole("button",{name:"选择项目"}));
-  fireEvent.change(screen.getByRole("textbox",{name:"搜索项目"}),{target:{value:"selected"}});
-  fireEvent.click(screen.getByRole("button",{name:"selected"}));
+  fireEvent.change(screen.getByRole("combobox",{name:"搜索项目"}),{target:{value:"selected"}});
+  fireEvent.click(screen.getByRole("option",{name:"selected"}));
   expect(activateWorkspaceFolder).toHaveBeenCalledWith("C:/selected","cowork");
   expect(useAppStore.getState().draft).toBe("Preserve this task");
 });
@@ -112,8 +121,8 @@ it("keeps a projectless task's execution directory out of project selection",()=
   expect(screen.queryByText("build-a")).toBeNull();
   expect(screen.queryByText("本地")).toBeNull();
   fireEvent.click(screen.getByRole("button",{name:"选择项目"}));
-  expect(screen.getByRole("button",{name:"不在项目中工作"}).getAttribute("aria-pressed")).toBe("true");
-  expect(screen.getByRole("button",{name:"first"}).getAttribute("aria-pressed")).toBe("false");
+  expect(screen.getByRole("option",{name:"不在项目中工作"}).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("option",{name:"first"}).querySelector(".composer-project-selected")).toBeNull();
   expect(useAppStore.getState().workingDirectory).toBe("C:/tasks/build-a");
   expect(useAppStore.getState().draft).toBe("Preserve this task");
 });
@@ -121,14 +130,62 @@ it("keeps a projectless task's execution directory out of project selection",()=
 it("opens from the home project title and shows the selected project check",()=>{
   render(<ProjectScopePicker />);
   act(()=>window.dispatchEvent(new CustomEvent("composer:open-project-picker")));
-  const current = screen.getByRole("button",{name:"first"});
-  expect(current.getAttribute("aria-pressed")).toBe("true");
+  const current = screen.getByRole("option",{name:"first"});
+  expectActiveProject(current);
   expect(current.querySelector(".composer-project-selected")).not.toBeNull();
-  fireEvent.keyDown(screen.getByRole("textbox",{name:"搜索项目"}),{key:"ArrowDown"});
-  expect(document.activeElement).toBe(current);
-  fireEvent.keyDown(current,{key:"Escape"});
+  const search = screen.getByRole("combobox", { name: "搜索项目" });
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  expectActiveProject(screen.getByRole("option", { name: "selected" }));
+  expect(current.querySelector(".composer-project-selected")).not.toBeNull();
+  fireEvent.keyDown(search, { key: "ArrowUp" });
+  expectActiveProject(current);
+  fireEvent.keyDown(search, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(screen.getByRole("button",{name:"选择项目"}));
+});
+
+it("ranks project labels, searches roots only for path queries and keeps keyboard focus during pointer moves", () => {
+  useAppStore.setState({ recentWorkspaces: [
+    { path: "/MiniCode/Notes", name: "Notes", sourceFolders: ["/MiniCode/Notes", "/archive/secondary"] },
+    { path: "/MiniCode/Project", name: "The MiniCode project" },
+    { path: "/MiniCode/current", name: "MiniCode" },
+    { path: "/MiniCode/research", name: "Cafe\u0301" },
+  ] });
+  render(<ProjectScopePicker />);
+  fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
+  const search = screen.getByRole("combobox", { name: "搜索项目" });
+  expect(search.parentElement?.querySelector('svg[data-source-icon="magnifying-glass-md-light-16"]')).toBeTruthy();
+  fireEvent.change(search, { target: { value: "  mini " } });
+  expect(screen.queryByRole("option", { name: "Notes" })).toBeNull();
+  expectActiveProject(screen.getByRole("option", { name: "MiniCode" }));
+  const other = screen.getByRole("option", { name: "The MiniCode project" });
+  fireEvent.pointerMove(other);
+  expectActiveProject(other);
+  fireEvent.change(search, { target: { value: "/archive/secondary" } });
+  expectActiveProject(screen.getByRole("option", { name: "Notes" }));
+  fireEvent.change(search, { target: { value: "Café" } });
+  expectActiveProject(screen.getByRole("option", { name: "Cafe\u0301" }));
+});
+
+it("does not execute project actions for unmatched Enter unless the user navigates explicitly", () => {
+  const create = vi.fn(async () => true);
+  useAppStore.setState({ startConversationDraft: create, projectEditTarget: null });
+  render(<ProjectScopePicker />);
+  fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
+  const search = screen.getByRole("combobox", { name: "搜索项目" });
+  fireEvent.change(search, { target: { value: "missing-project" } });
+  expect(screen.getByText("未找到项目")).toBeTruthy();
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(useAppStore.getState().projectEditTarget).toBeNull();
+  expectActiveProject(screen.getByRole("option", { name: "新建项目" }));
+  for (const key of ["j", "k", "n", "p"]) {
+    fireEvent.keyDown(search, { key, ctrlKey: true });
+    expectActiveProject(screen.getByRole("option", { name: ["j", "n"].includes(key) ? "不在项目中工作" : "新建项目" }));
+  }
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(create).toHaveBeenCalledWith({ bindWorkspace: false, appMode: "cowork" });
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("opens named project creation and starts a projectless conversation without editing the original draft",()=>{
@@ -136,14 +193,13 @@ it("opens named project creation and starts a projectless conversation without e
   useAppStore.setState({startConversationDraft:create});
   render(<ProjectScopePicker />);
   fireEvent.click(screen.getByRole("button",{name:"选择项目"}));
-  const createBtn = screen.getByRole("button",{name:"新建项目"});
-  // W10FW2-09 (W10ICO-01): New Project action renders canonical Codex folder-badge-plus icon.
-  expect(createBtn.querySelector('svg[data-source-icon="folder-badge-plus-light-16"]')).toBeTruthy();
+  const createBtn = screen.getByRole("option",{name:"新建项目"});
+  expect(createBtn.querySelector('svg[data-source-icon="plus-md-light-16"]')).toBeTruthy();
   fireEvent.click(createBtn);
   expect(useAppStore.getState().projectEditTarget).toBe("create");
   expect(openWorkspaceFolder).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button",{name:"选择项目"}));
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button",{name:"不在项目中工作"}));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("option",{name:"不在项目中工作"}));
   expect(create).toHaveBeenCalledWith({bindWorkspace:false,appMode:"cowork"});
   expect(useAppStore.getState().draft).toBe("Preserve this task");
 });
@@ -186,11 +242,12 @@ it("describes the selected project and anchors its menu to the capsule after the
   fireEvent.click(trigger);
   expect(screen.getByRole("dialog").parentElement).toBe(document.body);
   expect(screen.getByRole("dialog").id).toBe(trigger.getAttribute("aria-controls"));
-  fireEvent.keyDown(screen.getByRole("textbox", { name: "搜索项目" }), { key: "ArrowDown" });
-  const selected = within(screen.getByRole("dialog")).getByRole("button", { name: "较长的中文项目名称" });
-  expect(document.activeElement).toBe(selected);
-  expect(selected.getAttribute("aria-pressed")).toBe("true");
-  fireEvent.keyDown(selected, { key: "Escape" });
+  const search = screen.getByRole("combobox", { name: "搜索项目" });
+  fireEvent.keyDown(search, { key: "ArrowUp" });
+  const selected = within(screen.getByRole("dialog")).getByRole("option", { name: "较长的中文项目名称" });
+  expectActiveProject(selected);
+  expect(selected.querySelector(".composer-project-selected")).not.toBeNull();
+  fireEvent.keyDown(search, { key: "Escape" });
   expect(document.activeElement).toBe(trigger);
 });
 
@@ -235,7 +292,7 @@ it("suppresses clear after a trigger pointer-down and while the menu is open, re
   expect(clear.disabled).toBe(true);
   fireEvent.pointerEnter(wrapper, { pointerType: "mouse" });
   expect(clear.disabled).toBe(true);
-  fireEvent.keyDown(screen.getByRole("textbox", { name: "搜索项目" }), { key: "Escape" });
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "搜索项目" }), { key: "Escape" });
   expect(clear.disabled).toBe(false);
   expect(document.activeElement).toBe(trigger);
 });
@@ -269,7 +326,7 @@ it("opens the source local location menu before the project when a new cowork ta
   expect(location.getAttribute("aria-expanded")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
   expect(screen.queryByRole("menu")).toBeNull();
-  expect(within(screen.getByRole("dialog")).getByRole("button", { name: "不在项目中工作" }).getAttribute("aria-pressed")).toBe("true");
+  expect(within(screen.getByRole("dialog")).getByRole("option", { name: "不在项目中工作" }).getAttribute("aria-checked")).toBe("true");
   fireEvent.pointerDown(location, { button: 0, ctrlKey: false });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("menu")).toBeTruthy();
@@ -423,13 +480,15 @@ it("does not claim a local cowork execution location in a browser", () => {
 it("keeps IME Escape and navigation inside project search instead of dismissing or choosing a project", () => {
   render(<ProjectScopePicker />);
   fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
-  const search = screen.getByRole("textbox", { name: "搜索项目" });
+  const search = screen.getByRole("combobox", { name: "搜索项目" });
   fireEvent.keyDown(search, { key: "Escape", isComposing: true });
   expect(screen.getByRole("dialog")).toBeTruthy();
   fireEvent.keyDown(search, { key: "ArrowDown", keyCode: 229 });
   expect(document.activeElement).toBe(search);
+  fireEvent.keyDown(search, { key: "Enter", keyCode: 229 });
+  expectActiveProject(screen.getByRole("option", { name: "first" }));
   fireEvent.keyDown(search, { key: "ArrowDown" });
-  expect(document.activeElement).toBe(within(screen.getByRole("dialog")).getByRole("button", { name: "first" }));
+  expectActiveProject(screen.getByRole("option", { name: "selected" }));
 });
 
 it("retains the real project and projectless draft owners through clear, project return and clear again", async () => {
@@ -449,7 +508,7 @@ it("retains the real project and projectless draft owners through clear, project
   await waitFor(() => expect(useAppStore.getState().conversationDrafts[projectlessId].selectionLoading).toBe(false));
   act(() => useAppStore.getState().setDraft("Independent projectless draft"));
   fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "first" }));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("option", { name: "first" }));
   expect(useAppStore.getState().activeConversationDraftId).toBe(projectId);
   expect(useAppStore.getState().draft).toBe("Preserve this task");
   expect(useAppStore.getState().workspaceComposerDrafts[projectlessId].draft).toBe("Independent projectless draft");
@@ -480,29 +539,29 @@ it.each([300, 280, 240])("portals the project menu past a clipping pane and keep
   expect(dialog.style.top).toBe("375px");
   expect(dialog.getAttribute("data-side")).toBe("top");
   expect(dialog.style.getPropertyValue("--mc-menu-origin")).toBe("bottom left");
-  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "搜索项目" }));
+  expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "搜索项目" }));
   expect(useAppStore.getState().draft).toBe("Preserve this task");
 });
 
-it("keeps search, roving keyboard focus and outside dismissal inside the portaled surface", () => {
+it("keeps search, the active keyboard option and outside dismissal inside the portaled surface", () => {
   installProjectGeometry();
   render(<div style={{ overflow: "hidden" }}><ProjectScopePicker /><button type="button">Other control</button></div>);
   const trigger = screen.getByRole("button", { name: "选择项目" });
   fireEvent.click(trigger);
-  const search = screen.getByRole("textbox", { name: "搜索项目" });
+  const search = screen.getByRole("combobox", { name: "搜索项目" });
   fireEvent.mouseDown(search);
   fireEvent.change(search, { target: { value: "selected" } });
   expect(screen.getByRole("dialog")).toBeTruthy();
-  fireEvent.keyDown(search, { key: "ArrowDown" });
-  const result = within(screen.getByRole("dialog")).getByRole("button", { name: "selected" });
-  expect(document.activeElement).toBe(result);
+  fireEvent.keyDown(search, { key: "Home" });
+  const result = within(screen.getByRole("dialog")).getByRole("option", { name: "selected" });
+  expectActiveProject(result);
   fireEvent.mouseDown(result);
   expect(screen.getByRole("dialog")).toBeTruthy();
-  fireEvent.keyDown(result, { key: "End" });
-  expect(document.activeElement).toBe(within(screen.getByRole("dialog")).getByRole("button", { name: "不在项目中工作" }));
+  fireEvent.keyDown(search, { key: "End" });
+  expectActiveProject(within(screen.getByRole("dialog")).getByRole("option", { name: "不在项目中工作" }));
   fireEvent.keyDown(document.activeElement!, { key: "Home" });
-  expect(document.activeElement).toBe(result);
-  fireEvent.keyDown(result, { key: "Escape" });
+  expectActiveProject(result);
+  fireEvent.keyDown(search, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(trigger);
   fireEvent.click(trigger);
@@ -537,14 +596,14 @@ it("follows its actual capsule on ancestor scrolling, resize and observed pane l
   const trigger = screen.getByRole("button", { name: "选择项目" });
   fireEvent.click(trigger);
   const dialog = screen.getByRole("dialog");
-  const search = screen.getByRole("textbox", { name: "搜索项目" });
+  const search = screen.getByRole("combobox", { name: "搜索项目" });
   expect(document.activeElement).toBe(search);
   expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
   expect(focusVisibility).toEqual([""]);
   fireEvent.change(search, { target: { value: "first" } });
-  fireEvent.keyDown(search, { key: "ArrowDown" });
-  const result = within(dialog).getByRole("button", { name: "first" });
-  expect(document.activeElement).toBe(result);
+  fireEvent.keyDown(search, { key: "Home" });
+  const result = within(dialog).getByRole("option", { name: "first" });
+  expectActiveProject(result);
   expect(observed).toContain(trigger);
   expect(observed).toContain(dialog);
   expect(observed).toContain(trigger.closest(".composer-project-scope"));
@@ -564,7 +623,7 @@ it("follows its actual capsule on ancestor scrolling, resize and observed pane l
   expect(dialog.getAttribute("data-side")).toBe("bottom");
   expect(dialog.style.getPropertyValue("--mc-menu-origin")).toBe("top left");
   expect((search as HTMLInputElement).value).toBe("first");
-  expect(document.activeElement).toBe(result);
+  expectActiveProject(result);
   expect(focus).toHaveBeenCalledTimes(1);
   view.unmount();
   expect(disconnect).toHaveBeenCalledTimes(1);
@@ -608,7 +667,7 @@ it("closes the body portal when its retained owner hides and ignores hidden open
   expect(screen.queryByRole("dialog")).toBeNull();
   act(() => window.dispatchEvent(new CustomEvent("composer:open-project-picker")));
   expect(screen.getByRole("dialog")).toBeTruthy();
-  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "搜索项目" }));
+  expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "搜索项目" }));
   expect(useAppStore.getState().draft).toBe("Preserve this task");
 });
 
@@ -696,7 +755,7 @@ it("FE-HOME-PROJECT-TITLE-TRIGGER & FE-HOME-PROJECT-TITLE-LABEL: uses the home p
   expect(composerTrigger().getAttribute("aria-controls")).toBeNull();
   expect(dialog.getAttribute("data-side")).toBe("bottom");
   expect(dialog.style.left).toBe("580px"); // 650 + (120 - 260) / 2
-  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "搜索项目" }));
+  expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "搜索项目" }));
 
   // Narrow viewport resize clamps hero menu within viewport collisions and stays anchored.
   setViewportProperty("innerWidth", 300);
@@ -717,7 +776,7 @@ it("FE-HOME-PROJECT-TITLE-TRIGGER & FE-HOME-PROJECT-TITLE-LABEL: uses the home p
 
   // Reopen via title and press Escape -> returns focus to the title button, NOT the composer capsule.
   fireEvent.click(titleBtn());
-  fireEvent.keyDown(screen.getByRole("textbox", { name: "搜索项目" }), { key: "Escape" });
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "搜索项目" }), { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(titleBtn());
 
@@ -735,13 +794,13 @@ it("FE-HOME-PROJECT-TITLE-TRIGGER & FE-HOME-PROJECT-TITLE-LABEL: uses the home p
   expect(composerTrigger().getAttribute("aria-expanded")).toBe("true");
   expect(titleBtn().getAttribute("aria-expanded")).toBe("false");
   expect(dialog.style.left).toBe("128px");
-  fireEvent.keyDown(screen.getByRole("textbox", { name: "搜索项目" }), { key: "Escape" });
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "搜索项目" }), { key: "Escape" });
   expect(document.activeElement).toBe(composerTrigger());
 
   // Selecting Beta from hero title switches project, updates hero title to Beta name, focuses composer input, and isolates drafts.
   fireEvent.click(titleBtn());
-  fireEvent.change(screen.getByRole("textbox", { name: "搜索项目" }), { target: { value: "Beta" } });
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Audit Beta Named Project" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "搜索项目" }), { target: { value: "Beta" } });
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("option", { name: "Audit Beta Named Project" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   const betaTitleBtn = titleBtn();
   expect(betaTitleBtn.textContent).toBe("Audit Beta Named Project");
@@ -755,7 +814,7 @@ it("FE-HOME-PROJECT-TITLE-TRIGGER & FE-HOME-PROJECT-TITLE-LABEL: uses the home p
 
   // Switching back to Alpha via hero title restores Alpha label and Alpha's unsent draft.
   fireEvent.click(betaTitleBtn);
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Audit Alpha Named Project" }));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("option", { name: "Audit Alpha Named Project" }));
   expect(titleBtn().textContent).toBe("Audit Alpha Named Project");
   expect(titleBtn().className).toContain("workbench-empty-project");
   expect(useAppStore.getState().workingDirectory).toBe(alphaRoot);
@@ -959,7 +1018,7 @@ it("guards Escape layering on ProjectScopePicker project menu and execution-targ
   const trigger = screen.getByRole("button", { name: "选择项目" });
   fireEvent.click(trigger);
   const projectDialog = screen.getByRole("dialog", { name: "选择项目" });
-  const searchInput = within(projectDialog).getByRole("textbox", { name: "搜索项目" });
+  const searchInput = within(projectDialog).getByRole("combobox", { name: "搜索项目" });
   searchInput.focus();
 
   // IME composing Escape must not close project menu or bubble
