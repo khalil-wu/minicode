@@ -84,6 +84,16 @@ for (const decision of ["block", "allow-once", "allow", "dismiss"] as const) {
       expect(old.handled).toBe(false);
       const titlebar = receiver.locator("[data-window-titlebar]");
       await expect(titlebar.locator(".mc-detached-page-title")).toHaveText("Permission fixture", { timeout: 15_000 });
+      if (process.platform === "darwin") {
+        const layout = await titlebar.evaluate(header => {
+          const overlay = (navigator as Navigator & { windowControlsOverlay?: { visible: boolean; getTitlebarAreaRect(): DOMRect } }).windowControlsOverlay;
+          return { visible: overlay?.visible, safeX: overlay?.getTitlebarAreaRect().x, height: header.clientHeight,
+            titleX: header.querySelector(".mc-detached-page-title")?.getBoundingClientRect().x };
+        });
+        expect(layout.visible).toBe(true);
+        expect(layout.height).toBe(44);
+        expect(layout.titleX).toBe((layout.safeX ?? 0) + 8);
+      }
       const sourceChat = titlebar.getByRole("button", { name: "新聊天", exact: true });
       await expect(sourceChat).toBeVisible();
       await expect(titlebar.getByRole("button", { name: "保持窗口置顶" })).toHaveAttribute("aria-pressed", "false");

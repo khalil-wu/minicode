@@ -96,4 +96,23 @@ describe("detached browser titlebar", () => {
     expect(controls.maximize).toHaveBeenCalledOnce();
     expect(controls.close).toHaveBeenCalledOnce();
   });
+
+  it("reserves the native overlay and avoids duplicate window controls when its geometry changes", async () => {
+    const { mount } = setup("win32");
+    const previous = Object.getOwnPropertyDescriptor(navigator, "windowControlsOverlay");
+    const overlay = Object.assign(new EventTarget(), { visible: true });
+    Object.defineProperty(navigator, "windowControlsOverlay", { value: overlay, configurable: true });
+    try {
+      mount();
+      await screen.findByRole("button", { name: "保持窗口置顶" });
+      expect(document.querySelector("[data-window-controls-right]")).toBeTruthy();
+      expect(document.querySelector(".mc-window-controls")).toBeNull();
+      act(() => { overlay.visible = false; overlay.dispatchEvent(new Event("geometrychange")); });
+      expect(document.querySelector("[data-window-controls-right]")).toBeNull();
+      expect(document.querySelectorAll(".mc-window-controls")).toHaveLength(1);
+    } finally {
+      if (previous) Object.defineProperty(navigator, "windowControlsOverlay", previous);
+      else Reflect.deleteProperty(navigator, "windowControlsOverlay");
+    }
+  });
 });

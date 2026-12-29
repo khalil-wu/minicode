@@ -51,6 +51,7 @@ function windowFixture(t) {
     isFullScreen() { return this.fullScreen === true; }
     isFocused() { return focused === this; }
     setWindowButtonPosition(position) { this.windowButtonPosition = position; }
+    setTitleBarOverlay(overlay) { this.titleBarOverlay = overlay; }
     maximize() { this.maximized = true; this.emit("maximize"); }
     unmaximize() { this.maximized = false; this.emit("unmaximize"); }
     setFullScreen(value) { this.fullScreen = value; this.emit(value ? "enter-full-screen" : "leave-full-screen"); }
@@ -1178,6 +1179,17 @@ test("DESKTOP-03 & W9FDR-05: detachTarget preserves initialWorkspaceRoot, remote
   // 4) focusSource and restoreDetachedTarget return focus and transfer the browser view back to source
   const browserWin = manager.getWindowByInstanceId(browserDetached.windowInstanceId);
   const detachedSender = { sender: browserWin.webContents, senderFrame: browserWin.webContents.mainFrame };
+  assert.equal(browserWin.options.titleBarStyle, process.platform === "darwin" ? "hiddenInset" : "hidden");
+  if (process.platform === "darwin") {
+    assert.equal(browserWin.options.titleBarOverlay, true);
+    assert.deepEqual({ ...browserWin.options.trafficLightPosition }, { x: 16, y: 15 });
+  } else {
+    assert.equal(browserWin.options.titleBarOverlay.height, 36);
+  }
+  browserWin.webContents.setZoomFactor(1.25);
+  browserWin.webContents.emit("zoom-changed", {}, "in");
+  if (process.platform === "darwin") assert.deepEqual({ ...browserWin.windowButtonPosition }, { x: 16, y: 15 });
+  else assert.equal(browserWin.titleBarOverlay.height, 45);
   let pinned = false;
   browserWin.isAlwaysOnTop = () => pinned;
   browserWin.setAlwaysOnTop = (next) => { pinned = next; };
