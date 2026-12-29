@@ -24,7 +24,8 @@ import { invalidateConversationDraftSelection } from "../stores/conversation-dra
 import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchDraftModelSelection, fetchWithTimeout } from "../protocol/api";
 import reasoningEffortOptions from "../../../desktop/reasoning-effort-options.json";
-import { orderReasoningEfforts, reasoningEffortEnabled, reasoningEffortLabel } from "../lib/reasoning-effort-label";
+import { reasoningEffortEnabled, reasoningEffortLabel } from "../lib/reasoning-effort-label";
+import { useAvailableReasoningEfforts } from "./useAvailableReasoningEfforts";
 import "./GeneralTab.css";
 import { setPluginsFeatureEnabled, usePluginsFeature } from "../hooks/usePluginsFeature";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
@@ -303,10 +304,9 @@ const resetHiddenGlobalEffort = async (level: string) => {
 
 const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
   const { t, formatMessage } = useI18n();
-  const models = useAppStore(state => state.availableModelOptions);
+  const available = useAvailableReasoningEfforts();
   const { preferences, update } = useDesktopPreferences();
   const [saving, setSaving] = useState(false);
-  const available = orderReasoningEfforts(models.flatMap(model => model.reasoningEffortLevels));
   const searchableAvailable = available.some(level => level !== "persistent");
   if (!preferences || available.length === 0) return null;
   const enabled = preferences.enabledReasoningEfforts;
@@ -314,11 +314,12 @@ const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
   const save = async (next: string[], reset = false) => {
     setSaving(true);
     try {
-      const normalizedNext = reset
-        ? next
-        : available.includes("none") && !available.includes("off") && !next.includes("none")
-          ? next.filter(item => item !== "off")
-          : next;
+      // 49173 n4Hy._ changes the chosen level, preserving preferences for
+      // models outside this catalog. The menu only returns its visible rows.
+      const normalizedNext = reset ? next : [
+        ...enabled.filter(level => !reasoningEffortEnabled(available, level) || reasoningEffortEnabled(next, level)),
+        ...next.filter(level => !reasoningEffortEnabled(enabled, level)),
+      ];
       if (!reset) for (const level of ["max", "ultra"]) {
         if (enabled.includes(level) && !normalizedNext.includes(level)) await resetHiddenGlobalEffort(level);
       }

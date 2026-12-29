@@ -30,7 +30,7 @@ import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./Plug
 import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
 import { browserSitePageForRoute, browserSiteSearchCategory, type BrowserSitePage } from "./browser-site-navigation";
 import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, BROWSER_LINK_SETTINGS, BROWSER_PERMISSION_SETTINGS, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, browserSectionForSearch, browserToolbarSection, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
-import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
+import { useAvailableReasoningEfforts } from "./useAvailableReasoningEfforts";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
 import { NUMBER_SHORTCUT_GROUPS, numberGroupSettingId } from "../lib/shortcut-navigation";
 import { formatShortcut, isCodeShortcut, isDesktopOnlyShortcut } from "../lib/keyboard-shortcuts";
@@ -233,7 +233,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const shortcutBindings = useAppStore((s) => s.shortcutBindings);
   const speedAvailable = useSettingsServiceTiers().length > 0;
-  const availableModelOptions = useAppStore((s) => s.availableModelOptions);
+  const availableReasoningEfforts = useAvailableReasoningEfforts();
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const appMode = useAppStore((s) => s.appMode);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
@@ -897,7 +897,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       if (isRemoteSettingsHost && option.settingId === STORAGE_SETTINGS.cleanup.settingId) return false;
       if (option.settingId === SPEED_SETTING.settingId && !speedAvailable) return false;
       if (option.settingId === AVAILABLE_REASONING_SETTING_ID
-        && !orderReasoningEfforts(availableModelOptions.flatMap(model => model.reasoningEffortLevels)).some(level => level !== "persistent")) return false;
+        && !availableReasoningEfforts.some(level => level !== "persistent")) return false;
       if (option.tab === "appshots" && option.title === "可见时使用 Mini" && appshots.state?.quickChatEnabled !== true) return false;
       if (option.featureFlag && !capabilityFeatureEnabled(runtimeCapabilities, option.featureFlag, true)) return false;
       if (option.platforms && currentPlatform && !option.platforms.includes(currentPlatform as "darwin" | "win32" | "linux")) return false;
@@ -930,7 +930,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
           };
         })
       : []),
-  ], [availableTabIds, petApi, petOptions, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableModelOptions, speedAvailable, personalizationMemorySearchReady, settingsHostId, pluginLinks.length, browserImportAllowed]);
+  ], [availableTabIds, petApi, petOptions, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableReasoningEfforts, speedAvailable, personalizationMemorySearchReady, settingsHostId, pluginLinks.length, browserImportAllowed]);
   const matchingOptions = rankSettingsSearchResults(
     availableTabs.map(tab => ({ tab: tab.id, label: tab.label, terms: tab.terms })), searchableOptions, settingsQuery, locale,
   );
