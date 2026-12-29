@@ -3,7 +3,7 @@ import type { WorkspaceRecentProjectPayload } from "../protocol/workspace-types"
 import { useAppStore } from "../stores";
 import type { ConversationMeta, RecentWorkspaceProjection } from "../stores/types";
 import type { ProjectAppearance } from "./project-appearance";
-import { canonicalWorkspacePath } from "./workspace-display";
+import { canonicalWorkspacePath, workspaceDisplayName } from "./workspace-display";
 import { workspaceRootsEqual } from "./workspace-path";
 
 export const projectSourceFolders = (project: RecentWorkspaceProjection): string[] => project.sourceFolders ?? [project.path];
@@ -12,6 +12,10 @@ export const projectWorkspaceRoots = (project: RecentWorkspaceProjection): strin
   return sources.length ? sources : [project.managedWorkspaceRoot || project.path];
 };
 export const projectExecutionRoot = (project: RecentWorkspaceProjection): string => projectWorkspaceRoots(project)[0];
+export const projectDisplayLabel = (project: RecentWorkspaceProjection | undefined, root = "") => {
+  const path = project?.path || root;
+  return project?.name?.trim() || (path ? workspaceDisplayName(canonicalWorkspacePath(path)) : "");
+};
 
 /** Move a selected source folder to index 0 while preserving all other sources in order. */
 export const promotePrimarySourceFolder = (folders: readonly string[], target: string): string[] => {

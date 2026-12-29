@@ -1,0 +1,131 @@
+import { expect } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { test } from "./fixtures/desktop-session";
+
+test("new chat switches registered projects from the hero and composer while preserving each unsent draft", async ({ desktop: { app, page, profile } }, info) => {
+  test.setTimeout(90_000);
+  const owner = await app.browserWindow(page);
+  try {
+    // The desktop unload coordinator acknowledges durable drafts itself.
+    page.on("dialog", dialog => { expect(dialog.type()).toBe("beforeunload"); });
+    await owner.evaluate(window => window.setContentSize(1016, 705));
+    await app.evaluate(({ Menu, BrowserWindow }) => {
+      const command = Menu.getApplicationMenu()?.items.flatMap(item => item.submenu?.items ?? [])
+        .find(item => item.visible && ["缩小", "Zoom Out"].includes(item.label));
+      if (!command) throw new Error("Desktop Zoom Out command is missing");
+      command.click(command, BrowserWindow.getAllWindows()[0], {} as never);
+    });
+    await expect.poll(() => owner.evaluate(window => window.webContents.getZoomFactor())).toBeCloseTo(0.9);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const title = page.locator("h1.workbench-empty-title");
+    const hero = title.getByRole("button");
+    const picker = page.locator(".composer-project-trigger");
+    const menu = page.locator(".composer-project-menu");
+    const search = menu.getByRole("textbox", { name: "搜索项目", exact: true });
+    const option = (name: string) => menu.getByRole("button", { name, exact: true });
+    const input = page.getByRole("textbox", { name: "消息输入", exact: true });
+    const metrics: Record<string, unknown> = {};
+    const capture = async (name: string) => {
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      });
+      const png = await owner.evaluate(async window => (await window.capturePage()).toPNG().toString("base64"));
+      await writeFile(info.outputPath(name + ".png"), Buffer.from(png, "base64"));
+      metrics[name] = await page.evaluate(() => {
+        const rect = (element: Element) => {
+          const { x, y, width, height } = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          return { x, y, width, height, font: style.font, padding: style.padding,
+            underline: style.textUnderlineOffset, color: style.color, radius: style.borderRadius };
+        };
+        const measure = (selector: string) => Array.from(document.querySelectorAll(selector), rect);
+        return { dpr: devicePixelRatio, title: measure(".workbench-empty-title"), hero: measure(".workbench-empty-project"),
+          menu: measure(".composer-project-menu"), search: measure(".composer-project-menu input"),
+          items: measure(".composer-project-menu button"), icons: measure(".composer-project-menu svg") };
+      });
+    };
+    const addProject = async (name: string, git: boolean) => {
+      const directory = path.join(profile, name);
+      await mkdir(directory);
+      if (git) execFileSync("git", ["-C", directory, "init", "--template=", "-b", "main"], { windowsHide: true });
+      // Replace the OS folder chooser only. Registration and switching go through the desktop API.
+      await app.evaluate(({ dialog }, folder) => {
+        dialog.showOpenDialog = (async (_win, options) => options?.properties?.includes("openDirectory")
+          ? { canceled: false, filePaths: [folder] } : { canceled: true, filePaths: [] }) as typeof dialog.showOpenDialog;
+      }, directory);
+      await option("新建项目").click();
+      await expect(menu).toBeHidden();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: "添加此电脑上的文件夹" }).click();
+      await expect(dialog.getByRole("textbox", { name: "项目名称" })).toHaveValue(name);
+      const registered = page.waitForResponse(response =>
+        new URL(response.url()).pathname === "/api/projects" && response.request().method() === "POST");
+      await dialog.getByRole("button", { name: "创建", exact: true }).click();
+      expect((await registered).ok()).toBe(true);
+      await expect(dialog).toBeHidden();
+      await picker.click();
+      await expect(option(name)).toBeVisible();
+      await option(name).click();
+      await expect(hero).toHaveText(name);
+      await expect(input).toBeFocused();
+    };
+
+    await expect(title).toHaveText("我们要构建什么？");
+    await picker.click();
+    await expect(search).toBeFocused();
+    await capture("projects-empty");
+    await addProject("MiniCode", true);
+    await expect(title).toHaveText("你想让我们在 MiniCode 中构建什么？");
+    await hero.click();
+    await expect(search).toBeFocused();
+    await expect(option("MiniCode")).toHaveAttribute("aria-pressed", "true");
+    await capture("projects-one");
+    await search.press("Escape");
+    await expect(hero).toBeFocused();
+    await input.fill("Alpha draft");
+    await hero.click();
+    await addProject("Notes", false);
+    await expect(title).toHaveText("我们应该在Notes中做些什么？");
+    await expect(input).toHaveText("");
+    await input.fill("Beta draft");
+    await hero.press("Enter");
+    await expect(search).toBeFocused();
+    await capture("projects-two");
+    await search.fill("nomatch");
+    await expect(option("MiniCode")).toBeHidden();
+    await expect(option("Notes")).toBeHidden();
+    await capture("projects-no-matches");
+    await search.fill("mini");
+    await search.press("ArrowDown");
+    await expect(option("MiniCode")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(hero).toHaveText("MiniCode");
+    await expect(input).toHaveText("Alpha draft");
+    await expect(input).toBeFocused();
+    await picker.click();
+    await expect(search).toBeFocused();
+    await capture("projects-composer");
+    await option("Notes").click();
+    await expect(input).toHaveText("Beta draft");
+    await hero.click();
+    await option("不在项目中工作").click();
+    await expect(hero).toBeHidden();
+    await expect(input).toBeFocused();
+    await expect(title).toHaveText("我们要构建什么？");
+    await picker.click();
+    await option("Notes").click();
+    await expect(input).toHaveText("Beta draft");
+    await expect(button("新聊天")).toBeVisible();
+    await expect.poll(() => page.evaluate(() => {
+      const state = (window as any).__zustandStore.getState();
+      return state.composerDraftsReady && state.composerDraftRevision > 0 &&
+        !state.composerDraftStoragePending && !state.composerDraftStorageError;
+    })).toBe(true);
+    await writeFile(info.outputPath("projects-metrics.json"), JSON.stringify(metrics, null, 2));
+  } finally {
+    await owner.dispose();
+  }
+});
