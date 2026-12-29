@@ -21,6 +21,7 @@ import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useAutomationsPageState, useThreadAutomationEditors } from "../lib/automations-navigation";
+import { useCodeReviewRoute } from "../lib/code-review-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { mcpAppTabId, useMcpAppPanels } from "../chat/mcp-apps/app-surfaces";
 import { listOpenSideChatThreads } from "../chat/open-side-chat";
@@ -36,6 +37,7 @@ import { CodeWorkspaceFrame } from "./CodeWorkspaceFrame";
 const SkillsMarketplace = lazy(() => import("../overlays/SkillsMarketplace").then((m) => ({ default: m.SkillsMarketplace })));
 const ProjectsPage = lazy(() => import("./ProjectsPage").then((m) => ({ default: m.ProjectsPage })));
 const ScheduledTasksPage = lazy(() => import("../overlays/ScheduledTasksPage").then(module => ({ default: module.ScheduledTasksPage })));
+const CodeReviewPage = lazy(() => import("../overlays/CodeReviewPage").then((m) => ({ default: m.CodeReviewPage })));
 const LazyBottomDock = lazy(() => import("./BottomDock").then((m) => ({ default: m.BottomDock })));
 const DetachedBrowser = lazy(() => import("../panels/BrowserPanel").then((m) => ({ default: m.BrowserPanel })));
 
@@ -207,6 +209,10 @@ function MainWorkbench() {
   const { open: automationsOpen } = useAutomationsPageState();
   const [automationsVisited, setAutomationsVisited] = useState(automationsOpen);
   useEffect(() => { if (automationsOpen) setAutomationsVisited(true); }, [automationsOpen]);
+  const codeReviewRoute = useCodeReviewRoute();
+  const codeReviewOpen = codeReviewRoute.open;
+  const [codeReviewVisited, setCodeReviewVisited] = useState(codeReviewOpen);
+  useEffect(() => { if (codeReviewOpen) setCodeReviewVisited(true); }, [codeReviewOpen]);
   const projectsOpen = useAppStore((s) => s.projectsOpen);
   const leftSidebarWidth = useAppStore((s) => s.leftSidebarWidth);
   const panelSlots = useAppStore((s) => s.panelSlots);
@@ -272,8 +278,8 @@ function MainWorkbench() {
   const codePanelMaximized = Boolean(
     appMode === "code" && activeCodeSlot?.maximized && activeCodeSlot.kind !== "chat",
   );
-  const leftPanelAvailable = projectsOpen || automationsOpen || skillsMarketplaceOpen || appMode === "cowork" || (appMode === "code" && !codePanelMaximized);
-  const rightPanelAvailable = !automationsOpen && !projectsOpen && !skillsMarketplaceOpen && (rightPanelExpanded || sideChatOpen || appMode !== "code" || !codePanelMaximized);
+  const leftPanelAvailable = projectsOpen || automationsOpen || skillsMarketplaceOpen || codeReviewOpen || appMode === "cowork" || (appMode === "code" && !codePanelMaximized);
+  const rightPanelAvailable = !automationsOpen && !projectsOpen && !skillsMarketplaceOpen && !codeReviewOpen && (rightPanelExpanded || sideChatOpen || appMode !== "code" || !codePanelMaximized);
   const expandedRight = rightPanelExpanded && rightPanelOpen && rightPanelAvailable && hasRenderableRightTab;
   const { primary, control: floatingComposer } = useBrowserFloatingComposer(
     expandedRight && appMode !== "code" && rightStackTab === "browser" && !settingsOpen && !runtime()?.initialNavigation?.detached,
@@ -289,7 +295,7 @@ function MainWorkbench() {
     setCodeChatVisibility(current => current.visible === next.visible && current.auxiliarySlotId === next.auxiliarySlotId ? current : next);
   }, []);
   const codePrimaryChatOpen = appMode === "code" && !rightPanelOpen && codeChatVisibility.visible;
-  const codeWorkbenchPage = isCodeWorkbenchPage({ appMode, settingsOpen, projectsOpen, skillsMarketplaceOpen }, automationsOpen);
+  const codeWorkbenchPage = isCodeWorkbenchPage({ appMode, settingsOpen, projectsOpen, skillsMarketplaceOpen }, automationsOpen, codeReviewOpen);
   useLayoutEffect(() => {
     // Reloading directly into MiniCode has no prior Code component cleanup.
     // Use the existing native visibility owner; NativeVSCodeWorkbench remains
@@ -305,7 +311,7 @@ function MainWorkbench() {
     }
   }, [desktopPreferences?.showBottomPanel]);
   const bottomPanelAllowed = showBottomPanel && (desktopPreferences?.showBottomPanel !== false);
-  const bottomVisible = bottomPanelAllowed && !automationsOpen && !codePanelMaximized && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !expandedRight;
+  const bottomVisible = bottomPanelAllowed && !automationsOpen && !codePanelMaximized && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !codeReviewOpen && !expandedRight;
   const bottomDockNode = (
     <div hidden={!bottomVisible} style={{ display: bottomVisible ? "contents" : "none" }}>
       {(bottomDockVisited || bottomDockOpen) && (
@@ -316,7 +322,7 @@ function MainWorkbench() {
     </div>
   );
   const dockInsideCodeEditor = appMode === "code" && !expandedRight;
-  const showConversationTitle = !automationsOpen && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && appMode !== "chat";
+  const showConversationTitle = !automationsOpen && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !codeReviewOpen && appMode !== "chat";
   const compactPageGutter = !settingsOpen && !compact && leftPanelAvailable && leftSidebarWidth > 0;
   const [rightTabsTitlebar, setRightTabsTitlebar] = useState<HTMLDivElement | null>(null);
   const [floatingSidebarHeader, setFloatingSidebarHeader] = useState<HTMLDivElement | null>(null);
@@ -411,7 +417,7 @@ function MainWorkbench() {
   if (codeWorkbenchPage) return <CodeWorkspaceFrame />;
 
   return (
-    <OrdinaryVisualizationProvider active={!settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !automationsOpen}>
+    <OrdinaryVisualizationProvider active={!settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !automationsOpen && !codeReviewOpen}>
     <div
       className="mc-desktop-shell"
       data-app-mode={appMode}
@@ -456,8 +462,8 @@ function MainWorkbench() {
           <div className="workbench-stage" data-app-shell-main-divider={!compact && leftPanelAvailable && leftSidebarWidth > 0 || undefined} style={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
             <div ref={primary} className="workbench-primary" data-floating={expandedRight ? "true" : "false"}
               data-floating-composer-hidden={floatingComposer?.visible === false || undefined}
-              hidden={automationsOpen || skillsMarketplaceOpen || projectsOpen} style={{ flex: 1, minWidth: 0, minHeight: 0, display: automationsOpen || skillsMarketplaceOpen || projectsOpen ? "none" : "flex", flexDirection: "column", overflow: "hidden" }} onFocusCapture={() => { if (compact) setCompactPanel(null); }}>
-              <PanelVisibilityContext.Provider value={!settingsOpen && !automationsOpen && !skillsMarketplaceOpen && !projectsOpen}>
+              hidden={automationsOpen || skillsMarketplaceOpen || projectsOpen || codeReviewOpen} style={{ flex: 1, minWidth: 0, minHeight: 0, display: automationsOpen || skillsMarketplaceOpen || projectsOpen || codeReviewOpen ? "none" : "flex", flexDirection: "column", overflow: "hidden" }} onFocusCapture={() => { if (compact) setCompactPanel(null); }}>
+              <PanelVisibilityContext.Provider value={!settingsOpen && !automationsOpen && !skillsMarketplaceOpen && !projectsOpen && !codeReviewOpen}>
                 <div className="workbench-content" style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
                   {appMode === "code" ? null : appMode === "chat" ? <ChatModeShell /> : <WorkbenchModeShell
                     floating={expandedRight}
@@ -477,6 +483,18 @@ function MainWorkbench() {
             </div>
             <div hidden={!automationsOpen || projectsOpen} style={{ display: automationsOpen && !projectsOpen ? "flex" : "none", flex: 1, minWidth: 0, minHeight: 0 }}>
               <Suspense fallback={null}>{(automationsVisited || automationsOpen) && <ScheduledTasksPage active={automationsOpen && !settingsOpen} />}</Suspense>
+            </div>
+            <div hidden={!codeReviewOpen || projectsOpen || automationsOpen || skillsMarketplaceOpen} style={{ display: codeReviewOpen && !projectsOpen && !automationsOpen && !skillsMarketplaceOpen ? "flex" : "none", flex: 1, minWidth: 0, minHeight: 0 }}>
+              <Suspense fallback={<div role="status" className="mc-cr-loading-page">{tr("正在加载页面")}</div>}>
+                {(codeReviewVisited || codeReviewOpen) && (
+                  <CodeReviewPage
+                    route={{
+                      ...codeReviewRoute,
+                      open: codeReviewOpen && !settingsOpen && !projectsOpen && !automationsOpen && !skillsMarketplaceOpen,
+                    }}
+                  />
+                )}
+              </Suspense>
             </div>
             <NarrowSidebarDrawer
               id="right-panel-drawer" label={tr("右侧面板")} side="right"

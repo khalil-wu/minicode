@@ -258,9 +258,9 @@ describe("CodeReviewPage full call-chain parity (FE-018 ~ FE-023)", () => {
       </LanguageProvider>,
     );
 
-    const urlInput = screen.getByLabelText("Open GitHub PR or GitLab MR URL");
+    const urlInput = screen.getByLabelText("Search or paste a review link");
     fireEvent.change(urlInput, { target: { value: "https://gitlab.example.com/group/project/-/merge_requests/17" } });
-    fireEvent.submit(urlInput.closest("form")!);
+    fireEvent.keyDown(urlInput, { key: "Enter" });
 
     // Phase 1: When GitLab backend is unavailable, show honest error and ZERO actionable buttons (no fake OPEN shell)
     expect(await screen.findByTestId("cr-detail-error")).toBeTruthy();
@@ -497,10 +497,12 @@ describe("CodeReviewPage full call-chain parity (FE-018 ~ FE-023)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add to review" }));
     await waitFor(() => expect(screen.getByTestId("cr-open-review-modal").textContent).toContain("(2)"));
 
-    // 3. Switch to PR #43 and back to PR #42 -> pending comments must NOT be lost
-    fireEvent.click(screen.getByRole("option", { name: /#43/i }));
+    // 3. Return to inbox, switch to PR #43, return to inbox, reopen PR #42 -> pending comments must NOT be lost
+    fireEvent.click(screen.getByTestId("cr-back-to-inbox-btn"));
+    fireEvent.click(await screen.findByTestId("cr-inbox-row:43"));
     await waitFor(() => expect(screen.getByTestId("cr-open-review-modal").textContent).not.toContain("(2)"));
-    fireEvent.click(screen.getByRole("option", { name: /#42/i }));
+    fireEvent.click(screen.getByTestId("cr-back-to-inbox-btn"));
+    fireEvent.click(await screen.findByTestId("cr-inbox-row:42"));
     await waitFor(() => expect(screen.getByTestId("cr-open-review-modal").textContent).toContain("(2)"));
 
     // 4. Completely unmount and remount page (simulating closing & reopening) -> still restored!
@@ -754,7 +756,7 @@ describe("CodeReviewPage full call-chain parity (FE-018 ~ FE-023)", () => {
     const page = screen.getByTestId("code-review-page");
     expect(document.activeElement).toBe(page);
 
-    const urlInput = screen.getByLabelText("Open GitHub PR or GitLab MR URL") as HTMLInputElement;
+    const urlInput = screen.getByLabelText("Search or paste a review link") as HTMLInputElement;
     urlInput.focus();
 
     // IME composition guards must prevent closing.
@@ -777,5 +779,120 @@ describe("CodeReviewPage full call-chain parity (FE-018 ~ FE-023)", () => {
 
     unmount();
     opener.remove();
+  });
+
+  it("VQ88 inbox: groups PRs by status, shows recent dropdown, navigates into detail and back on Escape", async () => {
+    const items = [
+      {
+        number: 101,
+        title: "Needs changes PR",
+        state: "OPEN",
+        reviewDecision: "CHANGES_REQUESTED",
+        headRefName: "feat/changes",
+        baseRefName: "main",
+        url: "https://github.com/org/repo/pull/101",
+        author: { login: "alice" },
+        updatedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+      },
+      {
+        number: 102,
+        title: "Approved PR",
+        state: "OPEN",
+        reviewDecision: "APPROVED",
+        headRefName: "feat/approved",
+        baseRefName: "main",
+        url: "https://github.com/org/repo/pull/102",
+        author: { login: "bob" },
+        updatedAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
+      },
+      {
+        number: 103,
+        title: "Draft PR",
+        state: "OPEN",
+        isDraft: true,
+        headRefName: "feat/draft",
+        baseRefName: "main",
+        url: "https://github.com/org/repo/pull/103",
+        author: { login: "carol" },
+      },
+      {
+        number: 104,
+        title: "Merged PR",
+        state: "MERGED",
+        headRefName: "feat/merged",
+        baseRefName: "main",
+        url: "https://github.com/org/repo/pull/104",
+        author: { login: "dave" },
+      },
+    ];
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/workspace/github/prs") {
+        return Response.json({ available: true, eligible: true, authenticated: true, items, message: "" });
+      }
+      const match = url.pathname.match(/\/api\/workspace\/github\/prs\/(\d+)$/);
+      if (match) {
+        const found = items.find((item) => item.number === Number(match[1]))!;
+        return Response.json({ ...found, headRefOid: "c".repeat(40), files: [], comments: [] });
+      }
+      if (url.pathname.endsWith("/pending-review")) {
+        return Response.json({ provider: "github", pendingReviewId: null, body: "", comments: [] });
+      }
+      return Response.json({ ok: true });
+    }));
+
+    const onClose = vi.fn();
+    render(
+      <LanguageProvider locale="en-US">
+        <CodeReviewPage route={{ open: true, view: "workspace", prRef: null, initialNumber: null }} onClose={onClose} />
+      </LanguageProvider>,
+    );
+
+    // Starts in Inbox view without auto-selecting the first PR
+    const page = screen.getByTestId("code-review-page");
+    expect(page.getAttribute("data-view")).toBe("inbox");
+    expect(await screen.findByTestId("cr-inbox-row:101")).toBeTruthy();
+
+    // Grouped collapsible sections on Created tab
+    expect(screen.getByRole("region", { name: "Changes requested" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Approved" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Drafts" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Recently merged" })).toBeTruthy();
+
+    // Collapsing a section hides its rows
+    const draftsToggle = screen.getByRole("button", { name: "Drafts" });
+    expect(draftsToggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(draftsToggle);
+    expect(draftsToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("cr-inbox-row:103")).toBeNull();
+
+    // Switch to Reviewing tab shows Author column header
+    fireEvent.click(screen.getByTestId("cr-tab-reviewing"));
+    expect(screen.getAllByRole("columnheader", { name: "Author" }).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByTestId("cr-tab-created"));
+
+    // Click row enters detail view inside the same page
+    fireEvent.click(screen.getByTestId("cr-inbox-row:101"));
+    expect(page.getAttribute("data-view")).toBe("detail");
+    expect(await screen.findByTestId("cr-back-to-inbox-btn")).toBeTruthy();
+    expect(await screen.findByTestId("cr-detail-head-sha")).toBeTruthy();
+
+    // Escape in detail view returns to Inbox (does NOT close the route)
+    fireEvent.keyDown(page, { key: "Escape" });
+    expect(page.getAttribute("data-view")).toBe("inbox");
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Focusing empty search input shows #recent-code-reviews dropdown containing PR #101
+    const searchInput = screen.getByLabelText("Search or paste a review link");
+    fireEvent.focus(searchInput);
+    const listbox = await screen.findByRole("listbox", { name: "Recently viewed" });
+    expect(listbox.id).toBe("recent-code-reviews");
+    expect(within(listbox).getByRole("option", { name: /Needs changes PR/i })).toBeTruthy();
+
+    // Escape closes dropdown first without closing the page
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(screen.queryByRole("listbox", { name: "Recently viewed" })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
