@@ -7,6 +7,7 @@ const crypto = require("node:crypto");
 const { TextDecoder } = require("node:util");
 const { app } = require("electron");
 const writeFileAtomic = require("write-file-atomic");
+const { redactStringSecrets } = require("./crash-reporter");
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -565,7 +566,7 @@ function flushDesktopLogSync() {
 
 function appendDesktopLog(message) {
   try {
-    const line = `[${new Date().toISOString()}] ${String(message)}\n`;
+    const line = `[${new Date().toISOString()}] ${redactStringSecrets(message)}\n`;
     pushDesktopLogRingLine(line);
     const bytes = Buffer.byteLength(line, "utf8");
     while (desktopLogQueue.length > 0 && desktopLogQueuedBytes + bytes > DESKTOP_LOG_MAX_BUFFER_BYTES) {

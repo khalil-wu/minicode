@@ -285,6 +285,11 @@ test("PERF-13: appendDesktopLog buffers asynchronously without sync syscalls and
   // 1) Async buffered write triggers 0 sync appendFileSync calls
   isolatedUtils.appendDesktopLog("[perf13] line-one");
   isolatedUtils.appendDesktopLog("[perf13] line-two");
+  isolatedUtils.appendDesktopLog("[diagnostics] Authorization: Basic log-only-fixture");
+  isolatedUtils.appendDesktopLog("[diagnostics] status=409 image_api_key=model-only-fixture");
+  const ring = isolatedUtils.getDesktopLogRingText();
+  assert.doesNotMatch(ring, /only-fixture/);
+  assert.match(ring, /status=409 image_api_key=\[REDACTED\]/);
   assert.equal(syncAppendCalls, 0, "appendDesktopLog must buffer asynchronously without sync syscalls");
   await isolatedUtils.flushDesktopLog();
   assert.equal(syncAppendCalls, 0, "async flushDesktopLog must use fs.promises.appendFile");
@@ -293,13 +298,17 @@ test("PERF-13: appendDesktopLog buffers asynchronously without sync syscalls and
   const content1 = fs.readFileSync(logPath, "utf8");
   assert.match(content1, /\[perf13\] line-one/);
   assert.match(content1, /\[perf13\] line-two/);
+  assert.equal(content1, ring, "the persisted batch and in-memory copy must have the same redaction");
 
   // 2) Sync shutdown flush drains buffered entries immediately
   isolatedUtils.appendDesktopLog("[perf13] shutdown-final-line");
+  isolatedUtils.appendDesktopLog("shutdown credentials_path='sensitive name.json' exitCode=1");
   isolatedUtils.flushDesktopLogSync();
   assert.equal(syncAppendCalls, 1);
   const content2 = fs.readFileSync(logPath, "utf8");
   assert.match(content2, /\[perf13\] shutdown-final-line/);
+  assert.doesNotMatch(content2, /sensitive name|only-fixture/);
+  assert.match(content2, /exitCode=1/);
 });
 
 test("PERF-13: browser-history caps visits at MAX_HISTORY_VISITS (5000) and supports atomic removeAsync / clearAsync", async (t) => {
