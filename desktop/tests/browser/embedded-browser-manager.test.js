@@ -2179,6 +2179,53 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
   assert.equal(savedAttachment.comment.text, "Increase contrast");
   assert.equal((await manager.commentOverlay({ ...target, action: "attach", commentId: "absent" })).stale, true);
 
+  // The saved marker is actionable only on its original, visible document.
+  const show = { ...target, action: "set-markers", expectedUrl, visible: true,
+    requestId: "mount-1", markerLabel: "浏览器评论 {commentNumber}", draftMarkerLabel: "聚焦未保存的浏览器评论" };
+  assert.equal((await manager.commentOverlay({ ...show, expectedUrl: "https://other.example" })).stale, true);
+  assert.equal((await manager.commentOverlay({ ...show, navigationGeneration: -1 })).stale, true);
+  assert.equal((await manager.commentOverlay(show)).ok, true);
+  const mark = guestSends.at(-1).payload;
+  assert.equal(mark.markersVisible, true);
+  assert.equal(mark.markers.length, 2);
+  assert.equal(mark.markers[1].label, "浏览器评论 1");
+  assert.ok(!JSON.stringify(mark).includes("Increase contrast"));
+  assert.ok(!JSON.stringify(mark).includes("data:image"));
+  const markerEvent = { sender: createdContents, senderFrame: createdContents.mainFrame };
+  const click = { type: "annotation-marker-clicked", id: savedRes.comment.id, documentUrl: expectedUrl,
+    markerContext: mark.markerContext, anchorId: mark.markers[1].anchorId, text: "spoofed text" };
+  const refused = (patch = {}, sender = markerEvent) => assert.equal(manager.handleAnnotationEvent(sender, { ...click, ...patch }), false);
+  refused({ id: "absent" });
+  refused({ anchorId: "wrong" });
+  refused({ documentUrl: "https://other.example/" });
+  refused({ markerContext: "different" });
+  refused({}, { ...markerEvent, senderFrame: { url: expectedUrl } });
+  refused({}, { ...markerEvent, sender: { id: createdContents.id } });
+  assert.equal(manager.handleAnnotationEvent(markerEvent, click), true);
+  const edit = hostSends.at(-1).payload;
+  assert.equal(edit.type, "comment-overlay-opened");
+  assert.equal(edit.fromMarker, true);
+  assert.equal(edit.commentOverlay.editCommentId, savedRes.comment.id);
+  assert.equal(edit.commentOverlay.focusAnchorId, mark.markers[1].anchorId);
+  assert.equal(edit.commentOverlay.text, "Increase contrast");
+  const editing = { ...target, sessionId: edit.commentOverlay.sessionId };
+  assert.equal((await manager.commentOverlay({ ...editing, action: "submit-direct", text: "unexpected" })).stale, true);
+  await manager.commentOverlay({ ...editing, action: "update-text", text: "temporary draft" });
+  assert.equal(manager.handleAnnotationEvent(markerEvent, click), true);
+  assert.equal(hostSends.at(-1).payload.commentOverlay.text, "temporary draft");
+  await manager.commentOverlay({ ...editing, action: "cancel" });
+  assert.equal((await manager.commentOverlay({ ...target, action: "list" })).comments[0].text, "Increase contrast");
+  assert.equal(manager.handleAnnotationEvent(markerEvent, click), true);
+  const revision = await manager.commentOverlay({ ...editing, action: "save", text: "Revised text" });
+  assert.equal(revision.comments.length, 1);
+  assert.equal(revision.comment.id, savedRes.comment.id);
+  assert.equal(revision.comment.text, "Revised text");
+  assert.equal(revision.comment.previewDataUrl, savedRes.comment.previewDataUrl);
+  assert.equal((await manager.commentOverlay({ ...show, visible: false, requestId: "old" })).stale, true);
+  assert.equal((await manager.commentOverlay({ ...show, visible: false })).ok, true);
+  assert.equal(guestSends.at(-1).payload.markersVisible, false);
+  refused();
+
   const retry = await manager.commentOverlay({ ...request, capturePreview: false });
   const submit = { ...target, expectedUrl, action: "submit-direct", sessionId: retry.sessionId, text: "Recover after failure" };
   let pendingClaim;

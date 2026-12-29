@@ -105,6 +105,50 @@
 }
 
 .mc-browser-comment-editor[data-expanded="true"] .mc-comment-selections { margin-right: -4px; }
+.mc-browser-comment-editor[data-editing="true"][data-multi="true"] { --tray: 36px; }
+.mc-browser-comment-editor[data-editing="true"] .mc-comment-selections { margin-bottom: 10px; }
+.mc-browser-comment-edit-actions {
+  position: absolute;
+  left: 8px;
+  right: 12px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#root .mc-browser-comment-edit-actions button {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  width: auto;
+  padding: 0 8px;
+  color: var(--text-primary);
+  background: var(--codex-background-neutral-soft-alpha);
+  border: 1px solid var(--codex-border-default);
+  border-radius: 9999px;
+  line-height: 18px;
+  cursor: var(--cursor-interaction, default);
+}
+
+#root .mc-browser-comment-edit-actions button:first-child {
+  width: 28px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  margin-right: auto;
+}
+#root .mc-browser-comment-edit-actions button:not(:disabled):hover { background: var(--codex-background-secondary-ghost-hover); }
+#root .mc-browser-comment-edit-actions [data-browser-comment-submit] {
+  color: var(--codex-surface-elevated-secondary);
+  background: var(--text-primary);
+}
+#root .mc-browser-comment-edit-actions [data-browser-comment-submit]:not(:disabled):hover { background: var(--codex-background-primary-solid-hover); }
+
+.mc-browser-comment-overlay[data-editing="true"] { padding: 0; border: 0; }
+
 .mc-comment-selections [role="listitem"] {
   display: flex;
   align-items: center;

@@ -3569,6 +3569,42 @@ describe("BrowserPanel", () => {
     expect(editor.getByRole<HTMLTextAreaElement>("textbox", { name: "批注内容" }).value).toBe("Existing annotation");
   });
 
+  it("requires the current marker mount and document before reopening or replacing a saved editor", async () => {
+    const target = { ...page("marker", "Document", "https://example.com/", true), navigationGeneration: 7 };
+    runtimeMocks.list.mockResolvedValueOnce([target]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Document" });
+    await selectAnnotation();
+    const mount = runtimeMocks.commentOverlay.mock.calls.find(([call]) => call.action === "set-markers")?.[0];
+    expect(mount).toMatchObject({ visible: true, expectedUrl: target.url, navigationGeneration: 7 });
+    const event: EmbeddedBrowserState = {
+      ...target, type: "comment-overlay-opened", fromMarker: true, markerRequestId: String(mount?.requestId),
+      commentOverlay: {
+        sessionId: "saved-1", editCommentId: "saved-1", url: target.url, text: "Saved note",
+        primaryAnchor: { id: "first", selector: "#target" }, additionalAnchors: [], createdAt: 1, updatedAt: 1,
+      },
+    };
+    for (const patch of [{ navigationGeneration: 6 }, { markerRequestId: "previous" }, { id: "other" }]) {
+      act(() => emitNative({ ...event, ...patch }));
+      expect(screen.queryByRole("region", { name: "页内评论气泡" })).toBeNull();
+    }
+    const response = pending<{ ok: true; sessions: never[]; comments: never[] }>();
+    runtimeMocks.commentOverlay.mockReturnValueOnce(response.promise);
+    act(() => emitNative(event));
+    await screen.findByRole("region", { name: "页内评论气泡" });
+    act(() => emitNative(event));
+    await act(async () => response.resolve({ ok: true, sessions: [], comments: [] }));
+    const card = within(await screen.findByRole("dialog", { name: "评论" }));
+    const input = card.getByRole<HTMLTextAreaElement>("textbox", { name: "添加评论…" });
+    expect(input.value).toBe("Saved note");
+    fireEvent.change(input, { target: { value: "Local revision" } });
+    act(() => emitNative({ ...event, markerRequestId: "previous" }));
+    expect(input.value).toBe("Local revision");
+    expect(card.getByRole("button", { name: "保存" })).toBeTruthy();
+    act(() => emitNative({ ...target, navigationGeneration: 8 }));
+    expect(screen.queryByRole("region", { name: "页内评论气泡" })).toBeNull();
+  });
+
   it("keeps the current annotation on list failure and starts no session after dismissal", async () => {
     runtimeMocks.list.mockResolvedValueOnce([page("pending", "Pending", "https://example.com/", true)]);
     render(<BrowserPanel />);
@@ -3584,7 +3620,7 @@ describe("BrowserPanel", () => {
     fireEvent.click(show);
     fireEvent.click(screen.getByRole("button", { name: "关闭评论气泡" }));
     await act(async () => response.resolve({ ok: true, sessions: [], comments: [] }));
-    expect(runtimeMocks.commentOverlay.mock.calls.map(([call]) => call.action)).toEqual(["list", "list"]);
+    expect(runtimeMocks.commentOverlay.mock.calls.map(([call]) => call.action)).toEqual(["set-markers", "list", "list"]);
     expect(editor.getByText("Test target")).toBeTruthy();
   });
 

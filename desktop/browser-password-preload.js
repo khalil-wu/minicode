@@ -397,7 +397,14 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
       ".mc-box{position:fixed;pointer-events:none;border:2px solid #2563eb;background:rgba(37,99,235,0.10);border-radius:4px;box-sizing:border-box;display:none;}",
       ".mc-box[data-mode='design']{border-color:#9333ea;background:rgba(147,51,234,0.10);}",
       ".mc-badge{position:fixed;pointer-events:none;background:#111827;color:#f9fafb;font:500 11px/1.2 ui-monospace,monospace;padding:2px 6px;border-radius:4px;display:none;white-space:nowrap;}",
-      ".mc-marker{position:fixed;pointer-events:auto;width:24px;height:24px;border-radius:999px;background:#2563eb;color:#fff;border:2px solid #fff;font:600 11px/20px system-ui,sans-serif;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,0.28);cursor:pointer;transform:translate(-50%,-50%);}",
+      // 49173 browser-page-preload.js nI, nM, nv and nO. The tip at
+      // (0, 26) is the anchor. The label scales with the pin, not the page.
+      ".mc-marker{position:fixed;pointer-events:auto;border:0;background:transparent;transform:translate(0,-100%);transform-origin:0 100%;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;width:26px;height:26px}",
+      ".mc-marker-motion{position:relative;display:flex;align-items:center;justify-content:center;width:100%;height:100%;pointer-events:none;transform-origin:bottom left;scale:1}",
+      ".mc-marker:hover .mc-marker-motion,.mc-marker[data-selected=true] .mc-marker-motion{scale:1.08}",
+      ".mc-marker-icon{position:absolute;inset:0;width:100%;height:100%;display:grid;isolation:isolate;pointer-events:none;border-radius:50% 50% 50% 3px;background:#339cff}",
+      ".mc-marker-icon::after{content:'';grid-area:1 / 1;border-radius:inherit;box-shadow:0 0 0 1px white}",
+      ".mc-marker-label{position:relative;color:white;font-size:11px;font-weight:700;line-height:1;pointer-events:none}",
     ].join("");
     highlightBox = document.createElement("div");
     highlightBox.className = "mc-box";
@@ -410,29 +417,102 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
     return shadowRoot;
   };
 
+  let markerContext;
+  let markerLayout = [];
+  let markerFrame = 0;
+  const findTarget = selector => {
+    let root = document;
+    try {
+      const path = selector.split(/\s*>>>\s*/);
+      for (let i = 0; i < path.length; i++) {
+        const element = root?.querySelector(path[i]);
+        if (i === path.length - 1) return element;
+        root = element?.shadowRoot;
+      }
+    } catch {}
+    return null;
+  };
+  const placeMarkers = () => {
+    markerFrame = 0;
+    for (const item of markerLayout) {
+      const { marker, button } = item;
+      const { rect, selector, viewportPoint: point } = marker;
+      if (selector && !item.element?.isConnected) item.element = findTarget(selector);
+      const live = item.element?.getBoundingClientRect();
+      if (selector && (!live?.width || !live.height)) {
+        button.style.display = "none";
+        continue;
+      }
+      let x = marker.x, y = marker.y;
+      if (live) {
+        const fx = point && rect?.width ? (point.x - rect.x) / rect.width : .5;
+        const fy = point && rect?.height ? (point.y - rect.y) / rect.height : .5;
+        x = live.left + live.width * fx;
+        y = live.top + live.height * fy;
+      } else if (rect) {
+        x = (point?.x ?? rect.x + rect.width / 2) * (window.innerWidth / marker.viewportSize?.width || 1);
+        y = point?.y ?? rect.y + rect.height / 2;
+        if (marker.pageScroll) {
+          x += marker.pageScroll.x - window.scrollX;
+          y += marker.pageScroll.y - window.scrollY;
+        }
+      }
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        button.style.display = "none";
+        continue;
+      }
+      button.style.display = "";
+      button.style.left = x + "px";
+      button.style.top = y + "px";
+    }
+  };
+  const queueMarkerLayout = () => {
+    if (!markerLayout.length || markerFrame) return;
+    markerFrame = window.requestAnimationFrame(placeMarkers);
+  };
+  window.addEventListener("scroll", queueMarkerLayout, { capture: true, passive: true });
+  window.addEventListener("resize", queueMarkerLayout, { passive: true });
+
   const renderMarkers = () => {
-    if (!ensureOverlay() || !markersLayer) return;
-    markersLayer.textContent = "";
-    if (!markersVisible || screenshotHidden) return;
-    for (let i = 0; i < markers.length; i++) {
-      const m = markers[i];
-      const badge = document.createElement("button");
-      badge.type = "button";
-      badge.className = "mc-marker";
-      badge.textContent = String(m.index ?? i + 1);
-      badge.style.left = `${Number(m.x) || 0}px`;
-      badge.style.top = `${Number(m.y) || 0}px`;
-      badge.addEventListener("click", ev => {
-        ev.preventDefault();
-        ev.stopPropagation();
+    if (markerFrame) window.cancelAnimationFrame(markerFrame);
+    markerFrame = 0;
+    markerLayout = [];
+    if (markersLayer) markersLayer.textContent = "";
+    if (!markersVisible || !markers.length || screenshotHidden || !ensureOverlay()) return;
+    const token = markerContext;
+    for (const marker of markers) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "mc-marker";
+      button.setAttribute("aria-label", marker.label || "Browser comment " + marker.index);
+      button.setAttribute("data-browser-comment-marker", "true");
+      button.setAttribute("data-selected", String(Boolean(marker.selected)));
+      if (marker.draft) button.setAttribute("data-browser-comment-draft-marker", "true");
+      const motion = document.createElement("span");
+      motion.className = "mc-marker-motion";
+      const icon = document.createElement("span");
+      icon.setAttribute("aria-hidden", "true");
+      icon.className = "mc-marker-icon";
+      const label = document.createElement("span");
+      label.className = "mc-marker-label";
+      label.textContent = marker.index == null ? "" : String(marker.index);
+      motion.append(icon, label);
+      button.appendChild(motion);
+      button.addEventListener("mousedown", event => event.preventDefault());
+      button.addEventListener("click", event => {
+        if (!event.isTrusted || screenshotHidden || !markersVisible || token !== markerContext) return;
+        event.preventDefault();
+        event.stopPropagation();
         ipcRenderer.send("minicode:browserAnnotation:event", {
           type: "annotation-marker-clicked",
-          id: m.id,
+          id: marker.id, anchorId: marker.anchorId, markerContext: token,
           documentUrl: location.href,
         });
       });
-      markersLayer.appendChild(badge);
+      markersLayer.appendChild(button);
+      markerLayout.push({ marker, button });
     }
+    placeMarkers();
   };
 
   const setMode = nextMode => {
@@ -561,7 +641,10 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
     if (command.type === "set-state") {
       if ("mode" in command) setMode(command.mode);
       if ("markersVisible" in command) markersVisible = Boolean(command.markersVisible);
-      if (Array.isArray(command.markers)) markers = command.markers;
+      if (Array.isArray(command.markers)) {
+        markers = command.markers;
+        markerContext = command.markerContext;
+      }
       renderMarkers();
       return;
     }
@@ -594,7 +677,7 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
       let labelText = command.label || "";
       if (typeof command.selector === "string" && command.selector.trim()) {
         try {
-          const el = document.querySelector(command.selector.trim());
+          const el = findTarget(command.selector.trim());
           if (el) {
             const box = el.getBoundingClientRect();
             rect = { x: box.left, y: box.top, width: box.width, height: box.height };

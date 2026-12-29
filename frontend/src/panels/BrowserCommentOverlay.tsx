@@ -15,6 +15,8 @@ export interface BrowserCommentOverlayProps {
   conversationId: string;
   tabId: string;
   stage: RefObject<HTMLElement | null>;
+  navigationGeneration?: number;
+  markerRequest: RefObject<string | null>;
   url: string;
   canSubmitToChat: boolean;
   initialSelection?: {
@@ -32,6 +34,8 @@ export function BrowserCommentOverlay({
   conversationId,
   tabId,
   stage,
+  navigationGeneration,
+  markerRequest,
   url,
   canSubmitToChat,
   initialSelection,
@@ -53,11 +57,11 @@ export function BrowserCommentOverlay({
   const callOverlay = useCallback(async (payload: Omit<Parameters<NonNullable<NonNullable<ReturnType<typeof desktop>>["embeddedBrowser"]["commentOverlay"]>>[0], "id" | "conversationId" | "expectedUrl">) => {
     const fn = desktop()?.embeddedBrowser?.commentOverlay;
     if (!fn) throw new Error(isEn ? "Comment overlay IPC is unavailable." : "当前环境不支持页面评论气泡 IPC。");
-    const result = await fn({ id: tabId, conversationId, expectedUrl: url, ...payload });
+    const result = await fn({ id: tabId, conversationId, expectedUrl: url, navigationGeneration, ...payload });
     if (result?.sourceUnavailable) throw new Error(isEn ? "The source chat is unavailable. Your comment is still here." : "原聊天窗口不可用，已保留评论。");
     if (result?.ok === false) throw new Error(isEn ? "The page changed. Select the target again." : "浏览器页面已经变化，请重新选择批注位置。");
     return result;
-  }, [conversationId, isEn, tabId, url]);
+  }, [conversationId, isEn, navigationGeneration, tabId, url]);
 
   // 49173 zaJQ.j receives anchorState.anchor plus additionalAnchors and the
   // body from the original selection. Read it only when opening the editor.
@@ -71,7 +75,8 @@ export function BrowserCommentOverlay({
       setDraftText(next.text || "");
     };
     const unsubscribe = onEmbeddedBrowserEvent((event) => {
-      if (event.id !== tabId || event.conversationId !== conversationId || event.url !== url) return;
+      if (event.id !== tabId || event.conversationId !== conversationId || event.url !== url || event.navigationGeneration !== navigationGeneration) return;
+      if (event.fromMarker && event.markerRequestId !== markerRequest.current) return;
       if (event.type === "comment-overlay-opened" || event.type === "comment-overlay-updated") {
         if (!event.commentOverlay || event.commentOverlay.url !== url) return;
         receivedSession = true;
@@ -107,7 +112,7 @@ export function BrowserCommentOverlay({
       active = false;
       unsubscribe?.();
     };
-  }, [callOverlay, conversationId, isEn, selection, tabId, url]);
+  }, [callOverlay, conversationId, isEn, markerRequest, navigationGeneration, selection, tabId, url]);
 
   const openOrAddAnchor = async (picker: "element" | "region") => {
     setBusy(picker);
@@ -233,7 +238,8 @@ export function BrowserCommentOverlay({
           onClose();
           if (!result.routedToSource) await onSubmitComment(comment, "send");
         } else {
-          pushToast(isEn ? "Comment pinned on page." : "已在页面中固定评论气泡。", "success");
+          if (session.editCommentId) onClose();
+          else pushToast(isEn ? "Comment pinned on page." : "已在页面中固定评论气泡。", "success");
         }
       }
     } catch (reason) {
@@ -279,11 +285,17 @@ export function BrowserCommentOverlay({
   };
 
   const handleDeleteSaved = async (commentId: string) => {
+    if (busy) return;
+    setBusy("delete");
+    setError("");
     try {
       const res = await callOverlay({ action: "delete-comment", commentId });
       if (Array.isArray(res.comments)) setSavedComments(res.comments as BrowserSavedComment[]);
+      if (session?.editCommentId === commentId) onClose();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -301,6 +313,7 @@ export function BrowserCommentOverlay({
       aria-label={isEn ? "Page comment bubbles" : "页内评论气泡"}
       data-browser-comment-overlay="true"
       data-comment-active={Boolean(session)}
+      data-editing={Boolean(session?.editCommentId)}
       data-guest-pick={busy === "region" || busy === "element" || busy === "preview"}
     >
       {error && <div className="mc-browser-comment-error" role="alert">{error}</div>}
@@ -315,11 +328,12 @@ export function BrowserCommentOverlay({
           onChange={handleDraftChange}
           onSubmit={handleFinalize}
           onCancel={() => void handleCancelSession(true)}
+          onDelete={() => { if (session.editCommentId) void handleDeleteSaved(session.editCommentId); }}
           onHover={handleHoverAnchor}
           onRemove={handleRemoveAnchor}
         />
       )}
-      <details className="mc-browser-element-details" open={!session || undefined}>
+      <details className="mc-browser-element-details" hidden={!!session?.editCommentId} open={!session || undefined}>
         <summary>{t("高级元素信息")}</summary>
         <div className="mc-browser-comment-overlay-header">
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
@@ -450,7 +464,7 @@ export function BrowserCommentOverlay({
         )}
       </details>
 
-      {savedComments.length > 0 && (
+      {!session?.editCommentId && savedComments.length > 0 && (
         <div className="mc-browser-comment-saved-list" data-saved-comments="true">
           {savedComments.map((comment) => (
             <div key={comment.id} className="mc-browser-comment-saved-item">

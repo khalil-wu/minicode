@@ -327,6 +327,7 @@ export interface BrowserOverlayAnchor {
   selector: string;
   text?: string;
   tagName?: string;
+  pageScroll?: { x: number; y: number };
   viewportPoint?: { x: number; y: number };
   viewportSize?: { width: number; height: number };
   rect?: { x: number; y: number; width: number; height: number };
@@ -335,6 +336,8 @@ export interface BrowserOverlayAnchor {
 
 export interface BrowserCommentOverlaySession {
   sessionId: string;
+  editCommentId?: string;
+  focusAnchorId?: string;
   url: string;
   text: string;
   primaryAnchor: BrowserOverlayAnchor;
@@ -576,6 +579,8 @@ export interface EmbeddedBrowserState {
   zoomPercent?: number;
   showBanner?: boolean;
   commentOverlay?: BrowserCommentOverlaySession;
+  fromMarker?: boolean;
+  markerRequestId?: string;
   commentTransferId?: string;
   comment?: BrowserSavedComment;
   comments?: BrowserSavedComment[];
@@ -2167,7 +2172,13 @@ export interface MiniCodeDesktop {
       id: string;
       conversationId: string;
       expectedUrl?: string;
+      navigationGeneration?: number;
+      requestId?: string;
+      visible?: boolean;
+      markerLabel?: string;
+      draftMarkerLabel?: string;
       action:
+        | "set-markers"
         | "list"
         | "open"
         | "prepare"

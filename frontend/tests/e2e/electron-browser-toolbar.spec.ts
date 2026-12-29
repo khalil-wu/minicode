@@ -860,6 +860,9 @@ test("annotation toolbar selects real guest elements and regions, suspends, canc
     await expect(menu).toBeVisible();
     await expect(menu.getByRole("menuitemcheckbox", { name: /^(批注|页内评论气泡|样式调优)$/ })).toHaveCount(0);
     await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(page.locator(".mc-browser-occluded-snapshot")).toHaveCount(0);
+    await guest.waitForLoadState("load");
     await begin();
     await guest.keyboard.press("Escape");
     await expect(picker).toHaveCount(0);
@@ -1041,6 +1044,8 @@ test("browser comment cards follow the native target, move, expand, keep selecti
     await comments.getByRole("button", { name: "追加区域" }).click();
     await expect(picker).toBeVisible();
     await expect(snapshot).toHaveCount(0);
+    await expect.poll(() => guest.evaluate(() => document.elementFromPoint(80, 55)?.getAttribute("data-minicode-picker")))
+      .toBe("annotation");
     await guest.mouse.move(80, 55);
     await guest.mouse.down();
     await guest.mouse.move(201, 138, { steps: 5 });
@@ -1082,6 +1087,184 @@ test("browser comment cards follow the native target, move, expand, keep selecti
     await expect(snapshot).toHaveCount(0);
     await expect(guest.locator("output")).toHaveText("0");
     await writeFile(info.outputPath("panel.json"), JSON.stringify({ samples, bounds, before, initialHeight, live, retake }));
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("saved browser markers follow their targets and reopen exactly one editable note", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  page.setDefaultTimeout(6000);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/annotation");
+    await expect(guest).toHaveTitle("Annotate fixture");
+    await guest.waitForLoadState("load");
+    await settle(guest);
+    const trigger = button(page, "提出修改要求");
+    const editor = page.getByRole("region", { name: "页面批注" });
+    const comments = page.getByRole("region", { name: "页内评论气泡" });
+    const card = comments.getByRole("dialog", { name: "评论" });
+    const body = card.getByRole("textbox", { name: "添加评论…" });
+    const snapshot = page.locator(".mc-browser-occluded-snapshot");
+    const note = "Remember this comment";
+    const popup = (name: string) => card.getByRole("button", { name, exact: true });
+    const list = () => page.evaluate(async url => {
+      const { conversationId } = (window as any).__zustandStore.getState();
+      const { embeddedBrowser } = (window as any).__MINICODE_RUNTIME__.desktop;
+      const target = (await embeddedBrowser.list({ conversationId })).find((tab: { url: string }) => tab.url === url);
+      const result = await embeddedBrowser.commentOverlay({ id: target.id, conversationId, action: "list" });
+      return {
+        comments: result.comments.map(({ id, text }: any) => ({ id, text })),
+        sessions: result.sessions.map(({ editCommentId, text }: any) => ({ editCommentId, text })),
+      };
+    }, guest.url());
+    const hitsMarker = (x: number, y: number) => guest.evaluate(({ x, y }) =>
+      document.elementFromPoint(x, y)?.hasAttribute("data-minicode-browser-annotation-root") ?? false, { x, y });
+    const captureMarker = async (name: string) => {
+      await settle(guest);
+      await guest.screenshot({ path: info.outputPath("marker-" + name + ".png"), clip: { x: 64, y: 42, width: 54, height: 52 } });
+    };
+    await trigger.click();
+    await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
+    await guest.mouse.click(75, 80);
+    await editor.getByRole("button", { name: "评论", exact: true }).click();
+    await body.fill(note);
+    await body.press("Enter");
+    await expect(comments.locator("[data-saved-comments]")).toContainText(note);
+    await comments.getByRole("button", { name: "关闭评论气泡" }).click();
+    await expect(snapshot).toHaveCount(0);
+    await guest.mouse.move(500, 170);
+    const saved = await list();
+    expect(saved.comments).toHaveLength(1);
+    expect(saved.sessions).toHaveLength(0);
+    const id = saved.comments[0].id;
+    await expect.poll(() => hitsMarker(86, 67)).toBe(true);
+    await captureMarker("saved");
+    // The sharp bottom-left corner points to the original click (75, 80).
+    expect(await hitsMarker(76, 79)).toBe(true);
+    expect(await hitsMarker(76, 81)).toBe(false);
+    expect(await hitsMarker(102, 72)).toBe(false);
+    await guest.evaluate(() => {
+      document.body.style.height = "2000px";
+      window.scrollTo(0, 30);
+    });
+    await expect.poll(() => hitsMarker(86, 37)).toBe(true);
+    expect(await hitsMarker(86, 67)).toBe(false);
+    await guest.evaluate(() => window.scrollTo(0, 0));
+    await expect.poll(() => hitsMarker(86, 67)).toBe(true);
+    await trigger.click();
+    await expect.poll(() => hitsMarker(86, 67)).toBe(false);
+    await trigger.click();
+    await expect.poll(() => hitsMarker(86, 67)).toBe(true);
+    await page.keyboard.press("ControlOrMeta+t");
+    await expect(trigger).toHaveCount(0);
+    await page.getByRole("tab", { name: /Annotate fixture/ }).click();
+    await expect(trigger).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(list).toEqual(saved);
+    await expect.poll(() => hitsMarker(86, 67)).toBe(true);
+    const show = async (text: string) => {
+      await expect(snapshot).toHaveCount(0);
+      await guest.mouse.click(86, 67);
+      await expect(body).toHaveValue(text);
+      await expect(body).toBeFocused();
+      await expect.poll(list).toMatchObject({ sessions: [{ editCommentId: id, text }] });
+      await expect(popup("删除")).toBeEnabled();
+      await expect(popup("取消")).toBeEnabled();
+      await expect(popup("保存")).toBeEnabled();
+      await expect(popup("评论")).toHaveCount(0);
+    };
+    await guest.mouse.move(86, 67);
+    await captureMarker("hover");
+    await show(note);
+    const original = (await card.boundingBox())!;
+    expect(original).toMatchObject({ width: 294, height: 84 });
+    await page.mouse.move(original.x + 24, original.y + 4);
+    await page.mouse.down();
+    await page.mouse.move(original.x + 154, original.y + 166, { steps: 5 });
+    await page.mouse.up();
+    await page.mouse.move(30, 150);
+    const metrics: Record<string, unknown> = {};
+    for (const mode of ["light", "dark"] as const) {
+      await page.evaluate(mode => (window as any).__zustandStore.getState().setThemeMode(mode), mode);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
+      await settle(page);
+      await expect(body).toHaveCSS("color", mode === "light" ? "rgb(26, 28, 31)" : "rgb(223, 223, 223)");
+      const box = (await card.boundingBox())!;
+      const buttons = await Promise.all(["删除", "取消", "保存"].map(label => popup(label).boundingBox()));
+      metrics[mode] = { box, buttons };
+      expect(buttons).toEqual([8, 188, 238].map((left, i) =>
+        ({ x: box.x + left, y: box.y + 46, width: i ? 44 : 28, height: 28 })));
+      await page.screenshot({ path: info.outputPath("card-" + mode + "-edit.png"), clip: {
+        x: box.x - 12, y: box.y - 10, width: box.width + 24, height: box.height + 20,
+      } });
+    }
+    await body.fill("Discard changes");
+    await popup("取消").click();
+    await expect(comments).toBeHidden();
+    await expect.poll(list).toEqual(saved);
+    await show(note);
+    await body.fill("Save this revision");
+    await body.press("ControlOrMeta+Enter");
+    await expect(comments).toBeHidden();
+    await expect.poll(list).toEqual({ comments: [{ id, text: "Save this revision" }], sessions: [] });
+    await show("Save this revision");
+    await body.fill("Final note");
+    await popup("保存").click();
+    await expect(comments).toBeHidden();
+    await show("Final note");
+    await popup("删除").click();
+    await expect(comments).toBeHidden();
+    await expect.poll(list).toEqual({ comments: [], sessions: [] });
+    await expect.poll(() => hitsMarker(86, 67)).toBe(false);
+    await expect(guest.locator("output")).toHaveText("0");
+
+    // The second target lives two shadow roots deep. Its marker edits the
+    // same saved note and a same-URL reload retires the entire old document.
+    await guest.evaluate(() => {
+      const host = document.createElement("section");
+      host.id = "fixture-host";
+      document.body.appendChild(host);
+      const nested = document.createElement("div");
+      nested.id = "nested-host";
+      host.attachShadow({ mode: "open" }).appendChild(nested);
+      const button = document.createElement("button");
+      button.id = "deep-target";
+      button.style.cssText = "position:fixed;left:298px;top:119px;width:155px;height:45px";
+      button.textContent = "Nested control";
+      nested.attachShadow({ mode: "open" }).appendChild(button);
+    });
+    await editor.getByRole("button", { name: "评论", exact: true }).click();
+    await body.fill(note);
+    await comments.locator("summary").click();
+    await comments.getByRole("button", { name: "追加元素" }).click();
+    await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
+    expect(await guest.locator("#deep-target").boundingBox()).toMatchObject({ x: 298, y: 119, width: 155, height: 45 });
+    await guest.mouse.click(317, 135);
+    await expect(card.getByRole("listitem")).toHaveCount(2);
+    await expect(card.getByRole("listitem").nth(1)).toContainText("Nested control");
+    await body.press("Enter");
+    await expect(comments.locator("[data-saved-comments]")).toContainText(note);
+    await comments.getByRole("button", { name: "关闭评论气泡" }).click();
+    await expect(snapshot).toHaveCount(0);
+    await expect.poll(() => hitsMarker(328, 122)).toBe(true);
+    const nested = await list();
+    expect(nested.comments).toHaveLength(1);
+    await guest.mouse.click(328, 122);
+    await expect(body).toHaveValue(note);
+    await expect.poll(list).toMatchObject({ sessions: [{ editCommentId: nested.comments[0].id, text: note }] });
+    await expect(card.getByRole("listitem")).toHaveCount(2);
+    await expect(card.getByRole("button", { name: /从注释中移除/ })).toHaveCount(0);
+    expect(await card.boundingBox()).toMatchObject({ width: 294, height: 120 });
+    const navigation = guest.waitForEvent("framenavigated", frame => frame === guest.mainFrame());
+    await button(page, "重新加载页面").click();
+    await navigation;
+    await guest.waitForLoadState("load");
+    await expect(comments).toBeHidden();
+    await expect.poll(list).toEqual({ comments: [], sessions: [] });
+    await expect.poll(() => hitsMarker(86, 67)).toBe(false);
+    await expect.poll(() => hitsMarker(328, 122)).toBe(false);
+    await writeFile(info.outputPath("actions.json"), JSON.stringify({ metrics, dpr: await guest.evaluate(() => devicePixelRatio) }));
   } finally {
     await fixture.close();
   }
