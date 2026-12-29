@@ -1505,9 +1505,13 @@ describe("SidebarLeft session status", () => {
     render(<SidebarLeft />);
     const newChat = within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true });
     fireEvent.click(newChat);
-    expect(newChat.getAttribute("aria-current")).toBe("page");
+    // 49173 BSN7.j → wEbs.L(undefined) preserves the stored project selection.
+    expect(newChat.hasAttribute("aria-current")).toBe(false);
+    expect(document.querySelector(".mc-workspace-group-header[data-active='true']")?.textContent).toContain("project:registered");
     const state = useAppStore.getState();
     expect(state.conversationDrafts[state.activeConversationDraftId!]).toMatchObject({ bindWorkspace: true, workspaceRoot: "C:/project-source" });
+    act(() => useAppStore.setState({ recentWorkspaces: [] }));
+    expect(newChat.getAttribute("aria-current")).toBe("page");
   });
 
   it("keeps one 1px gap and transfers foreground emphasis with the current workspace destination", () => {
@@ -1537,6 +1541,32 @@ describe("SidebarLeft session status", () => {
       style.remove();
       act(() => closeAutomations());
     }
+  });
+
+  it.each([
+    { path: "C:/Desktop/MiniCode", root: "C:/Desktop/MiniCode", sourceFolders: undefined },
+    { path: "project:registered", root: "C:/Desktop/other", sourceFolders: ["C:/Desktop/main", "C:/Desktop/other"] },
+  ])("highlights just the selected project on work home with $path and restores New chat on exit", ({ path, root, sourceFolders }) => {
+    useAppStore.setState({
+      conversationId: null, pendingConversationSwitchId: null, activeConversationDraftId: null,
+      projectsOpen: false, workingDirectory: root,
+      recentWorkspaces: [{ path, name: "MiniCode", projectType: "node", sourceFolders, named: true, lastOpened: 1 }],
+    });
+    render(<SidebarLeft />);
+    const chat = within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true });
+    const project = screen.getByRole("button", { name: "MiniCode", exact: true }).closest(".mc-workspace-group-header")!;
+    expect(project.getAttribute("data-active")).toBe("true");
+    expect(chat.hasAttribute("aria-current")).toBe(false);
+    act(() => useAppStore.setState({ pendingConversationSwitchId: "conv-restored" }));
+    expect(project.hasAttribute("data-active")).toBe(false);
+    expect(chat.hasAttribute("aria-current")).toBe(false);
+    act(() => useAppStore.setState({ pendingConversationSwitchId: null, workingDirectory: "" }));
+    expect(project.hasAttribute("data-active")).toBe(false);
+    expect(chat.getAttribute("aria-current")).toBe("page");
+    fireEvent.click(screen.getByRole("button", { name: "在 MiniCode 中新建任务" }));
+    expect(project.getAttribute("data-active")).toBe("true");
+    expect(chat.hasAttribute("aria-current")).toBe(false);
+    expect(useAppStore.getState().workingDirectory).toBe(sourceFolders?.[0] ?? path);
   });
 
   it("tracks the ordinary empty home separately from a section draft or pending thread", () => {

@@ -55,7 +55,7 @@ import { readableToolLabel } from "../chat/tool-display-name";
 import { pushToast } from "../overlays/ToastContainer";
 import { safeJsonParse } from "../lib/safe-parse";
 import { ProjectContextMenu } from "../workspace/ProjectContextMenu";
-import { projectExecutionRoot, projectOwnsWorkspace } from "../lib/project-registry";
+import { projectExecutionRoot, projectOwnsWorkspace, selectedWorkspaceProject } from "../lib/project-registry";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { fromMarkdown, markdownNodeText } from "../lib/markdown";
 import { setConversationArchived } from "../chat/archive-conversation";
@@ -1928,9 +1928,12 @@ export const ConversationsTab = memo(function ConversationsTab({
         moved_conversation_id: movedId, before_conversation_id: beforeId, visible_conversation_ids: visibleIds,
       }))} />;
   };
+  const activeProjectKey = useMemo(() => pendingConversationSwitchId || conversationId || !workingDirectory ? null
+    : workspaceGroupIdentity(selectedWorkspaceProject(recentWorkspaces, workingDirectory, workingDirectory)?.path ?? workingDirectory),
+  [recentWorkspaces, pendingConversationSwitchId, conversationId, workingDirectory]);
   const projectExpanded = (projectKey: string, _group: WorkspaceConversationGroup) => !collapsedGroups.has(projectKey);
   const renderWorkspaceHeader = (projectKey: string, group: WorkspaceConversationGroup, binding?: SidebarDragBinding, overlay = false) => (
-    <div className="mc-workspace-group-header" data-active={!(pendingConversationSwitchId || conversationId) && workspaceGroupIdentity(group.path) === workspaceGroupIdentity(workingDirectory) ? "true" : undefined}
+    <div className="mc-workspace-group-header" data-active={projectKey === activeProjectKey ? "true" : undefined}
       onContextMenu={overlay ? undefined : event => { event.preventDefault(); setWorkspaceMenu({ path: group.path, x: event.clientX, y: event.clientY }); }}>
       <button type="button" ref={binding?.dragActivatorRef} {...binding?.dragAttributes} aria-label={group.label}
         aria-expanded={projectExpanded(projectKey, group)} onClick={() => toggleGroup(projectKey)}
