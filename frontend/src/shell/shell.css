@@ -210,6 +210,21 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
 .mc-desktop-shell[data-app-shell-page-surface="true"]:not([data-app-mode="code"]) {
   --native-shell-background: var(--desktop-page-frame, var(--desktop-shell-background));
 }
+/* 49173 c1686baad7bb.css, [data-app-shell-frame][data-app-shell-page-surface=true].
+   Paint both translucent layers once, behind the sidebar and title bar. The
+   native window supplies the underlay, including when transparency is off. */
+@supports (color: light-dark(white, black)) and (color: color-mix(in oklab, red, transparent)) {
+  .mc-desktop-shell[data-app-shell-page-surface="true"]:not([data-app-mode="code"]) {
+    --app-shell-page-window-fill: light-dark(
+      color-mix(in oklab, var(--desktop-shell-background) 85%, transparent),
+      color-mix(in oklab, var(--app-color-background-editor-opaque) 80%, transparent)
+    );
+    --app-shell-sidebar-docked-background: color-mix(in oklab, var(--surface-base) 65%, transparent);
+    --native-shell-background:
+      linear-gradient(var(--app-shell-sidebar-docked-background), var(--app-shell-sidebar-docked-background))
+      var(--app-shell-page-window-fill);
+  }
+}
 .workbench-stage {
   background: var(--surface-base);
   border-top-left-radius: 0;

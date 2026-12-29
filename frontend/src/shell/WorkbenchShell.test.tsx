@@ -167,6 +167,20 @@ describe("WorkbenchShell narrow navigation", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([true, false])("uses a single viewport-sized frame only on native macOS (native=%s)", async native => {
+    useMiniCodeShell(native);
+    const { container } = render(<WorkbenchShell />);
+    const shell = container.querySelector<HTMLElement>(".mc-desktop-shell")!;
+    expect(shell.hasAttribute("data-app-shell-page-surface")).toBe(native);
+    expect(shell.style.position).toBe(native ? "relative" : "fixed");
+    expect(shell.style.width).toBe(native ? "100vw" : "");
+    expect(shell.style.height).toBe(native ? "100svh" : "");
+    expect(shell.style.zIndex).toBe(native ? "0" : "");
+    await act(async () => useAppStore.setState({ settingsOpen: true }));
+    expect(container.querySelector(".mc-desktop-shell")).toBe(shell);
+    expect(shell.querySelector<HTMLElement>(".mc-desktop-workspace")?.hidden).toBe(true);
+  });
+
   it("retains the inline panel's layout during exit but hides an inactive workspace", () => {
     useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
