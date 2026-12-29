@@ -1641,10 +1641,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                 data-virtualized-turns-below={hasVirtualTurnsBelow || undefined}
                 style={{
                   flex: "0 0 auto",
-                  // Reduced motion applies a short transition to all elements.
-                  // A virtual height or offset must update before we read its bounds.
                   height: turnVirtualizer.getTotalSize(),
-                  transitionProperty: "none",
                   position: "relative",
                   width: "100%",
                 }}
@@ -1663,7 +1660,6 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                         position: "absolute",
                         top: 0,
                         transform: `translateY(${virtualRow.start - virtualScrollMargin}px)`,
-                        transitionProperty: "none",
                         width: "100%",
                       }}
                     >
