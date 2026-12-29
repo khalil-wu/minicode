@@ -42,7 +42,14 @@ def normalize(text: str) -> str:
     return "".join(piece if piece is not None else "[?]" for piece in pieces)
 
 
-def tokenize(text: str) -> list[str]:
+def tokenize(text: str, *, stem_cache: dict[str, str] | None = None) -> list[str]:
     words = [word for word in _WORD_SEGMENTS.findall(normalize(text).lower())
              if any(character.isalnum() for character in word) and word not in _STOPWORDS]
-    return _STEMMER.stemWords(words)
+    if stem_cache is None:
+        return _STEMMER.stemWords(words)
+    # Repeated schema descriptions share stems within one catalog build.
+    # Retain word order and repetitions for BM25 document lengths and weights.
+    missing = list(dict.fromkeys(word for word in words if word not in stem_cache))
+    if missing:
+        stem_cache.update(zip(missing, _STEMMER.stemWords(missing), strict=True))
+    return [stem_cache[word] for word in words]
