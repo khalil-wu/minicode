@@ -9,6 +9,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
+import { isolatedCredentialEnv } from "../../desktop/tests/support/isolated-electron.js";
 
 // macOS mounts removable volumes below /Volumes. Keep normal CI's system
 // temporary directory, but never fall back to it for a mounted checkout.
@@ -189,7 +190,7 @@ export async function runAudit(entry, { evidence, externalProfile, setup, exerci
     },
     async launchEnvironment(profile, home) {
       const { ELECTRON_RUN_AS_NODE, ...env } = process.env;
-      if (volume) {
+      if (volume || !externalProfile) {
         home ??= await audit.temp("minicode-audit-home-");
         Object.assign(env, {
           TMPDIR: temporary, TMP: temporary, TEMP: temporary, CFFIXED_USER_HOME: home,
@@ -200,6 +201,15 @@ export async function runAudit(entry, { evidence, externalProfile, setup, exerci
         });
       }
       if (home) Object.assign(env, { HOME: home, USERPROFILE: home });
+      if (!externalProfile) {
+        // Do not inherit a developer's Codex home. A runner may instead supply
+        // a validated directory inside its own explicit isolation root.
+        const root = env.MINICODE_E2E_ISOLATION_ROOT;
+        Object.assign(env, isolatedCredentialEnv({
+          ...env, MINICODE_E2E_ISOLATION_ROOT: root ?? realpathSync(temporary),
+          CODEX_HOME: root === undefined ? undefined : env.CODEX_HOME,
+        }));
+      }
       return env;
     },
     async serve(handle) {
