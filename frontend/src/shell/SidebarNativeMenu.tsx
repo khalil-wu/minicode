@@ -1,12 +1,11 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
-import type { ContextMenuItem } from "../components/ContextMenu";
+import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { desktop, type DesktopContextMenuItem, type MiniCodeDesktop } from "../desktop/runtime";
 import { watchMenuPreparation } from "./ConversationMenu";
 import { usePanelVisible } from "./panel-visibility";
 
 export interface SidebarMenuItem extends ContextMenuItem {
   nativeIcon?: ReactNode;
-  menuShortcut?: string;
   submenu?: SidebarMenuItem[];
 }
 
@@ -42,6 +41,29 @@ export function prepareNativeMenu(items: SidebarMenuItem[]) {
 }
 
 type NativeMenu = NonNullable<ReturnType<typeof prepareNativeMenu>>;
+
+/** HklR.t / KHOG.j use the app menu surface for letter shortcuts on Windows and Linux. */
+export function DesktopContextMenu({ anchor, position, items, onClose, ariaLabel, menuShortcuts = false }: {
+  anchor: HTMLElement;
+  position: { x: number; y: number };
+  items: SidebarMenuItem[];
+  onClose: () => void;
+  ariaLabel: string;
+  menuShortcuts?: boolean;
+}) {
+  const host = desktop();
+  const platform = host?.platformInfo?.platform;
+  const show = menuShortcuts && (platform === "win32" || platform === "linux")
+    ? undefined : host?.menu?.showContextMenu;
+  // A single opening owns its IDs even when live page state updates during
+  // icon preparation. Never send the DOM anchor through the preload bridge.
+  const menu = useMemo(() => show ? prepareNativeMenu(items) : null, [show, position, anchor]);
+  if (show && menu) {
+    return <SidebarNativeMenu anchor={anchor} position={position} show={show} menu={menu} onClose={onClose} />;
+  }
+  return <ContextMenu items={items} position={position} ariaLabel={ariaLabel} onClose={onClose}
+    pointAnchor returnFocusTo={anchor} itemFontSize="var(--text-sm)" />;
+}
 
 // zuK9.t and early-bootstrap.showContextMenu render each distinct source SVG
 // at the display's scale, independent of page zoom. The main process needs
@@ -105,7 +127,7 @@ export function SidebarNativeMenu({ anchor, position, show, menu, onClose }: {
         preparing.abort();
         if (request.signal.aborted) return;
         if (!anchor.isConnected) { onClose(); return; }
-        id = await show(menu.template, position);
+        id = await show(menu.template, { x: position.x, y: position.y });
       } catch (error) {
         if (!request.signal.aborted) {
           console.error("Context menu preparation failed", error);
