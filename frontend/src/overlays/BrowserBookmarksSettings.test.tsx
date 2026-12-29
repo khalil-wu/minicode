@@ -92,7 +92,8 @@ it("uses the shared toolbar, focuses search and toggles the associated edit dial
     const view = render(<BrowserBookmarksSettings onBack={back} panelToolbar={toolbar} />);
     const trigger = await screen.findByRole("button", { name: "Manage Alpha" });
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Search bookmarks" }));
-    expect(view.container.querySelector("#browser-bookmarks")).toBeTruthy();
+    expect(view.container.querySelector("#browser-bookmarks")).toBeNull();
+    expect(toolbar.querySelector('[aria-current="page"] #browser-bookmarks')?.getAttribute("tabindex")).toBe("-1");
     expect(toolbar.contains(screen.getByRole("button", { name: "Back" }))).toBe(true);
     expect((screen.getByRole("button", { name: "Forward" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(trigger);

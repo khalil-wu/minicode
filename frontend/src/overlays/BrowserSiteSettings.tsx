@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Globe2, Search, X } from "../lib/icons";
 import { desktop, type BrowserSiteCategory, type BrowserSiteCategoryGroup, type BrowserSiteDecision, type BrowserSitePolicy } from "../desktop/runtime";
 import { SelectMenu } from "../components/SelectMenu";
@@ -127,7 +127,16 @@ const GROUP_TITLES = {
   additionalContent: "其他内容设置",
 } as const satisfies Record<BrowserSiteCategoryGroup, string>;
 
-export function BrowserSiteSettings({ active, breadcrumb }: { active: boolean; breadcrumb: (current: string, onCurrentClick?: () => void, trailing?: ReactNode) => ReactNode }) {
+export type SiteBreadcrumb = (current: string, navigation?: {
+  ancestor?: { label: string; onClick: () => void };
+  onBack?: () => void;
+  onForward?: () => void;
+}) => ReactNode;
+
+type SitePage = { category: BrowserSiteCategory | null; origin: string };
+const overview: SitePage = { category: null, origin: "" };
+
+export function BrowserSiteSettings({ active, breadcrumb }: { active: boolean; breadcrumb: SiteBreadcrumb }) {
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
   const categoryLabel = (id: BrowserSiteCategory) => {
@@ -138,8 +147,14 @@ export function BrowserSiteSettings({ active, breadcrumb }: { active: boolean; b
   const [rawPolicy, setRawPolicy] = useState<BrowserSitePolicy>();
   const [extendedPolicy, setExtendedPolicy] = useState<ExtendedLocalSitePolicy>(() => readExtendedSitePolicy());
   const policy = rawPolicy ? mergeExtendedSitePolicy(rawPolicy, extendedPolicy) : undefined;
-  const [category, setCategory] = useState<BrowserSiteCategory | null>(null);
-  const [origin, setOrigin] = useState("");
+  // 49173 CBcf.e8: site details have a single Site settings ancestor. The
+  // arrows retain intermediate categories independently of that breadcrumb.
+  const root = useRef<HTMLElement>(null);
+  const [history, setHistory] = useState({ pages: [overview], index: 0 });
+  const { pages, index } = history;
+  const { category, origin } = pages[index];
+  const navigate = (page: SitePage) => setHistory({ pages: [...pages.slice(0, index + 1), page], index: index + 1 });
+  const goTo = (position: number) => setHistory({ pages, index: position });
   const [query, setQuery] = useState("");
   const [newSiteOrigin, setNewSiteOrigin] = useState("");
   const [newSiteSetting, setNewSiteSetting] = useState<BrowserSiteDecision>("allow");
@@ -158,7 +173,7 @@ export function BrowserSiteSettings({ active, breadcrumb }: { active: boolean; b
           setRawPolicy(next);
           setError("");
         }
-      }).catch(reason => { if (mounted) setError(String(reason)); });
+      }).catch(reason => { if (mounted && current === revision.current) setError(String(reason)); });
     };
     read();
     const unsubscribe = desktop()!.embeddedBrowser.onSettingsChanged(read);
@@ -221,16 +236,23 @@ export function BrowserSiteSettings({ active, breadcrumb }: { active: boolean; b
       {(site ? definition.allowedSettings : definition.defaultSettings).map(setting => <option key={setting} value={setting}>{t(DECISION_LABELS[setting])}</option>)}
     </SelectMenu>;
   };
-  const openCategory = (id: BrowserSiteCategory) => {
-    const def = categoryDefinition(id);
-    setCategory(id);
+  useLayoutEffect(() => {
+    const pane = root.current?.closest(".settings-center-main");
+    if (pane) pane.scrollTop = 0;
     setQuery("");
     setNewSiteOrigin("");
-    setNewSiteSetting(def?.allowedSettings.includes("allow") ? "allow" : (def?.allowedSettings[0] ?? "block"));
     setError("");
-  };
+  }, [history]);
+  useEffect(() => {
+    if (!active || !index) return;
+    const back = () => setHistory(current => ({ ...current, index: Math.max(0, current.index - 1) }));
+    window.addEventListener("settings:browser-subpage-back", back);
+    return () => window.removeEventListener("settings:browser-subpage-back", back);
+  }, [active, index]);
   const visibleSites = (policy?.sites ?? []).filter(site => (!category || site.settings[category] !== undefined) && site.origin.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const selectedDefinition = category ? categoryDefinition(category) : undefined;
+  const initialSiteSetting = selectedDefinition?.allowedSettings.includes("allow") ? "allow" : selectedDefinition?.allowedSettings[0] ?? "block";
+  useLayoutEffect(() => { setNewSiteSetting(initialSiteSetting); }, [history, initialSiteSetting]);
   const supportsDefaultChoice = selectedDefinition?.supportsDefaultChoice !== false;
   const supportsSiteExceptions = selectedDefinition?.supportsSiteExceptions !== false && category !== "pdfDocuments";
   const isPdfGuestLocked = category === "pdfDocuments" && Boolean(policy?.guestMode);
@@ -241,7 +263,7 @@ export function BrowserSiteSettings({ active, breadcrumb }: { active: boolean; b
     const summaryLabel = item.supportsDefaultChoice === false
       ? t("默认阻止")
       : t(DECISION_LABELS[defaultDecision(item.id)]);
-    return <button type="button" className="settings-row settings-browser-site-row" key={item.id} aria-label={`${categoryLabel(item.id)} ${summaryLabel}`} onClick={() => openCategory(item.id)}>
+    return <button type="button" className="settings-row settings-browser-site-row" key={item.id} aria-label={`${categoryLabel(item.id)} ${summaryLabel}`} onClick={() => navigate({ category: item.id, origin: "" })}>
       <span>{categoryLabel(item.id)}</span>
       <span className="settings-browser-policy-summary">{summaryLabel}</span>
       <ChevronRight size={16} />
@@ -327,10 +349,14 @@ export function BrowserSiteSettings({ active, breadcrumb }: { active: boolean; b
     ? (isEn ? "No matching sites found" : "未找到匹配的网站权限")
     : t("尚未保存网站权限");
 
-  return <section className="settings-browser-personal-data" aria-label={t("网站设置")}>
-    {breadcrumb(t("网站设置"), (category || origin) ? () => { setOrigin(""); setCategory(null); setQuery(""); setError(""); } : undefined,
-      (category || origin) ? <>{category && <><ChevronRight size={14} aria-hidden="true" />{origin ? <button type="button" onClick={() => { setOrigin(""); setQuery(""); setError(""); }}>{categoryLabel(category)}</button> : <span aria-current="page">{categoryLabel(category)}</span>}</>}{origin && <><ChevronRight size={14} aria-hidden="true" /><span aria-current="page">{origin}</span></>}</> : undefined)}
-    <header className="settings-page-heading"><div className="settings-page-heading-copy"><h2>{origin || (category ? categoryLabel(category) : t("网站设置"))}</h2></div></header>
+  const title = origin || (category ? categoryLabel(category) : t("网站设置"));
+  return <section ref={root} className="settings-browser-personal-data" aria-label={t("网站设置")} data-browser-subpage={index > 0 || undefined}>
+    {breadcrumb(title, {
+      ancestor: index > 0 ? { label: t("网站设置"), onClick: () => goTo(0) } : undefined,
+      onBack: index > 0 ? () => goTo(index - 1) : undefined,
+      onForward: index < pages.length - 1 ? () => goTo(index + 1) : undefined,
+    })}
+    <header className="settings-page-heading"><div className="settings-page-heading-copy"><h2>{title}</h2></div></header>
     {error && <p role="alert">{error}</p>}
     {!policy ? !error && <p role="status">{t("正在加载…")}</p> : <>
       {categoryNote && <p className="settings-page-note">{categoryNote}</p>}
@@ -362,7 +388,7 @@ export function BrowserSiteSettings({ active, breadcrumb }: { active: boolean; b
           </div>}
           <label className="settings-search settings-browser-history-search"><Search size={16} /><input aria-label={t("搜索网站权限")} placeholder={t("搜索网站权限")} value={query} onChange={event => setQuery(event.target.value)} /></label>
           <h3 className="settings-group-title">{t("已保存的网站权限")}</h3>
-          {visibleSites.length ? <div className="settings-card">{visibleSites.map(site => <button type="button" className="settings-row settings-browser-site-row" key={site.origin} aria-label={category ? `${site.origin} ${t(DECISION_LABELS[site.settings[category]!])}` : site.origin} onClick={() => setOrigin(site.origin)}><Globe2 size={18} /><span>{site.origin}</span>{category && <span className="settings-browser-policy-summary">{t(DECISION_LABELS[site.settings[category]!])}</span>}<ChevronRight size={16} /></button>)}</div> : <p>{emptySitesCopy}</p>}
+          {visibleSites.length ? <div className="settings-card">{visibleSites.map(site => <button type="button" className="settings-row settings-browser-site-row" key={site.origin} aria-label={category ? `${site.origin} ${t(DECISION_LABELS[site.settings[category]!])}` : site.origin} onClick={() => navigate({ category: null, origin: site.origin })}><Globe2 size={18} /><span>{site.origin}</span>{category && <span className="settings-browser-policy-summary">{t(DECISION_LABELS[site.settings[category]!])}</span>}<ChevronRight size={16} /></button>)}</div> : <p>{emptySitesCopy}</p>}
         </>}
       </>}
       {(category === "usb" || (origin && filteredDevices.length > 0)) && <>

@@ -54,21 +54,38 @@ function toggleDay(days: Set<string> | null, day: string, first?: string) {
   return next;
 }
 
-// T0yn.I → XYv8.u + fcHg.V. Both enabled controls return to the browser page.
-export function BrowserSettingsToolbar({ active, panelToolbar, onBack, current, backTestId }: Navigation & { current: string; backTestId?: string }) {
+// 49173 T0yn.I → XYv8.u + fcHg.V. Browser always returns to browser-use.
+// The arrows operate on the embedded settings page's own history.
+export function BrowserSettingsToolbar({
+  active, panelToolbar, onBack, current, backTestId, canGoBack = true, onForward, onBrowser = onBack, ancestor, searchTargetId,
+}: Navigation & {
+  current: string;
+  backTestId?: string;
+  canGoBack?: boolean;
+  onForward?: () => void;
+  onBrowser?: () => void;
+  ancestor?: { label: string; onClick: () => void };
+  searchTargetId?: string;
+}) {
   const { t, formatMessage } = useI18n();
   if (!active) return null;
   const back = formatMessage({ id: "settings.browserUse.browserSettings.navigation.back" });
   const forward = formatMessage({ id: "settings.browserUse.browserSettings.navigation.forward" });
   const toolbar = <div className="settings-history-toolbar">
     <div className="settings-history-arrows">
-      <button type="button" data-testid={backTestId} aria-label={back} title={back} onClick={onBack}><SettingsSourceIcon icon="settingsBack" /></button>
-      <button type="button" aria-label={forward} title={forward} disabled><SettingsSourceIcon icon="settingsBack" /></button>
+      <button type="button" data-testid={backTestId} aria-label={back} title={back} disabled={!canGoBack} onClick={onBack}><SettingsSourceIcon icon="settingsBack" /></button>
+      <button type="button" aria-label={forward} title={forward} disabled={!onForward} onClick={onForward}><SettingsSourceIcon icon="settingsBack" /></button>
     </div>
     <nav aria-label={formatMessage({ id: "toolbarBreadcrumb.label" })}>
-      <button type="button" onClick={onBack}>{t("浏览器")}</button>
+      <button type="button" onClick={onBrowser}>{t("浏览器")}</button>
       <SettingsSourceIcon icon="browserCrumb" />
-      <span aria-current="page">{current}</span>
+      {ancestor && <>
+        <button type="button" onClick={ancestor.onClick}>{ancestor.label}</button>
+        <SettingsSourceIcon icon="browserCrumb" />
+      </>}
+      <span aria-current="page">{searchTargetId
+        ? <span id={searchTargetId} data-settings-search-entry={searchTargetId} tabIndex={-1}>{current}</span>
+        : current}</span>
     </nav>
   </div>;
   return panelToolbar ? createPortal(toolbar, panelToolbar) : toolbar;

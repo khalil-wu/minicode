@@ -120,11 +120,11 @@ export function BrowserBookmarksSettings({ active = true, panelToolbar, onBack }
   const searchLabel = text("Search bookmarks", "搜索书签");
   const searchTarget = status === "loading" || params.has("folder") ? undefined : "browser-bookmarks";
   return <section className="bookmark-manager" aria-label={title} data-testid="browser-bookmarks-settings" data-browser-subpage="true">
-    <BrowserSettingsToolbar active={active} panelToolbar={panelToolbar} current={title} onBack={back} backTestId="bookmarks-back" />
+    <BrowserSettingsToolbar active={active} panelToolbar={panelToolbar} current={title} onBack={back} backTestId="bookmarks-back" searchTargetId={searchTarget} />
     <BookmarkDragProvider tree={library?.tree ?? []} available={available} onAction={value => { setMoveError(false); return action(value); }} onMoveError={() => setMoveError(true)}>
       <div ref={scroll} className="bookmark-scroll" {...(pending ? { inert: "" } : {})}>
         <header className="bookmark-heading">
-          <h1 id={searchTarget} data-settings-search-entry={searchTarget} tabIndex={-1}>{title}</h1>
+          <h1>{title}</h1>
           {library?.defaultFolderChildrenEditable && (folderId == null || folderId === library.defaultFolderId) &&
             <button type="button" className="settings-action-button" disabled={!available}
               aria-expanded={popover?.id === "new"} aria-haspopup="dialog" aria-controls={popover?.id === "new" ? popoverId : undefined}

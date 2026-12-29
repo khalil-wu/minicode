@@ -90,10 +90,10 @@ export function BrowserLinkDestinations({ active, preferences, error, update, pa
   const { formatMessage } = useI18n();
   const title = formatMessage({ id: "settings.browserUse.linkDestinations.title" });
   return <section className="settings-browser-destinations" aria-label={title}>
-    <BrowserSettingsToolbar active={active} panelToolbar={panelToolbar} current={title} onBack={onBack} />
+    <BrowserSettingsToolbar active={active} panelToolbar={panelToolbar} current={title} onBack={onBack} searchTargetId={BROWSER_LINK_SETTINGS.openLinks.settingId} />
     <header className="settings-page-heading">
       <div className="settings-page-heading-copy">
-        <h1 id={BROWSER_LINK_SETTINGS.openLinks.settingId} data-settings-search-entry="" tabIndex={-1}>{title}</h1>
+        <h1>{title}</h1>
       </div>
     </header>
     {error && <p role="alert">{error}</p>}

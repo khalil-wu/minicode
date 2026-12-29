@@ -8,7 +8,7 @@ import { isImeComposingEvent, useEscapeKey, useFocusTrap } from "../hooks/useFoc
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { ContextMenu } from "../components/ContextMenu";
 import { registerActiveSurfaceUndoHandler } from "../composer/composer-edit-history";
-import { BrowserSiteSettings } from "./BrowserSiteSettings";
+import { BrowserSiteSettings, type SiteBreadcrumb } from "./BrowserSiteSettings";
 import {
   getContactAddressFormat,
   getContactCountryOptions,
@@ -222,7 +222,7 @@ function formatPersonalDataError(
   };
 }
 
-export function BrowserPersonalDataSettings(props: { section: ManagementSection; active: boolean; breadcrumb: (current: string, onCurrentClick?: () => void, trailing?: ReactNode) => ReactNode }) {
+export function BrowserPersonalDataSettings(props: { section: ManagementSection; active: boolean; breadcrumb: SiteBreadcrumb }) {
   return props.section === "sites" ? <BrowserSiteSettings active={props.active} breadcrumb={props.breadcrumb} /> : <BrowserPersonalDataManagement section={props.section} active={props.active} breadcrumb={current => props.breadcrumb(current)} />;
 }
 
