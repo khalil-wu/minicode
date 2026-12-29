@@ -102,7 +102,7 @@ describe("preview services menu", () => {
     const dirtyTab = { id: "preview-buffer", path: "C:/project/dirty.ts", content: "Unsaved preview buffer", original: "Disk", loading: false };
     useAppStore.setState({ appMode: "code", rightStackTab: "browser", rightPanelOpen: true, draft: "Keep preview menu draft", editorTabs: [dirtyTab] });
     render(<PreviewCommandHost />);
-    const trigger = await screen.findByRole("button", { name: "更多浏览器操作" });
+    const trigger = await screen.findByRole("button", { name: "浏览器选项" });
     expect(screen.queryByRole("button", { name: "管理预览服务" })).toBeNull();
     let right = 1420;
     vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(() => ({ left: right - 60, right, top: 50, bottom: 80, width: 60, height: 30, x: right - 60, y: 50, toJSON: () => ({}) }));
@@ -250,7 +250,7 @@ describe("preview services menu", () => {
 
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "预览服务管理" })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "更多浏览器操作" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "浏览器选项" }));
     expect(screen.queryByRole("button", { name: "管理预览服务" })).toBeNull();
 
     // Empty workspace shows scoped guidance with disabled config/refresh actions.
@@ -283,7 +283,7 @@ describe("preview services menu", () => {
     expect(useAppStore.getState().previewServiceManagerRequest).toEqual({ conversationId: "A", workspaceRoot: "C:/project" });
     act(() => useAppStore.setState({ conversationId: "B", workingDirectory: "C:/project-b" }));
     host.rerender(<PreviewCommandHost />);
-    await screen.findByRole("button", { name: "更多浏览器操作" });
+    await screen.findByRole("button", { name: "浏览器选项" });
     expect(screen.queryByRole("dialog", { name: "预览服务管理" })).toBeNull();
     expect(useAppStore.getState().previewServiceManagerRequest).toBeNull();
     expect(commands.filter((command) => command.type === "preview.launch.config")).toHaveLength(0);

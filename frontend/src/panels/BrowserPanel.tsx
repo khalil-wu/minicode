@@ -517,7 +517,7 @@ export interface BrowserPanelProps {
 }
 
 export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function BrowserPanel({ externalTabs = false, onTabsChanged, onTabClosed, onLastTabClosed }, ref) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const { preferences } = useDesktopPreferences();
   const [addressFocused, setAddressFocused] = useState(false);
   const [addressEdited, setAddressEdited] = useState(false);
@@ -1667,6 +1667,15 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         return;
       }
       if (event.type === "zoom-changed") return;
+      // Codex 49173 webview 853387/rJ reports clipboard outcomes only to
+      // the original conversation and tab, never as a navigation failure.
+      if (event.type === "screenshot-copied" || event.type === "screenshot-copy-failed") {
+        if (event.id !== activeIdRef.current) return;
+        const copied = event.type === "screenshot-copied";
+        pushToast(formatMessage({ id: copied ? "thread.browser.screenshot.copied" : "thread.browser.screenshot.copyFailed" }),
+          copied ? "success" : "error");
+        return;
+      }
       const permissionEvent = event as EmbeddedBrowserState & {
         permission?: string;
         categories?: import("../desktop/runtime").BrowserSiteCategory[];
@@ -1748,7 +1757,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       }
     });
     return () => unsubscribe?.();
-  }, [openTab, releaseAddressToGuest, removeClosedTab]);
+  }, [formatMessage, openTab, releaseAddressToGuest, removeClosedTab]);
 
   useEffect(() => () => {
     ownerGenerationRef.current += 1;
@@ -2821,7 +2830,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         )}
         <BrowserDownloadsControl onPopoverChange={schedulePopoverBounds} />
         <BrowserCuaPipControl conversationId={conversationId} onPopoverChange={schedulePopoverBounds} />
-        <button ref={moreMenuButtonRef} type="button" aria-label={t("更多浏览器操作")} title={t("更多浏览器操作")} aria-haspopup="menu" aria-expanded={moreMenuPosition != null} onClick={(event) => {
+        <button ref={moreMenuButtonRef} type="button" aria-label={t("浏览器选项")} title={t("浏览器选项")} aria-haspopup="menu" aria-expanded={moreMenuPosition != null} onClick={(event) => {
           const bounds = event.currentTarget.getBoundingClientRect();
           setMoreMenuPosition(moreMenuPosition ? null : { x: bounds.right - 190, y: bounds.bottom + 4 });
         }}><MoreHorizontal size={16} /></button>

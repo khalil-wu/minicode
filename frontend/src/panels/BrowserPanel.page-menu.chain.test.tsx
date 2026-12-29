@@ -65,7 +65,7 @@ class LayoutObserver {
   unobserve(target: Element) { this.targets.delete(target); }
   disconnect() { resizeObservers.delete(this); }
 }
-const trigger = () => screen.getByRole("button", { name: "更多浏览器操作" });
+const trigger = () => screen.getByRole("button", { name: "浏览器选项" });
 const menu = () => screen.queryByRole("menu", { name: "浏览器选项" });
 const pointerClick = (element: Element) => {
   fireEvent.pointerDown(element, { button: 0 });
@@ -97,7 +97,7 @@ describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () 
     vi.stubGlobal("ResizeObserver", LayoutObserver);
     vi.stubGlobal("innerWidth", 1280); vi.stubGlobal("innerHeight", 900);
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
-      if (this.getAttribute("aria-label") === "更多浏览器操作") return rect(triggerLeft, 40, 28, 28);
+      if (this.getAttribute("aria-label") === "浏览器选项") return rect(triggerLeft, 40, 28, 28);
       if (this.classList.contains("context-menu-surface")) return rect(Number.parseFloat(this.style.left) || 0, Number.parseFloat(this.style.top) || 0, 300, 360);
       return rect(0, 0, 1280, 900);
     });

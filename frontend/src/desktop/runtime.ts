@@ -485,6 +485,8 @@ export interface EmbeddedBrowserState {
     | "external-link-request"
     | "pointer-down"
     | "zoom-changed"
+    | "screenshot-copied"
+    | "screenshot-copy-failed"
     | "unresponsive"
     | "responsive"
     | "crashed"
@@ -588,7 +590,7 @@ export type BrowserDownloadAction =
 export type BrowserPageCommand = { id: string; conversationId: string } & (
   | { action: "find"; text: string; forward?: boolean; findNext?: boolean }
   | { action: "zoom"; zoomFactor?: number; showBanner?: boolean }
-  | { action: "print" | "screenshot" | "site-info" }
+  | { action: "print" | "site-info" }
   | { action: "copy-screenshot"; rect?: { x: number; y: number; width: number; height: number }; viewport?: { width: number; height: number } }
   | { action: "devtools"; open?: boolean; toggle?: boolean }
   | { action: "design-inspect"; selector: string }
@@ -2075,7 +2077,7 @@ export interface MiniCodeDesktop {
     setAudioMuted?(request: { browserTabId: string; conversationId: string; muted: boolean }): Promise<{ audioMuted: boolean } | boolean | void>;
     pageCommand(payload: BrowserPageCommand): Promise<{
       requestId?: number; matches?: number; activeMatchOrdinal?: number; zoomFactor?: number; zoomPercent?: number;
-      saved?: boolean; copied?: boolean; success?: boolean; error?: string; origin?: string; hostname?: string; secure?: boolean;
+      copied?: boolean; success?: boolean; error?: string; origin?: string; hostname?: string; secure?: boolean;
       cookieCount?: number; devToolsOpened?: boolean;
       found?: boolean; selector?: string; tagName?: string; className?: string;
       computed?: Record<string, string>; inline?: Record<string, string>;

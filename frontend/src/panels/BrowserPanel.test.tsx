@@ -236,7 +236,7 @@ const page = (id: string, title: string, url: string, active?: boolean) => ({
 });
 
 const openBrowserAction = (name: string) => {
-  fireEvent.click(screen.getByRole("button", { name: "更多浏览器操作" }));
+  fireEvent.click(screen.getByRole("button", { name: "浏览器选项" }));
   fireEvent.click((screen.queryByRole("menuitem", { name }) ?? screen.getByRole("menuitemcheckbox", { name })));
 };
 
@@ -506,7 +506,7 @@ describe("BrowserPanel", () => {
     await screen.findByRole("tab", { name: "Final page" });
     expect(screen.queryByRole("button", { name: "选择元素" })).toBeNull();
     expect(screen.queryByRole("button", { name: "添加页面批注" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "更多浏览器操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "浏览器选项" }));
     expect(screen.queryByRole("menuitem", { name: "打开页面诊断" })).toBeNull();
     fireEvent.keyDown(screen.getByRole("menu", { name: "浏览器选项" }), { key: "Escape" });
     fireEvent.click(screen.getByRole("button", { name: "关闭 Final page" }));
@@ -2142,7 +2142,7 @@ describe("BrowserPanel", () => {
     expect(document.activeElement).toBe(address);
     fireEvent.click(screen.getByRole("button", { name: "站点信息" }));
     expect(await screen.findByRole("dialog", { name: "站点信息" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "更多浏览器操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "浏览器选项" }));
     expect(await screen.findByRole("menu")).toBeTruthy();
 
     act(() => {
@@ -3515,7 +3515,7 @@ describe("BrowserPanel", () => {
     act(() => emitNative({ ...target, type: "zoom-changed", zoomPercent: 200, showBanner: false }));
     expect(zoom.value).toBe("100");
     expect(banner()).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "更多浏览器操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "浏览器选项" }));
     const menu = await screen.findByRole("menu", { name: "浏览器选项" });
     expect(within(menu).getByText("100%")).toBeTruthy();
     expect((within(menu).getByRole("button", { name: "重置" }) as HTMLButtonElement).disabled).toBe(true);
@@ -3557,24 +3557,29 @@ describe("BrowserPanel", () => {
       zoomFactor: 1,
     })));
 
-    openBrowserAction("复制屏幕截图");
-    await waitFor(() => expect(runtimeMocks.pageCommand).toHaveBeenCalledWith(expect.objectContaining({
-      id: "tab-zoom",
-      conversationId: "conv-browser",
-      action: "copy-screenshot",
-    })));
-
-    // W10FW4-07: Surface toast error when copy-screenshot reports copied: false
+    fireEvent.click(screen.getByRole("button", { name: "浏览器选项" }));
+    const options = screen.getByRole("menu", { name: "浏览器选项" });
+    expect(within(options).queryByText("复制屏幕截图")).toBeNull();
     const toastSpy = vi.spyOn(toastModule, "pushToast");
-    const pageCommand = runtimeMocks.pageCommand.getMockImplementation()!;
-    runtimeMocks.pageCommand.mockImplementation(async payload => payload.action === "copy-screenshot"
-      ? { copied: false, error: "Clipboard unavailable" } as never
-      : pageCommand(payload));
+    const target = page("tab-zoom", "Zoom Page", "https://example.com/", true);
     try {
-      openBrowserAction("复制屏幕截图");
-      await waitFor(() => expect(toastSpy).toHaveBeenCalledWith("Clipboard unavailable", "error"));
+      fireEvent.click(within(options).getByRole("menuitem", { name: "截取屏幕截图" }));
+      await waitFor(() => expect(runtimeMocks.pageCommand).toHaveBeenCalledWith({
+        id: target.id, conversationId: target.conversationId, action: "copy-screenshot",
+      }));
+      act(() => {
+        emitNative({ ...target, type: "screenshot-copied", id: "another-tab" });
+        emitNative({ ...target, type: "screenshot-copy-failed", conversationId: "another-chat" });
+      });
+      expect(toastSpy).not.toHaveBeenCalled();
+      act(() => emitNative({ ...target, type: "screenshot-copied" }));
+      expect(toastSpy).toHaveBeenCalledWith("截图已保存到剪贴板", "success");
+      openBrowserAction("截取屏幕截图");
+      act(() => emitNative({ ...target, type: "screenshot-copy-failed", error: "Clipboard unavailable" }));
+      expect(toastSpy).toHaveBeenLastCalledWith("无法截取屏幕截图", "error");
+      expect(toastSpy).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText("Clipboard unavailable")).toBeNull();
     } finally {
-      runtimeMocks.pageCommand.mockImplementation(pageCommand);
       toastSpy.mockRestore();
     }
   });

@@ -7052,12 +7052,6 @@ async function runPageCommand(payload = {}) {
   if (payload.action === "print") {
     return new Promise((resolve, reject) => contents.print({}, (success, reason) => success ? resolve({ success }) : reject(new Error(reason))));
   }
-  if (payload.action === "screenshot") {
-    const image = await contents.capturePage();
-    const result = await dialog.showSaveDialog(entry.window, { defaultPath: path.join(app.getPath("downloads"), "screenshot.png"), filters: [{ name: "PNG", extensions: ["png"] }] });
-    if (!result.canceled) await fs.promises.writeFile(result.filePath, image.toPNG());
-    return { saved: !result.canceled };
-  }
   if (payload.action === "copy-screenshot") {
     try {
       let image = await contents.capturePage();

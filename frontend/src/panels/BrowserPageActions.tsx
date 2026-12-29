@@ -353,7 +353,7 @@ export function BrowserPageActions({
   bookmarksBarMode?: BookmarksBarVisibility;
   onBookmarksBarModeChange?: (mode: BookmarksBarVisibility) => void;
 }) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const [alwaysShowDeviceToolbar, setAlwaysShowDeviceToolbar] = useState(false);
   const [localBookmarksBarMode, setLocalBookmarksBarMode] = useState<BookmarksBarVisibility>(() => bookmarksBarModeProp ?? loadBookmarksBarVisibility());
@@ -379,23 +379,16 @@ export function BrowserPageActions({
     const stop = onEmbeddedBrowserSettingsChanged(settings => setAlwaysShowDeviceToolbar(Boolean(settings.deviceToolbarAlwaysOnNewTabs)));
     return () => { active = false; stop?.(); };
   }, []);
-  const command = (action: "print" | "screenshot" | "copy-screenshot") => {
+  const command = (action: "print" | "copy-screenshot") => {
     const api = desktop()?.embeddedBrowser;
     if (!api?.pageCommand) {
       pushToast(isEn ? "Browser page action is unavailable in this runtime." : "当前运行环境不支持该浏览器页面操作。", "error");
       return;
     }
+    // The owning browser panel receives capture results after the menu closes.
     void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action }))
-      .then((res) => {
-        if (action === "copy-screenshot") {
-          if (res?.copied === false) {
-            pushToast(res.error || (locale === "en-US" ? "Failed to copy page screenshot" : "复制页面截图失败"), "error");
-          } else {
-            pushToast(t("已复制到剪贴板"), "success");
-          }
-        }
-      })
-      .catch(error => pushToast(String(error), "error"));
+      .catch(error => pushToast(action === "copy-screenshot"
+        ? formatMessage({ id: "thread.browser.screenshot.copyFailed" }) : String(error), "error"));
   };
   const toggleDevTools = () => {
     const api = desktop()?.embeddedBrowser;
@@ -431,8 +424,7 @@ export function BrowserPageActions({
       { label: t("仅新标签页"), checked: activeBookmarksBarMode === "new-tab", checkType: "radio", onClick: () => setBookmarksVisibility("new-tab") },
       { label: isEn ? "Hide bookmarks bar" : "隐藏书签栏", checked: activeBookmarksBarMode === "never", checkType: "radio", onClick: () => setBookmarksVisibility("never") },
     ] },
-    { label: t("截取屏幕截图"), disabled: !url, onClick: () => command("screenshot") },
-    { label: isEn ? "Copy screenshot" : "复制屏幕截图", disabled: !url, onClick: () => command("copy-screenshot") },
+    { label: t("截取屏幕截图"), disabled: !url, onClick: () => command("copy-screenshot") },
     ...(onToggleAudioMute ? [{ label: audioMuted ? (isEn ? "Unmute tab" : "取消静音标签页") : (isEn ? "Mute tab" : "静音标签页"), disabled: !url, onClick: onToggleAudioMute }] : []),
     ...(onToggleAnnotation ? [{ label: isEn ? "Comment on page" : "批注", checked: annotationOpen, checkType: "checkbox" as const, disabled: !url, onClick: onToggleAnnotation }] : []),
     ...(onToggleCommentBubble ? [{ label: isEn ? "Comment bubbles" : "页内评论气泡", checked: commentBubbleOpen, checkType: "checkbox" as const, disabled: !url, onClick: onToggleCommentBubble }] : []),
