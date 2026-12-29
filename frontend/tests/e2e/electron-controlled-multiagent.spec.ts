@@ -69,6 +69,14 @@ class ControlledProvider {
     this.requests.push({ at: Date.now(), route, index, model: body.model,
       roles: body.messages.map((message) => message.role), tools: body.tools?.map((tool) => tool.function.name) || [],
       toolReceipts: body.messages.filter((message) => message.role === "tool").map((message) => ({ id: message.tool_call_id, content: message.content })) });
+    const spawnedId = (callId: string) => {
+      const receipt = body.messages.findLast(message => message.role === "tool" && message.tool_call_id === callId);
+      if (typeof receipt?.content !== "string") return;
+      try {
+        const value = JSON.parse(receipt.content);
+        if (typeof value?.agent_id === "string" && value.agent_id) return value.agent_id as string;
+      } catch { /* A failed tool has a plain-text observation. */ }
+    };
     if (route === "root-provider-error") {
       response.writeHead(403, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: { message: "CONTROLLED_GATEWAY_POLICY_REASON: project policy disallows this model", type: "permission_error", code: "controlled_policy" } }));
@@ -140,37 +148,48 @@ class ControlledProvider {
         content = "CONTROLLED_WAIT_PARENT_FINAL";
       }
     } else if (this.version === "v2" && route === "wait-child") {
-      if (index === 0) call("read_file", { file_path: "fact-a.txt" });
+      if (index === 0) call("exec_command", { cmd: hostShellCommand("Get-Content -LiteralPath fact-a.txt", "cat fact-a.txt"), login: false });
       else {
         const output = body.messages.filter(message => message.role === "tool").map(message => String(message.content)).join("\n");
-        if (!output.includes("CONTROLLED_FACT_A=alpha")) contractFailure = "V2 child did not receive the actual read_file result";
+        if (!output.includes("CONTROLLED_FACT_A=alpha")) contractFailure = "V2 child did not receive the actual file result";
         content = "CONTROLLED_WAIT_CHILD_FINAL: CONTROLLED_FACT_A=alpha";
       }
-    } else if (route === "parent" && index === 0) {
-      content = "受控环境：让两个子智能体实际读取文件并向父代理报告。";
-      call("task", { parallel_tasks: [
-        { description: "Audit A", prompt: "CONTROLLED_WORKER_A: Read fact-a.txt, report to parent, then finish.", agent_type: "explorer", read_only: true },
-        { description: "Audit B", prompt: "CONTROLLED_WORKER_B: Read fact-b.txt, report to parent, then finish.", agent_type: "explorer", read_only: true },
-      ] });
-    } else if (route === "parent" && index === 1) {
-      const toolOutput = body.messages.filter((message) => message.role === "tool").map((message) => String(message.content)).join("\n");
-      const target = /subagent_id:\s*(subagent[-_][\w-]+)/.exec(toolOutput)?.[1];
-      if (!target) contractFailure = "Real TaskTool result did not expose an actual recipient id";
-      call("followup_task", { target, message: "CONTROLLED_FOLLOWUP_A: Read fact-a.txt once more and report the new final result." });
+    } else if (route === "parent" && index < 6) {
+      const receipts = body.messages.filter(message => message.role === "tool").map(message => String(message.content));
+      const targets = [spawnedId("controlled-parent-0"), spawnedId("controlled-parent-1")];
+      if (index < 2) {
+        const letter = index ? "B" : "A";
+        if (!index) content = "受控环境：让两个子智能体实际读取文件并向父代理报告。";
+        call("multi_agent_v1__spawn_agent", { message: `Audit ${letter}\nCONTROLLED_WORKER_${letter}: Read fact-${letter.toLowerCase()}.txt and return its exact value.`,
+          fork_context: false });
+      } else if (targets.some(id => !id) || targets[0] === targets[1]) {
+        contractFailure = "V1 spawn did not return both real agent ids";
+      } else if (index === 4) {
+        if (!["CONTROLLED_FACT_A=alpha", "CONTROLLED_FACT_B=beta"].every(fact => receipts.some(value => value.includes(fact)))) {
+          contractFailure = "V1 wait did not return both child reports";
+        }
+        call("send_input", { target: targets[0], message: "CONTROLLED_FOLLOWUP_A: Read fact-a.txt once more and report the new final result." });
+      } else {
+        call("multi_agent_v1__wait_agent", { targets: [targets[index === 3 ? 1 : 0]], timeout_ms: 60_000 });
+      }
     } else if (route === "worker-a" || route === "worker-b" || route === "followup") {
       const letter = route === "worker-b" ? "b" : "a";
-      if (index === 0) call("read_file", { file_path: `fact-${letter}.txt` });
-      else if (index === 1) {
+      if (index === 0) call("exec_command", { cmd: hostShellCommand(`Get-Content -LiteralPath fact-${letter}.txt`, `cat fact-${letter}.txt`), login: false });
+      else {
         const toolOutput = body.messages.filter((message) => message.role === "tool").map((message) => String(message.content)).join("\n");
         const fact = new RegExp(`CONTROLLED_FACT_${letter.toUpperCase()}=\\w+`).exec(toolOutput)?.[0];
-        if (!fact) contractFailure = `${route}: real read_file result did not contain its fixture fact`;
-        call("send_message", { target: "parent", message: `CONTROLLED_REPORT_${letter.toUpperCase()}: ${fact}`, summary: `Audit ${letter.toUpperCase()} report` });
+        if (!fact) contractFailure = `${route}: actual file result did not contain its fixture fact`;
+        const label = route === "followup" ? "CONTROLLED_FOLLOWUP_FINAL" : `CONTROLLED_CHILD_${letter.toUpperCase()}_FINAL`;
+        content = `${label}: ${fact}`;
       }
-      else content = route === "followup" ? "CONTROLLED_FOLLOWUP_FINAL" : `CONTROLLED_CHILD_${letter.toUpperCase()}_FINAL`;
     } else if (route === "reject-parent" && index === 0) {
-      call("task", { description: "Refused worktree", prompt: "CONTROLLED_SHOULD_NOT_RUN", agent_type: "worker", isolation: "worktree" });
+      call("multi_agent_v1__spawn_agent", { message: "CONTROLLED_SHOULD_NOT_RUN", items: [{ type: "text", text: "CONTROLLED_SHOULD_NOT_RUN" }] });
     } else if (route === "failure-parent" && index === 0) {
-      call("task", { description: "Provider failure", prompt: "CONTROLLED_PROVIDER_FAILURE", agent_type: "worker" });
+      call("multi_agent_v1__spawn_agent", { message: "Provider failure\nCONTROLLED_PROVIDER_FAILURE", fork_context: false });
+    } else if (route === "failure-parent" && index === 1) {
+      const target = spawnedId("controlled-failure-parent-0");
+      if (!target) contractFailure = "V1 failure test did not receive an agent id";
+      call("multi_agent_v1__wait_agent", { targets: [target], timeout_ms: 60_000 });
     } else content = route === "auxiliary" ? "受控多 agent 验收" : route === "reject-parent" ? "CONTROLLED_REJECT_FINAL"
       : route === "failure-parent" ? "CONTROLLED_FAILURE_FINAL" : "CONTROLLED_MAIN_FINAL";
     if (contractFailure) {
@@ -292,6 +311,21 @@ async function readAgents(page: Page): Promise<Fact[]> {
   })));
 }
 
+async function expectBackgroundAgentDetail(page: Page) {
+  const detail = page.locator(".subagents-detail");
+  // A V1 spawn runs in the background. The transcript stays read-only and the separate follow-up form owns editing.
+  await expect(detail.locator(".subagents-transcript textarea, .subagents-transcript [role=textbox], .user-cell-wrap")).toHaveCount(0);
+  const form = detail.locator("[data-subagent-interactive-composer]");
+  const input = form.getByRole("textbox", { name: /向后台代理.*发送追问/ });
+  const send = form.getByRole("button", { name: "发送", exact: true });
+  await expect(input).toHaveValue("");
+  await expect(send).toBeDisabled();
+  await input.fill("Unsent instruction");
+  await expect(send).toBeEnabled();
+  await input.fill("");
+  await expect(send).toBeDisabled();
+}
+
 async function openAgentRecord(page: Page, name: string) {
   const summary = page.locator("#thread-summary-panel");
   if (!await summary.isVisible()) await page.getByRole("button", { name: "切换摘要", exact: true }).click();
@@ -348,7 +382,10 @@ test("CONTROLLED environment: real multi-agent start, follow-up, refusal, failur
     await expect(composer).toHaveAttribute("data-rich-composer", "");
     await composer.fill("CONTROLLED_MAIN: Exercise the local deterministic multi-agent audit.");
     await composer.press("Enter");
-    await expect.poll(() => provider.gates.size, { timeout: 45_000 }).toBe(2);
+    await expect.poll(() => {
+      if (provider.failures.length) throw new Error(JSON.stringify(provider.failures));
+      return provider.gates.size;
+    }, { timeout: 45_000 }).toBe(2);
     await expect.poll(() => incoming.filter((event) => event.type === "subagent.start").length, { timeout: 30_000 }).toBe(2);
     const live = await readAgents(page);
     expect(live.filter((agent) => agent.status === "running" && agent.startedAt > 0)).toHaveLength(2);
@@ -359,7 +396,12 @@ test("CONTROLLED environment: real multi-agent start, follow-up, refusal, failur
     await expect(summary).toHaveAttribute("data-surface", /^(inline|popover)$/);
     await expect(summary.getByRole("region", { name: "子智能体摘要" })).toContainText("2 运行中");
     await capture(app, page, "01-real-start-main-and-summary");
-    await summary.getByRole("button", { name: "子智能体", exact: true }).click();
+    const disclosure = summary.getByRole("region", { name: "子智能体摘要" }).locator(".mc-chat-context-section-title");
+    await disclosure.click();
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await disclosure.click();
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    await summary.locator(".mc-chat-context-agent-summary").click();
     await expect(page.locator("#right-panel-subagents")).toBeVisible();
     await expect(summary).toHaveCount(0);
     await expect(page.getByRole("button", { name: "切换摘要", exact: true })).toHaveAttribute("aria-pressed", "false");
@@ -393,35 +435,42 @@ test("CONTROLLED environment: real multi-agent start, follow-up, refusal, failur
       if (await disclosure.getAttribute("aria-expanded") === "false") await disclosure.click();
       await expect(disclosure).toHaveAttribute("aria-expanded", "true");
     }
-    await expect(page.locator(".subagents-detail")).toContainText("已向父代理发送消息");
-    await expect(page.locator(".subagents-detail textarea, .subagents-detail [role=textbox], .subagents-detail .user-cell-wrap")).toHaveCount(0);
+    const reports = ["CONTROLLED_CHILD_A_FINAL: CONTROLLED_FACT_A=alpha", "CONTROLLED_FOLLOWUP_FINAL: CONTROLLED_FACT_A=alpha"];
+    for (const report of reports) await expect(page.locator(".subagents-detail")).toContainText(report);
+    const parentReceipts = provider.requests.findLast(request => request.route === "parent")!.toolReceipts;
+    const parentWaits = parentReceipts.filter((receipt: Fact) => ["controlled-parent-2", "controlled-parent-5"].includes(receipt.id));
+    expect(parentWaits.map((receipt: Fact) => JSON.parse(receipt.content))).toEqual(reports.map(completed => ({
+      status: { [workerA.id]: { completed } }, timed_out: false,
+    })));
+    const submission = parentReceipts.find((receipt: Fact) => receipt.id === "controlled-parent-4");
+    expect(JSON.parse(submission.content).submission_id).toBeTruthy();
+    await expectBackgroundAgentDetail(page);
     const completedWorker = incoming.findLast((event) => event.type === "subagent.done" && event.subagent_id === workerA.id)!;
     const childRecords = completedWorker.transcript_snapshot.messages.flatMap((message: Fact) => message.blocks ?? [])
       .filter((block: Fact) => block.type === "tool_call").map((block: Fact) => block.record);
-    const reports = childRecords.filter((record: Fact) => record.name === "send_message");
-    expect(reports).toHaveLength(2);
-    expect(reports.every((record: Fact) => record.status === "success" && record.recipientId === "parent"
-      && record.args.target === "parent" && record.args.message.includes("CONTROLLED_FACT_A=alpha"))).toBe(true);
-    expect(childRecords.filter((record: Fact) => record.name === "read_file" && record.status === "success"
-      && record.summary.includes("CONTROLLED_FACT_A=alpha"))).toHaveLength(2);
+    const childReads = childRecords.filter((record: Fact) => record.name === "exec_command");
+    expect(childReads).toHaveLength(2);
+    for (const record of childReads) {
+      expect(record.status).toBe("success");
+      expect(record.args.cmd).toContain("fact-a.txt");
+      expect([record.summary, record.stdoutPreview, record.outputPreview].join("\n")).toContain("CONTROLLED_FACT_A=alpha");
+    }
     await capture(app, page, "03-real-child-transcript-and-followup");
     verdicts.push({ scenario: "two children and parent send/follow-up", passed: true, agents: finished });
     await page.getByRole("button", { name: "返回子智能体列表" }).click();
     const refusalStart = incoming.length;
-    await sendPrompt(page, "CONTROLLED_PREFLIGHT_REJECT: Request a git worktree in this deliberate non-git fixture workspace.", "CONTROLLED_REJECT_FINAL");
+    // V1 accepts a message OR structured items. Invalid input must fail before reserving a child.
+    await sendPrompt(page, "CONTROLLED_PREFLIGHT_REJECT: Send mutually exclusive message and items.", "CONTROLLED_REJECT_FINAL");
     const refusalEvents = incoming.slice(refusalStart);
-    const refused = refusalEvents.find((event) => event.type === "subagent.done" && event.record?.prompt_summary === "Refused worktree")!;
+    const refused = refusalEvents.find(event => event.type === "tool_result" && event.id === "controlled-reject-parent-0")!;
     expect(refused).toBeTruthy();
     expect(refused.status).toBe("failed");
-    expect(refused.record.started_at).toBe(0);
-    expect(refusalEvents.some((event) => event.type === "subagent.start" && event.subagent_id === refused.subagent_id)).toBe(false);
-    expect(provider.requests.some((request) => request.route === "unexpected-child")).toBe(false);
-    const refusedAgent = (await readAgents(page)).find((agent) => agent.id === refused.subagent_id)!;
-    await openAgentRecord(page, refusedAgent.displayName || refusedAgent.objective);
-    await expect(page.locator(".subagents-detail [role=alert]")).toBeVisible();
+    expect(JSON.stringify(refused)).toContain("Provide either message or items");
+    expect(refusalEvents.some(event => event.type === "subagent.start" || event.type === "subagent.done")).toBe(false);
+    expect(provider.requests.some(request => request.route === "unexpected-child")).toBe(false);
+    expect((await readAgents(page)).map(agent => agent.id)).toEqual(finished.map(agent => agent.id));
     await capture(app, page, "04-real-preflight-refusal");
-    verdicts.push({ scenario: "actual non-git worktree preflight refused", passed: true, terminal: refused });
-    await page.getByRole("button", { name: "返回子智能体列表" }).click();
+    verdicts.push({ scenario: "V1 rejects mutually exclusive input before publishing a child", passed: true, terminal: refused });
     const failureStart = incoming.length;
     await sendPrompt(page, "CONTROLLED_FAILURE_PARENT: Delegate the loopback Provider error scenario.", "CONTROLLED_FAILURE_FINAL");
     const failureEvents = incoming.slice(failureStart);
@@ -460,14 +509,16 @@ test("CONTROLLED environment: real multi-agent start, follow-up, refusal, failur
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await attachWireEvidence(page, incoming, outgoing);
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId), { timeout: 30_000 }).toBe(conversationId);
-    await expect.poll(async () => (await readAgents(page)).length, { timeout: 30_000 }).toBe(4);
+    await expect.poll(async () => (await readAgents(page)).length, { timeout: 30_000 }).toBe(3);
     const afterRestart = await readAgents(page);
     const facts = (agents: Fact[]) => agents.map(({ id, status, agentPath, mailboxEpoch, displayName, startedAt, completedAt, model }) => ({ id, status, agentPath, mailboxEpoch, displayName, startedAt, completedAt, model })).sort((a, b) => a.id.localeCompare(b.id));
     expect(facts(afterRestart)).toEqual(facts(beforeRestart));
     const restoredSummary = page.locator("#thread-summary-panel");
     if (!await restoredSummary.isVisible()) await page.getByRole("button", { name: "切换摘要", exact: true }).click();
     await expect(restoredSummary).toBeVisible();
-    await restoredSummary.getByRole("button", { name: "子智能体", exact: true }).click();
+    const restoredDisclosure = restoredSummary.locator('[aria-label="子智能体摘要"] .mc-chat-context-section-title');
+    if (await restoredDisclosure.getAttribute("aria-expanded") === "false") await restoredDisclosure.click();
+    await restoredSummary.locator(".mc-chat-context-agent-summary").click();
     await expect(page.locator("#right-panel-subagents")).toBeVisible();
     await expect(page.locator(".subagents-tab")).toBeVisible();
     await expect(page.locator(".subagents-row").first()).toBeVisible();
@@ -483,23 +534,24 @@ test("CONTROLLED environment: real multi-agent start, follow-up, refusal, failur
     await page.getByRole("button", { name: `打开子智能体任务：${workerA.displayName || workerA.objective}`, exact: true }).click();
     await expect(page.locator(".subagents-detail")).toContainText("CONTROLLED_FOLLOWUP_FINAL", { timeout: 30_000 });
     await expect(page.locator(".subagents-detail")).toBeVisible();
-    await expect(page.locator(".subagents-detail textarea, .subagents-detail [role=textbox], .subagents-detail .user-cell-wrap")).toHaveCount(0);
+    await expectBackgroundAgentDetail(page);
     await expect.poll(() => incoming.slice(restoredTranscriptStart).some(event => event.type === "command.result"
       && event.command === "subagent.transcript" && event.data.subagent_id === workerA.id)).toBe(true);
     const restoredTranscript = incoming.slice(restoredTranscriptStart).findLast(event => event.type === "command.result"
       && event.command === "subagent.transcript" && event.data.subagent_id === workerA.id)!;
     expect(restoredTranscript.level).toBe("info");
-    const restoredReports = restoredTranscript.data.messages.flatMap((message: Fact) => message.blocks ?? [])
-      .filter((block: Fact) => block.type === "tool_call" && block.record.name === "send_message")
-      .map((block: Fact) => ({ id: block.record.id, recipientId: block.record.recipientId, target: block.record.args.target, message: block.record.args.message }));
-    expect(restoredReports).toEqual(reports.map((record: Fact) => ({ id: record.id, recipientId: record.recipientId, target: record.args.target, message: record.args.message })));
+    const restoredReads = restoredTranscript.data.messages.flatMap((message: Fact) => message.blocks ?? [])
+      .filter((block: Fact) => block.type === "tool_call" && block.record.name === "exec_command")
+      .map((block: Fact) => block.record);
+    const readFact = (record: Fact) => ({ id: record.id, cmd: record.args.cmd, status: record.status, summary: record.summary });
+    expect(restoredReads.map(readFact)).toEqual(childReads.map(readFact));
     const restoredProcess = page.locator(".subagents-detail").getByRole("region", { name: "Agent 处理进度", exact: true });
     await expect(restoredProcess).toHaveCount(2);
     for (let turn = 0; turn < 2; turn++) {
       const disclosure = restoredProcess.nth(turn).locator("button[aria-expanded]").first();
       if (await disclosure.getAttribute("aria-expanded") === "false") await disclosure.click();
     }
-    await expect(page.locator(".subagents-detail").getByText("已向父代理发送消息", { exact: true })).toHaveCount(2);
+    for (const report of reports) await expect(page.locator(".subagents-detail")).toContainText(report);
     await capture(app, page, "07-real-restored-child-detail");
     verdicts.push({ scenario: "desktop/backend restart with durable journal and UI state", passed: true, before: beforeRestart, after: afterRestart });
     expect(provider.failures).toEqual([]);
@@ -563,7 +615,7 @@ test("CONTROLLED V2: real waiting survives renderer reload and desktop restart w
       .locator("button[aria-expanded]").all()) {
       if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
     }
-    await expect(page.getByText("Wait for agents", { exact: true })).toHaveCount(0);
+    await expect(page.getByText(/^(Wait for agents|等待子智能体|正在等待子智能体)$/)).toHaveCount(0);
     await expect(page.getByText('"timed_out"', { exact: false })).toHaveCount(0);
   };
   try {
@@ -626,7 +678,11 @@ test("CONTROLLED V2: real waiting survives renderer reload and desktop restart w
     const childStart = incoming.find(event => event.type === "subagent.start" && event.subagent_id === child.id)!;
     expect(childStart.agent_path).toBe(`${childStart.parent_run_id}/wait_audit`);
     expect(child).toMatchObject({ displayName: "wait_audit", agentPath: childStart.agent_path, mailboxEpoch: childStart.mailbox_epoch });
-    await page.locator(".collaboration-delegated").getByRole("button", { name: `打开子智能体：${child.displayName || child.objective}`, exact: true }).click();
+    // The transcript uses the display label while the receipt retains the canonical wait_audit name.
+    const delegated = page.locator('.collaboration-delegated[data-action="delegated"]').getByRole("button", { name: "打开子智能体：Wait audit", exact: true });
+    await expect(delegated).toBeVisible();
+    await delegated.click();
+    await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().focusedSubagentId)).toBe(child.id);
     await expect(page.locator(".subagents-detail")).toContainText("CONTROLLED_WAIT_CHILD_FINAL: CONTROLLED_FACT_A=alpha");
     await assertNoWaitRows(page);
     await capture(app, page, "09-v2-real-wait-child-result");
@@ -686,14 +742,14 @@ test("CONTROLLED V2: real wait error remains readable after desktop restart", as
     const processToggle = page.getByRole("button", { name: "展开处理步骤" });
     if (await processToggle.isVisible()) await processToggle.click();
     await expect(process).toBeVisible();
-    const activity = process.locator(".activity-cell").filter({ hasText: "Wait for agents" });
+    const activity = process.locator(".activity-cell").filter({ hasText: "等待子智能体" });
     await expect(activity).toHaveCount(1);
     const toggle = activity.getByRole("button", { name: "展开活动详情" });
     if (await toggle.isVisible()) await toggle.click();
     await expect(activity).toContainText("timeout_ms must be at most 30000");
   };
   try {
-    app = await launch(profile, providerUrl);
+    app = await launch(profile, providerUrl, true);
     let page = await app.firstWindow();
     await isolateQaWindow(app);
     expect(await app.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
@@ -715,7 +771,7 @@ test("CONTROLLED V2: real wait error remains readable after desktop restart", as
     await capture(app, page, "11-v2-wait-error-live");
     verdicts.push({ scenario: "real wait error visible in expandable process", passed: true });
     await app.close();
-    app = await launch(profile, providerUrl);
+    app = await launch(profile, providerUrl, true);
     page = await app.firstWindow();
     await isolateQaWindow(app);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
