@@ -644,6 +644,30 @@ test("browser options preserve focus, menu geometry and the live guest across de
       await expect(menu.getByRole("menuitem", { name: "静音标签页" })).toBeHidden();
       await expect(menu.getByRole("menuitem", { name: "浏览器设置" })).toBeVisible();
       await screenshot(owner, info, "options-" + name);
+      if (name === "window") {
+        // Preload can paint the preceding mode after a shared preference change.
+        // Both windows must settle on the chosen mode without rewriting it.
+        const theme = async (target: Page) => target.evaluate(async () => {
+          const { themeMode, resolvedTheme } = (window as any).__zustandStore.getState();
+          const native = await (window as any).__MINICODE_RUNTIME__.desktop.windowControls.getAppearance();
+          return [themeMode, localStorage.getItem("minicode.theme"), resolvedTheme,
+            document.documentElement.dataset.theme, native.theme];
+        });
+        const select = async (target: Page, mode: "system" | "light" | "dark") => {
+          await target.evaluate(value => (window as any).__zustandStore.getState().setThemeMode(value), mode);
+          await expect.poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe(mode);
+          const variant = mode === "system" ? await app.evaluate(({ nativeTheme }) =>
+            nativeTheme.shouldUseDarkColors ? "dark" : "light") : mode;
+          const expected = [mode, mode, variant, variant, variant];
+          await expect.poll(() => Promise.all([page, owner].map(theme))).toEqual([expected, expected]);
+          await expect(menu.getByRole("menuitem", { name: "在页面中查找" })).toBeFocused();
+        };
+        await select(owner, "dark");
+        await screenshot(owner, info, "options-window-dark");
+        await select(owner, "system");
+        await select(page, "light");
+        await select(page, "system");
+      }
       const box = (await menu.boundingBox())!;
       const anchor = (await trigger.boundingBox())!;
       expect(box.width).toBeCloseTo(240, 0);

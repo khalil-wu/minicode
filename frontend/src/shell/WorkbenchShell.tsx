@@ -306,22 +306,6 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
     ? effectiveLeftSidebarWidth(leftSidebarWidth, shellWidth, LEFT_SIDEBAR_MIN_WIDTH, { rightPanelOpen, rightPanelExpanded }) : 0;
 
   useEffect(() => {
-    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
-    const root = document.documentElement;
-    const syncThemeFromDom = () => {
-      const attr = root.getAttribute("data-theme");
-      if (attr !== "dark" && attr !== "light") return;
-      const state = useAppStore.getState();
-      if (state.resolvedTheme !== attr) {
-        state.setThemeMode(attr);
-      }
-    };
-    const observer = new MutationObserver(syncThemeFromDom);
-    observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
     if (!compact) setCompactPanel(null);
   }, [compact, setCompactPanel]);
 
