@@ -82,8 +82,8 @@
 .settings-workspace-sidebar[hidden] { display: none; }
 /* E0CP.e6 → jc85 and sGhZ in NOTICE.source-settings-search. */
 .settings-workspace-sidebar-content {
-  --settings-nav-hover: var(--app-color-background-button-secondary-hover, light-dark(color-mix(in oklab, var(--text-primary) 5%, transparent), color-mix(in oklab, white 8%, transparent)));
-  --settings-nav-tertiary: var(--app-color-text-foreground-tertiary, light-dark(color-mix(in oklab, var(--text-primary) 50%, transparent), color-mix(in oklab, white 50%, transparent)));
+  --settings-nav-hover: var(--app-color-background-button-secondary-hover, var(--codex-background-secondary-ghost-hover));
+  --settings-nav-tertiary: var(--app-color-text-foreground-tertiary, var(--codex-text-foreground-tertiary));
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -165,14 +165,18 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   margin-bottom: 10px;
   padding: 0 12px;
   box-sizing: border-box;
-  border: 1px solid var(--app-color-border-heavy, light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, #fff 16%, transparent)));
+  border: 1px solid var(--app-color-border-heavy, var(--codex-border-strong));
   border-radius: var(--radius-full);
   background: transparent;
   color: var(--text-secondary);
   box-shadow: none;
 }
 
-.settings-workspace .settings-navigation-header > .settings-search { margin-bottom: 0; }
+.settings-workspace .settings-navigation-header > .settings-search {
+  margin-bottom: 0;
+  font-size: var(--text-sm);
+  line-height: 18px;
+}
 /* The native header gap follows Back. A separate host picker already has its own padding. */
 :root[data-minicode-window-type="electron"] .settings-navigation-header > .settings-back-button + .settings-search { margin-top: 8px; }
 :root[data-minicode-window-type="electron"] .settings-navigation-header > .settings-search:last-child { margin-bottom: 8px; }
@@ -267,8 +271,9 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   font-weight: 400;
 }
 
-/* E0CP.tt passes aria-current for the destination, isActive for the keyboard row. */
-:root #root .settings-center-tab:not(.settings-back-button):hover,
+/* 49173 w3cH.j → mnoz.P suppresses desktop hover fill. E0CP.tt sets isActive
+   on the keyboard row, independently of the current search destination. */
+:root:not([data-minicode-window-type="electron"]) #root .settings-center-tab:not(.settings-back-button):hover,
 :root #root .settings-center-tab[data-settings-panel][aria-current="page"],
 :root #root .settings-search-result[data-highlighted] {
   background: var(--settings-nav-hover) !important;

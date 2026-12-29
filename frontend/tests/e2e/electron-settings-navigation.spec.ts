@@ -119,6 +119,38 @@ async function checkBrowserPages(pane: Locator) {
 
 test.describe.configure({ timeout: 240_000 });
 
+test("desktop settings reserves navigation fill for selection and keyboard search", async ({ desktop: { page } }) => {
+  await page.keyboard.press("ControlOrMeta+,");
+  const sidebar = page.locator(".settings-workspace-sidebar");
+  const general = sidebar.locator('button[data-settings-panel="general"]');
+  const appearance = sidebar.locator('button[data-settings-panel="appearance"]');
+  const transparent = "rgba(0, 0, 0, 0)";
+  await general.click();
+  await appearance.hover();
+  await expect(appearance).toHaveCSS("background-color", transparent);
+  const selected = await general.evaluate(button => getComputedStyle(button).backgroundColor);
+  expect(selected).not.toBe(transparent);
+
+  await general.press("ArrowDown");
+  await expect(appearance).toHaveAttribute("aria-current", "page");
+  await expect(appearance).toHaveCSS("background-color", selected);
+  await expect(general).toHaveCSS("background-color", transparent);
+
+  const search = sidebar.getByRole("searchbox");
+  await search.fill("浏览器");
+  const first = sidebar.locator(".settings-search-result").first();
+  await first.hover();
+  await expect(first).toHaveCSS("background-color", transparent);
+  await search.press("ArrowDown");
+  await expect(first).toHaveAttribute("data-highlighted", "true");
+  await expect(first).toHaveCSS("background-color", selected);
+  await sidebar.locator(".settings-search-clear").click();
+  await expect(search).toBeFocused();
+  await expect(appearance).toHaveCSS("background-color", selected);
+  await sidebar.locator(".settings-back-button").click();
+  await expect(sidebar).toBeHidden();
+});
+
 test("desktop settings navigation, menus, browser subpages and shortcut bindings", async ({ desktop: { page } }) => {
   await page.keyboard.press("ControlOrMeta+,");
   await expect(page.locator("main.settings-center")).toBeVisible();
