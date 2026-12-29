@@ -14,7 +14,8 @@ from backend.tests.support.guardian_http_fixture import http_endpoint, send_sse
 
 
 @pytest.mark.asyncio
-async def test_v1_calls_are_admitted_once_and_replay_the_same_items(tmp_path, monkeypatch):
+@pytest.mark.parametrize("inherited_effort", [None, "medium"])
+async def test_v1_calls_are_admitted_once_and_replay_the_same_items(tmp_path, monkeypatch, inherited_effort):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace, store = tmp_path / "workspace", tmp_path / "store"
     workspace.mkdir()
@@ -77,6 +78,9 @@ async def test_v1_calls_are_admitted_once_and_replay_the_same_items(tmp_path, mo
             config = json.loads(settings.read_text())
             config["features"]["multi_agent_v2"] = {"enabled": False, "min_wait_timeout_ms": 100}
             config["agent"]["max_iterations"] = 12
+            if inherited_effort:
+                # The fixture provider does not implement reasoning levels.
+                config["model_reasoning_effort"] = inherited_effort
             settings.write_text(json.dumps(config))
             async with _desktop_socket(workspace, store) as (rpc, receive, events):
                 tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
