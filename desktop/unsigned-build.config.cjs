@@ -2,7 +2,7 @@
 
 // Separate, non-publishing config for manual unsigned Windows test artifacts.
 // Release installers keep the separate signing and update policy in release-build.config.cjs.
-const base = require("./package.json").build;
+const base = structuredClone(require("./package.json").build);
 
 module.exports = {
   ...base,

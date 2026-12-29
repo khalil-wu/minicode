@@ -48,12 +48,44 @@ function recordFrontend(stage) {
     write(receiptPath, { ...receipt, output: frontendOutput() });
   }
 }
-function packageInputs(platform) {
+// These markers change updater.js behavior. They are selected by the effective
+// electron-builder config, not the base package.json resource list.
+const windowsMarkers = ["UNSIGNED_BUILD", "UNSIGNED_TEST_BUILD"];
+function windowsUpdateMarker(config) {
+  const unsigned = config.win.signExecutable === false;
+  const offline = Array.isArray(config.publish) && config.publish.length === 0;
+  const marker = unsigned ? (offline ? "UNSIGNED_TEST_BUILD" : "UNSIGNED_BUILD") : null;
+  if (unsigned !== (config.win.verifyUpdateCodeSignature === false)
+    || (unsigned && config.win.forceCodeSigning) || (!unsigned && offline)) {
+    throw new Error("Conflicting Windows signing and update policy");
+  }
+  const selected = [...config.extraResources, ...(config.win.extraResources || [])]
+    .filter(resource => windowsMarkers.includes(resource.to));
+  if (selected.length !== Number(unsigned) || selected.some(r => r.from !== "build/" + marker || r.to !== marker)) {
+    throw new Error("Windows update marker does not match the release configuration");
+  }
+  return marker;
+}
+function verifyWindowsUpdateMarker(resources, config) {
+  const expected = windowsUpdateMarker(config);
+  for (const marker of windowsMarkers) {
+    const file = path.join(resources, marker);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (marker !== expected && !stat) continue;
+    if (marker !== expected || !stat?.isFile() || !fs.readFileSync(file).equals(fs.readFileSync(path.join(desktop, "build", marker)))) {
+      throw new Error("Incorrect packaged Windows update marker: " + marker);
+    }
+  }
+}
+function packageInputs(platform, config) {
   const pkg = JSON.parse(fs.readFileSync(path.join(desktop, "package.json"), "utf8"));
   const desktopFiles = pkg.build.files.filter(name => !name.includes("*") && !name.startsWith("!") && name !== "package.json");
   const inputPaths = [...desktopFiles.map(name => path.join(desktop, name)), path.join(desktop, "package.json"), path.join(desktop, "package-lock.json"),
     ...files(path.join(desktop, "scripts"), file => /\.(js|ps1|py)$/.test(file))];
   if (platform === "darwin") inputPaths.push(...files(path.join(desktop, "native"), file => file.endsWith(".swift")));
+  if (platform === "win32") {
+    inputPaths.push(...["release-build.config.cjs", "unsigned-build.config.cjs", "build/installer.nsh"].map(name => path.join(desktop, name)));
+  }
   const payload = {}, resourceDirectories = [];
   for (const name of desktopFiles) payload["asar/" + name] = sha(fs.readFileSync(path.join(desktop, name)));
   const isWindowsOnlyResource = (resource) => {
@@ -74,6 +106,10 @@ function packageInputs(platform) {
     ...(platform === "win32" ? (pkg.build.win?.extraResources || []) : []),
     ...(platform === "linux" ? (pkg.build.linux?.extraResources || []) : []),
   ];
+  if (platform === "win32") {
+    const marker = windowsUpdateMarker(config || pkg.build);
+    if (marker) resources.push({ from: "build/" + marker, to: marker });
+  }
   for (const resource of resources) {
     if (resource.to === "release-identity.json") continue; // The manifest verifies its copied bytes after packaging.
     const source = path.resolve(desktop, resource.from);
@@ -99,7 +135,7 @@ async function beforePack(context) {
   equal(frontendInputs(), receipt.source, "Frontend source");
   equal(buildEnvironment(), receipt.environment, "Frontend build environment");
   equal(frontendOutput(), receipt.output, "Frontend output");
-  const captured = packageInputs(context.electronPlatformName);
+  const captured = packageInputs(context.electronPlatformName, context.packager.config);
   const git = (...args) => execFileSync("git", args, { cwd: project });
   write(manifestPath, { schema: "minicode.release.identity", version: 1, ...captured,
     commit: git("rev-parse", "HEAD").toString().trim(), worktree_status_sha256: sha(git("status", "--porcelain=v1", "-z")),
@@ -110,13 +146,14 @@ async function afterPack(context) {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   equal(frontendInputs(), manifest.frontend.source, "Frontend source during packaging");
   equal(frontendOutput(), manifest.frontend.output, "Frontend output during packaging");
-  const current = packageInputs(context.electronPlatformName);
+  const current = packageInputs(context.electronPlatformName, context.packager.config);
   equal(current.inputs, manifest.inputs, "Complete source inventory during packaging");
   equal(current.payload, manifest.payload, "Complete resource inputs during packaging");
   const resources = context.electronPlatformName === "darwin"
     ? path.join(context.appOutDir, context.packager.appInfo.productFilename + ".app", "Contents", "Resources")
     : path.join(context.appOutDir, "resources");
   const archive = path.join(resources, "app.asar");
+  if (context.electronPlatformName === "win32") verifyWindowsUpdateMarker(resources, context.packager.config);
   const asar = require("@electron/asar");
   for (const [file, digest] of Object.entries(manifest.payload)) {
     const bytes = file.startsWith("asar/") ? asar.extractFile(archive, file.slice(5)) : fs.readFileSync(path.join(resources, file.slice("resources/".length)));
@@ -132,5 +169,5 @@ async function afterPack(context) {
   equal(packaged, manifest, "Packaged identity");
   console.log(`Release source and payload identity verified: ${manifest.source_sha256}`);
 }
-module.exports = { beforePack, afterPack, equal, hashes, files, packageInputs };
+module.exports = { beforePack, afterPack, equal, hashes, files, packageInputs, windowsUpdateMarker, verifyWindowsUpdateMarker };
 if (require.main === module) recordFrontend(process.argv[2]);
