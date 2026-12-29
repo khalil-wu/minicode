@@ -247,8 +247,8 @@ const COMPOSER_REGION = ".chat-pane-composer-region";
 const FLOATING_COMPOSER = `.workbench-primary[data-floating="true"]:not([data-floating-composer-hidden]) ${COMPOSER_REGION}`;
 const SIDEBAR_RESIZE_TARGET = ".mc-sidebar-right-resize-target";
 const FLOATING_LEFT_PANEL = "[data-app-shell-floating-left-panel]";
-const TAB_DRAG_PREVIEW = "[data-app-shell-tab-drag-preview]";
-const RENDERER_BOUNDS_ELEMENTS = `${RENDERER_OVERLAYS}, ${COMPOSER_REGION}, ${SIDEBAR_RESIZE_TARGET}, ${FLOATING_LEFT_PANEL}, ${TAB_DRAG_PREVIEW}`;
+const DRAG_PREVIEWS = "[data-app-shell-tab-drag-preview], [data-browser-bookmark-drag-preview]";
+const RENDERER_BOUNDS_ELEMENTS = `${RENDERER_OVERLAYS}, ${COMPOSER_REGION}, ${SIDEBAR_RESIZE_TARGET}, ${FLOATING_LEFT_PANEL}, ${DRAG_PREVIEWS}`;
 const DISMISSED_SITES_STORAGE_KEY = "minicode.browserDismissedSites";
 
 interface SuggestedBrowserSite {
@@ -1351,7 +1351,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const obscured = deviceResizeActive.current || sidebarResizing || trackedElements.some((overlay) => {
       // Keep a moving preview above the native view for the whole drag.
       // Reuse one occlusion frame, even across repeated strip crossings.
-      if (overlay.matches(TAB_DRAG_PREVIEW)) return true;
+      if (overlay.matches(DRAG_PREVIEWS)) return true;
       if (overlay.matches(COMPOSER_REGION) || overlay.matches(SIDEBAR_RESIZE_TARGET) || overlay.contains(element)) return false;
       const bounds = overlay.getBoundingClientRect();
       return bounds.width > 0 && bounds.height > 0 && getComputedStyle(overlay).visibility !== "hidden"

@@ -35,7 +35,8 @@ export function useSidebarModeMenu() {
       if (event.detail === 0) setMenu(menu ? null : { id, anchor: event.currentTarget, keyboard: true });
     },
   };
-  return { menu, triggerProps, close };
+  const openOnHover = useCallback((anchor: HTMLButtonElement) => setMenu({ id, anchor, keyboard: false }), [id]);
+  return { menu, triggerProps, close, openOnHover };
 }
 
 export function SidebarModeMenu({ menu, mode, onClose, onRestoreFocus, onSelect }: {

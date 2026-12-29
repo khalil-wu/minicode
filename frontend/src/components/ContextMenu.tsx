@@ -40,6 +40,8 @@ export interface ContextMenuItem {
   tooltip?: string;
   ariaDescription?: string;
   hoverTooltip?: React.ReactNode;
+  /** Preserve the menu button and its focus/selection handlers inside a draggable row. */
+  wrapRow?: (row: React.ReactElement, key: string) => React.ReactNode;
   onContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   checked?: boolean;
   checkType?: "radio" | "checkbox";
@@ -128,7 +130,7 @@ export const ContextMenu = ({ items, submenuIcon, menuFlyouts, position, onClose
     const handleDocumentKeyDown = (event: globalThis.KeyboardEvent) => {
       // TlQv switches to key navigation on the first key in either surface.
       if (!restoreOnSelect.current && containsEvent(event)) restoreOnSelect.current = true;
-      if (event.key !== "Escape" || isImeComposingEvent(event)) return;
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
       // If a higher modal dialog opened above this menu holds focus (without containing this menu), let it handle Escape first.
       const activeEl = document.activeElement;
       const activeModal = activeEl instanceof Element ? activeEl.closest('[role="dialog"][aria-modal="true"]') : null;
@@ -212,9 +214,10 @@ const containsPoint = (point: Point, polygon: Point[]) => {
 
 // ChatGPT 26.1212.21740, TlQv → JJIm → C44c / Yln5 (and 999019 WX8l → 182679 G6yb align="end").
 function menuItemWithHint(item: ContextMenuItem, key: string, button: React.ReactElement) {
-  return item.hoverTooltip
+  const row = item.hoverTooltip
     ? <Tip key={key} side="bottom" pointerOnly content={item.hoverTooltip}>{button}</Tip>
     : button;
+  return item.wrapRow ? item.wrapRow(row, key) : row;
 }
 
 // 49173 G6yb.e_ → RTGd.O and qb5k.o. Radix positions the outer wrapper
@@ -613,7 +616,7 @@ function MenuSurface({ items, submenuIcon, menuFlyouts, position, anchor, trigge
       return;
     }
     if (event.key === "Escape") {
-      if (isImeComposingEvent(event)) return;
+      if (event.defaultPrevented || isImeComposingEvent(event)) return;
       event.stopPropagation();
       event.nativeEvent.stopImmediatePropagation?.();
       event.preventDefault();

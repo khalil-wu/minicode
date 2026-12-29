@@ -40,14 +40,61 @@
   height: var(--bookmark-row-height);
   align-items: center;
 }
-.mc-bookmark-flow .bookmark-drag-row[data-horizontal] { margin: 0; padding: 0; }
-.mc-bookmark-flow .bookmark-drop-line {
-  inset: 0 auto;
+/* AJTj.q, hzZ6.M. Menu rows and the clipped bar share a drag provider.
+   The manager keeps its own inset, highlight and 20% source opacity. */
+.bookmark-drag-row[data-bar-row] { position: relative; display: block; margin: 0; padding: 0; }
+.bookmark-drag-row[data-bar-row][data-dragging] { opacity: 0; }
+.bookmark-drag-row[data-bar-row][data-drop-placement="inside"] { border-radius: 0; background: transparent; }
+.bookmark-drag-row[data-bar-row] .mc-tip { display: flex; min-width: 0; }
+.mc-bookmark-preview-icon { position: relative; display: flex; align-items: center; justify-content: center; flex: 0 0 16px; width: 16px; }
+.mc-bookmark-preview-icon > svg { flex: none; }
+.mc-bookmark-drop-inside {
+  position: absolute;
+  pointer-events: none;
+  inset: 0;
+  background: color-mix(in oklab, var(--codex-ring-secondary) 10%, transparent);
+  box-shadow: inset 0 0 0 2px var(--codex-ring-secondary);
+}
+[data-horizontal] > .mc-bookmark-drop-inside { border-radius: 9999px; }
+.bookmark-drag-row[data-bar-row] > .bookmark-drop-line {
+  position: absolute;
+  pointer-events: none;
+  inset: 0 0 auto;
+  height: 0;
+  background: transparent;
+}
+.bookmark-drag-row[data-bar-row] > .bookmark-drop-line[data-placement="after"] { inset-block: auto 0; }
+.bookmark-drag-row[data-bar-row] > .bookmark-drop-line::before,
+.bookmark-drag-row[data-bar-row] > .bookmark-drop-line::after {
+  content: "";
+  position: absolute;
+  border-radius: 9999px;
+}
+.bookmark-drag-row[data-bar-row] > .bookmark-drop-line::before {
+  inset: -1px 8px auto;
+  height: 2px;
+  background: var(--codex-ring-secondary);
+}
+.bookmark-drag-row[data-bar-row] > .bookmark-drop-line::after {
+  inset: -4px auto auto 4px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--codex-ring-secondary);
+  background: var(--codex-surface-elevated-secondary);
+}
+.bookmark-drag-row[data-bar-row][data-horizontal] > .bookmark-drop-line {
+  inset-block: 0;
+  inset-inline: 0 auto;
+  height: auto;
+  width: 0;
+}
+.bookmark-drag-row[data-bar-row][data-horizontal] > .bookmark-drop-line[data-placement="after"] { inset-inline: auto 0; }
+.bookmark-drag-row[data-bar-row][data-horizontal] > .bookmark-drop-line::before {
+  inset: 8px auto 8px -1px;
   height: auto;
   width: 2px;
 }
-.mc-bookmark-flow .bookmark-drop-line[data-placement="before"] { inset-inline-start: -3px; }
-.mc-bookmark-flow .bookmark-drop-line[data-placement="after"] { inset-inline-end: -3px; }
+.bookmark-drag-row[data-bar-row][data-horizontal] > .bookmark-drop-line::after { inset: 4px auto auto -4px; }
 .mc-bookmark-flow .mc-tip { display: flex; }
 .mc-bookmark-overflow {
   position: relative;
@@ -68,7 +115,7 @@
   display: flex;
   position: relative;
   isolation: isolate;
-  height: var(--bookmark-row-height);
+  height: var(--bookmark-row-height, 20px);
   max-width: 160px;
   gap: 4px;
   align-items: center;
