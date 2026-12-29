@@ -99,13 +99,13 @@ describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () 
     __resetOpenWebInBrowserForTests(); triggerLeft = 1200;
     vi.stubGlobal("ResizeObserver", LayoutObserver);
     vi.stubGlobal("innerWidth", 1280); vi.stubGlobal("innerHeight", 900);
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       if (this.getAttribute("aria-label") === "浏览器选项") return rect(triggerLeft, 40, 28, 28);
       if (this.classList.contains("context-menu-surface")) return rect(Number.parseFloat(this.style.left) || 0, Number.parseFloat(this.style.top) || 0, 300, 360);
       return rect(0, 0, 1280, 900);
     });
-    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function () { return this.classList.contains("context-menu-surface") ? 300 : 1280; });
-    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function () { return this.classList.contains("context-menu-surface") ? 360 : 900; });
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("context-menu-surface") ? 300 : 1280; });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("context-menu-surface") ? 360 : 900; });
     useAppStore.setState({ conversationId: "owner-a", pendingConversationSwitchId: null,
       workingDirectory: "/browser-fixture", rightStackTab: "browser", rightPanelOpen: true, rightStackTabLocked: false,
       conversations: [], sideChats: {}, messages: [], conversationMessages: {}, conversationWorkbenchStates: {},
@@ -199,7 +199,7 @@ describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () 
       embeddingOrigin: "https://example.com",
       permission: "notifications",
       categories: ["notifications"],
-    } as unknown as EmbeddedBrowserState)));
+    })));
   }
 
   it("keeps the exact embedded site on failed delivery, then dismisses with Escape", async () => {
@@ -230,6 +230,11 @@ describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(native.respondPermission).toHaveBeenCalledTimes(1);
     requestPermission("replacement");
+    act(() => native.listeners.forEach(listener => listener({
+      ...page("owner-a", "first", true),
+      type: "permission-resolved",
+      requestId: "retired",
+    })));
     await act(async () => resolve({ ok: true, handled: true }));
     expect(screen.getByTestId("browser-permission-prompt").getAttribute("data-permission-request")).toBe("replacement");
     fireEvent.keyDown(document, { key: "Escape" });
@@ -260,7 +265,7 @@ describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () 
           origin: "https://example.com",
           permission: "camera",
           categories: ["camera", "microphone"],
-        } as unknown as EmbeddedBrowserState),
+        }),
       );
     });
     const prompt = await screen.findByTestId("browser-permission-prompt");
@@ -284,7 +289,7 @@ describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () 
           ...page("owner-a", "first", true),
           type: "permission-resolved",
           requestId: "perm-1",
-        } as unknown as EmbeddedBrowserState),
+        }),
       );
     });
 

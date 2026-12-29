@@ -19,7 +19,7 @@ export interface BrowserWorkbenchTab {
   faviconUrl?: string;
   browserStorageId?: string;
   isSuspended?: boolean;
-  sessionState?: "live-presented" | "live-detached" | "restoring" | "suspended";
+  sessionState?: EmbeddedBrowserState["sessionState"];
   committedUrl?: string;
   canGoBack?: boolean;
   canGoForward?: boolean;

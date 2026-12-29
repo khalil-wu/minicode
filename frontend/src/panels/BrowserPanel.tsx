@@ -150,7 +150,7 @@ interface BrowserTab {
   faviconUrl?: string;
   browserStorageId?: string;
   isSuspended?: boolean;
-  sessionState?: "live-presented" | "live-detached" | "restoring" | "suspended";
+  sessionState?: EmbeddedBrowserState["sessionState"];
   committedUrl?: string;
   navigation?: {
     currentIndex: number | null;
@@ -1780,26 +1780,19 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           copied ? "success" : "error");
         return;
       }
-      const permissionEvent = event as EmbeddedBrowserState & {
-        permission?: string;
-        categories?: import("../desktop/runtime").BrowserSiteCategory[];
-        origin?: string;
-        embeddingOrigin?: string;
-        requestId?: string;
-      };
-      if ((event.type as string) === "permission-requested" && permissionEvent.requestId && permissionEvent.permission && permissionEvent.origin) {
+      if (event.type === "permission-requested" && event.requestId && event.permission && event.origin) {
         setSettingsPage(null);
         setSitePermissionPrompt({
-          id: permissionEvent.requestId,
+          id: event.requestId,
           tabId: event.id,
-          origin: permissionEvent.origin,
-          embeddingOrigin: permissionEvent.embeddingOrigin,
-          categories: permissionEvent.categories?.length ? [...new Set(permissionEvent.categories)] : [permissionEvent.permission],
+          origin: event.origin,
+          embeddingOrigin: event.embeddingOrigin,
+          categories: event.categories?.length ? [...new Set(event.categories)] : [event.permission],
         });
         return;
       }
-      if ((event.type as string) === "permission-resolved" && permissionEvent.requestId) {
-        setSitePermissionPrompt((current) => (current?.id === permissionEvent.requestId ? null : current));
+      if (event.type === "permission-resolved" && event.requestId) {
+        setSitePermissionPrompt((current) => (current?.id === event.requestId ? null : current));
         return;
       }
       if (event.type === "numbered-shortcut" || event.type === "external-link-request") {

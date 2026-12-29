@@ -241,6 +241,7 @@ export type BrowserSiteCategory =
   | "pdfDocuments"
   | "insecureContent"
   | "mediaKeySystem";
+export type BrowserPermissionDecision = "allow-once" | "allow" | "block" | "dismiss";
 export type BrowserSiteDecision = "ask" | "allow" | "block" | "open-in-browser" | "download";
 export type BrowserSiteCategoryGroup = "permissions" | "additionalPermissions" | "content" | "additionalContent";
 export interface BrowserSitePolicy {
@@ -459,12 +460,52 @@ export interface BrowserTeardownRequestPayload {
   teardownId: string;
 }
 
+// computeEntrySessionState in desktop/browser-tab-lifecycle.js reports the native
+// view, independently of tab selection and the separate isRestoring flag.
+export type EmbeddedBrowserSessionState = "cold" | "live-attached" | "live-detached" | "suspended";
+
+export interface BrowserWindowLifecycleState {
+  budget: number;
+  workingSetProtectionMs: number;
+  liveDetachedCount: number;
+  suspendedCount: number;
+  tabs: Array<{
+    id: string;
+    conversationId: string;
+    windowInstanceId: string;
+    browserStorageId: string;
+    sessionState: EmbeddedBrowserSessionState;
+    isSuspended: boolean;
+    isRestoring: boolean;
+    mountGeneration: number;
+    pendingTeardown: Pick<BrowserTeardownRequestPayload, "teardownId" | "mountGeneration" | "reason"> | null;
+    candidateRank: "current-thread-secondary" | "inactive-selected" | "inactive-secondary";
+    protection: {
+      activeTab: boolean;
+      workingSetSelected: boolean;
+      protected: boolean;
+      reasons: {
+        activeTab: boolean;
+        workingSetSelected: boolean;
+        presented: boolean;
+        isBrowserUseActive: boolean;
+        isTabCaptureActive: boolean;
+        isAudible: boolean;
+        isCapturingUserMedia: boolean;
+        isLoading: boolean;
+        isRestoring: boolean;
+        activeDownload: boolean;
+      };
+    };
+  }>;
+}
+
 export interface EmbeddedBrowserState {
   id: string;
   conversationId: string;
   conversation_id?: string;
   browserStorageId?: string | null;
-  sessionState?: "live-presented" | "live-detached" | "restoring" | "suspended";
+  sessionState?: EmbeddedBrowserSessionState;
   isSuspended?: boolean;
   snapshot?: BrowserPageRestoredSnapshotSummary;
   type:
@@ -478,6 +519,8 @@ export interface EmbeddedBrowserState {
     | "restored"
     | "teardown-requested"
     | "presentation-requested"
+    | "permission-requested"
+    | "permission-resolved"
     | "find-result"
     | "find-request"
     | "print-request"
@@ -518,6 +561,12 @@ export interface EmbeddedBrowserState {
   navigationGeneration?: number;
   recoveredUrl?: string;
   requestedUrl?: string;
+  requestId?: string;
+  permission?: BrowserSiteCategory;
+  categories?: BrowserSiteCategory[];
+  origin?: string;
+  embeddingOrigin?: string;
+  description?: string;
   findResult?: { requestId: number; matches: number; activeMatchOrdinal: number; finalUpdate: boolean };
   findDirection?: "next" | "previous";
   numberedShortcut?: { target: "tabs" | "sidebar"; index: number };
@@ -2099,7 +2148,7 @@ export interface MiniCodeDesktop {
     getSitePolicy(): Promise<BrowserSitePolicy>;
     setSitePolicy(request: { origin?: string; category: BrowserSiteCategory; setting: BrowserSiteDecision | "default" }): Promise<BrowserSitePolicy>;
     setPermissionPromptMode?(mode: "inline" | "dialog"): Promise<{ mode: "inline" | "dialog" }>;
-    respondPermission?(request: { requestId: string; decision: "allow-once" | "allow" | "block" | "dismiss" }): Promise<{ ok: boolean; handled: boolean }>;
+    respondPermission?(request: { requestId: string; decision: BrowserPermissionDecision }): Promise<{ ok: boolean; handled: boolean }>;
     removeSiteDevice(request: { id: string }): Promise<BrowserSitePolicy>;
     listSitePermissions(): Promise<BrowserSitePermissions[]>;
     removeSitePermissions(request: { origin: string }): Promise<void>;
@@ -2246,15 +2295,8 @@ export interface MiniCodeDesktop {
       alreadyLive?: boolean;
       target?: EmbeddedBrowserState;
     }>;
-    getLifecycleState?(payload: { id: string; conversationId: string }): Promise<{
-      id: string;
-      conversationId: string;
-      browserStorageId: string;
-      sessionState: string;
-      isSuspended: boolean;
-      isRestoring: boolean;
-      mountGeneration: number;
-    } | null>;
+    // The main process scopes the response to the sender's entire window.
+    getLifecycleState?(payload?: { id?: string; conversationId?: string }): Promise<BrowserWindowLifecycleState | null>;
     onTeardownRequest?(callback: (payload: BrowserTeardownRequestPayload) => void): () => void;
     cursorArrived?(payload: { id: string; conversation_id: string; moveSequence: number }): Promise<{ ok: boolean; moveSequence?: number; matchedWaiter?: boolean }>;
     setCursorState?(payload: Partial<BrowserUseCursorState> & { id: string; conversation_id: string }): Promise<{ ok: boolean; cursor?: BrowserUseCursorState }>;

@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import type { BrowserPermissionDecision, BrowserSiteCategory } from "../desktop/runtime";
 import { Bell, X } from "../lib/codex-source-icons";
 import {
   PermissionBell20, PermissionCamera, PermissionClipboard, PermissionGlobe, PermissionLaptop,
@@ -28,10 +29,10 @@ export interface PendingSitePermissionPrompt {
   tabId: string;
   origin: string;
   embeddingOrigin?: string;
-  categories: string[];
+  categories: BrowserSiteCategory[];
 }
 
-export type PermissionDecision = "allow" | "allow-once" | "block" | "dismiss";
+export type PermissionDecision = BrowserPermissionDecision;
 
 type Props = {
   prompt: PendingSitePermissionPrompt;
