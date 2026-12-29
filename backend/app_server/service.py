@@ -6458,6 +6458,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         hooks_out: list[dict[str, Any]] = [
             self._serialize_hook_metadata(entry, disabled_reason=disabled_reason)
             for entry in getattr(snap, "entries", ())
+            if not getattr(entry, "builtin", False)
         ]
         # When querying a loaded thread, also include hooks bound to its active environments,
         # strictly honoring global/managed disable_all_hooks and managed-only gates.

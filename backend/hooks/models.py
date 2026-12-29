@@ -119,6 +119,7 @@ class HookDefinition:
     plugin_root: str = ""
     plugin_data_root: str = ""
     is_managed: bool = False
+    builtin: bool = False
     enabled: bool = True
     current_hash: str = ""
     trusted_hash: str = ""

@@ -8,6 +8,7 @@ import net from 'node:net';
 import process from 'node:process';
 import path from 'node:path';
 import { stat } from 'node:fs/promises';
+import { fstatSync, writeSync } from 'node:fs';
 
 const artifactSessionConfig = (() => {
   const socketPath = (process.env.MINICODE_ARTIFACT_SESSION_SOCKET || '').trim();
@@ -1093,9 +1094,36 @@ async function handle(request) {
   }
   if (!cancelled) send({ jsonrpc: '2.0', id: request.id, result });
 }
+let receivedLine = false;
+let earlyExitLogged = false;
+const logEarlyExit = (source, code = null) => {
+  if (earlyExitLogged || receivedLine || process.env.CI !== 'true') return;
+  earlyExitLogged = true;
+  let stdinStat = null;
+  try {
+    const st = fstatSync(0);
+    stdinStat = {
+      fifo: st.isFIFO(),
+      socket: st.isSocket(),
+      char: st.isCharacterDevice(),
+      file: st.isFile(),
+      mode: st.mode,
+    };
+  } catch (err) {
+    stdinStat = { error: err?.code || String(err) };
+  }
+  try {
+    writeSync(
+      2,
+      `[node_repl] early ${source} before JSON-RPC line: code=${code} node=${process.version} stdin=${process.stdin?.constructor?.name} handle=${process.stdin?._handle?.constructor?.name ?? null} ended=${Boolean(process.stdin?.readableEnded)} destroyed=${Boolean(process.stdin?.destroyed)} stat=${JSON.stringify(stdinStat)}\n`,
+    );
+  } catch {}
+};
+process.once('exit', code => logEarlyExit('exit', code));
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 lines.on('line', line => {
   if (!line || !line.trim()) return;
+  receivedLine = true;
   let request;
   try { request = JSON.parse(line); }
   catch (error) {
@@ -1109,6 +1137,7 @@ lines.on('line', line => {
   if (!acceptHostResponse(request) && !extension?.acceptResponse(request)) void handle(request);
 });
 lines.on('close', () => {
+  logEarlyExit('stdin-close', 0);
   hostChannelClosed = true;
   // The executor transport now owns cancellation/cleanup. No reply can arrive
   // after its input channel closes, so release only these channel waiters.

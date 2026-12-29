@@ -43,6 +43,43 @@ def test_w11crt02_executor_inline_mcp_cleanup_hook_admission_and_routing():
         )
         is False
     )
+    for event_name in ("Stop", "Interrupt", "SubagentStop"):
+        assert (
+            is_allowlisted_bundled_cleanup_hook(
+                plugin_id="browser@minicode-bundled",
+                event=event_name,
+                matcher=None,
+                handler=handler,
+            )
+            is True
+        )
+    assert (
+        is_allowlisted_bundled_cleanup_hook(
+            plugin_id="unified-computer-use@minicode-bundled",
+            event="Stop",
+            matcher=None,
+            handler={"type": "mcp_tool", "server": "cua_repl", "tool": "turn_ended"},
+        )
+        is True
+    )
+    assert (
+        is_allowlisted_bundled_cleanup_hook(
+            plugin_id="browser@minicode-bundled",
+            event="PreToolUse",
+            matcher=None,
+            handler=handler,
+        )
+        is False
+    )
+    assert (
+        is_allowlisted_bundled_cleanup_hook(
+            plugin_id="browser@minicode-bundled",
+            event="Stop",
+            matcher=None,
+            handler={"type": "command", "command": "echo nope"},
+        )
+        is False
+    )
 
     manifest = {
         "name": "computer-use",
