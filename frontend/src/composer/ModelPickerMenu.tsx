@@ -404,9 +404,6 @@ export function ModelPickerMenu({
                           <span className="composer-model-option-label" title={item.id || conn.name}>
                             {item.name || item.id || tr("默认模型")}
                           </span>
-                          {Boolean(item.reasoning_efforts?.length) && (
-                            <span className="composer-model-default-description">{item.reasoning_efforts!.join(" · ")}</span>
-                          )}
                         </span>
                         <CheckmarkLarge size={16} aria-hidden="true" style={{ visibility: isOfficialSelected ? "visible" : "hidden" }} />
                       </button>

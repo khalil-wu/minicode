@@ -277,3 +277,200 @@ async def test_acp_uses_fresh_post_model_config_and_rejects_unknown_before_promp
         with pytest.raises(RuntimeError, match="Reasoning effort"):
             await acp_runtime.run_acp(spec, **kwargs)
         assert not any(method == "session/prompt" for method, _ in calls)
+
+
+def _antigravity_164_dual_payload():
+    legacy = [
+        ("gemini-4-neon-high", "Gemini Neon (High)"),
+        ("gemini-4-neon-xhigh", "Gemini Neon (XHigh)"),
+        ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
+        ("gemini-4-neon-low", "Gemini Neon (Low)"),
+        ("gemini-4-carbon-high", "Gemini Carbon (High)"),
+        ("gemini-4-carbon-medium", "Gemini Carbon (Medium)"),
+        ("gemini-4-carbon-low", "Gemini Carbon (Low)"),
+        ("gemini-helium-high", "Gemini Helium (High)"),
+        ("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+        ("gemini-helium-medium", "Gemini Helium (Medium)"),
+        ("gemini-helium-low", "Gemini Helium (Low)"),
+        ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
+        ("gemini-4-hydrogen-xhigh", "Gemini Hydrogen (XHigh)"),
+        ("gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
+        ("gemini-4-hydrogen-low", "Gemini Hydrogen (Low)"),
+        ("gemini-pro-orchestrator-neon", "Gemini Pro Orchestrator Neon"),
+        ("gemini-pro-orchestrator", "Gemini Pro Orchestrator"),
+        ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+        ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+        ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+        ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
+        ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+        ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+    ]
+    canonical = [
+        ("gemini-4-neon", "Gemini Neon"),
+        ("gemini-4-carbon", "Gemini Carbon"),
+        ("gemini-helium", "Gemini Helium"),
+        ("gemini-4-hydrogen", "Gemini Hydrogen"),
+        ("gemini-pro-orchestrator-neon", "Gemini Pro Orchestrator Neon"),
+        ("gemini-pro-orchestrator", "Gemini Pro Orchestrator"),
+        ("claude-opus-5-5", "Claude Opus 5.5"),
+        ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+    ]
+    return {
+        "sessionId": "ag-164-session",
+        "models": {
+            "currentModelId": "gemini-4-neon-high",
+            "availableModels": [
+                {
+                    "modelId": model_id,
+                    "name": name,
+                    **({"description": "Legacy orchestrator description"} if model_id == "gemini-pro-orchestrator" else {}),
+                }
+                for model_id, name in legacy
+            ],
+        },
+        "configOptions": [
+            {
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-4-neon",
+                "options": [{"value": model_id, "name": name} for model_id, name in canonical],
+            },
+            {
+                "id": "thought_level",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": "high",
+                "options": [{"value": level} for level in ["low", "medium", "high", "xhigh"]],
+            },
+        ],
+    }
+
+
+def test_acp_dual_payload_returns_only_canonical_config_models_with_default_effort():
+    payload = _antigravity_164_dual_payload()
+    models = OfficialAgentsService._acp_models(payload)
+    assert [m["id"] for m in models] == [
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-helium",
+        "gemini-4-hydrogen",
+        "gemini-pro-orchestrator-neon",
+        "gemini-pro-orchestrator",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+    ]
+    by_id = {m["id"]: m for m in models}
+    assert by_id["gemini-4-neon"]["reasoning_efforts"] == ["low", "medium", "high", "xhigh"]
+    assert by_id["gemini-4-neon"]["default_reasoning_effort"] == "high"
+    assert by_id["gemini-pro-orchestrator"]["description"] == "Legacy orchestrator description"
+    for other_id, model in by_id.items():
+        if other_id != "gemini-4-neon":
+            assert model["reasoning_efforts"] == []
+            assert "default_reasoning_effort" not in model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe_mode", ["per-model", "raises", "empty-ack"])
+async def test_antigravity_refresh_probes_per_model_thought_levels_and_handles_missing_support(tmp_path, probe_mode):
+    from backend.tests.official_agents.test_official_agents_service import NativeClient
+
+    payload = _antigravity_164_dual_payload()
+    per_model_thought = {
+        "gemini-4-carbon": ("high", ["low", "medium", "high"]),
+        "gemini-helium": ("high", ["low", "medium", "high", "xhigh"]),
+        "gemini-4-hydrogen": ("high", ["low", "medium", "high", "xhigh"]),
+        "gemini-pro-orchestrator-neon": None,
+        "gemini-pro-orchestrator": None,
+        "claude-opus-5-5": ("medium", ["low", "medium", "high"]),
+        "claude-sonnet-5-5": ("medium", ["low", "medium", "high"]),
+    }
+
+    class AntigravityClient(NativeClient):
+        def __init__(self):
+            super().__init__()
+            self.initialize_result = {"agentInfo": {"version": "1.6.4"}}
+            self.probed = []
+
+        async def request(self, method, params=None, timeout=30):
+            if method == "authenticate":
+                return {}
+            if method == "session/new":
+                return payload
+            if method == "session/set_config_option":
+                self.probed.append(params["value"])
+                if probe_mode == "raises":
+                    raise RuntimeError("unsupported")
+                if probe_mode == "empty-ack":
+                    return {}
+                model_id = params["value"]
+                thought = per_model_thought[model_id]
+                options = [{"id": "model", "category": "model", "type": "select", "currentValue": model_id}]
+                if thought is not None:
+                    default_level, levels = thought
+                    options.append({
+                        "id": "thought_level",
+                        "category": "thought_level",
+                        "type": "select",
+                        "currentValue": default_level,
+                        "options": [{"value": level} for level in levels],
+                    })
+                return {"configOptions": options}
+            return {}
+
+    service = OfficialAgentsService(state_dir=tmp_path, client_factory=lambda spec: AntigravityClient())
+    try:
+        created = (await service.create({"provider": "antigravity"}))["connection"]
+        cid = created["id"]
+        client = AntigravityClient()
+        await service._antigravity_refresh(cid, client, {"cwd": str(tmp_path)})
+        models = service._snapshots[cid]["models"]
+        assert len(models) == 8
+        by_id = {m["id"]: m for m in models}
+        assert by_id["gemini-4-neon"]["reasoning_efforts"] == ["low", "medium", "high", "xhigh"]
+        assert by_id["gemini-4-neon"]["default_reasoning_effort"] == "high"
+        if probe_mode == "per-model":
+            assert set(client.probed) == set(per_model_thought)
+            assert by_id["gemini-4-carbon"]["reasoning_efforts"] == ["low", "medium", "high"]
+            assert by_id["gemini-4-carbon"]["default_reasoning_effort"] == "high"
+            assert by_id["claude-opus-5-5"]["reasoning_efforts"] == ["low", "medium", "high"]
+            assert by_id["claude-opus-5-5"]["default_reasoning_effort"] == "medium"
+            assert by_id["gemini-pro-orchestrator-neon"]["reasoning_efforts"] == []
+            assert "default_reasoning_effort" not in by_id["gemini-pro-orchestrator-neon"]
+            assert by_id["gemini-pro-orchestrator"]["reasoning_efforts"] == []
+            assert "default_reasoning_effort" not in by_id["gemini-pro-orchestrator"]
+        else:
+            assert by_id["gemini-4-carbon"]["reasoning_efforts"] == []
+            assert "default_reasoning_effort" not in by_id["gemini-4-carbon"]
+    finally:
+        await service.close()
+
+
+def test_model_catalog_preserves_valid_default_reasoning_effort_and_omits_invalid(tmp_path):
+    from backend.official_agents.model_catalog import AcpModelCatalog
+
+    index = tmp_path / "secrets" / "conn.json"
+    index.parent.mkdir(parents=True)
+    index.write_text("{}")
+    catalog = AcpModelCatalog(index)
+    spec = {"env": {"TOKEN": "super-secret-value"}, "catalog_owner": "owner-1"}
+    raw = [
+        {"id": "valid", "name": "Valid", "reasoning_efforts": ["low", "medium", "high"], "default_reasoning_effort": "medium"},
+        {"id": "absent", "name": "Absent", "reasoning_efforts": ["low", "high"]},
+        {"id": "not-listed", "name": "Not Listed", "reasoning_efforts": ["low", "high"], "default_reasoning_effort": "xhigh"},
+        {"id": "secret-default", "name": "Secret", "reasoning_efforts": ["low", "super-secret-value"], "default_reasoning_effort": "super-secret-value"},
+        {"id": "non-string", "name": "Non String", "reasoning_efforts": ["low"], "default_reasoning_effort": 42},
+    ]
+    live = catalog.filter_and_save(spec, raw, {"TOKEN"})
+    live_by_id = {m["id"]: m for m in live}
+    assert live_by_id["valid"]["default_reasoning_effort"] == "medium"
+    assert "default_reasoning_effort" not in live_by_id["absent"]
+    assert "default_reasoning_effort" not in live_by_id["not-listed"]
+    assert "default_reasoning_effort" not in live_by_id["secret-default"]
+    assert "default_reasoning_effort" not in live_by_id["non-string"]
+    restored = {m["id"]: m for m in catalog.read("owner-1")}
+    assert restored["valid"] == {"id": "valid", "name": "Valid", "reasoning_efforts": ["low", "medium", "high"], "default_reasoning_effort": "medium"}
+    assert "default_reasoning_effort" not in restored["absent"]
+    assert "default_reasoning_effort" not in restored["not-listed"]
+    assert "default_reasoning_effort" not in restored["secret-default"]
+    assert "default_reasoning_effort" not in restored["non-string"]

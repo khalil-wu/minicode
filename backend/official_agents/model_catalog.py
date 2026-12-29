@@ -48,11 +48,19 @@ def _public_models(values: list, secrets: tuple[str, ...] = (), *, live: bool = 
         name = entry.get("name")
         efforts = entry.get("reasoning_efforts", [])
         description = entry.get("description")
+        sanitized_efforts = [e for e in efforts[:100] if permitted(e, 100)] if isinstance(efforts, list) else []
+        default_effort = entry.get("default_reasoning_effort")
+        has_default_effort = (
+            isinstance(default_effort, str)
+            and permitted(default_effort, 100)
+            and default_effort in sanitized_efforts
+        )
         public.append({
             "id": entry["id"],
             "name": name if permitted(name, 500) else entry["id"],
             **({"description": description if permitted(description, 4096, multiline=True) else ""} if live else {}),
-            "reasoning_efforts": [e for e in efforts[:100] if permitted(e, 100)] if isinstance(efforts, list) else [],
+            "reasoning_efforts": sanitized_efforts,
+            **({"default_reasoning_effort": default_effort} if has_default_effort else {}),
         })
     return public
 
@@ -114,7 +122,10 @@ class AcpModelCatalog:
         try:
             if not self._owned():
                 return
-            public = [{key: model[key] for key in ("id", "name", "reasoning_efforts")} for model in live]
+            public = [
+                {key: model[key] for key in ("id", "name", "reasoning_efforts", "default_reasoning_effort") if key in model}
+                for model in live
+            ]
             payload = json.dumps({"owner": owner, "saved": time.time(), "models": public}, ensure_ascii=False)
             if not public or len(payload.encode()) > _MAX_SIZE:
                 self.discard()

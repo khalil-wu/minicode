@@ -67,7 +67,7 @@ import { sendClientCommand } from "../protocol/ws-outbox";
 import { addPickedComposerAttachments, uploadComposerFiles, uploadComposerRemoteFiles } from "./uploads";
 import type { EffortLevel, PermissionMode } from "../stores/types";
 import { formatModelLabel, resolveModelDisplayLabel } from "../lib/model-label";
-import { reasoningEffortEnabled, reasoningEffortLabel } from "../lib/reasoning-effort-label";
+import { orderReasoningEfforts, reasoningEffortEnabled, reasoningEffortLabel } from "../lib/reasoning-effort-label";
 import { ContextUsageGlyph, UsageRing } from "../shell/UsageRing";
 import { openSettings } from "../lib/settings-navigation";
 import { selectableModelsForProvider } from "../lib/provider-models";
@@ -266,7 +266,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     : undefined;
   const officialDeclaredEffortLevels = activeTier
     ? activeTier.levels.filter(level => level === activeTier.level || activeTier.visible.has(level))
-    : normalizeCapabilityEffortLevels(activeOfficialModel?.reasoning_efforts);
+    : orderReasoningEfforts(normalizeCapabilityEffortLevels(activeOfficialModel?.reasoning_efforts)) as EffortLevel[];
   const officialDefaultEffort = normalizeCapabilityEffortLevels(
     activeOfficialModel?.default_reasoning_effort ? [activeOfficialModel.default_reasoning_effort] : [],
   )[0];
@@ -645,7 +645,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       return;
     }
     const targetModel = connection.models.find(item => item.id === modelId);
-    const levels = normalizeCapabilityEffortLevels(targetModel?.reasoning_efforts);
+    const levels = orderReasoningEfforts(normalizeCapabilityEffortLevels(targetModel?.reasoning_efforts)) as EffortLevel[];
     const visibleLevelCount = tier?.visible.size ?? levels.filter(level => visibleReasoningEfforts === undefined
       || reasoningEffortEnabled(visibleReasoningEfforts, level)).length;
     const preferredEffort = normalizeCapabilityEffortLevels(
@@ -816,6 +816,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
         )
       ) && modelEffortLevels.length > 0;
   const composerEffortLevels = activeTier ? modelEffortLevels : modelEffortLevels.filter(level => visibleReasoningEfforts === undefined
+    || (Boolean(activeOfficialBinding) && level === officialCurrentEffort)
     || (!activeOfficialBinding && selectedModelOption && level === "persistent")
     || reasoningEffortEnabled(visibleReasoningEfforts, level));
   const effortOptions = supportsReasoningEffort
