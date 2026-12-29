@@ -402,6 +402,8 @@ def project_public_tool_call(value: Any) -> dict[str, Any]:
         projected["exitCode"] = source.get("exitCode", source.get("exit_code"))
     if source.get("recipientIds", source.get("recipient_ids")) is not None:
         projected["recipientIds"] = list(source.get("recipientIds", source.get("recipient_ids")))
+    if projected.get("name") == "wait_agent" and isinstance(source.get("senderThreadId"), str):
+        projected["senderThreadId"] = public_text(source["senderThreadId"], max_chars=256, single_line=True)
     if source.get("senderThreadId") and projected.get("name") in SOURCE_V1_COORDINATION_TOOLS:
         for key in ("senderThreadId", "agentModel", "reasoningEffort"):
             if isinstance(source.get(key), str):
@@ -713,6 +715,7 @@ def _project_block(value: Any) -> dict[str, Any] | None:
                 "item": {
                     "id": item_id,
                     "type": "subAgentActivity",
+                    **{key: _nonnegative_int(raw_item.get(key)) for key in ("startedAtMs", "completedAtMs") if key in raw_item},
                     "kind": public_text(raw_item.get("kind"), max_chars=64, single_line=True) or "started",
                     "agentThreadId": public_text(raw_item.get("agentThreadId"), max_chars=256, single_line=True),
                     "agentPath": public_text(raw_item.get("agentPath"), max_chars=1_024, single_line=True),

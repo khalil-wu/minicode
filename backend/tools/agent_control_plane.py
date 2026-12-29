@@ -424,6 +424,27 @@ class AgentControlPlane:
         )
         return self.public_tree_paths().get(subagent_id, "")
 
+    async def emit_activity(
+        self, kind: Literal["started", "interacted", "interrupted"], agent_id: str, *, public_path: str = "",
+    ) -> None:
+        """Publish an admitted v2 operation, using the resolved tree identity only."""
+        context = self.context
+        if not (self.source_v2 and context and getattr(context.run_context, "app_server_message_phases", False)
+                and context.emit_event and context.tool_call_id):
+            return
+        path = public_path or self.public_tree_path(agent_id)
+        if not path:
+            return
+        event = {
+            "id": context.tool_call_id, "kind": kind,
+            "agentThreadId": agent_id, "agentPath": path,
+        }
+        if kind == "started" and (child := self.runtime.get_subagent(agent_id)):
+            event["model"] = child.model
+            if child.reasoning_effort and child.reasoning_effort != "off":
+                event["reasoningEffort"] = child.reasoning_effort
+        await context.emit_event("subagent.activity", event)
+
     def actor_public_tree_path(self) -> str:
         if not self.actor_is_subagent:
             return "/root"
