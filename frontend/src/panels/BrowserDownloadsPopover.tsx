@@ -23,7 +23,10 @@ function formatRemaining(ms?: number | null, isEn = false): string {
 
 const isActiveState = (state: string) => state === "progressing" || state === "paused";
 
-export function BrowserDownloadsControl({ onPopoverChange }: { onPopoverChange?: (open: boolean) => void }) {
+export function BrowserDownloadsControl({ onPopoverChange, fallbackFocus }: {
+  onPopoverChange?: (open: boolean) => void;
+  fallbackFocus?: React.RefObject<HTMLButtonElement>;
+}) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const [downloads, setDownloads] = useState<BrowserDownload[]>([]);
@@ -52,11 +55,12 @@ export function BrowserDownloadsControl({ onPopoverChange }: { onPopoverChange?:
     const api = desktop()?.embeddedBrowser;
     if (!api) return;
     let alive = true;
+    let changed = false;
     void api.downloads?.().then((list) => {
-      if (alive && Array.isArray(list)) setDownloads(list);
+      if (alive && !changed && Array.isArray(list)) setDownloads(list);
     }).catch(() => {});
     const unsubList = api.onDownloadsChanged?.((records) => {
-      if (alive && Array.isArray(records)) setDownloads(records);
+      if (alive && Array.isArray(records)) { changed = true; setDownloads(records); }
     });
     const unsubPeek = api.onDownloadPeek?.((record) => {
       if (!alive || !record) return;
@@ -73,8 +77,9 @@ export function BrowserDownloadsControl({ onPopoverChange }: { onPopoverChange?:
 
   const closePopover = useCallback(() => {
     setOpen(false);
-    triggerRef.current?.focus({ preventScroll: true });
-  }, []);
+    const target = downloads.length || peek ? triggerRef.current : fallbackFocus?.current;
+    target?.focus({ preventScroll: true });
+  }, [downloads.length, fallbackFocus, peek]);
 
   useEffect(() => {
     onPopoverChange?.(open);
@@ -148,6 +153,10 @@ export function BrowserDownloadsControl({ onPopoverChange }: { onPopoverChange?:
       }
     }
   };
+
+  // Codex 49173 aK61.q and XnST.P: retain the trigger for an open popover
+  // or completion notice even after the last record has been removed.
+  if (!open && !peek && !downloads.length) return null;
 
   const radius = 8;
   const circumference = 2 * Math.PI * radius;

@@ -27,3 +27,11 @@ The star and open glyphs use zeOu.WA from 860372.ef7d37dcc3.js and
 nydA.v, ySmE.J from 226176.2d3c9fe3ee.js. Bookmark shortcut labels
 follow 210604.3d30f3a878.js. MiniCode reuses its native bookmark
 library actions and shared editor to handle changes from other windows.
+
+Address layout and pointer interaction follow 175306.92d5634262.js
+(c5vc.A/L/G, Hae5.Z), 853387.958d54e856.js (rJ), Sxek.p, JwzG.O,
+037e91cff484.css and 900f986371e1.css. The certificate warning uses
+11136.c558bf280a.js (kxDq.A), with the site's security state supplied
+by the native page. The external-open error follows 160823.9135bcd829.js.
+The download control follows aK61.q and XnST.P. Computer-use preview
+remains accessible during live control and for the owning active preview.

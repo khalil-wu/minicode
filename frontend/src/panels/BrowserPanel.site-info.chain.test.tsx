@@ -42,7 +42,7 @@ const pointerClick = (element: Element) => {
   fireEvent.pointerDown(element, { button: 0 }); fireEvent.mouseDown(element, { button: 0 });
   fireEvent.pointerUp(element, { button: 0 }); fireEvent.mouseUp(element, { button: 0 }); fireEvent.click(element, { button: 0, detail: 1 });
 };
-const trigger = () => screen.getByRole('button', { name: '站点信息', exact: true });
+const trigger = () => screen.getByRole('button', { name: '查看网站信息', exact: true });
 const dialog = () => screen.queryByRole('dialog', { name: '站点信息', exact: true });
 const reads = () => ({ site: native.pageCommand.mock.calls.filter(([request]) => request.action === 'site-info').length, policy: native.getSitePolicy.mock.calls.length });
 async function ready() { render(<BrowserPanel />); await screen.findByRole('tab', { name: 'owner-a first' }); await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); }); }

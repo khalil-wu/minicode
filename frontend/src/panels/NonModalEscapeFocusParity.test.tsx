@@ -21,7 +21,7 @@ const runtimeMocks = vi.hoisted(() => ({
     })),
     getSitePolicy: vi.fn(async () => ({ categories: [], defaults: {}, sites: [], devices: [] })),
     setSitePolicy: vi.fn(async () => ({ categories: [], defaults: {}, sites: [], devices: [] })),
-    downloads: vi.fn(async () => []),
+    downloads: vi.fn(async () => [{ id: "focus", filename: "Test.txt", state: "completed" }]),
     onDownloadsChanged: vi.fn(() => () => {}),
     onDownloadPeek: vi.fn(() => () => {}),
     downloadAction: vi.fn(async () => ({ ok: true })),
@@ -507,14 +507,14 @@ describe("Non-modal dialog/popover Escape layering and focus restoration", () =>
     expect(document.activeElement).toBe(externalInput);
   });
 
-  it("BrowserDownloadsControl scopes Escape, ignores modal/IME/external Escape, and restores focus to trigger", () => {
+  it("BrowserDownloadsControl scopes Escape, ignores modal/IME/external Escape, and restores focus to trigger", async () => {
     const { rerender } = render(
       <div>
         <input type="text" aria-label="External input" />
         <BrowserDownloadsControl />
       </div>,
     );
-    const trigger = screen.getByRole("button", { name: "下载" });
+    const trigger = await screen.findByRole("button", { name: "下载" });
     const externalInput = screen.getByLabelText("External input");
     fireEvent.click(trigger);
     expect(screen.getByRole("dialog", { name: "浏览器下载" })).toBeTruthy();

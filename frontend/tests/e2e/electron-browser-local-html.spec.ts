@@ -56,6 +56,17 @@ test("local HTML external opening requires the active trusted document and survi
       expect(await probe.evaluate(state => state.calls)).toEqual([]);
       expect(await open(url)).toBe(false);
       expect(await open(url)).toBe(true);
+      const external = page.getByRole("button", { name: "在外部浏览器中打开", exact: true });
+      await page.mouse.move(350, 350);
+      await expect(external).toHaveCSS("opacity", "1");
+      await expect(page.getByRole("button", { name: "查看网站信息" })).toHaveCount(0);
+      await external.click();
+      await expect.poll(() => probe.evaluate(state => state.calls)).toEqual([url, url, url]);
+      await address.fill(pathToFileURL(other).href);
+      await external.click();
+      await expect(address).toBeFocused();
+      await expect(page.getByText("无法在外部浏览器中打开", { exact: true })).toBeVisible();
+      await address.press("Escape");
       await expect(guest).toHaveURL(url);
       await page.screenshot({ path: info.outputPath("local-html.png") });
       const inactive = pathToFileURL(outside).href;
@@ -64,7 +75,8 @@ test("local HTML external opening requires the active trusted document and survi
       await expect(guest.getByRole("heading")).toHaveText("Outside fixture");
       expect(await open(url)).toBe(false);
       expect(await open(inactive)).toBe(false);
-      expect(await probe.evaluate(state => state.calls)).toEqual([url, url]);
+      await external.click();
+      await expect.poll(() => probe.evaluate(state => state.calls)).toEqual([url, url, url]);
     } finally {
       await app.evaluate(({ shell }, state) => { shell.openExternal = state.original; }, probe);
       await probe.dispose();

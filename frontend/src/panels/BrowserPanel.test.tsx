@@ -248,8 +248,9 @@ const openBrowserAction = (name: string) => {
 
 describe("BrowserPanel", () => {
   it.each(["close button", "Escape"])("returns focus to the downloads trigger after %s dismissal", async dismissal => {
+    runtimeMocks.downloads.mockResolvedValueOnce([{ id: "test", state: "completed", filename: "Test.txt" }]);
     render(<BrowserDownloadsControl />);
-    const trigger = screen.getByRole("button", { name: "下载" });
+    const trigger = await screen.findByRole("button", { name: "下载" });
     fireEvent.click(trigger);
     const close = await screen.findByRole("button", { name: "关闭下载列表" });
     close.focus();
@@ -261,8 +262,9 @@ describe("BrowserPanel", () => {
   });
 
   it("keeps focus on an outside control when its pointer dismisses the downloads popover", async () => {
+    runtimeMocks.downloads.mockResolvedValueOnce([{ id: "test", state: "completed", filename: "Test.txt" }]);
     render(<><button type="button">Outside</button><BrowserDownloadsControl /></>);
-    fireEvent.click(screen.getByRole("button", { name: "下载" }));
+    fireEvent.click(await screen.findByRole("button", { name: "下载" }));
     await screen.findByRole("dialog", { name: "浏览器下载" });
     const outside = screen.getByRole("button", { name: "Outside" });
     outside.focus();
@@ -1308,6 +1310,8 @@ describe("BrowserPanel", () => {
     await frame();
     expect(runtimeMocks.setBounds).not.toHaveBeenCalled();
 
+    expect(screen.queryByRole("button", { name: "下载" })).toBeNull();
+    act(() => emitDownloadsChanged([{ id: "test", state: "completed", filename: "Test.txt" }]));
     fireEvent.click(screen.getByRole("button", { name: "下载" }));
     await frame();
     expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(hidden);
@@ -2234,7 +2238,7 @@ describe("BrowserPanel", () => {
     const address = screen.getByRole("textbox", { name: "搜索或输入网址" });
     address.focus();
     expect(document.activeElement).toBe(address);
-    fireEvent.click(screen.getByRole("button", { name: "站点信息" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看网站信息" }));
     expect(await screen.findByRole("dialog", { name: "站点信息" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "浏览器选项" }));
     expect(await screen.findByRole("menu")).toBeTruthy();
@@ -3799,6 +3803,11 @@ describe("BrowserPanel", () => {
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "PiP Page" });
 
+    expect(document.querySelector('[data-cua-pip-trigger="true"]')).toBeNull();
+    act(() => emitNative({
+      ...page("tab-pip", "PiP Page", "https://pip.example/", true),
+      type: "browser-use-viewport", viewport: { width: 1280, height: 720, locked: true },
+    }));
     const pipBtn = document.querySelector<HTMLButtonElement>('[data-cua-pip-trigger="true"]')!;
     expect(pipBtn).not.toBeNull();
     fireEvent.click(pipBtn);
