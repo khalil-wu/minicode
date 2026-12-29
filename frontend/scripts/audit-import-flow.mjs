@@ -169,6 +169,10 @@ export async function auditImportFlow({ page, profile, sourceHome, capture, chec
     const modeToggle = page.getByRole("button", { name: "切换工作模式", exact: true });
     if (await modeToggle.isVisible().catch(() => false)) {
       await modeToggle.click();
+      const modeMenu = page.getByRole("menu", { name: "工作模式", exact: true });
+      if (await modeMenu.waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) {
+        await modeMenu.getByRole("menuitem", { name: "MiniCode", exact: true }).click();
+      }
     } else {
       await page.evaluate(() => window.__zustandStore.getState().setAppMode("cowork"));
     }

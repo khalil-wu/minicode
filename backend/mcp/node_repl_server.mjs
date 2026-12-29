@@ -1063,8 +1063,13 @@ async function handle(request) {
           send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'tools/call requires a non-empty tool name' } });
           return;
         }
+        // Register synchronously before any await so back-to-back
+        // notifications/cancelled frames cannot miss this request id.
+        const controller = new AbortController();
+        requests.set(request.id, controller);
         try {
           const extended = await extension?.callTool(name, params.arguments || {});
+          if (controller.signal.aborted) break;
           if (extended !== undefined) { result = extended; break; }
           if (name === 'turn_ended') {
             result = await handleTurnEnded(params.arguments || {});
@@ -1078,12 +1083,16 @@ async function handle(request) {
             result = { content: [text('Added node_modules directory: ' + dir)] }; break;
           }
           if (name !== 'js') { result = errorResult('Unknown Node companion tool: ' + name); break; }
-          const controller = new AbortController(); requests.set(request.id, controller);
           const admittedGeneration = generation;
           const operation = queue.then(() => admittedGeneration === generation ? execute(request, controller.signal, admittedGeneration) : errorResult('Kernel was reset before this queued execution.'));
           queue = operation.then(() => {}, () => {});
-          try { result = await operation; } finally { cancelled = controller.signal.aborted; requests.delete(request.id); }
-        } catch (error) { result = errorResult(error.stack || String(error)); }
+          result = await operation;
+        } catch (error) {
+          result = errorResult(error.stack || String(error));
+        } finally {
+          cancelled = controller.signal.aborted;
+          requests.delete(request.id);
+        }
         break;
       }
       default: send({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Unsupported MCP method: ' + request.method } }); return;

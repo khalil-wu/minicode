@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -230,3 +231,143 @@ async def test_denied_member_signals_preserve_the_actual_permission_error(monkey
         assert process.returncode is None
     finally:
         await terminate_process_tree(process)
+
+
+def test_uses_uvloop_socketpair_pipes_predicate(monkeypatch) -> None:
+    import backend.subprocesses as subprocesses
+
+    uvloop_loop = type("Loop", (), {})()
+    uvloop_loop.__class__.__module__ = "uvloop.loop"
+    asyncio_loop = type("Loop", (), {})()
+    asyncio_loop.__class__.__module__ = "asyncio.unix_events"
+
+    monkeypatch.setattr(subprocesses.sys, "platform", "linux")
+    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdin": asyncio.subprocess.PIPE}) is True
+    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdout": asyncio.subprocess.PIPE}) is True
+    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stderr": asyncio.subprocess.PIPE}) is True
+    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdin": asyncio.subprocess.DEVNULL}) is False
+    assert subprocesses._uses_uvloop_socketpair_pipes(asyncio_loop, {"stdin": asyncio.subprocess.PIPE}) is False
+
+    monkeypatch.setattr(subprocesses.sys, "platform", "darwin")
+    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdin": asyncio.subprocess.PIPE}) is False
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX pipes")
+@pytest.mark.parametrize("loop_kind", ["asyncio", "uvloop"])
+def test_spawn_with_posix_pipes_provides_real_fifos_and_lifecycle(loop_kind: str) -> None:
+    import os
+    import shutil
+    from backend.subprocesses import _spawn_with_posix_pipes
+
+    if loop_kind == "uvloop":
+        runner = pytest.importorskip("uvloop").run
+    else:
+        runner = asyncio.run
+
+    async def scenario() -> None:
+        exited: list[bool] = []
+        p = await _spawn_with_posix_pipes(
+            sys.executable,
+            "-c",
+            (
+                "import os, stat, sys; "
+                "fds=[(fd, stat.S_ISFIFO(os.fstat(fd).st_mode), stat.S_ISSOCK(os.fstat(fd).st_mode)) for fd in (0,1,2)]; "
+                "line=sys.stdin.readline().strip(); "
+                "sys.stdout.write(f'{fds}:{line}\\n'); sys.stdout.flush(); "
+                "sys.stderr.write('ERR_OK\\n'); sys.stderr.flush()"
+            ),
+            shell=False,
+            on_exit=lambda: exited.append(True),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        p.stdin.write(b"ping\n")
+        await p.stdin.drain()
+        p.stdin.close()
+        await p.stdin.wait_closed()
+        out = await p.stdout.read()
+        err = await p.stderr.read()
+        rc = await p.wait()
+        assert rc == 0
+        assert exited == [True]
+        assert "[(0, True, False), (1, True, False), (2, True, False)]:ping" in out.decode()
+        assert err.decode().strip() == "ERR_OK"
+
+        pr, pw = os.pipe()
+        os.write(pw, b"EXTRA_FD_OK")
+        os.close(pw)
+        try:
+            p2 = await _spawn_with_posix_pipes(
+                (
+                    f"{sys.executable} -c \"import os, stat, sys; "
+                    "assert all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (0,1,2)); "
+                    f"print(sys.stdin.read().strip(), os.read({pr}, 64).decode())\""
+                ),
+                shell=True,
+                pass_fds=(pr,),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        finally:
+            os.close(pr)
+        out2, _err2 = await p2.communicate(b"FROM_COMM")
+        assert p2.returncode == 0
+        assert out2.decode().strip() == "FROM_COMM EXTRA_FD_OK"
+
+        p3 = await _spawn_with_posix_pipes(
+            sys.executable,
+            "-c",
+            "import sys; print('OUT'); print('ERR', file=sys.stderr)",
+            shell=False,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        out3, err3 = await p3.communicate()
+        assert p3.returncode == 0 and err3 is None
+        assert "OUT" in out3.decode() and "ERR" in out3.decode()
+
+        node = shutil.which("node")
+        if node:
+            p4 = await _spawn_with_posix_pipes(
+                node,
+                "-e",
+                (
+                    "const fs=require('fs'); const rl=require('readline').createInterface({input:process.stdin}); "
+                    "rl.once('line', l => { console.log(JSON.stringify({l, s0:fs.fstatSync(0).isFIFO(), "
+                    "s1:fs.fstatSync(1).isFIFO(), s2:fs.fstatSync(2).isFIFO(), "
+                    "h0:process.stdin._handle?.constructor?.name})); process.exit(0); });"
+                ),
+                shell=False,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            p4.stdin.write(b"hello-node\n")
+            await p4.stdin.drain()
+            out4, err4 = await p4.communicate()
+            assert p4.returncode == 0, (out4, err4)
+            assert json.loads(out4.decode().strip()) == {
+                "l": "hello-node",
+                "s0": True,
+                "s1": True,
+                "s2": True,
+                "h0": "Pipe",
+            }
+
+        p5 = await _spawn_with_posix_pipes(
+            sys.executable,
+            "-c",
+            "import time; time.sleep(10)",
+            shell=False,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        p5.kill()
+        await p5.wait()
+        p5._transport.close()
+
+    runner(scenario())
+
