@@ -111,7 +111,7 @@ MiniCode adapter and audit boundaries:
   open. This notice does not close MC-UI-008 or all historical issues.
 
 Local evidence and fixed acceptance report (not production runtime data):
-  /Volumes/D/MiniCode/output/takeover-20261209/chain-audit/
+  output/takeover-20261209/chain-audit/
     folder-count-source-01/sourceEvidence.json
     folder-count-source-01/original-reference.cjs
     folder-count-fixed-01/REPORT.md
