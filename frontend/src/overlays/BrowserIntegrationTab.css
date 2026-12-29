@@ -1,7 +1,9 @@
-.settings-browser-settings { display: grid; gap: 38px; }
-.settings-browser-settings .settings-browser-group { display: grid; gap: 14px; }
-/* 49173 CBcf.te: yPHX.X header sits directly above the settings card. */
-.settings-browser-settings .settings-browser-downloads { gap: 0; }
+/* 49173 CBcf.sU/te: yPHX.X headers sit directly above the settings cards. */
+.settings-browser-settings { display: grid; gap: 40px; }
+.settings-browser-settings .settings-browser-group { display: grid; gap: 0; }
+/* CBcf.tt, wide trigger. */
+.settings-row-control > .settings-browser-annotation-select { width: 168px; }
+.settings-browser-annotation-select .mc-select-trigger { width: 100%; }
 .settings-browser-downloads .settings-row-control { gap: 4px; }
 .settings-browser-download-path { font-family: var(--font-mono); text-wrap: wrap; word-break: break-all; }
 .settings-browser-downloads .settings-browser-download-reset {
@@ -17,7 +19,6 @@
 }
 @media (min-width: 761px) {
   .settings-center-content:has(.settings-tab-pane:not([hidden]) .settings-browser-settings) > .settings-page-heading { margin-bottom: 28px; }
-  .settings-browser-settings > .settings-browser-group:first-of-type { gap: 6px; }
 }
 .settings-browser-control-card .settings-row-copy { display: flex; flex-direction: row; align-items: center; gap: 16px; }
 .settings-browser-control-card .settings-row-copy > svg { flex-shrink: 0; color: var(--text-primary); }
