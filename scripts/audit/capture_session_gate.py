@@ -41,7 +41,7 @@ from typing import Any
 import websockets
 
 # Mirror of frontend/src/hooks/useWebSocket.ts NON_REPLAYABLE_CURSOR_EVENT_TYPES.
-# scripts/checks/check-protocol-sync.py keeps that set equal to the backend's; this
+# scripts/checks/check_protocol_sync.py keeps that set equal to the backend's; this
 # copy only exists so the capture can predict the renderer's replay cursor.
 NON_REPLAYABLE_CURSOR_EVENT_TYPES = {
     "agent_message.delta",

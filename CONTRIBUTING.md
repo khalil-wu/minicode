@@ -34,7 +34,7 @@ git rev-list --left-right --count HEAD...desktop-updates
 
 在 `desktop/` 运行 `npm run test:unit` 和 `npm run test:e2e`。深链接冷启动使用 `npm run test:e2e:deep-link`。可视化生命周期测试使用 `npm run test:e2e:visualization`，需要在 D 盘设置独占的短临时路径。`npm run test:webview` 使用 `vendor/vscode/out/` 中的原版 Webview 资源。新增桌面测试时，把文件列入对应命令，仓库快速检查会报告缺失的路径和未登记的测试。
 
-[项目脚本](scripts/) 按用途分为 `checks/`（检查）、`platform/`（平台准备与验证）、`audit/`（审计与录制）、`evals/`（评测）和 `catalogs/`（插件与技能目录更新）。仓库检查、版本同步和缓存清理的入口保留在 `scripts/` 根目录。
+[项目脚本](scripts/) 按用途分为 `checks/`（检查）、`platform/`（平台准备与验证）、`audit/`（审计与录制）、`evals/`（评测）和 `catalogs/`（插件与技能目录更新）。仓库检查、版本同步、Git 备份和缓存清理的入口保留在 `scripts/` 根目录。该目录及子目录下的 Python 文件统一用小写字母和下划线命名，例如 `check_repository.py` 和 `checks/check_ci_test_paths.py`。
 
 安装、构建和发布说明放在 [docs/platform/](docs/platform/)，功能说明放在 [docs/features/](docs/features/)，文档配图放在 [docs/assets/](docs/assets/)。移动文件时一并更新导入、命令、工作流和文档链接。
 
@@ -59,7 +59,7 @@ git rev-list --left-right --count HEAD...desktop-updates
 git diff --cached --stat
 git diff --cached --check
 git diff --cached
-python scripts/check-repository.py
+python scripts/check_repository.py
 ```
 
 检查脚本从 Git 索引读取文件与子模块声明，结合工作树的 `.gitignore` 查找误跟踪的路径。它还会比对 VS Code 子模块和桌面构建清单中的仓库地址、提交号。检查不下载工作台，不修改暂存区。修改忽略规则时，核对已暂存内容和当前文件是否一致。
@@ -73,7 +73,7 @@ python scripts/check-repository.py
 Windows 上的 Python 用例列在 `.github/windows-harness.txt`，每行一个文件。移动测试时，同步更新这份清单或 `desktop/package.json` 中的测试命令。可在本地复验。
 
 ```sh
-python scripts/checks/check-ci-test-paths.py
+python scripts/checks/check_ci_test_paths.py
 python -m pytest "@.github/windows-harness.txt" --collect-only -q
 ```
 
@@ -114,7 +114,7 @@ git fetch --atomic --no-tags --no-recurse-submodules https://github.com/OWNER/mi
 git fsck --full
 git switch desktop-updates
 git status --short --branch
-/usr/bin/python3 -I -B scripts/check-repository.py
+/usr/bin/python3 -I -B scripts/check_repository.py
 ```
 
 核对分支、归档和版本标签的完整对象 ID，确认需要的提交和文件都已取回。演练完成后，按项目约定清理演练副本。

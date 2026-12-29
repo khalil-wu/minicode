@@ -89,7 +89,7 @@ def main() -> None:
         with (reports / f"{name}.txt").open("w", encoding="utf-8") as output:
             subprocess.run(command, stdout=output, stderr=subprocess.STDOUT, check=True)
     assert (reports / "cli-version.txt").read_text(encoding="utf-8").strip() == f"MiniCode {__version__} desktop-host/1"
-    verifier = Path(__file__).with_name("verify-linux-native-runtime.py")
+    verifier = Path(__file__).with_name("verify_linux_native_runtime.py")
     runtimes = (
         ("execpolicy", backend_root / "permissions/resources/execpolicy/x86_64-unknown-linux-gnu"),
         ("network", backend_root / "network/resources/x86_64-unknown-linux-gnu"),

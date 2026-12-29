@@ -60,7 +60,7 @@ jobs:
           --output-directory backend/permissions/resources/execpolicy/x86_64-unknown-linux-gnu
       - name: Verify the actual ELF ABI and Source identity
         run: |
-          python3 scripts/platform/verify-linux-native-runtime.py \
+          python3 scripts/platform/verify_linux_native_runtime.py \
           --runtime-directory backend/permissions/resources/execpolicy/x86_64-unknown-linux-gnu \
           --report-directory "$RUNNER_TEMP/execpolicy-abi"
       - uses: actions/upload-artifact@v4
@@ -120,7 +120,7 @@ jobs:
           --output-directory backend/network/resources/x86_64-unknown-linux-gnu
       - name: Verify the actual ELF ABI and Source identity
         run: |
-          python3 scripts/platform/verify-linux-native-runtime.py \
+          python3 scripts/platform/verify_linux_native_runtime.py \
           --runtime-directory backend/network/resources/x86_64-unknown-linux-gnu \
           --report-directory "$RUNNER_TEMP/network-abi"
       - uses: actions/upload-artifact@v4
@@ -182,7 +182,7 @@ jobs:
           --output-directory backend/permissions/resources/execpolicy/aarch64-unknown-linux-gnu
       - name: Verify arm64 execpolicy ELF ABI
         run: >-
-          python3 scripts/platform/verify-linux-native-runtime.py
+          python3 scripts/platform/verify_linux_native_runtime.py
           --runtime-directory backend/permissions/resources/execpolicy/aarch64-unknown-linux-gnu
           --report-directory "$RUNNER_TEMP/execpolicy-arm64-abi"
           --target aarch64-unknown-linux-gnu
@@ -195,7 +195,7 @@ jobs:
           --output-directory backend/network/resources/aarch64-unknown-linux-gnu
       - name: Verify arm64 network ELF ABI
         run: >-
-          python3 scripts/platform/verify-linux-native-runtime.py
+          python3 scripts/platform/verify_linux_native_runtime.py
           --runtime-directory backend/network/resources/aarch64-unknown-linux-gnu
           --report-directory "$RUNNER_TEMP/network-arm64-abi"
           --target aarch64-unknown-linux-gnu
@@ -328,7 +328,7 @@ jobs:
           unset PYTHONPATH PYTHONHOME CARGO_HOME RUSTUP_HOME
           export PATH="$RUNNER_TEMP/linux-wheel-venv/bin:/usr/bin:/bin"
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/linux-wheel-venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/platform/verify-linux-wheel.py" \
+          "$RUNNER_TEMP/linux-wheel-venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/platform/verify_linux_wheel.py" \
             --wheel-directory "$RUNNER_TEMP/linux-wheel" --report-directory "$RUNNER_TEMP/linux-wheel-evidence" 2>&1 | tee "$RUNNER_TEMP/linux-wheel-evidence/cold-check.log"
       - uses: actions/upload-artifact@v4
         with:
