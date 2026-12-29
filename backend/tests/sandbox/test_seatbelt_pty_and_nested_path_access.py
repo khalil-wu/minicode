@@ -301,7 +301,8 @@ def test_seatbelt_policy_supported_and_profile_shape_for_nested_reopen(
         ),
     )
     std_sbpl = _seatbelt_profile(standard_policy, daemon_socket_dirs=())
-    assert f'(deny file-write* (literal "{ro}") (subpath "{ro}"))' in std_sbpl
+    ro_lit = _normalize_top_level_system_alias(ro)
+    assert f'(deny file-write* (literal "{ro_lit}") (subpath "{ro_lit}"))' in std_sbpl
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Seatbelt enforcement test")

@@ -354,7 +354,7 @@ def test_seatbelt_unreadable_root_nested_symlink_emits_dual_denies(tmp_path: Pat
 
     profile = _seatbelt_profile(policy, daemon_socket_dirs=())
     logical = str(_normalize_top_level_system_alias(link_secret))
-    resolved = str(real_secret.resolve())
+    resolved = str(_normalize_top_level_system_alias(real_secret.resolve()))
     assert (
         f'(deny file-read* file-read-metadata file-write* (literal "{logical}") (subpath "{logical}"))'
         in profile

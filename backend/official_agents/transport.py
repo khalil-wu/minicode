@@ -26,6 +26,14 @@ class ServerRequestResolved(AgentProtocolError):
     """The native request owner retired a pending host response."""
 
 
+def _startup_exit_error(returncode: int) -> AgentProtocolError:
+    return AgentProtocolError(
+        f"官方智能体程序无法启动（退出码 {returncode}），请检查可执行文件路径或环境依赖。",
+        code=returncode,
+        safe=True,
+    )
+
+
 class JsonRpcClient:
     def __init__(self, spec: dict[str, Any]):
         self.spec = spec
@@ -38,6 +46,7 @@ class JsonRpcClient:
         self._write_lock = asyncio.Lock()
         self._closed = False
         self._eof = False
+        self._failure: AgentProtocolError | None = None
         self.closed = asyncio.Event()
 
     async def __aenter__(self):
@@ -121,16 +130,13 @@ class JsonRpcClient:
                 with contextlib.suppress(TimeoutError, ProcessLookupError):
                     returncode = await asyncio.wait_for(self.process.wait(), 0.25)
             if returncode in (126, 127):
-                failure = AgentProtocolError(
-                    f"官方智能体程序无法启动（退出码 {returncode}），请检查可执行文件路径或环境依赖。",
-                    code=returncode,
-                    safe=True,
-                )
+                failure = _startup_exit_error(returncode)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             failure = exc if isinstance(exc, AgentProtocolError) else AgentProtocolError("Official agent protocol stream failed")
         finally:
+            self._failure = failure
             self._eof = True
             self.closed.set()
             self._fail_pending(failure)
@@ -143,6 +149,10 @@ class JsonRpcClient:
                 self.notifications.put_nowait({"method": "_transport/closed", "params": {"message": str(failure)}})
 
     async def _write(self, payload: dict[str, Any]):
+        if self._failure is not None and self._failure.code in (126, 127):
+            raise self._failure
+        if self.process is not None and self.process.returncode in (126, 127):
+            raise _startup_exit_error(self.process.returncode)
         if self._closed or self._eof or self.process is None or self.process.returncode is not None:
             raise AgentProtocolError("Official agent is not running")
         assert self.process.stdin
@@ -153,6 +163,16 @@ class JsonRpcClient:
                 self.process.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
                 await self.process.stdin.drain()
             except (BrokenPipeError, ConnectionResetError):
+                if self._failure is not None and self._failure.code in (126, 127):
+                    raise self._failure from None
+                returncode = self.process.returncode
+                if returncode is None:
+                    with contextlib.suppress(TimeoutError, ProcessLookupError):
+                        returncode = await asyncio.wait_for(self.process.wait(), 0.25)
+                if self._failure is not None and self._failure.code in (126, 127):
+                    raise self._failure from None
+                if returncode in (126, 127):
+                    raise _startup_exit_error(returncode) from None
                 raise AgentProtocolError("Official agent closed its input") from None
 
     async def request(self, method: str, params: dict | None = None, timeout: float | None = 30):

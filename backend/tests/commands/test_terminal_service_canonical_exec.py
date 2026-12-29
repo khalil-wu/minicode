@@ -209,8 +209,15 @@ async def test_terminal_transcript_and_command_result_preserve_known_and_unknown
 @pytest.mark.asyncio
 @pytest.mark.parametrize("same_owner", [False, True])
 async def test_terminal_transcript_projects_only_the_actual_owned_live_command_receipt(tmp_path, monkeypatch, same_owner):
+    import sys
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
+
+    if sys.platform == "win32":
+        from backend.sandbox.windows_native import _candidate_executables
+
+        if not any(p.is_file() for p in _candidate_executables()):
+            pytest.skip("Bundled Windows PTY runtime (codex.exe) has not been built")
 
     from backend.agent.message import AgentEvent
     from backend.conversations.repository import ConversationRepository

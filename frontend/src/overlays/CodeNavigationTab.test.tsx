@@ -67,6 +67,7 @@ describe("CodeNavigationTab", () => {
 
     const view = render(<LanguageProvider locale="zh-CN"><CodeNavigationTab active /></LanguageProvider>);
     const toggle = await screen.findByRole("switch", { name: "启用代码导航" });
+    await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(toggle);
 
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("无法保存代码导航设置：disk read-only"));

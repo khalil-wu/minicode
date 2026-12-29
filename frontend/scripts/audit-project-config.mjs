@@ -62,23 +62,64 @@ export async function auditProjectConfig({ page, app, workspace, profile, captur
     const state = window.__zustandStore.getState();
     if (state.settingsOpen) state.toggleSettings();
   });
+  const readWorkspaceFile = async ({ ownerWorkspace, sessionId, conversationId = "", file }) => {
+    const runtime = await page.evaluate(() => ({
+      apiBaseUrl: window.__MINICODE_RUNTIME__.apiBaseUrl,
+      runtimeToken: window.__MINICODE_RUNTIME__.runtimeToken,
+    }));
+    const url = new URL("/api/workspace/file", runtime.apiBaseUrl);
+    url.searchParams.set("workspace_root", ownerWorkspace);
+    url.searchParams.set("session_id", sessionId);
+    url.searchParams.set("conversation_id", conversationId);
+    url.searchParams.set("path", file);
+    const res = await page.request.get(url.href, { headers: { "x-minicode-token": runtime.runtimeToken } });
+    assert.equal(res.status(), 200, await res.text());
+    return res.json();
+  };
+  const compareWriteWorkspaceFile = async ({ ownerWorkspace, sessionId, conversationId = "", file, expectedHash, content }) => {
+    const runtime = await page.evaluate(() => ({
+      apiBaseUrl: window.__MINICODE_RUNTIME__.apiBaseUrl,
+      runtimeToken: window.__MINICODE_RUNTIME__.runtimeToken,
+    }));
+    const url = new URL("/api/workspace/file/compare-write", runtime.apiBaseUrl);
+    url.searchParams.set("workspace_root", ownerWorkspace);
+    url.searchParams.set("session_id", sessionId);
+    url.searchParams.set("conversation_id", conversationId);
+    const res = await page.request.put(url.href, {
+      headers: { "x-minicode-token": runtime.runtimeToken, "content-type": "application/json" },
+      data: { path: file, expected_hash: expectedHash, content },
+    });
+    assert.equal(res.status(), 200, await res.text());
+    return res.json();
+  };
   const waitForFile = async file => {
     await page.waitForFunction(target => {
       const normalize = value => value.replaceAll("\\", "/");
-      return window.__zustandStore.getState().editorTabs.some(tab => normalize(tab.path) === normalize(target) && !tab.loading);
+      const targetNorm = normalize(target);
+      const state = window.__zustandStore.getState();
+      if (state.editorTabs.some(tab => normalize(tab.path) === targetNorm && !tab.loading)) return true;
+      if (document.querySelector('[data-source-workbench="vscode"]')
+          && state.editorOpenRequests.some(req => normalize(req.path) === targetNorm)) return true;
+      return false;
     }, file);
-    const tab = await page.evaluate(target => {
+    const result = await page.evaluate(target => {
       const normalize = value => value.replaceAll("\\", "/");
-      return window.__zustandStore.getState().editorTabs.find(tab => normalize(tab.path) === normalize(target));
+      const targetNorm = normalize(target);
+      const state = window.__zustandStore.getState();
+      const tab = state.editorTabs.find(item => normalize(item.path) === targetNorm);
+      if (tab) return { mode: "tabs", tab };
+      const request = state.editorOpenRequests.find(item => normalize(item.path) === targetNorm);
+      return { mode: "vscode", request };
     }, file);
-    assert.equal(tab.error ?? null, null);
-    return tab;
+    if (result.mode === "tabs") assert.equal(result.tab.error ?? null, null);
+    return result;
   };
   const snapshot = () => page.evaluate(() => {
     const state = window.__zustandStore.getState();
     return { workspace: state.workingDirectory, conversation: state.conversationId, draft: state.draft,
       attachments: state.attachments, hiddenDrafts: state.workspaceComposerDrafts,
-      tabs: state.editorTabs.map(({ id, path, content, original, contentHash }) => ({ id, path, content, original, contentHash })) };
+      tabs: state.editorTabs.map(({ id, path, content, original, contentHash }) => ({ id, path, content, original, contentHash })),
+      openRequests: state.editorOpenRequests.map(({ id, path, exact, preview, workspaceOwner }) => ({ id, path, exact, preview, workspaceOwner })) };
   });
   const assertRetained = (before, after) => {
     assert.equal(after.workspace, before.workspace);
@@ -87,6 +128,7 @@ export async function auditProjectConfig({ page, app, workspace, profile, captur
     assert.deepEqual(after.attachments, before.attachments);
     assert.deepEqual(after.hiddenDrafts, before.hiddenDrafts);
     for (const tab of before.tabs) assert.deepEqual(after.tabs.find(item => item.id === tab.id), tab);
+    for (const req of before.openRequests) assert.deepEqual(after.openRequests.find(item => item.id === req.id), req);
   };
 
   await scope.click();
@@ -157,8 +199,13 @@ export async function auditProjectConfig({ page, app, workspace, profile, captur
   await page.locator(".composer-input-region [data-composer-input]:visible").first().fill("KEEP_CHILD_PROJECT_DRAFT");
   trace("config:child:editor-open");
   await page.evaluate(file => window.__zustandStore.getState().openEditorFile(file, undefined, { exact: true, preview: false }), dirtyFile);
-  const dirtyTab = await waitForFile(path.relative(child, dirtyFile));
-  await page.evaluate(({ file, content }) => window.__zustandStore.getState().updateTabContent(file, content), { file: dirtyTab.path, content: "CI unsaved editor buffer must survive registered opening\n" });
+  const dirtyOpened = await waitForFile(path.relative(child, dirtyFile));
+  if (dirtyOpened.mode === "tabs") {
+    await page.evaluate(({ file, content }) => window.__zustandStore.getState().updateTabContent(file, content), { file: dirtyOpened.tab.path, content: "CI unsaved editor buffer must survive registered opening\n" });
+  } else {
+    assert.equal(dirtyOpened.request.exact, true);
+    assert.equal(dirtyOpened.request.preview, false);
+  }
   await showConfig();
   assert.equal(await scope.innerText(), path.basename(child));
   await scope.click();
@@ -169,27 +216,59 @@ export async function auditProjectConfig({ page, app, workspace, profile, captur
   const beforeOpen = await snapshot();
   await page.locator(".config-open-button").click();
   await hideSettings();
-  const opened = await waitForFile(projectFile);
-  assert.equal(opened.content, projectText);
-  assert(opened.workspaceOwner.session_id, "The registered config must retain its actual backend session");
-  assert.deepEqual(opened.workspaceOwner, { session_id: opened.workspaceOwner.session_id, conversation_id: "" });
-  assertRetained(beforeOpen, await snapshot());
-  assert.equal(await readFile(dirtyFile, "utf8"), "CI disk content must remain unchanged\n");
-  await capture("settings-06-project-ancestor-open", { ownerWorkspace: child, fileWorkspace: workspace, file: projectFile });
-
-  const saveEditor = async contents => {
-    await page.evaluate(({ file, content }) => window.__zustandStore.getState().updateTabContent(file, content), { file: opened.path, content: contents });
-    const [response] = await Promise.all([
-      page.waitForResponse(response => response.url().includes("/api/workspace/file/compare-write") && response.request().method() === "PUT"),
-      page.evaluate(() => window.dispatchEvent(new Event("editor:save"))),
-    ]);
-    assert(response.ok(), await response.text());
-    const request = new URL(response.url());
-    assert.equal(request.searchParams.get("conversation_id"), "");
-    assert.equal(request.searchParams.get("session_id"), opened.workspaceOwner.session_id);
-    await page.waitForFunction(({ file, content }) => window.__zustandStore.getState().editorTabs.some(tab => tab.path === file && tab.original === content), { file: opened.path, content: contents });
-    assert.equal(await readFile(projectFile, "utf8"), contents);
-  };
+  const openedResult = await waitForFile(projectFile);
+  let saveEditor;
+  if (openedResult.mode === "tabs") {
+    const opened = openedResult.tab;
+    assert.equal(opened.content, projectText);
+    assert(opened.workspaceOwner.session_id, "The registered config must retain its actual backend session");
+    assert.deepEqual(opened.workspaceOwner, { session_id: opened.workspaceOwner.session_id, conversation_id: "" });
+    assertRetained(beforeOpen, await snapshot());
+    assert.equal(await readFile(dirtyFile, "utf8"), "CI disk content must remain unchanged\n");
+    await capture("settings-06-project-ancestor-open", { ownerWorkspace: child, fileWorkspace: workspace, file: projectFile });
+    saveEditor = async contents => {
+      await page.evaluate(({ file, content }) => window.__zustandStore.getState().updateTabContent(file, content), { file: opened.path, content: contents });
+      const [response] = await Promise.all([
+        page.waitForResponse(response => response.url().includes("/api/workspace/file/compare-write") && response.request().method() === "PUT"),
+        page.evaluate(() => window.dispatchEvent(new Event("editor:save"))),
+      ]);
+      assert(response.ok(), await response.text());
+      const request = new URL(response.url());
+      assert.equal(request.searchParams.get("conversation_id"), "");
+      assert.equal(request.searchParams.get("session_id"), opened.workspaceOwner.session_id);
+      await page.waitForFunction(({ file, content }) => window.__zustandStore.getState().editorTabs.some(tab => tab.path === file && tab.original === content), { file: opened.path, content: contents });
+      assert.equal(await readFile(projectFile, "utf8"), contents);
+    };
+  } else {
+    const openedReq = openedResult.request;
+    assert.equal(openedReq.exact, true);
+    assert.equal(openedReq.preview, false);
+    assert(openedReq.workspaceOwner?.session_id, "The registered config must retain its actual backend session");
+    assert.deepEqual(openedReq.workspaceOwner, { session_id: openedReq.workspaceOwner.session_id, conversation_id: "" });
+    assertRetained(beforeOpen, await snapshot());
+    assert.equal(await readFile(dirtyFile, "utf8"), "CI disk content must remain unchanged\n");
+    const backendFile = await readWorkspaceFile({
+      ownerWorkspace: child,
+      sessionId: openedReq.workspaceOwner.session_id,
+      conversationId: "",
+      file: projectFile,
+    });
+    assert.equal(backendFile.content, projectText);
+    let currentHash = backendFile.content_hash;
+    await capture("settings-06-project-ancestor-open", { ownerWorkspace: child, fileWorkspace: workspace, file: projectFile });
+    saveEditor = async contents => {
+      const savedFile = await compareWriteWorkspaceFile({
+        ownerWorkspace: child,
+        sessionId: openedReq.workspaceOwner.session_id,
+        conversationId: "",
+        file: projectFile,
+        expectedHash: currentHash,
+        content: contents,
+      });
+      currentHash = savedFile.content_hash;
+      assert.equal(await readFile(projectFile, "utf8"), contents);
+    };
+  }
   await saveEditor("[ # temporary invalid project TOML to verify editor repair\n");
   await capture("settings-06-project-editor-invalid");
   await saveEditor(projectText);
