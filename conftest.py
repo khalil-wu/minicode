@@ -28,6 +28,7 @@ def isolate_all_runtime_data_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path, tmp
     monkeypatch.setenv("CODEX_HOME", str(codex_config_root))
     conversations = tmp_path / "conversations"
     data_root = tmp_path / "state" / "data"
+    monkeypatch.setattr("backend.agent.parent_notification_outbox.OUTBOX_ROOT", data_root / "parent_notifications")
     monkeypatch.setattr("backend.memory.file_memory.DATA_ROOT", data_root)
     monkeypatch.setattr("backend.memory.file_memory.MEMORY_DIR", data_root / "memory")
     monkeypatch.setattr("backend.workspace.recent_projects.DEFAULT_STORE_PATH", data_root / "recent_projects.json")
@@ -65,6 +66,7 @@ def isolate_all_runtime_data_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path, tmp
     monkeypatch.setattr("backend.vault.store.VAULT_FILE", state_root / "vault.json", raising=False)
     monkeypatch.setattr("backend.conversations.repository.CONVERSATION_DATA_DIR", conversations, raising=False)
     monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", conversations, raising=False)
+    monkeypatch.setattr("backend.ws.run_manager.CONVERSATION_DATA_DIR", conversations)
     monkeypatch.setattr("backend.attachments.store.ATTACHMENT_DATA_DIR", tmp_path / "attachments", raising=False)
     monkeypatch.setattr("backend.artifact.store.ARTIFACT_DATA_DIR", tmp_path / "artifacts", raising=False)
     monkeypatch.setattr("backend.checkpoint.store.CHECKPOINT_DATA_DIR", tmp_path / "checkpoints", raising=False)
