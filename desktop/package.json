@@ -99,6 +99,7 @@
     "npmRebuild": false,
     "beforePack": "./scripts/verify-release-before-pack.js",
     "afterPack": "./scripts/verify-release-after-pack.js",
+    "afterSign": "./scripts/verify-release-after-sign.js",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -344,6 +345,7 @@
       }
     ],
     "mac": {
+      "signIgnore": "/Contents/Resources/native-app-server-runtime/aarch64-apple-darwin/CodexCLI\\.app(?:/|$)",
       "extendInfo": { "NSMicrophoneUsageDescription": "Allows MiniCode to record your voice for dictation." },
       "extraResources": [
         { "from": "appshot-runtime/appshot-macos", "to": "appshots/appshot-macos" },
@@ -364,6 +366,10 @@
       ]
     },
     "win": {
+      "signExts": [
+        "!\\native-app-server-runtime\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        "!/native-app-server-runtime/x86_64-pc-windows-msvc/bin/codex.exe"
+      ],
       "icon": "build/icon.ico",
       "extraResources": [
         {
