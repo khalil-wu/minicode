@@ -168,15 +168,24 @@ def _bundled_plugin_asset_manifest(entry: Mapping[str, Any]) -> Path | None:
     return match[0] if match is not None else None
 
 
-def _looks_like_versioned_store(plugin_dir: Path) -> bool:
-    """Recognize ``marketplace/name/version`` stores without trusting names."""
-    parts = [part for part in plugin_dir.resolve().parts if part not in {"", "."}]
+def _looks_like_versioned_store(resolved: Path) -> bool:
+    """Recognize ``marketplace/name/version`` from the physical directory."""
+    parts = [part for part in resolved.parts if part not in {"", "."}]
     if len(parts) < 3:
         return False
     candidate = parts[-1]
     return candidate == "local" or bool(
         re.fullmatch(r"v?\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?", candidate)
     )
+
+
+@dataclass(frozen=True)
+class _PluginLocation:
+    directory: Path
+    resolved: Path
+    versioned: bool
+    # Configured root, corresponding physical root, relative plugin directory.
+    roots: tuple[tuple[Path, Path, Path], ...]
 
 
 class _PluginStoreSnapshot:
@@ -189,6 +198,7 @@ class _PluginStoreSnapshot:
     def __init__(self) -> None:
         self.contents: dict[Path, str | None] = {}
         self._manifests: dict[Path, list[Path]] = {}
+        self._store_roots: dict[Path, Path] = {}
         self._directories: dict[Path, os.stat_result] = {}
         self._selected: dict[Path, dict[Path, StoredPlugin]] = {}
         self._all: dict[Path, dict[Path, StoredPlugin]] = {}
@@ -200,7 +210,10 @@ class _PluginStoreSnapshot:
             }
         return self._selected[store.root].values()
 
-    def manifests(self, store: PluginStore) -> list[Path]:
+    def manifests(self, root: Path) -> list[Path]:
+        if root in self._store_roots:
+            return self._manifests[self._store_roots[root]]
+        store = PluginStore(root)
         if store.root not in self._manifests:
             # Read alongside the selected provenance. Parse outside the lock.
             with store.locked():
@@ -212,7 +225,29 @@ class _PluginStoreSnapshot:
                         self.contents[manifest] = _read_manifest_contents(manifest)
                         paths.append(manifest)
                 self._manifests[store.root] = paths
+        self._store_roots[root] = store.root
         return self._manifests[store.root]
+
+    def location(
+        self, directory: Path, roots: Iterable[Path], *, allow_unresolved: bool = False,
+    ) -> _PluginLocation:
+        try:
+            resolved = directory.resolve()
+        except OSError:
+            if not allow_unresolved:
+                raise
+            resolved = directory.absolute()
+        matches = []
+        for raw_root in roots:
+            root = Path(raw_root).expanduser()
+            try:
+                # A moved symlink must not reclassify a selected plugin as @local.
+                physical = self._store_roots.get(root) or root.resolve()
+                relative = resolved.relative_to(physical)
+            except (OSError, ValueError):
+                continue
+            matches.append((root, physical, relative))
+        return _PluginLocation(directory, resolved, _looks_like_versioned_store(resolved), tuple(matches))
 
     def unchanged(self, directory: Path) -> bool:
         # materialize(overwrite=True) swaps directories, even for the same version.
@@ -235,28 +270,17 @@ class _PluginStoreSnapshot:
         return self._all[root].get(path)
 
 
-def _validate_versioned_store_path(
-    plugin_dir: Path,
-    plugin_roots: Iterable[Path],
-    stores: _PluginStoreSnapshot,
-) -> str:
+def _validate_versioned_store_path(location: _PluginLocation, stores: _PluginStoreSnapshot) -> str:
     """Validate a store-backed plugin before exposing its manifest."""
-    if not _looks_like_versioned_store(plugin_dir):
+    if not location.versioned:
         return ""
-    resolved = plugin_dir.resolve() if plugin_dir.exists() else plugin_dir.absolute()
-    for raw_root in plugin_roots:
-        root = Path(raw_root).expanduser()
-        try:
-            root_resolved = root.resolve()
-            relative = resolved.relative_to(root_resolved)
-        except (OSError, ValueError):
-            continue
+    for root, root_resolved, relative in location.roots:
         if len(relative.parts) < 3:
             continue
-        if root.name.casefold() != "store" and not (plugin_dir / ".plugin-store.json").is_file():
+        if root.name.casefold() != "store" and not (location.directory / ".plugin-store.json").is_file():
             continue
         try:
-            record = stores.record(root_resolved, resolved)
+            record = stores.record(root_resolved, location.resolved)
         except Exception as exc:
             return f"invalid plugin store record: {exc}"
         if record is None:
@@ -268,26 +292,15 @@ def _validate_versioned_store_path(
 
 
 def _plugin_marketplace_for_manifest(
-    manifest_path: Path,
+    location: _PluginLocation,
     raw_manifest: Mapping[str, Any] | None,
-    plugin_roots: Iterable[Path],
     stores: _PluginStoreSnapshot,
 ) -> str:
     # Marketplace identity comes from the registry/store path, never from
     # self-authored manifest metadata.
-    plugin_dir = plugin_directory_for_manifest(manifest_path)
-    try:
-        resolved = plugin_dir.resolve()
-    except OSError:
-        resolved = plugin_dir.absolute()
     # Versioned stores use <root>/<marketplace>/<plugin>/<version>; cache
     # layouts use <root>/cache/<owner>/<plugin>/<version>.
-    for raw_root in plugin_roots:
-        root = Path(raw_root).expanduser()
-        try:
-            rel = resolved.relative_to(root.resolve())
-        except (OSError, ValueError):
-            continue
+    for root, root_resolved, rel in location.roots:
         parts = rel.parts
         if len(parts) == 1 and "@" in parts[0]:
             projected = parse_plugin_id(parts[0])
@@ -297,7 +310,7 @@ def _plugin_marketplace_for_manifest(
                 and is_valid_identifier(projected.name, projected.marketplace)
             ):
                 return projected.marketplace
-        if len(parts) == 1 and root.resolve() == plugin_install_root().resolve():
+        if len(parts) == 1 and root_resolved == plugin_install_root().resolve():
             # Older imports replaced '@' with '-', losing the market identity.
             # Recover only a projection backed by the validated canonical store;
             # an arbitrary directory/manifest cannot claim a marketplace.
@@ -306,21 +319,22 @@ def _plugin_marketplace_for_manifest(
                 legacy_folder = f"{record.name}-{record.marketplace}".strip(".-")[:80]
                 if record.active and record.name == manifest_name and parts[0] == legacy_folder:
                     return record.marketplace
-        if len(parts) >= 3 and parts[-1] and _looks_like_versioned_store(resolved):
+        if len(parts) >= 3 and parts[-1] and location.versioned:
             return str(parts[-3])
         if len(parts) >= 4 and parts[0].casefold() == "cache":
             return str(parts[1])
     return "local"
 
 def _manifest_source_descriptor(
-    plugin_dir: Path,
+    location: _PluginLocation,
     marketplace: str,
     stores: _PluginStoreSnapshot,
 ) -> dict[str, Any]:
     # A manifest is untrusted plugin content and cannot self-attest a trusted
     # Git/GitHub/NPM provenance.  A versioned store record is written by the
     # installer boundary and may carry the verified source descriptor.
-    if _looks_like_versioned_store(plugin_dir):
+    plugin_dir = location.directory
+    if location.versioned:
         try:
             record = stores.record(plugin_dir.parents[2], plugin_dir.absolute())
             if record is not None and isinstance(record.source, Mapping) and record.source.get("source"):

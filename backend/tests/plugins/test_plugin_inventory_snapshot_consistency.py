@@ -299,3 +299,43 @@ def test_same_version_replacement_cannot_mix_previous_policy_with_new_tools(vers
     assert updated["mcp_server_names"] == ["replacement"]
     assert updated["source_descriptor"] == descriptor
     assert not updated["enabled"] and not updated["trust"]["allowed"]
+
+
+@pytest.mark.parametrize("swap_after", ["discovery", "validation"])
+def test_marketplace_tracks_the_selected_store_when_a_root_alias_moves(
+    versioned_plugins, monkeypatch, tmp_path, swap_after,
+):
+    from backend.plugins.store import PluginStore
+
+    store, _, active = versioned_plugins
+    other = PluginStore(tmp_path / "alternate" / "store")
+    replacement = other.materialize(
+        tmp_path / active.version, name=active.name, marketplace="other", version=active.version,
+    )
+    link = tmp_path / "current"
+    try:
+        link.symlink_to(store.root, target_is_directory=True)
+    except OSError as exc:
+        if os.name == "nt":
+            pytest.skip(f"Directory symlinks unavailable: {exc}")
+        raise
+    monkeypatch.chdir(tmp_path)
+    config = {"plugins": {"demo@local": {"enabled": True}, "demo@other": {"enabled": True}}}
+    monkeypatch.setattr(plugins, "_load_settings_json", lambda: config)
+    hook = "_load_plugin_manifest" if swap_after == "discovery" else "_validate_versioned_store_path"
+    original = getattr(plugins, hook)
+
+    def redirect(*args, **kwargs):
+        result = original(*args, **kwargs)
+        link.unlink()
+        link.symlink_to(other.root, target_is_directory=True)
+        return result
+
+    def read():
+        (item,) = plugins.get_plugin_snapshot([Path("current")])["plugins"]
+        return item["enabled"], item["id"], item["path"], item["store_valid"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plugins, hook, redirect)
+        assert read() == (False, "demo@trusted", str(active.path), True)
+    assert read() == (True, "demo@other", str(replacement.path), True)

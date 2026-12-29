@@ -37,7 +37,6 @@ from backend.plugins.manifest import (
     _declared_plugin_component_path,
     _filesystem_path_key,
     _iter_hook_maps,
-    _looks_like_versioned_store,
     _load_plugin_manifest,
     _manifest_component_counts,
     _manifest_mcp_server_names,
@@ -353,18 +352,14 @@ def get_plugin_settings(
         loaded_manifests[manifest_path.expanduser().absolute()] = loaded
         raw_manifest = loaded.payload if loaded is not None else None
         name = str((raw_manifest or {}).get("name") or "").strip() or plugin_dir.name
-        store_validation_error = _validate_versioned_store_path(plugin_dir, roots, stores)
-        marketplace = _plugin_marketplace_for_manifest(
-            manifest_path,
-            raw_manifest,
-            roots,
-            stores,
-        )
+        location = stores.location(plugin_dir, roots)
+        store_validation_error = _validate_versioned_store_path(location, stores)
+        marketplace = _plugin_marketplace_for_manifest(location, raw_manifest, stores)
         plugin_id = plugin_id_for_name(name, marketplace)
         identity_valid = bool(plugin_id)
         # A path is provenance, not identity.  Keep separate installations of
         # the same name from different marketplaces visible and deterministic.
-        path_key = str(plugin_dir.resolve()) if plugin_dir.exists() else str(plugin_dir.absolute())
+        path_key = str(location.resolved) if plugin_dir.exists() else str(plugin_dir.absolute())
         key = f"{plugin_id.casefold()}::{_filesystem_path_key(path_key)}"
         entry = inventory.setdefault(
             key,
@@ -378,7 +373,7 @@ def get_plugin_settings(
                 "provenance": {
                     "manifest_path": str(manifest_path),
                     "root": str(plugin_dir),
-                    "store": "versioned" if _looks_like_versioned_store(plugin_dir) else "legacy",
+                    "store": "versioned" if location.versioned else "legacy",
                 },
                 "displayName": "",
                 "description": "",
@@ -439,9 +434,7 @@ def get_plugin_settings(
                     str(item).strip() for item in [*entry.get("dependencies", []), *dependencies]
                     if isinstance(item, str) and item.strip()
                 }, key=str.casefold)
-            entry["source_descriptor"] = _manifest_source_descriptor(
-                plugin_dir, marketplace, stores,
-            )
+            entry["source_descriptor"] = _manifest_source_descriptor(location, marketplace, stores)
         if entry.get("manifest_format") == "agent_plugin":
             entry["runtime_support"].update(hooks=False, extensions=False, apps=False)
         from backend.plugins.manifest import _manifest_app_declarations
@@ -804,9 +797,11 @@ async def remove_plugin(
     stores = _PluginStoreSnapshot()
     for manifest in _iter_plugin_manifests([install_root]):
         manifest_name = plugin_name_from_manifest(manifest)
-        marketplace = _plugin_marketplace_for_manifest(manifest, _read_plugin_manifest(manifest), [install_root], stores)
+        directory = plugin_directory_for_manifest(manifest)
+        location = stores.location(directory, [install_root], allow_unresolved=True)
+        marketplace = _plugin_marketplace_for_manifest(location, _read_plugin_manifest(manifest), stores)
         if normalize_plugin_id(plugin_id_for_name(manifest_name, marketplace)) == normalize_plugin_id(plugin_id):
-            installed_paths.append(plugin_directory_for_manifest(manifest))
+            installed_paths.append(directory)
     removal_root = install_root / ".removals" / uuid4().hex
     moved: list[tuple[Path, Path]] = []
     store_removal: Any | None = None
