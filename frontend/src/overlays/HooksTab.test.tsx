@@ -436,3 +436,29 @@ it("W11SET-09: surfaces trust.overridden warning when another configuration laye
   expect((await within(dialog).findByTestId("hooks-trust-overridden-banner")).textContent).toContain("另一配置层覆盖");
 });
 
+it("B39-W4: renders 49173 postCompact, permissionRequest, agentHandler, and switch tooltip messages", async () => {
+  mocks.fetch.mockResolvedValueOnce(response({
+    hooks: [
+      { ...hook, key: "pc", event: "post_compact", handler_type: "agent", command: null, prompt: "Summarize after compact", trust_status: "untrusted" },
+      { ...hook, key: "pr", event: "permission_request", handler_type: "command", command: "echo approve", trust_status: "trusted", is_managed: true, source: "admin" },
+    ],
+    warnings: [],
+    errors: [],
+  }));
+  render(<HooksTab />);
+  const userDialog = await openSource("用户配置");
+  const pcRegion = within(userDialog).getByRole("region", { name: "PostCompact" });
+  expect(within(pcRegion).getByText("在压缩对话后")).toBeTruthy();
+  fireEvent.click(within(pcRegion).getByRole("button", { name: "钩子 1" }));
+  expect(within(pcRegion).getByText("智能体")).toBeTruthy();
+  expect(within(pcRegion).getByRole("switch").getAttribute("title")).toBe("钩子在标记为可信之前保持禁用");
+  expect(within(pcRegion).getByRole("button", { name: "打开配置文件" })).toBeTruthy();
+  fireEvent.click(within(userDialog).getByRole("button", { name: "关闭" }));
+
+  const adminDialog = await openSource("管理员");
+  const prRegion = within(adminDialog).getByRole("region", { name: "PermissionRequest" });
+  expect(within(prRegion).getByText("当请求权限时")).toBeTruthy();
+  expect(within(prRegion).getByRole("switch").getAttribute("title")).toBe("受管理的钩子始终开启。");
+  expect(within(prRegion).queryByRole("button", { name: "打开配置文件" })).toBeNull();
+});
+

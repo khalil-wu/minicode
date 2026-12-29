@@ -6,6 +6,23 @@ export type PullRequestFilterState = "open" | "closed" | "merged" | "all";
 export type PullRequestDiffSide = "LEFT" | "RIGHT";
 export type PullRequestCommentSubjectType = "line" | "file";
 export type PullRequestCommentType = "issue" | "review" | "discussion";
+export type PullRequestCiStatus = "success" | "failure" | "pending" | "neutral" | "unknown";
+
+export interface WorkspacePullRequestReviewer {
+  login: string;
+  name?: string;
+  avatarUrl?: string;
+  state?: "approved" | "changes_requested" | "commented" | "dismissed" | "waiting" | string;
+}
+
+export interface WorkspacePullRequestStatusRollup {
+  state: PullRequestCiStatus;
+  total: number;
+  success: number;
+  failure: number;
+  pending: number;
+  neutral: number;
+}
 
 export interface PullRequestTargetIdentity {
   provider: PullRequestProvider;
@@ -27,13 +44,18 @@ export interface WorkspacePullRequestItem {
   url: string;
   headRefName: string;
   baseRefName: string;
-  author?: { login?: string; name?: string } | null;
+  author?: { login?: string; name?: string; avatarUrl?: string } | null;
   updatedAt?: string;
   additions?: number;
   deletions?: number;
   changedFiles?: number;
   reviewDecision?: string;
   mergeable?: string;
+  commentCount?: number;
+  requestedReviewers?: WorkspacePullRequestReviewer[];
+  reviewers?: WorkspacePullRequestReviewer[];
+  ciStatus?: PullRequestCiStatus;
+  statusRollup?: WorkspacePullRequestStatusRollup | null;
 }
 
 export interface WorkspacePullRequestListResponse {
@@ -41,6 +63,8 @@ export interface WorkspacePullRequestListResponse {
   eligible: boolean;
   authenticated: boolean;
   provider?: PullRequestProvider;
+  viewerLogin?: string | null;
+  partial?: boolean;
   items: WorkspacePullRequestItem[];
   message: string;
 }
@@ -798,6 +822,188 @@ export const discardWorkspacePullRequestPendingReview = (
     },
   );
 
+const VALID_CI_STATUSES = new Set<PullRequestCiStatus>([
+  "success",
+  "failure",
+  "pending",
+  "neutral",
+  "unknown",
+]);
+
+function normalizeReviewerState(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const upper = raw.trim().toUpperCase();
+  if (!upper) return undefined;
+  if (upper === "APPROVED") return "approved";
+  if (upper === "CHANGES_REQUESTED" || upper === "REQUEST_CHANGES") return "changes_requested";
+  if (upper === "COMMENTED") return "commented";
+  if (upper === "DISMISSED") return "dismissed";
+  if (upper === "PENDING" || upper === "WAITING" || upper === "REVIEW_REQUIRED" || upper === "UNREVIEWED") {
+    return "waiting";
+  }
+  return raw.trim().toLowerCase();
+}
+
+function normalizeReviewerList(raw: unknown, defaultState?: string): WorkspacePullRequestReviewer[] {
+  if (!Array.isArray(raw)) return [];
+  const out: WorkspacePullRequestReviewer[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const login = String(rec.login ?? rec.username ?? rec.slug ?? "").trim();
+    const name = String(rec.name ?? "").trim();
+    const key = (login || name).toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const avatarRaw = typeof rec.avatarUrl === "string"
+      ? rec.avatarUrl
+      : typeof rec.avatar_url === "string"
+        ? rec.avatar_url
+        : "";
+    const state = normalizeReviewerState(rec.state) ?? defaultState;
+    out.push({
+      login: login || name,
+      ...(name ? { name } : {}),
+      ...(avatarRaw.trim() ? { avatarUrl: avatarRaw.trim() } : {}),
+      ...(state ? { state } : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeCiStatus(raw: unknown): PullRequestCiStatus | undefined {
+  if (typeof raw !== "string") return undefined;
+  const lower = raw.trim().toLowerCase() as PullRequestCiStatus;
+  return VALID_CI_STATUSES.has(lower) ? lower : undefined;
+}
+
+function normalizeStatusRollup(raw: unknown): WorkspacePullRequestStatusRollup | null | undefined {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const state = normalizeCiStatus(rec.state) ?? "unknown";
+  const toCount = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0);
+  const success = toCount(rec.success);
+  const failure = toCount(rec.failure);
+  const pending = toCount(rec.pending);
+  const neutral = toCount(rec.neutral);
+  const total = typeof rec.total === "number" && Number.isFinite(rec.total) && rec.total >= 0
+    ? Math.trunc(rec.total)
+    : success + failure + pending + neutral;
+  return { state, total, success, failure, pending, neutral };
+}
+
+function deriveCiFromRawChecks(rawChecks: unknown): { ciStatus: PullRequestCiStatus; statusRollup: WorkspacePullRequestStatusRollup } | null {
+  if (!Array.isArray(rawChecks) || rawChecks.length === 0) return null;
+  let success = 0;
+  let failure = 0;
+  let pending = 0;
+  let neutral = 0;
+  for (const entry of rawChecks) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const conclusion = String(rec.conclusion ?? "").trim().toUpperCase();
+    const state = String(rec.state ?? "").trim().toUpperCase();
+    const status = String(rec.status ?? "").trim().toUpperCase();
+    const token = conclusion || state;
+    if (["FAILURE", "FAILED", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE", "CANCELLED", "CANCELED"].includes(token)) {
+      failure += 1;
+    } else if (token === "SUCCESS") {
+      success += 1;
+    } else if (["NEUTRAL", "SKIPPED"].includes(token)) {
+      neutral += 1;
+    } else if (token || status) {
+      pending += 1;
+    }
+  }
+  const total = success + failure + pending + neutral;
+  if (total === 0) return null;
+  const ciStatus: PullRequestCiStatus = failure > 0
+    ? "failure"
+    : pending > 0
+      ? "pending"
+      : success > 0
+        ? "success"
+        : neutral > 0
+          ? "neutral"
+          : "unknown";
+  return {
+    ciStatus,
+    statusRollup: { state: ciStatus, total, success, failure, pending, neutral },
+  };
+}
+
+export function normalizeWorkspacePullRequestItem(raw: Record<string, unknown>): WorkspacePullRequestItem {
+  const base = raw as unknown as WorkspacePullRequestItem;
+  const rawAuthor = raw.author;
+  let author: WorkspacePullRequestItem["author"] = base.author;
+  if (rawAuthor && typeof rawAuthor === "object") {
+    const a = rawAuthor as Record<string, unknown>;
+    const avatarRaw = typeof a.avatarUrl === "string"
+      ? a.avatarUrl
+      : typeof a.avatar_url === "string"
+        ? a.avatar_url
+        : "";
+    author = {
+      ...(typeof a.login === "string" ? { login: a.login } : {}),
+      ...(typeof a.name === "string" ? { name: a.name } : {}),
+      ...(avatarRaw.trim() ? { avatarUrl: avatarRaw.trim() } : {}),
+    };
+  }
+  const requestedRaw = raw.requested_reviewers ?? raw.requestedReviewers ?? raw.reviewRequests;
+  const requestedReviewers = normalizeReviewerList(requestedRaw, "waiting");
+  const hasExplicitReviewers = Array.isArray(raw.reviewers);
+  let reviewers = hasExplicitReviewers
+    ? normalizeReviewerList(raw.reviewers)
+    : [];
+  if (!hasExplicitReviewers) {
+    const byLogin = new Map<string, WorkspacePullRequestReviewer>();
+    if (Array.isArray(raw.reviews)) {
+      for (const rv of raw.reviews) {
+        if (!rv || typeof rv !== "object") continue;
+        const rrec = rv as Record<string, unknown>;
+        const rauth = rrec.author;
+        if (!rauth || typeof rauth !== "object") continue;
+        const [normalized] = normalizeReviewerList([{ ...(rauth as Record<string, unknown>), state: rrec.state }]);
+        if (normalized) byLogin.set(normalized.login.toLowerCase(), normalized);
+      }
+    }
+    for (const req of requestedReviewers) {
+      byLogin.set(req.login.toLowerCase(), req);
+    }
+    reviewers = Array.from(byLogin.values());
+  }
+  const statusRollupParsed = normalizeStatusRollup(raw.status_rollup ?? raw.statusRollup);
+  let ciStatus = normalizeCiStatus(raw.ci_status ?? raw.ciStatus) ?? statusRollupParsed?.state;
+  let statusRollup: WorkspacePullRequestStatusRollup | null | undefined = statusRollupParsed;
+  if (!ciStatus || statusRollup === undefined) {
+    const derived = deriveCiFromRawChecks(raw.statusCheckRollup);
+    if (derived) {
+      if (!ciStatus) ciStatus = derived.ciStatus;
+      if (statusRollup === undefined) statusRollup = derived.statusRollup;
+    }
+  }
+  const rawCommentCount = raw.commentCount ?? raw.comment_count ?? (
+    raw.summary && typeof raw.summary === "object"
+      ? (raw.summary as Record<string, unknown>).commentCount
+      : undefined
+  );
+  const commentCount = typeof rawCommentCount === "number" && Number.isFinite(rawCommentCount) && rawCommentCount >= 0
+    ? Math.trunc(rawCommentCount)
+    : undefined;
+
+  return {
+    ...base,
+    author,
+    ...(requestedReviewers.length > 0 || Array.isArray(requestedRaw) ? { requestedReviewers } : {}),
+    ...(reviewers.length > 0 || hasExplicitReviewers ? { reviewers } : {}),
+    ...(ciStatus ? { ciStatus } : {}),
+    ...(statusRollup !== undefined ? { statusRollup } : {}),
+    ...(commentCount !== undefined ? { commentCount } : {}),
+  };
+}
+
 export async function fetchWorkspacePullRequests(
   workingDirectory: string,
   state: PullRequestFilterState = "open",
@@ -818,13 +1024,23 @@ export async function fetchWorkspacePullRequests(
   if (!response.ok) {
     throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
   }
-  const data = (await response.json()) as Partial<WorkspacePullRequestListResponse>;
+  const data = (await response.json()) as Record<string, unknown>;
+  const rawViewer = data?.viewer_login ?? data?.viewerLogin;
+  const viewerLogin = typeof rawViewer === "string" && rawViewer.trim() ? rawViewer.trim() : null;
+  const partial = data?.partial === true || data?.isPartial === true;
+  const rawItems = Array.isArray(data?.items) ? data.items : [];
   return {
     available: Boolean(data?.available),
     eligible: Boolean(data?.eligible),
     authenticated: Boolean(data?.authenticated),
-    provider: data?.provider ?? target?.provider ?? "github",
-    items: Array.isArray(data?.items) ? data.items : [],
+    provider: (data?.provider as PullRequestProvider | undefined) ?? target?.provider ?? "github",
+    viewerLogin,
+    ...(partial ? { partial: true } : {}),
+    items: rawItems.map((entry) =>
+      entry && typeof entry === "object"
+        ? normalizeWorkspacePullRequestItem(entry as Record<string, unknown>)
+        : (entry as WorkspacePullRequestItem),
+    ),
     message: typeof data?.message === "string" ? data.message : "",
   };
 }

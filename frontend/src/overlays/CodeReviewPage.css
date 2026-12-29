@@ -569,11 +569,107 @@
   text-transform: uppercase;
 }
 
+.mc-cr-avatar-img {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  object-fit: cover;
+  display: block;
+}
+
 .mc-cr-author-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mc-cr-reviewer-stack {
+  display: inline-flex;
+  align-items: center;
+}
+
+.mc-cr-reviewer-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 1.5px var(--surface-base);
+}
+
+.mc-cr-reviewer-avatar-wrap + .mc-cr-reviewer-avatar-wrap {
+  margin-left: -6px;
+}
+
+.mc-cr-reviewer-state-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--surface-base);
+  background: var(--text-tertiary);
+  box-sizing: border-box;
+}
+
+.mc-cr-reviewer-state-dot[data-review-state="approved"] {
+  background: var(--state-success, #3fb950);
+}
+
+.mc-cr-reviewer-state-dot[data-review-state="changes_requested"] {
+  background: var(--state-danger, #f85149);
+}
+
+.mc-cr-reviewer-state-dot[data-review-state="commented"] {
+  background: var(--state-warning, #d29922);
+}
+
+.mc-cr-reviewer-overflow {
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mc-cr-ci-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--text-tertiary);
+}
+
+.mc-cr-ci-dot[data-ci-status="success"] {
+  background: var(--state-success, #3fb950);
+}
+
+.mc-cr-ci-dot[data-ci-status="failure"] {
+  background: var(--state-danger, #f85149);
+}
+
+.mc-cr-ci-dot[data-ci-status="pending"] {
+  background: var(--state-warning, #d29922);
+}
+
+.mc-cr-ci-dot[data-ci-status="neutral"] {
+  background: var(--text-tertiary);
+  opacity: 0.7;
+}
+
+.mc-cr-viewer-fallback-banner {
+  margin: 0 12px 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-soft, var(--surface-hover));
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .mc-cr-reviewer-empty {

@@ -110,7 +110,7 @@ it("pins shortcuts from the Codex options menu and the customize mode, then rese
   render(<NewTabPage actions={actions(false)} onSelect={vi.fn()} />);
   const tiles = () => Array.from(document.querySelectorAll(".mc-new-tab-grid > button")).map(button => button.textContent);
   fireEvent.click(screen.getByRole("button", { name: "更多工具和快捷方式选项" }));
-  fireEvent.click(screen.getByRole("button", { name: "取消固定 浏览器" }));
+  fireEvent.click(screen.getByRole("button", { name: "取消置顶 浏览器" }));
   expect(tiles()).toEqual(["聊天", "终端", "文件"]);
   const stored = JSON.parse(localStorage.getItem("minicode.newTab.pins")!);
   expect(stored.pins).toEqual(["sidechat", "terminal", "files"]);
@@ -169,11 +169,11 @@ it("lets keyboard users reach every tool and pin button via Tab/Shift+Tab/Arrows
     });
   }
   expect(visited.map(item => item.label)).toEqual([
-    "聊天", "取消固定 聊天",
-    "变更", "固定 变更",
-    "终端", "取消固定 终端",
-    "文件", "取消固定 文件",
-    "浏览器", "取消固定 浏览器",
+    "聊天", "取消置顶 聊天",
+    "变更", "置顶 变更",
+    "终端", "取消置顶 终端",
+    "文件", "取消置顶 文件",
+    "浏览器", "取消置顶 浏览器",
     "自定义",
     "聊天",
   ]);
@@ -185,11 +185,11 @@ it("lets keyboard users reach every tool and pin button via Tab/Shift+Tab/Arrows
 
   fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
   const lastPin = document.activeElement as HTMLButtonElement;
-  expect(lastPin.getAttribute("aria-label")).toBe("取消固定 浏览器");
+  expect(lastPin.getAttribute("aria-label")).toBe("取消置顶 浏览器");
   expect(fireEvent.keyDown(lastPin, { key: " " })).toBe(true);
   fireEvent.click(lastPin);
   expect(onSelect).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "固定 浏览器" }).getAttribute("aria-pressed")).toBe("false");
+  expect(screen.getByRole("button", { name: "置顶 浏览器" }).getAttribute("aria-pressed")).toBe("false");
   expect(screen.getByRole("menu")).toBeTruthy();
 
   fireEvent.keyDown(menu, { key: "End" });
@@ -517,7 +517,7 @@ it("FE-NEWTAB-RECENT-CLICK-EXPIRY-NOT-REFRESHED: schedules expiration refresh at
   vi.setSystemTime(base);
   localStorage.setItem("minicode.newTab.clicks", JSON.stringify([{ id: "browser", at: base }]));
   fireEvent.click(screen.getByRole("button", { name: "更多工具和快捷方式选项" }));
-  fireEvent.click(screen.getByRole("button", { name: "取消固定 浏览器" }));
+  fireEvent.click(screen.getByRole("button", { name: "取消置顶 浏览器" }));
   expect(tiles()).toEqual(["聊天", "终端", "文件"]);
   act(() => {
     vi.advanceTimersByTime(weekMs + 1000);
@@ -525,6 +525,38 @@ it("FE-NEWTAB-RECENT-CLICK-EXPIRY-NOT-REFRESHED: schedules expiration refresh at
   expect(tiles()).toEqual(["聊天", "终端", "文件"]);
 
   // Cleanup clears active expiry timers
+  view.unmount();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("shows newPluginBadge for recently installed plugin actions and expires it after 14 days", () => {
+  vi.useFakeTimers();
+  const base = new Date("2026-12-29T10:00:00.000Z").getTime();
+  vi.setSystemTime(base);
+  const badgeMs = 12096e5;
+  const freshActions: NewTabAction[] = [
+    ...actions(false),
+    { id: "plugin-fresh", title: "Fresh Plugin", icon: <span />, pluginInstalledAtMs: base - badgeMs + 2000 },
+    { id: "plugin-old", title: "Old Plugin", icon: <span />, pluginInstalledAtMs: base - badgeMs - 1000 },
+  ];
+
+  const view = render(
+    <LanguageProvider locale="en-US">
+      <NewTabPage actions={freshActions} onSelect={vi.fn()} />
+    </LanguageProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "More tools and shortcut options" }));
+  const menu = screen.getByRole("menu", { name: "More tools and shortcut options" });
+  const freshBtn = within(menu).getByRole("button", { name: /^Fresh Plugin/ });
+  const oldBtn = within(menu).getByRole("button", { name: /^Old Plugin/ });
+  expect(freshBtn.querySelector("[data-new-plugin-badge]")?.textContent).toBe("New");
+  expect(oldBtn.querySelector("[data-new-plugin-badge]")).toBeNull();
+
+  act(() => {
+    vi.advanceTimersByTime(2000);
+  });
+  expect(freshBtn.querySelector("[data-new-plugin-badge]")).toBeNull();
   view.unmount();
   expect(vi.getTimerCount()).toBe(0);
 });

@@ -72,6 +72,7 @@ import {
   type WorkspacePullRequestComment,
   type WorkspacePullRequestDetail,
   type WorkspacePullRequestItem,
+  type WorkspacePullRequestReviewer,
 } from "../protocol/workspace-prs";
 import { isImeComposingEvent, useEscapeKey } from "../hooks/useFocusTrap";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -287,7 +288,68 @@ function groupCreatedSections(items: WorkspacePullRequestItem[]): InboxSection[]
   return ordered.filter((section) => section.items.length > 0);
 }
 
-function groupReviewingSections(items: WorkspacePullRequestItem[]): InboxSection[] {
+function getItemReviewers(item: WorkspacePullRequestItem): WorkspacePullRequestReviewer[] {
+  if (Array.isArray(item.reviewers) && item.reviewers.length > 0) return item.reviewers;
+  if (Array.isArray(item.requestedReviewers) && item.requestedReviewers.length > 0) return item.requestedReviewers;
+  return [];
+}
+
+function reviewerMatchesLogin(item: WorkspacePullRequestItem, viewerLoginLower: string): boolean {
+  const candidates = [
+    ...(Array.isArray(item.requestedReviewers) ? item.requestedReviewers : []),
+    ...(Array.isArray(item.reviewers) ? item.reviewers : []),
+  ];
+  return candidates.some((rv) => rv.login?.trim().toLowerCase() === viewerLoginLower);
+}
+
+function getViewerReviewState(item: WorkspacePullRequestItem, viewerLoginLower: string): string | null {
+  if (Array.isArray(item.reviewers)) {
+    const match = item.reviewers.find((rv) => rv.login?.trim().toLowerCase() === viewerLoginLower);
+    if (match?.state) return match.state.toLowerCase();
+  }
+  if (Array.isArray(item.requestedReviewers) && item.requestedReviewers.some((rv) => rv.login?.trim().toLowerCase() === viewerLoginLower)) {
+    return "waiting";
+  }
+  return null;
+}
+
+function formatCiRollupLabel(item: WorkspacePullRequestItem, isEn: boolean): string {
+  const status = item.ciStatus ?? item.statusRollup?.state;
+  const rollup = item.statusRollup;
+  const baseLabel = status === "success"
+    ? (isEn ? "Checks passing" : "检查通过")
+    : status === "failure"
+      ? (isEn ? "Checks failing" : "检查失败")
+      : status === "pending"
+        ? (isEn ? "Checks pending" : "检查进行中")
+        : status === "neutral"
+          ? (isEn ? "Checks neutral/skipped" : "检查已跳过")
+          : (isEn ? "Checks unknown" : "检查状态未知");
+  if (!rollup || rollup.total <= 0) return baseLabel;
+  const parts: string[] = [];
+  if (rollup.success > 0) parts.push(isEn ? `${rollup.success} passed` : `${rollup.success} 通过`);
+  if (rollup.failure > 0) parts.push(isEn ? `${rollup.failure} failed` : `${rollup.failure} 失败`);
+  if (rollup.pending > 0) parts.push(isEn ? `${rollup.pending} pending` : `${rollup.pending} 进行中`);
+  if (rollup.neutral > 0) parts.push(isEn ? `${rollup.neutral} neutral` : `${rollup.neutral} 跳过`);
+  return parts.length > 0 ? `${baseLabel} (${parts.join(", ")})` : baseLabel;
+}
+
+function formatReviewerStatusLabel(state: string | undefined, isEn: boolean): string {
+  switch ((state || "").toLowerCase()) {
+    case "approved":
+      return isEn ? "Approved" : "已批准";
+    case "changes_requested":
+      return isEn ? "Changes requested" : "请求修改";
+    case "commented":
+      return isEn ? "Commented" : "已评论";
+    case "dismissed":
+      return isEn ? "Dismissed" : "已忽略";
+    default:
+      return isEn ? "Awaiting review" : "等待审查";
+  }
+}
+
+function groupReviewingSections(items: WorkspacePullRequestItem[], viewerLoginLower: string | null = null): InboxSection[] {
   const awaiting: WorkspacePullRequestItem[] = [];
   const reviewed: WorkspacePullRequestItem[] = [];
   const merged: WorkspacePullRequestItem[] = [];
@@ -300,11 +362,18 @@ function groupReviewingSections(items: WorkspacePullRequestItem[]): InboxSection
       continue;
     }
     if (item.isDraft) continue;
-    const decision = (item.reviewDecision || "").toUpperCase();
-    if (decision === "APPROVED" || decision === "CHANGES_REQUESTED") {
+    const viewerState = viewerLoginLower ? getViewerReviewState(item, viewerLoginLower) : null;
+    if (viewerState === "approved" || viewerState === "changes_requested" || viewerState === "commented") {
       reviewed.push(item);
-    } else {
+    } else if (viewerState === "waiting") {
       awaiting.push(item);
+    } else {
+      const decision = (item.reviewDecision || "").toUpperCase();
+      if (decision === "APPROVED" || decision === "CHANGES_REQUESTED") {
+        reviewed.push(item);
+      } else {
+        awaiting.push(item);
+      }
     }
   }
 
@@ -439,6 +508,7 @@ export function CodeReviewPage({
   const [sectionLimits, setSectionLimits] = useState<Record<string, number>>({});
 
   const [items, setItems] = useState<WorkspacePullRequestItem[]>([]);
+  const [viewerLogin, setViewerLogin] = useState<string | null>(null);
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState("");
   const [emptyReason, setEmptyReason] = useState("");
@@ -771,6 +841,7 @@ export function CodeReviewPage({
     if (!workingDirectory && !hasExplicitTarget) {
       setListLoading(false);
       setItems([]);
+      setViewerLogin(null);
       setListError("");
       setEmptyReason(tr("请先选择或打开一个工作区目录"));
       return;
@@ -784,12 +855,14 @@ export function CodeReviewPage({
       const res = await fetchWorkspacePullRequests(workingDirectory, "all", 50, controller.signal, listTarget);
       if (controller.signal.aborted || requestSeq !== listSeqRef.current) return;
       setItems(res.items);
+      setViewerLogin(res.viewerLogin?.trim() || null);
       if (res.items.length === 0) {
         setEmptyReason(res.message || "");
       }
     } catch (error) {
       if (controller.signal.aborted || requestSeq !== listSeqRef.current) return;
       setItems([]);
+      setViewerLogin(null);
       setListError(error instanceof Error ? error.message : String(error));
     } finally {
       if (requestSeq === listSeqRef.current) {
@@ -1935,9 +2008,26 @@ export function CodeReviewPage({
     [recentDropdownOpen, trimmedQuery, recentReviews],
   );
 
+  const normalizedViewerLogin = useMemo(
+    () => (viewerLogin && viewerLogin.trim() ? viewerLogin.trim().toLowerCase() : null),
+    [viewerLogin],
+  );
+
+  const createdItems = useMemo(() => {
+    if (!normalizedViewerLogin) return items;
+    return items.filter((item) => item.author?.login?.trim().toLowerCase() === normalizedViewerLogin);
+  }, [items, normalizedViewerLogin]);
+
+  const reviewingItems = useMemo(() => {
+    if (!normalizedViewerLogin) return [];
+    return items.filter((item) => reviewerMatchesLogin(item, normalizedViewerLogin));
+  }, [items, normalizedViewerLogin]);
+
   const inboxSections = useMemo(
-    () => (inboxTab === "created" ? groupCreatedSections(items) : groupReviewingSections(items)),
-    [inboxTab, items],
+    () => (inboxTab === "created"
+      ? groupCreatedSections(createdItems)
+      : groupReviewingSections(reviewingItems, normalizedViewerLogin)),
+    [inboxTab, createdItems, reviewingItems, normalizedViewerLogin],
   );
 
   const toggleSectionCollapsed = (sectionId: InboxSectionId) => {
@@ -1974,6 +2064,12 @@ export function CodeReviewPage({
       formatMessage({ id: "codeReview.inbox.noTime" }),
     );
     const rowTitle = item.title || `${refPrefix}${item.number}`;
+    const reviewers = getItemReviewers(item);
+    const visibleReviewers = reviewers.slice(0, 3);
+    const extraReviewerCount = Math.max(0, reviewers.length - visibleReviewers.length);
+    const ciStatus = item.ciStatus ?? item.statusRollup?.state;
+    const showCiDot = ciStatus === "success" || ciStatus === "failure" || ciStatus === "pending" || ciStatus === "neutral";
+    const ciLabel = showCiDot ? formatCiRollupLabel(item, isEn) : "";
     return (
       <div
         key={`${item.provider ?? provider}:${item.url || item.number}`}
@@ -2002,22 +2098,76 @@ export function CodeReviewPage({
               {repo.short ? `${repo.short} ` : ""}{refPrefix}{item.number}
             </span>
           </span>
+          {showCiDot && (
+            <span
+              className="mc-cr-ci-dot"
+              data-ci-status={ciStatus}
+              data-testid={`cr-ci-dot:${item.number}`}
+              role="img"
+              aria-label={ciLabel}
+              title={ciLabel}
+            />
+          )}
         </span>
         {showAuthor && (
           <span role="gridcell" className="mc-cr-col-author" title={authorLabel}>
-            <span className="mc-cr-avatar" aria-label={formatMessage({ id: "codeReview.inbox.authorAvatar" }, { author: authorLabel })}>
-              {getInitials(authorLabel)}
-            </span>
+            {item.author?.avatarUrl && isSafeHttpUrl(item.author.avatarUrl) ? (
+              <img
+                src={item.author.avatarUrl}
+                alt=""
+                className="mc-cr-avatar-img"
+                aria-label={formatMessage({ id: "codeReview.inbox.authorAvatar" }, { author: authorLabel })}
+              />
+            ) : (
+              <span className="mc-cr-avatar" aria-label={formatMessage({ id: "codeReview.inbox.authorAvatar" }, { author: authorLabel })}>
+                {getInitials(authorLabel)}
+              </span>
+            )}
             <span className="mc-cr-author-name">{authorLabel}</span>
           </span>
         )}
-        <span role="gridcell" className="mc-cr-col-reviewers">
-          <span
-            className="mc-cr-reviewer-empty"
-            role="img"
-            aria-label={formatMessage({ id: "pullRequestDetail.reviews.empty" })}
-            title={formatMessage({ id: "pullRequestDetail.reviews.empty" })}
-          />
+        <span role="gridcell" className="mc-cr-col-reviewers" data-testid={`cr-reviewers:${item.number}`}>
+          {reviewers.length > 0 ? (
+            <span className="mc-cr-reviewer-stack">
+              {visibleReviewers.map((rv) => {
+                const display = rv.name || rv.login;
+                const statusLabel = formatReviewerStatusLabel(rv.state, isEn);
+                const accessible = `${display}, ${statusLabel}`;
+                return (
+                  <span
+                    key={rv.login}
+                    className="mc-cr-reviewer-avatar-wrap"
+                    data-review-state={rv.state || "waiting"}
+                    role="img"
+                    aria-label={accessible}
+                    title={accessible}
+                  >
+                    {rv.avatarUrl && isSafeHttpUrl(rv.avatarUrl) ? (
+                      <img src={rv.avatarUrl} alt="" className="mc-cr-avatar-img" />
+                    ) : (
+                      <span className="mc-cr-avatar">{getInitials(display)}</span>
+                    )}
+                    <span className="mc-cr-reviewer-state-dot" data-review-state={rv.state || "waiting"} aria-hidden="true" />
+                  </span>
+                );
+              })}
+              {extraReviewerCount > 0 && (
+                <span
+                  className="mc-cr-reviewer-overflow"
+                  title={reviewers.slice(3).map((rv) => rv.name || rv.login).join(", ")}
+                >
+                  +{extraReviewerCount}
+                </span>
+              )}
+            </span>
+          ) : (
+            <span
+              className="mc-cr-reviewer-empty"
+              role="img"
+              aria-label={formatMessage({ id: "pullRequestDetail.reviews.empty" })}
+              title={formatMessage({ id: "pullRequestDetail.reviews.empty" })}
+            />
+          )}
         </span>
         <span role="gridcell" className="mc-cr-col-updated">
           <time
@@ -2325,10 +2475,24 @@ export function CodeReviewPage({
                     ? formatMessage({ id: "codeReview.inbox.noReviewRequests" })
                     : formatMessage({ id: "codeReview.inbox.noOpenOrRecentlyMerged" })}
                 </span>
+                {inboxTab === "reviewing" && !normalizedViewerLogin && items.length > 0 && (
+                  <p className="mc-cr-empty-hint" data-testid="cr-viewer-unavailable-hint">
+                    {isEn
+                      ? "Reviewer filtering is unavailable because the current account login could not be determined."
+                      : "无法确定当前登录账号，暂无法筛选待我审查的请求。"}
+                  </p>
+                )}
                 {emptyReason && <p className="mc-cr-empty-hint">{emptyReason}</p>}
               </div>
             ) : (
               <div className="mc-cr-inbox-sections">
+                {inboxTab === "created" && !normalizedViewerLogin && items.length > 0 && (
+                  <p className="mc-cr-viewer-fallback-banner" role="status" data-testid="cr-viewer-fallback-banner">
+                    {isEn
+                      ? "Showing all repository requests because the current account login could not be determined."
+                      : "未能获取当前登录账号，已显示仓库全部请求。"}
+                  </p>
+                )}
                 {inboxSections.map((section) => {
                   const sectionLabel = formatMessage({ id: section.labelKey });
                   const collapsed = Boolean(collapsedSections[section.id]);

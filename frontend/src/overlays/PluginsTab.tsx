@@ -299,7 +299,7 @@ export function PluginSettingsToolbar({ onAddMarketplace, onAddMcpServer, onCrea
   busy?: boolean;
   onBrowseDirectory?: () => void;
 }) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
@@ -337,7 +337,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
   managedToolbar?: boolean; search?: string; marketplaceRequest?: number; importRequest?: { seq: number; mode: "folder" | "archive" } | null; onPluginsChange?: (count: number) => void; loadInventory?: boolean;
   onMarketplacesChange?: (count: number) => void; managedView?: "plugins" | "marketplaces";
 }) => {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const { hostId, selectedHost, selectHost } = useSettingsHost(!catalog && active);
   const windowHost = currentSettingsHost();
   const hostMismatch = !catalog && hostId !== windowHost.id;
@@ -1494,7 +1494,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
             <div className="skills-search"><Search aria-hidden="true" /><input ref={catalogSearchInput} type="text" autoComplete="off" value={query} onChange={(event) => {
               setQuery(event.target.value);
               if (directory === "personal" && event.target.value.length > 0) useAppStore.setState({ skillsMarketplaceSelectedCategoryId: null });
-            }} placeholder={t("搜索插件")} aria-label={t("搜索插件")} />
+            }} placeholder={formatMessage({ id: "skills.appsPage.search.plugins" })} aria-label={formatMessage({ id: "skills.appsPage.search.plugins" })} />
               {query.length > 0 && <button type="button" className="plugin-search-clear" aria-label={t("清除搜索")} onClick={() => { catalogSearchInput.current?.focus(); setQuery(""); }}><X size={16} /></button>}
             </div>
             <div className="plugin-catalog-actions">
@@ -1506,7 +1506,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
         </header>
         </div>
         {!categoryTitle && <div className="plugin-catalog-subtitle"><p>{t("连接插件，让 MiniCode 在你的各类工具中协同工作")}</p></div>}
-        {!q && selectedCategoryId === null && <div className="plugin-directory-tabs" role="tablist" aria-label={t("插件目录")} onWheel={event => {
+        {!q && selectedCategoryId === null && <div className="plugin-directory-tabs" role="tablist" aria-label={formatMessage({ id: "skills.appsPage.directoryTabs.ariaLabel" })} onWheel={event => {
           const delta = event.deltaX || event.deltaY;
           if (delta !== 0) event.currentTarget.scrollLeft += delta;
         }} onKeyDown={event => {
@@ -1523,10 +1523,10 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
           selectDirectory(directoryTabs[index]);
         }}>
           {directoryTabs.map(value => {
-            const label = value === "public" ? t("公开")
+            const label = value === "public" ? formatMessage({ id: "skills.appsPage.directoryTabs.public" })
               : value === "workspace" ? workspaceTabLabel
               : value === "teams" ? (isEn ? "Teams" : "团队")
-              : t("个人");
+              : formatMessage({ id: "skills.appsPage.directoryTabs.personal" });
             return <button type="button" key={value} role="tab" data-directory={value} id={`plugin-directory-${value}`} aria-controls="plugin-directory-results"
               aria-selected={directory === value} tabIndex={directory === value ? 0 : -1} onClick={() => selectDirectory(value)}>{label}</button>;
           })}
@@ -1535,8 +1535,12 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
       {!catalog && <section className="settings-group plugin-settings-group">
         {loadError && (
           <div className="plugin-load-error" role="alert">
-            <div><strong>{t("插件设置加载失败。")}</strong><code>{loadError}</code></div>
-            <button type="button" onClick={() => void refresh({ showToast: true })} disabled={busy}>{t("重试")}</button>
+            <div>
+              <strong>{t("插件设置加载失败。")}</strong>
+              {plugins.length > 0 && <span>{formatMessage({ id: "skills.appsPage.plugins.refreshError.message" })}</span>}
+              <code>{loadError}</code>
+            </div>
+            <button type="button" onClick={() => void refresh({ showToast: true })} disabled={busy}>{formatMessage({ id: "skills.appsPage.plugins.refreshError.retry" })}</button>
           </div>
         )}
 
@@ -1604,8 +1608,8 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
 
       {catalog && <div className="plugin-catalog-body"><section className="plugin-marketplace-catalog" id="plugin-directory-results"
         role={q || selectedCategoryId !== null ? "region" : "tabpanel"} aria-labelledby={!q && selectedCategoryId === null ? `plugin-directory-${directory}` : undefined}
-        aria-label={q || selectedCategoryId !== null ? categoryTitle || t("插件目录") : undefined}>
-        {loadError && <div className="plugin-load-error" role="alert"><div><strong>{t("插件设置加载失败。")}</strong><code>{loadError}</code></div><button type="button" onClick={() => void refresh({ showToast: true })} disabled={busy}>{t("重试")}</button></div>}
+        aria-label={q || selectedCategoryId !== null ? categoryTitle || formatMessage({ id: "skills.appsPage.directoryTabs.ariaLabel" }) : undefined}>
+        {loadError && <div className="plugin-load-error" role="alert"><div><strong>{t("插件设置加载失败。")}</strong>{plugins.length > 0 && <span>{formatMessage({ id: "skills.appsPage.plugins.refreshError.message" })}</span>}<code>{loadError}</code></div><button type="button" onClick={() => void refresh({ showToast: true })} disabled={busy}>{formatMessage({ id: "skills.appsPage.plugins.refreshError.retry" })}</button></div>}
         {marketplaceError && <div className="plugin-load-error" role="alert" aria-label={t("插件来源加载失败")}><span>{marketplaceError}</span><button type="button" onClick={() => void loadMarketplaces()}>{t("重试来源")}</button></div>}
         {directorySources.filter(source => source.error).map(source => {
           const isGitSource = ["git", "github"].includes(source.source?.source || "");

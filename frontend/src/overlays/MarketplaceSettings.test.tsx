@@ -138,3 +138,25 @@ it("suppresses portal rendering, loading, and focus trapping while inactive", as
   fireEvent.keyDown(document, { key: "Escape" });
   expect(onClose).toHaveBeenCalledTimes(1);
 });
+
+it("renders a partialLoadError summary banner capped at 3 items with retry while keeping healthy marketplaces visible", () => {
+  const onRetry = vi.fn();
+  const broken = [1, 2, 3, 4].map(index => ({
+    ...market,
+    name: `broken-${index}`,
+    interface: { displayName: `Broken ${index}` },
+    materialized_path: `C:/catalogs/broken-${index}`,
+    error: `failed to read catalog ${index}`,
+  }));
+  render(<MarketplaceSettings marketplaces={[market, ...broken]} search="" loading={false} error="" busy={false}
+    onRetry={onRetry} onUpgrade={vi.fn()} onRemove={vi.fn()} />);
+  const banner = screen.getByTestId("marketplace-partial-load-error");
+  expect(within(banner).getByText("部分插件市场无法加载")).toBeTruthy();
+  expect(within(banner).getByText("C:/catalogs/broken-1")).toBeTruthy();
+  expect(within(banner).getByText("C:/catalogs/broken-3")).toBeTruthy();
+  expect(within(banner).queryByText("C:/catalogs/broken-4")).toBeNull();
+  expect(within(banner).getByText("还有 1 个插件市场无法加载")).toBeTruthy();
+  expect(screen.getByText("Team tools")).toBeTruthy();
+  fireEvent.click(within(banner).getByRole("button", { name: "重试" }));
+  expect(onRetry).toHaveBeenCalledTimes(1);
+});

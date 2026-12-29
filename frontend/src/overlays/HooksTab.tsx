@@ -33,11 +33,27 @@ const hookHandlerLabel = (hook: Hook): string => hook.handler_type === "mcp_tool
 type HookSourceGroup = { key: string; source: string; title: string; subtitle: string; hooks: Hook[]; warnings: string[]; errors: HookLoadError[] };
 const hookNeedsTrust = (hook: Hook) => !hook.is_managed && ["untrusted", "modified"].includes(hook.trust_status);
 const eventName = (event: string) => event.split("_").map(part => part[0]?.toUpperCase() + part.slice(1)).join("");
+const eventTitleMessages: Record<string, { id: string; defaultMessage: string }> = {
+  post_compact: { id: "settings.hooks.event.postCompact", defaultMessage: "PostCompact" },
+  permission_request: { id: "settings.hooks.event.permissionRequest", defaultMessage: "PermissionRequest" },
+};
+const eventDescriptionMessages: Record<string, { id: string; defaultMessage: string }> = {
+  pre_model_request: { id: "settings.hooks.event.preModelRequest.description", defaultMessage: "Before a request is sent to a model" },
+  post_model_request: { id: "settings.hooks.event.postModelRequest.description", defaultMessage: "After a response is received from a model" },
+  pre_tool_use: { id: "settings.hooks.event.preToolUse.description", defaultMessage: "Before a tool executes" },
+  permission_request: { id: "settings.hooks.event.permissionRequest.description", defaultMessage: "When permission is requested" },
+  post_tool_use: { id: "settings.hooks.event.postToolUse.description", defaultMessage: "After a tool executes" },
+  session_start: { id: "settings.hooks.event.sessionStart.description", defaultMessage: "When a new session starts" },
+  session_end: { id: "settings.hooks.event.sessionEnd.description", defaultMessage: "When a session ends" },
+  user_prompt_submit: { id: "settings.hooks.event.userPromptSubmit.description", defaultMessage: "When the user submits a prompt" },
+  subagent_start: { id: "settings.hooks.event.subagentStart.description", defaultMessage: "When a subagent starts" },
+  subagent_stop: { id: "settings.hooks.event.subagentStop.description", defaultMessage: "When a subagent stops" },
+  interrupt: { id: "settings.hooks.event.interrupt.description", defaultMessage: "When a turn is interrupted" },
+};
 const eventDescriptions: Record<string, TranslationKey> = {
-  pre_model_request: "在向模型发送请求前", post_model_request: "在收到模型响应后", pre_tool_use: "在工具执行前",
-  permission_request: "在请求权限时", post_tool_use: "在工具执行后", pre_compact: "在压缩对话前", post_compact: "在压缩对话后",
-  session_start: "在新会话开始时", session_end: "在会话结束时", user_prompt_submit: "在用户提交提示词时",
-  subagent_start: "在子智能体启动时", subagent_stop: "在子智能体停止时", stop: "在 MiniCode 结束回合前", interrupt: "在回合被中断时",
+  pre_compact: "在压缩对话前",
+  post_compact: "在压缩对话后",
+  stop: "在 MiniCode 结束回合前",
 };
 const projectFromHook = (hook: Hook) => hook.source_path.replaceAll("\\", "/").replace(/\/[^/]*$/, "").replace(/\/\.(?:minicode|codex)$/, "");
 const sourceIcon = (source: string) => source === "plugin" ? "plugins" : source === "project" ? "environmentProject" : source === "user" ? "personalization" : "config";
@@ -347,35 +363,53 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
               {selected.errors.map(err => <div key={`e:${err.path}:${err.message}`}>{`${err.path}: ${err.message}`}</div>)}
             </div>}
           </div>}
-          {events.size > 0 && <div className="settings-card">{[...events].map(([event, hooks]) => <section className="settings-hooks-event" key={event} aria-label={eventName(event)}><header className="settings-row settings-hooks-event-heading"><SettingsSourceIcon icon="hooks" /><div className="settings-row-copy"><h3>{eventName(event)}</h3>{eventDescriptions[event] && <p className="settings-row-description">{t(eventDescriptions[event])}</p>}</div>{hooks.some(hookNeedsTrust) && <CircleAlert size={14} className="settings-hooks-attention" />}</header>
+          {events.size > 0 && <div className="settings-card">{[...events].map(([event, hooks]) => {
+            const eventTitle = eventTitleMessages[event]
+              ? formatMessage(eventTitleMessages[event])
+              : eventName(event);
+            const eventDescription = eventDescriptionMessages[event]
+              ? formatMessage(eventDescriptionMessages[event])
+              : eventDescriptions[event] ? t(eventDescriptions[event]) : "";
+            return <section className="settings-hooks-event" key={event} aria-label={eventTitle}><header className="settings-row settings-hooks-event-heading"><SettingsSourceIcon icon="hooks" /><div className="settings-row-copy"><h3>{eventTitle}</h3>{eventDescription && <p className="settings-row-description">{eventDescription}</p>}</div>{hooks.some(hookNeedsTrust) && <CircleAlert size={14} className="settings-hooks-attention" />}</header>
             {[...hooks].sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0)).map((hook, index) => {
               const needsReview = hookNeedsTrust(hook);
               const checked = hook.is_managed || hook.enabled && !needsReview;
               const expanded = expandedHooks[event] === hook.key;
               const label = hook.status_message?.trim() ? `${index + 1} - ${hook.status_message.trim()}` : t("钩子 {index}", { index: index + 1 });
+              const openConfigLabel = formatMessage({ id: "settings.hooks.event.openConfigFile", defaultMessage: "Open config file" });
+              const toggleTooltip = hook.is_managed
+                ? formatMessage({
+                  id: "settings.hooks.event.managedTooltip",
+                  defaultMessage: locale === "en-US" ? "Managed hooks are always on" : "受管理的钩子始终开启。",
+                })
+                : needsReview
+                  ? formatMessage({ id: "settings.hooks.event.disabledUntilTrustedTooltip", defaultMessage: "Disabled until hook is trusted" })
+                  : undefined;
+              const toggleControl = <button type="button" className="settings-toggle" role="switch" aria-label={`${hook.event}: ${hookHandlerLabel(hook)}`} disabled={busy || hook.is_managed || needsReview} title={toggleTooltip} aria-checked={checked} data-active={checked} onClick={() => void update([{ key: hook.key, enabled: !hook.enabled }])}><span /></button>;
               return <div className="settings-hooks-hook" key={hook.key} data-expanded={expanded}>
                 <div className="settings-hooks-hook-row">
                   <div className="settings-hooks-hook-control">
                     <button type="button" className="settings-hooks-hook-disclosure" data-openable={!hook.is_managed} aria-expanded={expanded} onClick={() => setExpandedHooks(value => ({ ...value, [event]: expanded ? null : hook.key }))}>{label}</button>
-                    {!hook.is_managed && <Tip content={t("打开配置文件")}><button type="button" className="settings-hooks-open-config" aria-label={t("打开配置文件")} title={hook.source_path} onClick={() => openHookConfig(hook)}><SettingsSourceIcon icon="openConfig" size={14} /></button></Tip>}
+                    {!hook.is_managed && <Tip content={openConfigLabel}><button type="button" className="settings-hooks-open-config" aria-label={openConfigLabel} title={hook.source_path} onClick={() => openHookConfig(hook)}><SettingsSourceIcon icon="openConfig" size={14} /></button></Tip>}
                     <ChevronDown size={14} className="settings-hooks-hook-chevron" data-expanded={expanded} aria-hidden="true" />
                   </div>
-                  {needsReview && <Tip content={hook.trust_status === "modified" ? t("钩子自上次信任后已更改") : t("新钩子")}><button type="button" className="settings-action-button settings-hooks-trust-one" disabled={busy} onClick={() => void update([{ key: hook.key, trusted_hash: hook.current_hash }])}>{t("信任")}</button></Tip>}
-                  <button type="button" className="settings-toggle" role="switch" aria-label={`${hook.event}: ${hookHandlerLabel(hook)}`} disabled={busy || hook.is_managed || needsReview} title={hook.is_managed ? t("受管理的钩子始终开启。") : needsReview ? t("信任后才能启用钩子") : undefined} aria-checked={checked} data-active={checked} onClick={() => void update([{ key: hook.key, enabled: !hook.enabled }])}><span /></button>
+                  {needsReview && <Tip content={hook.trust_status === "modified" ? formatMessage({ id: "settings.hooks.event.changedReviewReason", defaultMessage: "Hook changed since last trusted" }) : formatMessage({ id: "settings.hooks.event.untrustedReviewReason", defaultMessage: "New hook" })}><button type="button" className="settings-action-button settings-hooks-trust-one" disabled={busy} onClick={() => void update([{ key: hook.key, trusted_hash: hook.current_hash }])}>{formatMessage({ id: "settings.hooks.event.trust", defaultMessage: "Trust" })}</button></Tip>}
+                  {toggleTooltip ? <Tip content={toggleTooltip}>{toggleControl}</Tip> : toggleControl}
                 </div>
                 {expanded && <dl className="settings-hooks-details">
-                  <dt>{t("钩子类型")}</dt><dd>{eventName(hook.event)}</dd>
-                  {(hook.handler_type === "prompt" || hook.handler_type === "agent") && <><dt>{t("处理程序")}</dt><dd>{t(hook.handler_type === "prompt" ? "钩子提示词" : "智能体")}</dd><dt>{t("钩子提示词")}</dt><dd><pre>{hook.prompt}</pre></dd></>}
-                  {hook.handler_type === "command" && <><dt>{t("钩子命令")}</dt><dd><pre>{hook.command}</pre></dd></>}
-                  {hook.handler_type === "mcp_tool" && <><dt>{t("钩子服务器")}</dt><dd><code>{hook.server}</code></dd><dt>{t("钩子工具")}</dt><dd><code>{hook.tool}</code></dd></>}
+                  <dt>{formatMessage({ id: "settings.hooks.event.hookType", defaultMessage: "Hook type" })}</dt><dd>{eventTitle}</dd>
+                  {(hook.handler_type === "prompt" || hook.handler_type === "agent") && <><dt>{formatMessage({ id: "settings.hooks.event.handler", defaultMessage: "Handler" })}</dt><dd>{hook.handler_type === "prompt" ? formatMessage({ id: "settings.hooks.event.promptHandler", defaultMessage: "Prompt" }) : formatMessage({ id: "settings.hooks.event.agentHandler", defaultMessage: "Agent" })}</dd><dt>{t("钩子提示词")}</dt><dd><pre>{hook.prompt}</pre></dd></>}
+                  {hook.handler_type === "command" && <><dt>{formatMessage({ id: "settings.hooks.event.command", defaultMessage: "Command" })}</dt><dd><pre>{hook.command}</pre></dd></>}
+                  {hook.handler_type === "mcp_tool" && <><dt>{formatMessage({ id: "settings.hooks.event.server", defaultMessage: "MCP server" })}</dt><dd><code>{hook.server}</code></dd><dt>{formatMessage({ id: "settings.hooks.event.tool", defaultMessage: "Tool" })}</dt><dd><code>{hook.tool}</code></dd></>}
                   {hook.handler_type === "mcp_tool" && hook.input !== undefined && <><dt>{t("参数")}</dt><dd><pre>{JSON.stringify(hook.input, null, 2)}</pre></dd></>}
                   {hook.url && <><dt>URL</dt><dd><code>{hook.url}</code></dd></>}
-                  {hook.matcher !== null && <><dt>{t("匹配规则")}</dt><dd><code>{hook.matcher}</code></dd></>}
-                  {hook.timeout_seconds !== null && <><dt>{t("超时")}</dt><dd>{hook.timeout_seconds}s</dd></>}
+                  {hook.matcher !== null && <><dt>{formatMessage({ id: "settings.hooks.event.matcher", defaultMessage: "Matcher" })}</dt><dd><code>{hook.matcher}</code></dd></>}
+                  {hook.timeout_seconds !== null && <><dt>{formatMessage({ id: "settings.hooks.event.timeout", defaultMessage: "Timeout" })}</dt><dd>{hook.timeout_seconds}s</dd></>}
                 </dl>}
               </div>;
             })}
-          </section>)}</div>}
+          </section>;
+          })}</div>}
         </>}
       </div>
     </div></div>, document.body)}

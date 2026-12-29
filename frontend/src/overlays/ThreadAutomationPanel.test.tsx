@@ -582,4 +582,35 @@ describe("ThreadAutomationPanel", () => {
       "scheduler.run_now",
     );
   });
+
+  it("supports newDedicatedChat destination on unsaved panel automations and hides it once saved", async () => {
+    mocks.send.mockImplementation(async (command: Record<string, unknown>) => {
+      if (command.type === "scheduler.list") return ack("scheduler.list", { tasks: [], runs: [] });
+      if (command.type === "conversation.create") return ack("conversation.create", { conversation_id: "dedicated-1" });
+      return ack(String(command.type), { task: makeTask({ ...command as Partial<ScheduledTaskEntry>, id: "ded-task", conversation_id: "dedicated-1" }) });
+    });
+    render(<LanguageProvider locale="zh-CN"><ThreadAutomationPanel editor={editor()} /></LanguageProvider>);
+    const picker = await targetPicker();
+    const dedicated = within(picker).getByTestId("automation-destination-new-dedicated");
+    expect(dedicated.textContent).toContain("此任务的新聊天");
+    fireEvent.click(dedicated);
+    change("提示词", "Dedicated task prompt");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "创建定时任务" })); });
+    expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.create", title: owner.title }), "conversation.create");
+    expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: "scheduler.add", kind: "heartbeat", conversation_id: "dedicated-1" }), "scheduler.add");
+    const savedPicker = await targetPicker();
+    expect(within(savedPicker).queryByTestId("automation-destination-new-dedicated")).toBeNull();
+  });
+
+  it.each([
+    ["auto", "info", "定时任务会使用你配置的沙盒设置"],
+    ["bypass", "danger", "完整访问权限运行定时任务会带来更高风险"],
+    ["read_only", "info", "该设置为只读"],
+  ] as const)("renders 49173 sandbox warning banner for %s mode", (permissionMode, tone, snippet) => {
+    render(<LanguageProvider locale="zh-CN"><ThreadAutomationPanel editor={editor(makeTask({ kind: "cron", conversation_id: "", permission_mode: permissionMode }))} /></LanguageProvider>);
+    const banner = screen.getByTestId("automation-sandbox-banner");
+    expect(banner.getAttribute("data-tone")).toBe(tone);
+    expect(banner.textContent).toContain(snippet);
+    expect(banner.textContent).not.toContain("<rulesDocsLink>");
+  });
 });

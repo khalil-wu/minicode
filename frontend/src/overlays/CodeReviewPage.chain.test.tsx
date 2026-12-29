@@ -829,7 +829,18 @@ describe("CodeReviewPage full call-chain parity (FE-018 ~ FE-023)", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
       if (url.pathname === "/api/workspace/github/prs") {
-        return Response.json({ available: true, eligible: true, authenticated: true, items, message: "" });
+        return Response.json({
+          available: true,
+          eligible: true,
+          authenticated: true,
+          viewer_login: "alice",
+          items: items.map((item) => ({
+            ...item,
+            author: { login: "alice" },
+            requested_reviewers: [{ login: "alice", name: "Alice", state: "waiting" }],
+          })),
+          message: "",
+        });
       }
       const match = url.pathname.match(/\/api\/workspace\/github\/prs\/(\d+)$/);
       if (match) {
@@ -894,5 +905,142 @@ describe("CodeReviewPage full call-chain parity (FE-018 ~ FE-023)", () => {
     fireEvent.keyDown(searchInput, { key: "Escape" });
     expect(screen.queryByRole("listbox", { name: "Recently viewed" })).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("filters Created and Reviewing tabs by viewer_login and renders reviewer avatars and CI rollup dots", async () => {
+    const items = [
+      {
+        number: 201,
+        title: "Authored by viewer",
+        state: "OPEN",
+        reviewDecision: "APPROVED",
+        headRefName: "feat/mine",
+        baseRefName: "main",
+        url: "https://github.com/orgA/repoA/pull/201",
+        author: { login: "Alice" },
+        updatedAt: "2026-12-29T10:00:00Z",
+        reviewers: [
+          { login: "bob", name: "Bob", state: "approved" },
+          { login: "carol", name: "Carol", state: "changes_requested" },
+          { login: "dave", name: "Dave", state: "commented" },
+          { login: "eve", name: "Eve", state: "waiting" },
+        ],
+        ci_status: "success",
+        status_rollup: { state: "success", total: 2, success: 2, failure: 0, pending: 0, neutral: 0 },
+      },
+      {
+        number: 202,
+        title: "Viewer requested to review",
+        state: "OPEN",
+        headRefName: "feat/review-me",
+        baseRefName: "main",
+        url: "https://github.com/orgA/repoA/pull/202",
+        author: { login: "bob", name: "Bob" },
+        updatedAt: "2026-12-29T09:00:00Z",
+        requested_reviewers: [{ login: "ALICE", name: "Alice", state: "waiting" }],
+        ci_status: "failure",
+        status_rollup: { state: "failure", total: 2, success: 1, failure: 1, pending: 0, neutral: 0 },
+      },
+      {
+        number: 203,
+        title: "Unrelated PR",
+        state: "OPEN",
+        headRefName: "feat/other",
+        baseRefName: "main",
+        url: "https://github.com/orgA/repoA/pull/203",
+        author: { login: "carol", name: "Carol" },
+        updatedAt: "2026-12-29T08:00:00Z",
+        requested_reviewers: [{ login: "dave", name: "Dave", state: "waiting" }],
+        ci_status: "unknown",
+        status_rollup: null,
+      },
+    ];
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/workspace/github/prs") {
+        return Response.json({
+          available: true,
+          eligible: true,
+          authenticated: true,
+          viewer_login: "alice",
+          items,
+          message: "",
+        });
+      }
+      return Response.json({ ok: true });
+    }));
+
+    render(
+      <LanguageProvider locale="en-US">
+        <CodeReviewPage route={{ open: true, view: "workspace", prRef: null, initialNumber: null }} />
+      </LanguageProvider>,
+    );
+
+    // Created tab only includes PR authored by alice (case-insensitive)
+    expect(await screen.findByTestId("cr-inbox-row:201")).toBeTruthy();
+    expect(screen.queryByTestId("cr-inbox-row:202")).toBeNull();
+    expect(screen.queryByTestId("cr-inbox-row:203")).toBeNull();
+
+    // Reviewers column shows 3 avatars + +1 overflow, CI dot shows passing counts
+    const reviewersCell = screen.getByTestId("cr-reviewers:201");
+    expect(within(reviewersCell).getByRole("img", { name: "Bob, Approved" })).toBeTruthy();
+    expect(within(reviewersCell).getByRole("img", { name: "Carol, Changes requested" })).toBeTruthy();
+    expect(within(reviewersCell).getByRole("img", { name: "Dave, Commented" })).toBeTruthy();
+    expect(reviewersCell.textContent).toContain("+1");
+    const ciDot201 = screen.getByTestId("cr-ci-dot:201");
+    expect(ciDot201.getAttribute("data-ci-status")).toBe("success");
+    expect(ciDot201.getAttribute("aria-label")).toContain("2 passed");
+
+    // Reviewing tab only includes PR where alice is requested (case-insensitive)
+    fireEvent.click(screen.getByTestId("cr-tab-reviewing"));
+    expect(await screen.findByTestId("cr-inbox-row:202")).toBeTruthy();
+    expect(screen.queryByTestId("cr-inbox-row:201")).toBeNull();
+    expect(screen.queryByTestId("cr-inbox-row:203")).toBeNull();
+    const ciDot202 = screen.getByTestId("cr-ci-dot:202");
+    expect(ciDot202.getAttribute("data-ci-status")).toBe("failure");
+    expect(ciDot202.getAttribute("aria-label")).toContain("1 failed");
+  });
+
+  it("shows honest fallback banners when viewer_login is unavailable", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/workspace/github/prs") {
+        return Response.json({
+          available: true,
+          eligible: true,
+          authenticated: true,
+          viewer_login: null,
+          items: [
+            {
+              number: 301,
+              title: "Repo PR when viewer unknown",
+              state: "OPEN",
+              headRefName: "feat/a",
+              baseRefName: "main",
+              url: "https://github.com/orgA/repoA/pull/301",
+              author: { login: "someone" },
+            },
+          ],
+          message: "",
+        });
+      }
+      return Response.json({ ok: true });
+    }));
+
+    render(
+      <LanguageProvider locale="en-US">
+        <CodeReviewPage route={{ open: true, view: "workspace", prRef: null, initialNumber: null }} />
+      </LanguageProvider>,
+    );
+
+    // Created tab never silently hides all items; shows honest fallback banner
+    expect(await screen.findByTestId("cr-inbox-row:301")).toBeTruthy();
+    expect(screen.getByTestId("cr-viewer-fallback-banner")).toBeTruthy();
+
+    // Reviewing tab does not fake assignments; shows honest unavailable hint
+    fireEvent.click(screen.getByTestId("cr-tab-reviewing"));
+    expect(await screen.findByTestId("cr-viewer-unavailable-hint")).toBeTruthy();
+    expect(screen.queryByTestId("cr-inbox-row:301")).toBeNull();
   });
 });

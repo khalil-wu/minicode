@@ -146,7 +146,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
   onTaskSaved?: (task: ScheduledTaskEntry, draftUnchanged: boolean) => void;
   onTaskRemoved?: (task: ScheduledTaskEntry) => void;
 }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage, formatRichMessage } = useI18n();
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const createDialog = variant === "create-dialog";
   const projects = useAppStore(state => state.recentWorkspaces);
@@ -234,7 +234,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
   const patchRef = useRef(rawPatch);
   patchRef.current = rawPatch;
   const [savedRawPatch, setSavedRawPatch] = useState(rawPatch);
-  const canSave = Boolean(fields.name && fields.prompt && effectiveSchedule && (kind === "cron" || targetId || createDialog && !savedTask));
+  const canSave = Boolean(fields.name && fields.prompt && effectiveSchedule && (kind === "cron" || targetId || !savedTask));
   const ownerScope = editor.owner.schedulerScope === "global" ? { scheduler_scope: "global" as const }
     : { owner_conversation_id: editor.owner.id, workspace_root: editor.owner.workspaceRoot };
   const currentTarget = conversations.find(conversation => conversation.id === targetId);
@@ -281,7 +281,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
     try {
       const task = savedTaskRef.current;
       let targetConversationId = fields.conversation_id;
-      if (createDialog && !task && fields.kind === "heartbeat") {
+      if (!task && fields.kind === "heartbeat" && !fields.conversation_id) {
         if (!createdTargetId.current) {
           const conversationId = newConversationId();
           const created = await sendClientCommandAwaitResult({ type: "conversation.create", conversation_id: conversationId,
@@ -307,7 +307,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
       const saved = (result.data as unknown as { task: ScheduledTaskEntry }).task;
       writeAutomationAutoArchive(saved.id, autoArchive);
       if (!task && createDialog) setName(saved.name);
-      if (!task && createDialog && fields.kind === "heartbeat") setTargetId(targetConversationId);
+      if (!task && fields.kind === "heartbeat" && !fields.conversation_id) setTargetId(targetConversationId);
       const savedKind = saved.kind ?? kind;
       const persistedEffort = savedKind === "cron" ? (saved.reasoning_effort ?? null) : null;
       if (patchRef.current === requestedPatch) {
@@ -502,7 +502,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
     </SelectMenu></DetailRow>
     <DetailRow label={tr("思考强度")}><SelectMenu className="automation-select" value={effectiveEffort ?? ""} disabled={!model || !effortOptions.length} ariaLabel={tr("定时任务思考强度")} align="end" onValueChange={value => setEffort(value || null)}>
       <option value="">{tr("默认")}</option>
-      {effectiveEffort && !effortOptions.includes(effectiveEffort) && <option value={effectiveEffort} disabled>{effectiveEffort}</option>}
+      {effectiveEffort && !effortOptions.includes(effectiveEffort) && <option value={effectiveEffort} disabled>{formatMessage({ id: "settings.automations.reasoning.unsupported" }, { effort: effectiveEffort })}</option>}
       {effortOptions.map(value => <option key={value} value={value}>{value}</option>)}
     </SelectMenu></DetailRow>
   </>;
@@ -594,16 +594,56 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
       </div>
       <textarea className="automation-prompt" aria-label={tr("提示词")} placeholder={tr("要运行的提示词")} value={prompt} rows={3} onChange={event => setPrompt(event.target.value)} />
       <section className="automation-section"><div className="automation-section-heading"><h3>{tr("详情")}</h3>
-        {kind === "cron" && <Tip content={fields.permission_mode === "bypass"
-          ? tr("此定时任务使用完全访问权限，可在后台修改文件、运行命令和访问网络，无需确认。")
-          : fields.permission_mode === "confirm"
-            ? tr("此定时任务使用需要确认的权限设置。需要授权的操作会等待你的确认。")
-            : tr("此定时任务使用正常自动权限。每次新建聊天时会继承任务配置的权限规则。") }>
+        {kind === "cron" && <Tip content={formatRichMessage({
+          id: fields.permission_mode === "bypass"
+            ? "settings.automations.banner.dangerChatGPT"
+            : fields.permission_mode === "read_only"
+              ? "settings.automations.banner.defaultHowTo.readOnly"
+              : "settings.automations.banner.defaultHowTo.configuredSandbox",
+        }, {
+          rulesDocsLink: chunks => <span>{chunks}</span>,
+        })}>
           <button type="button" className="mc-icon-button automation-permission-info" aria-label={tr("定时任务权限详情")}><AutomationPanelSourceGlyph icon="info" /></button>
         </Tip>}
       </div>
-        <DetailRow label={tr("运行于")}><AutomationTargetPicker editor={editor} taskId={savedTask?.id} value={kind === "cron" ? "" : targetId} label={kind === "cron" ? tr("每次新建聊天") : targetLabel}
-          onChange={(id, title) => { setKind(id ? "heartbeat" : "cron"); if (id) setTargetId(id); if (!name.trim() && title) { setName(title); renameThreadAutomationEditor(editor.id, title); } }} /></DetailRow>
+        {kind === "cron" && (
+          <div
+            data-testid="automation-sandbox-banner"
+            data-tone={fields.permission_mode === "bypass" ? "danger" : "info"}
+            role="status"
+            aria-label={formatMessage({ id: "settings.automations.banner.tooltipLabel" })}
+            style={{
+              padding: "8px 10px",
+              borderRadius: 8,
+              fontSize: 12,
+              lineHeight: 1.45,
+              border: "1px solid var(--border-subtle)",
+              background: fields.permission_mode === "bypass"
+                ? "var(--color-background-danger-soft-alpha)"
+                : "var(--surface-soft)",
+              color: fields.permission_mode === "bypass"
+                ? "var(--color-text-danger-soft-alpha)"
+                : "var(--text-secondary)",
+            }}
+          >
+            {formatRichMessage({
+              id: fields.permission_mode === "bypass"
+                ? "settings.automations.banner.dangerChatGPT"
+                : fields.permission_mode === "read_only"
+                  ? "settings.automations.banner.defaultHowTo.readOnly"
+                  : "settings.automations.banner.defaultHowTo.configuredSandbox",
+            }, {
+              rulesDocsLink: chunks => <strong>{chunks}</strong>,
+            })}
+          </div>
+        )}
+        <DetailRow label={tr("运行于")}><AutomationTargetPicker editor={editor} taskId={savedTask?.id} value={kind === "cron" ? "" : targetId} allowNewDedicated={!savedTask} label={kind === "cron" ? tr("每次新建聊天") : !targetId ? formatMessage({ id: "settings.automations.destination.newDedicatedChat" }) : targetLabel}
+          onChange={(id, title) => {
+            if (id === "__dedicated__") { setKind("heartbeat"); setTargetId(""); return; }
+            setKind(id ? "heartbeat" : "cron");
+            if (id) setTargetId(id);
+            if (!name.trim() && title) { setName(title); renameThreadAutomationEditor(editor.id, title); }
+          }} /></DetailRow>
         {kind === "cron" && projectModelRows}
       </section>
       <AutomationFrequencySection
@@ -638,10 +678,10 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
   </div>;
 }
 
-function AutomationTargetPicker({ editor, taskId, value, label, onChange }: {
-  editor: ThreadAutomationEditor; taskId?: string; value: string; label: string; onChange: (id: string, title?: string) => void;
+function AutomationTargetPicker({ editor, taskId, value, label, allowNewDedicated = false, onChange }: {
+  editor: ThreadAutomationEditor; taskId?: string; value: string; label: string; allowNewDedicated?: boolean; onChange: (id: string, title?: string) => void;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, formatMessage } = useI18n();
   const allConversations = useAppStore(state => state.conversations);
   const projects = useAppStore(state => state.recentWorkspaces);
   const [tasks, setTasks] = useState<ScheduledTaskEntry[]>([]);
@@ -710,7 +750,18 @@ function AutomationTargetPicker({ editor, taskId, value, label, onChange }: {
     }}>
       <label className="automation-chat-search"><AutomationPanelSourceGlyph icon="search" /><input ref={search} value={query} onChange={event => setQuery(event.target.value)} aria-label={tr("搜索聊天")} placeholder={tr("搜索聊天")} /></label>
       <div className="automation-chat-options">
-        <button type="button" aria-pressed={!value} onClick={() => { onChange(""); close(); }}><span>{tr("每次新建聊天")}</span>{!value && <AutomationPanelSourceGlyph icon="check" />}</button>
+        <button type="button" aria-pressed={value === "" && label === tr("每次新建聊天")} onClick={() => { onChange(""); close(); }}><span>{tr("每次新建聊天")}</span>{value === "" && label === tr("每次新建聊天") && <AutomationPanelSourceGlyph icon="check" />}</button>
+        {allowNewDedicated && !taskId && (
+          <button
+            type="button"
+            data-testid="automation-destination-new-dedicated"
+            aria-pressed={value === "" && label === formatMessage({ id: "settings.automations.destination.newDedicatedChat" })}
+            onClick={() => { onChange("__dedicated__"); close(); }}
+          >
+            <span>{formatMessage({ id: "settings.automations.destination.newDedicatedChat" })}</span>
+            {value === "" && label === formatMessage({ id: "settings.automations.destination.newDedicatedChat" }) && <AutomationPanelSourceGlyph icon="check" />}
+          </button>
+        )}
         {[...groups].sort(([left], [right]) => groupOrder.indexOf(left) - groupOrder.indexOf(right)).map(([group, chats]) => <div key={group} role="group" aria-label={group}><div className="automation-chat-group">{group}</div>{chats.map(conversation => <button key={conversation.id} type="button" aria-pressed={value === conversation.id}
           disabled={loading || Boolean(error) || !Boolean(conversation.executionCwd || conversation.worktreePath || conversation.workspaceRoot || conversation.id === editor.owner.id) || occupied.has(conversation.id)} title={occupied.has(conversation.id) ? tr("此聊天已有运行中的定时任务") : conversation.title}
           onClick={() => { onChange(conversation.id, conversation.title); close(); }}><span>{conversation.title}</span>{value === conversation.id && <AutomationPanelSourceGlyph icon="check" />}</button>)}</div>)}

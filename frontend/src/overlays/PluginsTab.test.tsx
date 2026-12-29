@@ -1925,4 +1925,41 @@ describe("PluginsTab loading", () => {
     expect(screen.queryByText("blank-path")).toBeNull();
     expect(screen.getByRole("switch", { name: "启用插件 ok@local" }).getAttribute("aria-checked")).toBe("false");
   });
+
+  it("shows 49173 stale refresh message when plugins are already loaded and wires skills.appsPage.* labels", async () => {
+    let failPlugins = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const url = new URL(input);
+      if (url.pathname === "/api/plugins/marketplaces") {
+        return Response.json({ marketplaces: [] });
+      }
+      if (failPlugins) {
+        return Response.json({ detail: "network down" }, { status: 500 });
+      }
+      return Response.json({
+        plugins: [{ id: "ok@local", name: "valid-installed", path: "/plugins/valid", enabled: true }],
+      });
+    }));
+
+    render(<LanguageProvider locale="zh-CN"><PluginsTab /></LanguageProvider>);
+    await screen.findByText("valid-installed");
+    const { captureExtensionSettingsOwner, publishExtensionSettingsChange } = await import("../lib/extension-settings-events");
+    failPlugins = true;
+    await act(async () => {
+      publishExtensionSettingsChange("plugins", captureExtensionSettingsOwner(), { current: null });
+    });
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("未能刷新插件。此列表可能不是最新的。");
+      expect(within(alert).getByRole("button", { name: "重试" })).toBeTruthy();
+    });
+    cleanup();
+
+    failPlugins = false;
+    render(<LanguageProvider locale="en-US"><PluginsTab catalog /></LanguageProvider>);
+    expect(screen.getByLabelText("Search plugins")).toBeTruthy();
+    expect(screen.getByRole("tablist", { name: "Plugin directory" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Public" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Personal" })).toBeTruthy();
+  });
 });

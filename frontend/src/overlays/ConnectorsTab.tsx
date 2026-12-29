@@ -35,7 +35,7 @@ import { RemoteHostMismatchCard } from "./settings-shared";
 import "./ConnectorsTab.css";
 
 function McpAppDataSettings() {
-  const { t: tr } = useI18n();
+  const { t: tr, formatMessage } = useI18n();
   const [clearing, setClearing] = useState(false);
   const sandbox = desktop()?.mcpAppSandbox;
   if (!sandbox) return null;
@@ -48,13 +48,13 @@ function McpAppDataSettings() {
       pushToast(tr("无法清除 MCP 应用数据：{v0}", { v0: error instanceof Error ? error.message : String(error) }), "error");
     } finally { setClearing(false); }
   };
-  return <section className="settings-group settings-mcp-apps" aria-label={tr("MCP 应用")}>
-    <h3 className="settings-group-title">{tr("MCP 应用")}</h3>
+  return <section className="settings-group settings-mcp-apps" aria-label={formatMessage({ id: "settings.mcp.apps.title", defaultMessage: "MCP Apps" })}>
+    <h3 className="settings-group-title">{formatMessage({ id: "settings.mcp.apps.title", defaultMessage: "MCP Apps" })}</h3>
     <div className="settings-card"><div className="settings-row">
-      <div className="settings-row-copy"><div className="settings-row-title">{tr("应用数据")}</div>
-        <div className="settings-row-description">{tr("清除所有 MCP 应用的站点数据和缓存")}</div>
+      <div className="settings-row-copy"><div className="settings-row-title">{formatMessage({ id: "settings.mcp.apps.data.label", defaultMessage: "App data" })}</div>
+        <div className="settings-row-description">{formatMessage({ id: "settings.mcp.apps.data.description", defaultMessage: "Clear site data and cache from all MCP apps" })}</div>
       </div>
-      <div className="settings-row-control"><button type="button" className="settings-action-button" disabled={clearing} aria-busy={clearing} onClick={() => void clear()}>{clearing && <span className="settings-refresh-spinner"><SettingsSourceIcon icon="spinner" size={12} /></span>}{tr("清除所有应用数据")}</button></div>
+      <div className="settings-row-control"><button type="button" className="settings-action-button" disabled={clearing} aria-busy={clearing} onClick={() => void clear()}>{clearing && <span className="settings-refresh-spinner"><SettingsSourceIcon icon="spinner" size={12} /></span>}{formatMessage({ id: "settings.mcp.apps.clearData", defaultMessage: "Clear all app data" })}</button></div>
     </div></div>
   </section>;
 }
@@ -152,6 +152,13 @@ const showCommandFeedback = (tr: Translate, result: CommandResultEvent, message:
 const operationError = (tr: Translate, error: unknown): string =>
   error instanceof Error ? error.message : String(error || tr("未知错误"));
 
+const parseToolNames = (raw: string): string[] => Array.from(new Set(
+  raw
+    .split(/[\n,]/)
+    .map(item => item.trim())
+    .filter(Boolean),
+));
+
 const EMPTY_MCP_SERVERS: ReturnType<typeof useAppStore.getState>["mcpServers"] = [];
 
 export interface ConnectorsTabProps {
@@ -162,7 +169,7 @@ export interface ConnectorsTabProps {
 }
 
 export const ConnectorsTab = ({ active = true, editorRequest = 0, search: externalSearch, onEditorChange }: ConnectorsTabProps = {}) => {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const windowHost = currentSettingsHost();
@@ -218,6 +225,8 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
   const [newServerBearerToken, setNewServerBearerToken] = useState("");
   const [newServerEnvHeaders, setNewServerEnvHeaders] = useState<EnvRow[]>([]);
   const [newServerEnvVars, setNewServerEnvVars] = useState<PassThroughRow[]>([]);
+  const [newServerEnabledTools, setNewServerEnabledTools] = useState("");
+  const [newServerDisabledTools, setNewServerDisabledTools] = useState("");
   const [initialEditorFields, setInitialEditorFields] = useState("");
   const [initialEditorDraft, setInitialEditorDraft] = useState("");
   const [initialPairRows, setInitialPairRows] = useState<InitialPairRows | null>(null);
@@ -266,26 +275,34 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
 
   const currentDraft = { newServerName, newServerCommand, newServerArgs, newServerTransport, newServerUrl, newServerCwd,
     newServerEnv, newServerHeaders, newServerBearerToken, newServerEnvHeaders, newServerEnvVars,
+    newServerEnabledTools, newServerDisabledTools,
     initialEditorFields, initialEditorDraft, initialPairRows, editingServerName, editorOpen };
   const passThroughValues = (rows: PassThroughRow[]) => rows.filter(row => row.value.trim()).map(row =>
     row.source === "local" ? row.value.trim() : { name: row.value.trim(), source: "remote" as const });
-  const editorFields = (draft: typeof currentDraft) => JSON.stringify({
-    name: draft.newServerName.trim(), transport: draft.newServerTransport,
-    ...(draft.newServerTransport === "stdio" ? {
-      command: draft.newServerCommand, args: draft.newServerArgs.map(row => row.value),
-      cwd: draft.newServerCwd, env: mcpPairs(draft.newServerEnv),
-      env_vars: passThroughValues(draft.newServerEnvVars),
-    } : {
-      url: draft.newServerUrl, headers: mcpPairs(draft.newServerHeaders, "headers"),
-      bearer_token_env_var: draft.newServerBearerToken.trim(), env_http_headers: mcpPairs(draft.newServerEnvHeaders, "env_http_headers"),
-    }),
-  });
+  const editorFields = (draft: typeof currentDraft) => {
+    const enabledTools = parseToolNames(draft.newServerEnabledTools);
+    const disabledTools = parseToolNames(draft.newServerDisabledTools);
+    return JSON.stringify({
+      name: draft.newServerName.trim(), transport: draft.newServerTransport,
+      ...(draft.newServerTransport === "stdio" ? {
+        command: draft.newServerCommand, args: draft.newServerArgs.map(row => row.value),
+        cwd: draft.newServerCwd, env: mcpPairs(draft.newServerEnv),
+        env_vars: passThroughValues(draft.newServerEnvVars),
+      } : {
+        url: draft.newServerUrl, headers: mcpPairs(draft.newServerHeaders, "headers"),
+        bearer_token_env_var: draft.newServerBearerToken.trim(), env_http_headers: mcpPairs(draft.newServerEnvHeaders, "env_http_headers"),
+      }),
+      ...(enabledTools.length ? { enabled_tools: enabledTools } : {}),
+      ...(disabledTools.length ? { disabled_tools: disabledTools } : {}),
+    });
+  };
   const editorDraftFields = (draft: typeof currentDraft) => JSON.stringify({
     name: draft.newServerName, transport: draft.newServerTransport,
     command: draft.newServerCommand, args: draft.newServerArgs.map(row => row.value), cwd: draft.newServerCwd,
     env: rawPairs(draft.newServerEnv), env_vars: passThroughValues(draft.newServerEnvVars),
     url: draft.newServerUrl, headers: rawPairs(draft.newServerHeaders),
     bearer_token_env_var: draft.newServerBearerToken, env_http_headers: rawPairs(draft.newServerEnvHeaders),
+    enabled_tools: draft.newServerEnabledTools, disabled_tools: draft.newServerDisabledTools,
   });
   const editorChanged = editorDraftFields(currentDraft) !== initialEditorDraft;
   const envKeyError = pairKeyError(newServerEnv, "env");
@@ -317,6 +334,7 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
     setInitialEditorFields(draft.initialEditorFields);
     setInitialEditorDraft(draft.initialEditorDraft); setInitialPairRows(draft.initialPairRows);
     setNewServerEnvVars(draft.newServerEnvVars); setEditingServerName(draft.editingServerName);
+    setNewServerEnabledTools(draft.newServerEnabledTools); setNewServerDisabledTools(draft.newServerDisabledTools);
   };
   useLayoutEffect(() => {
     draftScope.current = editorScope;
@@ -368,6 +386,8 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
     setNewServerBearerToken("");
     setNewServerEnvHeaders([]);
     setNewServerEnvVars([]);
+    setNewServerEnabledTools("");
+    setNewServerDisabledTools("");
     setInitialEditorFields("");
     setInitialEditorDraft("");
     setInitialPairRows(null);
@@ -402,6 +422,8 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
         id: rowId(), value: typeof item === "string" ? item : String(item.name ?? ""),
         source: typeof item === "string" ? "local" : item.source === "remote" ? "remote" : "local",
       })) : [],
+      newServerEnabledTools: Array.isArray(server.enabledTools) ? server.enabledTools.join(", ") : "",
+      newServerDisabledTools: Array.isArray(server.disabledTools) ? server.disabledTools.join(", ") : "",
       initialEditorFields: "", initialEditorDraft: "", initialPairRows: null,
     };
     restoreDraft({ ...fields, initialEditorFields: editorFields(fields), initialEditorDraft: editorDraftFields(fields),
@@ -424,6 +446,8 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
       const envVars = passThroughValues(newServerEnvVars);
       const headers = mcpPairs(newServerHeaders, "headers");
       const envHeaders = mcpPairs(newServerEnvHeaders, "env_http_headers");
+      const enabledTools = parseToolNames(newServerEnabledTools);
+      const disabledTools = parseToolNames(newServerDisabledTools);
       const editingServer = mcpServers.find((server) => server.name === editingServerName);
       const shared = {
         name,
@@ -431,6 +455,8 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
         workspace_root: workingDirectory || undefined,
         auto_start: editingServer?.autoStart !== false,
         ...(editingServer?.environmentId !== undefined ? { environment_id: editingServer.environmentId } : {}),
+        ...(enabledTools.length ? { enabled_tools: enabledTools } : {}),
+        ...(disabledTools.length ? { disabled_tools: disabledTools } : {}),
       };
       let mutation: McpServerMutationPayload;
       if (newServerTransport === "stdio") {
@@ -726,6 +752,9 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
     const authenticating = authenticationStarts[authenticationKey(workingDirectory || "", server.name)] === true;
     const canAuthenticate = server.authStatus === "not_logged_in";
     const statusBadge = serverStatusBadge(server);
+    const settingsLabel = formatMessage({ id: "settings.mcp.server.settings", defaultMessage: isEn ? "Settings" : "设置" });
+    const enableLabel = formatMessage({ id: "settings.mcp.server.enable", defaultMessage: isEn ? "Enable" : "启用" });
+    const startingLabel = formatMessage({ id: "settings.mcp.server.authenticationStarting", defaultMessage: isEn ? "Starting…" : "正在开始…" });
     return <div key={server.name} className="settings-row settings-mcp-server-row">
       <div className="settings-mcp-row-title">
         <span className="settings-mcp-list-name">{displayName}</span>
@@ -739,17 +768,17 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
         {canAuthenticate && <button type="button" className="settings-action-button settings-mcp-authenticate"
           disabled={authenticating} aria-busy={authenticating} aria-label={tr("登录 {v0}", { v0: displayName })}
           onClick={() => void authenticateServer(server.name)}>
-          {authenticating ? tr("正在开始…") : tr("认证")}
+          {authenticating ? startingLabel : tr("认证")}
         </button>}
         {!server.pluginId && <>
           <button type="button" className="settings-icon-button" onClick={() => editServer(server)} disabled={server.editable !== true}
-            title={tr("设置")} aria-label={tr("编辑 {v0}", { v0: displayName })}><SettingsSourceIcon icon="general" size={16} /></button>
+            title={settingsLabel} aria-label={tr("编辑 {v0}", { v0: displayName })}><SettingsSourceIcon icon="general" size={16} /></button>
           <button type="button" className="settings-toggle settings-mcp-toggle" role="switch"
-            aria-checked={enabled} aria-label={`${enabled ? tr("停用") : tr("启用")} ${server.name}`}
+            aria-checked={enabled} aria-label={`${enabled ? tr("停用") : enableLabel} ${server.name}`}
             data-active={enabled ? "true" : "false"}
             disabled={server.editable !== true || Boolean(server.disabledReason) || pendingEnabled[rowKey] !== undefined}
             onClick={() => void toggleServer(server.name, !enabled)}
-            title={server.disabledReason || (enabled ? tr("停用") : tr("启用"))}><span /></button>
+            title={server.disabledReason || (enabled ? tr("停用") : enableLabel)}><span /></button>
         </>}
       </div>}
     </div>;
@@ -795,14 +824,14 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
           <label className="mcp-detail-field"><span className="mcp-detail-label">{tr("启动命令")}</span>
             <input aria-label={tr("启动命令")} value={newServerCommand} placeholder="openai-dev-mcp serve-sqlite" onChange={event => setNewServerCommand(event.target.value)} />
           </label>
-          <McpArrayFields title={tr("参数")} inputLabel={index => tr("命令参数 {v0}", { v0: index })} rows={newServerArgs}
-            onChange={setNewServerArgs} emptyRow={emptyValueRow} addLabel={tr("添加参数")} removeLabel={index => tr("删除参数 {v0}", { v0: index })} />
+          <McpArrayFields title={formatMessage({ id: "settings.mcp.detail.args", defaultMessage: "Arguments" })} inputLabel={index => tr("命令参数 {v0}", { v0: index })} rows={newServerArgs}
+            onChange={setNewServerArgs} emptyRow={emptyValueRow} addLabel={formatMessage({ id: "settings.mcp.detail.addArgument", defaultMessage: "Add argument" })} removeLabel={index => tr("删除参数 {v0}", { v0: index })} />
           <McpPairFields title={tr("环境变量")} nameLabel={tr("环境变量名称")} valueLabel={tr("环境变量的值")} rows={newServerEnv} onChange={setNewServerEnv}
-            addLabel={tr("添加环境变量")} removeLabel={tr("删除环境变量")} keyError={envKeyError} tr={tr} />
+            addLabel={formatMessage({ id: "settings.mcp.detail.addEnvVar", defaultMessage: "Add environment variable" })} removeLabel={tr("删除环境变量")} keyError={envKeyError} tr={tr} />
           <McpArrayFields title={tr("透传的环境变量")} inputLabel={index => tr("透传变量 {v0}", { v0: index })} rows={newServerEnvVars}
             onChange={setNewServerEnvVars} emptyRow={emptyPassThroughRow} addLabel={tr("添加变量")} removeLabel={index => tr("删除透传变量 {v0}", { v0: index })} />
-          <label className="mcp-detail-field"><span className="mcp-detail-label">{tr("工作目录")}</span>
-            <input aria-label={tr("工作目录")} value={newServerCwd} placeholder="~/code" onChange={event => setNewServerCwd(event.target.value)} />
+          <label className="mcp-detail-field"><span className="mcp-detail-label">{formatMessage({ id: "settings.mcp.detail.cwd", defaultMessage: "Working directory" })}</span>
+            <input aria-label={formatMessage({ id: "settings.mcp.detail.cwd", defaultMessage: "Working directory" })} value={newServerCwd} placeholder="~/code" onChange={event => setNewServerCwd(event.target.value)} />
           </label>
         </> : <>
           <label className="mcp-detail-field"><span className="mcp-detail-label">URL</span>
@@ -816,6 +845,12 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
           {newServerTransport !== "ws" && <McpPairFields title={tr("来自环境变量的请求头")} nameLabel={tr("环境变量请求头名称")} valueLabel={tr("请求头环境变量名称")} rows={newServerEnvHeaders} onChange={setNewServerEnvHeaders}
             addLabel={tr("添加变量")} removeLabel={tr("删除请求头变量")} keyError={envHeaderKeyError} tr={tr} />}
         </>}
+        <label className="mcp-detail-field"><span className="mcp-detail-label">{formatMessage({ id: "settings.mcp.detail.enabledTools", defaultMessage: isEn ? "Enabled tools" : "启用的工具（白名单）" })}</span>
+          <input aria-label={formatMessage({ id: "settings.mcp.detail.enabledTools", defaultMessage: isEn ? "Enabled tools" : "启用的工具（白名单）" })} value={newServerEnabledTools} placeholder={isEn ? "tool_a, tool_b (leave blank for all)" : "tool_a, tool_b（留空表示全部允许）"} onChange={event => setNewServerEnabledTools(event.target.value)} />
+        </label>
+        <label className="mcp-detail-field"><span className="mcp-detail-label">{formatMessage({ id: "settings.mcp.detail.disabledTools", defaultMessage: isEn ? "Disabled tools" : "禁用的工具（黑名单）" })}</span>
+          <input aria-label={formatMessage({ id: "settings.mcp.detail.disabledTools", defaultMessage: isEn ? "Disabled tools" : "禁用的工具（黑名单）" })} value={newServerDisabledTools} placeholder={isEn ? "tool_c, tool_d" : "tool_c, tool_d"} onChange={event => setNewServerDisabledTools(event.target.value)} />
+        </label>
       </fieldset>
       {editorError && <p className="mcp-detail-error" role="alert">{editorError}</p>}
       <div className="mcp-detail-footer"><button type="button" className="mcp-detail-save" disabled={!canAddServer || !editorChanged || Boolean(duplicateKey) || addingServer || Boolean(editingServerName && pendingRemovals[serverScopeKey(editorScope, editingServerName)])} onClick={() => void saveServer()}>
@@ -857,7 +892,7 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
       )}
       {(standaloneServers.length > 0 || pluginServers.length === 0) && <section className="settings-group settings-mcp-services" aria-label={tr("MCP 服务")}>
         <div className="settings-mcp-services-heading">
-          <h3>{tr("服务器")}</h3>
+          <h3>{formatMessage({ id: "settings.mcp.myServers", defaultMessage: "Servers" })}</h3>
           <div className="settings-mcp-services-actions">
             {restartTargets.length > 0 && (
               <button type="button" className="settings-action-button settings-mcp-restart" disabled={restartingServers} aria-busy={restartingServers}
@@ -873,12 +908,12 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
           </div>
         </div>
             <div className="settings-card settings-mcp-list">
-            {standaloneServers.length === 0 && <div className="settings-row settings-mcp-empty">{query ? tr("未找到 MCP 服务器") : tr("没有已连接的 MCP 服务器")}</div>}
+            {standaloneServers.length === 0 && <div className="settings-row settings-mcp-empty">{query ? tr("未找到 MCP 服务器") : formatMessage({ id: "settings.mcp.empty", defaultMessage: "No MCP servers connected" })}</div>}
             {standaloneServers.map(renderServerRow)}
             </div>
           </section>}
-          {pluginServers.length > 0 && <section className="settings-group" aria-label={tr("来自插件")}>
-            <h3 className="settings-group-title">{tr("来自插件")}</h3>
+          {pluginServers.length > 0 && <section className="settings-group" aria-label={formatMessage({ id: "settings.mcp.fromPlugins", defaultMessage: isEn ? "From plugins" : "来自插件" })}>
+            <h3 className="settings-group-title">{formatMessage({ id: "settings.mcp.fromPlugins", defaultMessage: isEn ? "From plugins" : "来自插件" })}</h3>
             <div className="settings-card settings-mcp-list">
               {pluginServers.map(renderServerRow)}
             </div>

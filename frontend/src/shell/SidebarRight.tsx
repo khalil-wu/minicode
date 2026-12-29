@@ -1729,7 +1729,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
                 data-sidechat-id={isSideChatNative ? nativeId : undefined}
                 data-sidechat-unread={unreadCount > 0 ? "true" : undefined}
               >
-                {!disabled && renameFor(key) && <PanelTabRename icon={t.icon} rename={renameFor(key)!} label={isEn ? "Tab title" : "标签页标题"} />}
+                {!disabled && renameFor(key) && <PanelTabRename icon={t.icon} rename={renameFor(key)!} label={formatMessage({ id: "codex.tabs.renameTitleAriaLabel", defaultMessage: isEn ? "Tab title" : "标签页标题" })} />}
                 <button
                   hidden={!disabled && Boolean(renameFor(key))}
                   type="button"
@@ -1759,9 +1759,11 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
                   )} />
                 </button>
                 {!renameFor(key) && (
-                  <PanelTabCloseButton disabled={disabled}
-                    title={tr("关闭{label}标签页", { label })}
-                    aria-label={tr("关闭{label}标签页", { label })}
+                  <PanelTabCloseButton
+                    {...({ "data-app-shell-tab-close-button": true } as Record<string, unknown>)}
+                    disabled={disabled}
+                    title={formatMessage({ id: "codex.tabs.closeNamed", defaultMessage: isEn ? "Close {title} tab" : "关闭{title}标签页" }, { title: label })}
+                    aria-label={formatMessage({ id: "codex.tabs.closeNamed", defaultMessage: isEn ? "Close {title} tab" : "关闭{title}标签页" }, { title: label })}
                     onClose={() => {
                       if (pinnedKeys.includes(key)) void closeSharedTabs([key]);
                       else if (isSideChatNative) void closeSideChatTab(nativeId!);
@@ -1984,21 +1986,25 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
         const closeRight = () => { void closeSharedTabs(right, { kind: "right", anchor: frame.key }); };
         const closeIcon = <CloseTabIcon size={16} aria-hidden="true" />;
         const closeAllItem = {
-          label: tr("关闭所有标签页"), disabled: orderedTabs.length <= 1 || eligible.length === 0,
+          label: formatMessage({ id: "codex.tabs.contextMenu.closeAllTabs", defaultMessage: "Close all tabs" }),
+          disabled: orderedTabs.length <= 1 || eligible.length === 0,
           icon: closeIcon,
           onClick: () => { void closeSharedTabs(eligible.map(tab => tab.key), { kind: "all", anchor: frame.key }); },
         };
         const closeItems = [
-          { label: tr("关闭"), menuShortcut: "W", icon: closeIcon, onClick: close },
-          { label: tr("关闭其他标签页"), menuShortcut: "O", icon: closeIcon, disabled: !others.length, onClick: closeOthers },
-          { label: tr("关闭右侧标签页"), icon: closeIcon, disabled: !right.length, onClick: closeRight },
+          { label: formatMessage({ id: "codex.tabs.contextMenu.close", defaultMessage: isEn ? "Close" : "关闭" }), menuShortcut: "W", icon: closeIcon, onClick: close },
+          { label: formatMessage({ id: "codex.tabs.contextMenu.closeOtherTabs", defaultMessage: isEn ? "Close other tabs" : "关闭其他标签页" }), menuShortcut: "O", icon: closeIcon, disabled: !others.length, onClick: closeOthers },
+          { label: formatMessage({ id: "codex.tabs.contextMenu.closeTabsToTheRight", defaultMessage: "Close tabs to the right" }), icon: closeIcon, disabled: !right.length, onClick: closeRight },
           closeAllItem,
         ];
         const renameTab = () => beginTabRename(frame.key);
         const pinItem = {
-          label: isPinned
-            ? (isEn ? "Unpin from sidebar" : "从侧边栏取消置顶")
-            : (isEn ? "Pin to sidebar" : "置顶到侧边栏"),
+          label: formatMessage({
+            id: isPinned ? "codex.tabs.contextMenu.unpinFromSidebar" : "codex.tabs.contextMenu.pinToSidebar",
+            defaultMessage: isPinned
+              ? (isEn ? "Unpin from sidebar" : "从侧边栏取消置顶")
+              : (isEn ? "Pin to sidebar" : "置顶到侧边栏"),
+          }),
           menuShortcut: "P",
           icon: isPinned ? <UnpinTabIcon aria-hidden="true" /> : <PinTabIcon aria-hidden="true" />,
           onClick: () => togglePinTabKey(tabScopeKey, frame.key),

@@ -1,0 +1,131 @@
+/*
+ * AgentTimeline.css — Scoped styles for 49173-aligned timeline disclosure,
+ * reasoning caption, and worked-duration divider rows (Unth / X1Rl / NiWv / slFZ).
+ * Uses theme CSS custom properties only; zero hardcoded color literals.
+ */
+
+.agent-loop-timeline-group-disclosure[aria-hidden="false"] {
+  pointer-events: auto;
+}
+
+.agent-loop-timeline-group-disclosure[aria-hidden="true"] {
+  pointer-events: none;
+}
+
+.agent-loop-thinking-caption {
+  min-width: 0;
+  margin-left: 6px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Collapsible worked-duration divider row (49173 Unth / X1Rl / NiWv) ── */
+
+.agent-loop-worked-divider-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--mc-font-reading);
+  line-height: 20px;
+}
+
+.agent-loop-worked-divider-row[data-has-header-action="true"] {
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.agent-loop-worked-divider-button {
+  box-sizing: content-box;
+  display: inline-flex;
+  max-width: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0 -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: calc(0.25rem * 1.25);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  vertical-align: top;
+  cursor: pointer;
+}
+
+.agent-loop-worked-divider-button[data-has-denied-actions="true"] {
+  width: 100%;
+}
+
+.agent-loop-worked-divider-button[data-has-header-action="true"] {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+@media (hover: hover) {
+  .agent-loop-worked-divider-button:hover {
+    color: var(--text-primary);
+  }
+}
+
+.agent-loop-worked-divider-button:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+
+.agent-loop-worked-divider-label {
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-loop-worked-divider-row[data-has-header-action="true"] .agent-loop-worked-divider-label {
+  min-width: 0;
+  white-space: normal;
+}
+
+.agent-loop-worked-divider-denied,
+.agent-loop-process-denied-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  color: var(--text-secondary);
+}
+
+.agent-loop-worked-divider-description {
+  margin-top: 8px;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--mc-font-reading);
+  line-height: 20px;
+}
+
+.agent-loop-worked-divider-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.agent-loop-worked-divider-body[aria-hidden="false"] {
+  pointer-events: auto;
+}
+
+.agent-loop-worked-divider-body[aria-hidden="true"] {
+  pointer-events: none;
+}
+
+.agent-loop-worked-divider-chevron {
+  flex-shrink: 0;
+  color: inherit;
+}
+
+.agent-loop-process-summary[data-has-denied-actions="true"] {
+  width: 100%;
+}

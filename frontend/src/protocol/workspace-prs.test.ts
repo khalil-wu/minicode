@@ -5,6 +5,7 @@ import {
   clearLinkedReviewThreadId,
   clearPendingReviewState,
   deleteWorkspacePullRequestComment,
+  fetchWorkspacePullRequests,
   mergeWorkspacePullRequest,
   parseUnifiedDiffPatch,
   postWorkspacePullRequestComment,
@@ -167,5 +168,82 @@ describe("workspace-prs protocol & persistence (FE-018 ~ FE-023)", () => {
     expect(readLinkedReviewThreadId(keyGh)).toBeNull();
     clearLinkedReviewThreadId(keyGl);
     expect(readLinkedReviewThreadId(keyGl)).toBeNull();
+  });
+
+  it("parses viewer_login, partial, requested_reviewers/reviewers, ci_status/status_rollup, and commentCount backward-compatibly", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      available: true,
+      eligible: true,
+      authenticated: true,
+      provider: "github",
+      viewer_login: "Alice",
+      partial: true,
+      items: [
+        {
+          number: 7,
+          title: "Rich PR",
+          state: "OPEN",
+          url: "https://github.com/org/repo/pull/7",
+          headRefName: "feat/rich",
+          baseRefName: "main",
+          author: { login: "alice", name: "Alice", avatar_url: "https://avatars.githubusercontent.com/u/1" },
+          requested_reviewers: [
+            { login: "bob", name: "Bob", avatar_url: "https://avatars.githubusercontent.com/u/2", state: "waiting" },
+          ],
+          reviewers: [
+            { login: "bob", name: "Bob", avatar_url: "https://avatars.githubusercontent.com/u/2", state: "waiting" },
+            { login: "carol", state: "APPROVED" },
+          ],
+          ci_status: "success",
+          status_rollup: { state: "success", total: 2, success: 2, failure: 0, pending: 0, neutral: 0 },
+          comment_count: 5,
+        },
+        {
+          number: 8,
+          title: "Legacy PR with raw checks only",
+          state: "OPEN",
+          url: "https://github.com/org/repo/pull/8",
+          headRefName: "feat/legacy",
+          baseRefName: "main",
+          statusCheckRollup: [
+            { name: "ci", status: "COMPLETED", conclusion: "FAILURE" },
+            { name: "lint", status: "COMPLETED", conclusion: "SUCCESS" },
+          ],
+        },
+      ],
+      message: "",
+    })));
+
+    const res = await fetchWorkspacePullRequests("/ws", "all", 50);
+    expect(res.viewerLogin).toBe("Alice");
+    expect(res.partial).toBe(true);
+    expect(res.items[0].author?.avatarUrl).toBe("https://avatars.githubusercontent.com/u/1");
+    expect(res.items[0].requestedReviewers).toEqual([
+      { login: "bob", name: "Bob", avatarUrl: "https://avatars.githubusercontent.com/u/2", state: "waiting" },
+    ]);
+    expect(res.items[0].reviewers).toEqual([
+      { login: "bob", name: "Bob", avatarUrl: "https://avatars.githubusercontent.com/u/2", state: "waiting" },
+      { login: "carol", state: "approved" },
+    ]);
+    expect(res.items[0].ciStatus).toBe("success");
+    expect(res.items[0].statusRollup).toEqual({
+      state: "success",
+      total: 2,
+      success: 2,
+      failure: 0,
+      pending: 0,
+      neutral: 0,
+    });
+    expect(res.items[0].commentCount).toBe(5);
+
+    expect(res.items[1].ciStatus).toBe("failure");
+    expect(res.items[1].statusRollup).toEqual({
+      state: "failure",
+      total: 2,
+      success: 1,
+      failure: 1,
+      pending: 0,
+      neutral: 0,
+    });
   });
 });

@@ -31,7 +31,180 @@ import { ProcessDetailReadingContext, TranscriptOwnerContext, useTranscriptReadi
 import { ProcessShimmer, ProcessShimmerContext } from "../../components/ProcessShimmer";
 import { useProcessDisclosure } from "./useProcessDisclosure";
 import { useActivitySummary } from "./useActivitySummary";
+import { useSharedSecondTick } from "../../lib/shared-tick";
+import { formatElapsedSeconds } from "../../lib/elapsed-seconds";
 import { useI18n, type Translate, type TranslationKey, type Locale } from "../../i18n";
+import "./AgentTimeline.css";
+
+/** Message descriptors aligned to Codex 49173 (509236.6d399853fc.js: Unth / slFZ / X1Rl). */
+export const UNTH_MESSAGES = {
+  workedFor: { id: "localConversation.workedFor", defaultMessage: "Worked for {time}" },
+  workedForActivity: { id: "localConversation.workedFor.v2", defaultMessage: "Worked for {time}" },
+  worked: { id: "localConversation.agentActivity.completed", defaultMessage: "Worked" },
+  workingFor: { id: "localConversation.workingFor", defaultMessage: "Working for {time}" },
+  working: { id: "localConversation.working", defaultMessage: "Working" },
+  userStopped: { id: "localConversation.userStopped", defaultMessage: "You stopped" },
+  userStoppedAfter: { id: "localConversation.userStoppedAfter", defaultMessage: "You stopped after {time}" },
+  paused: { id: "localConversation.paused", defaultMessage: "Paused" },
+  workActivity: { id: "localConversation.workActivity", defaultMessage: "Activity" },
+  deniedActionsCount: {
+    id: "localConversation.deniedActionsCount",
+    defaultMessage: "{count, plural, one {# denied action} other {# denied actions}}",
+  },
+  deniedActionsTooltip: {
+    id: "localConversation.deniedActionsTooltip",
+    defaultMessage: "{count, plural, one {Auto-review denied # action. View the action and why it was denied.} other {Auto-review denied # actions. View the actions and why they were denied.}}",
+  },
+} as const;
+
+/** Message descriptors aligned to Codex 49173 (509236.6d399853fc.js: reasoningItem). */
+export const REASONING_MESSAGES = {
+  thought: { id: "reasoningItem.thought", defaultMessage: "Thought" },
+  thoughtWithElapsed: { id: "reasoningItem.thoughtWithElapsed", defaultMessage: "Thought for {elapsed}" },
+} as const;
+
+export type WorkedDividerStatus = "worked" | "working" | "stopped" | "paused" | "unknown";
+
+export function WorkedDurationDivider({
+  status = "worked",
+  durationMs,
+  startedAt,
+  deniedActionCount = 0,
+  description,
+  headerAction,
+  isCollapsed,
+  controlsId,
+  onToggle,
+}: {
+  status?: WorkedDividerStatus;
+  durationMs?: number | null;
+  startedAt?: number;
+  deniedActionCount?: number;
+  description?: React.ReactNode;
+  headerAction?: React.ReactNode;
+  isCollapsed: boolean;
+  controlsId?: string;
+  onToggle: (openDenied?: boolean) => void;
+}) {
+  const { formatMessage, locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  const isWorking = status === "working";
+  const liveStart = isWorking && typeof startedAt === "number" && Number.isFinite(startedAt) ? startedAt : null;
+  const now = useSharedSecondTick(liveStart !== null);
+  const elapsedMs = isWorking ? (liveStart === null ? null : now - liveStart) : (durationMs ?? null);
+  const timeLabel = formatElapsedSeconds(elapsedMs, locale, status === "worked");
+
+  let label: string;
+  switch (status) {
+    case "unknown":
+      label = formatMessage({
+        id: UNTH_MESSAGES.workActivity.id,
+        defaultMessage: isZh ? "活动" : UNTH_MESSAGES.workActivity.defaultMessage,
+      });
+      break;
+    case "paused":
+      label = formatMessage({
+        id: UNTH_MESSAGES.paused.id,
+        defaultMessage: isZh ? "已暂停" : UNTH_MESSAGES.paused.defaultMessage,
+      });
+      break;
+    case "working":
+      label = elapsedMs != null && elapsedMs >= 1000 && timeLabel
+        ? formatMessage({
+            id: UNTH_MESSAGES.workingFor.id,
+            defaultMessage: isZh ? "处理中，已用时 {time}" : UNTH_MESSAGES.workingFor.defaultMessage,
+          }, { time: timeLabel })
+        : formatMessage({
+            id: UNTH_MESSAGES.working.id,
+            defaultMessage: isZh ? "处理中" : UNTH_MESSAGES.working.defaultMessage,
+          });
+      break;
+    case "stopped":
+      label = timeLabel
+        ? formatMessage({
+            id: UNTH_MESSAGES.userStoppedAfter.id,
+            defaultMessage: isZh ? "你已停止，已用时 {time}" : UNTH_MESSAGES.userStoppedAfter.defaultMessage,
+          }, { time: timeLabel })
+        : formatMessage({
+            id: UNTH_MESSAGES.userStopped.id,
+            defaultMessage: isZh ? "你已停止" : UNTH_MESSAGES.userStopped.defaultMessage,
+          });
+      break;
+    case "worked":
+    default:
+      label = timeLabel
+        ? formatMessage({
+            id: UNTH_MESSAGES.workedFor.id,
+            defaultMessage: isZh ? "用时 {time}" : UNTH_MESSAGES.workedFor.defaultMessage,
+          }, { time: timeLabel })
+        : formatMessage({
+            id: UNTH_MESSAGES.worked.id,
+            defaultMessage: isZh ? "已完成" : UNTH_MESSAGES.worked.defaultMessage,
+          });
+      break;
+  }
+
+  const expanded = !isCollapsed;
+  const deniedTooltip = deniedActionCount > 0
+    ? formatMessage({
+        id: UNTH_MESSAGES.deniedActionsTooltip.id,
+        defaultMessage: isZh
+          ? "{count, plural, one {自动审核拒绝了 # 项操作。查看该操作及其被拒原因。} other {自动审核拒绝了 # 项操作。查看这些操作及其被拒原因。}}"
+          : UNTH_MESSAGES.deniedActionsTooltip.defaultMessage,
+      }, { count: deniedActionCount })
+    : undefined;
+  const deniedLabel = deniedActionCount > 0
+    ? formatMessage({
+        id: UNTH_MESSAGES.deniedActionsCount.id,
+        defaultMessage: isZh
+          ? "{count, plural, one {# 次操作被拒绝} other {# 次操作被拒绝}}"
+          : UNTH_MESSAGES.deniedActionsCount.defaultMessage,
+      }, { count: deniedActionCount })
+    : undefined;
+
+  return (
+    <div className="agent-loop-worked-divider">
+      <div
+        className="agent-loop-worked-divider-row"
+        data-has-header-action={headerAction != null ? "true" : undefined}
+      >
+        <button
+          type="button"
+          className="agent-loop-worked-divider-button"
+          data-turn-disclosure-button=""
+          data-has-denied-actions={deniedActionCount > 0 ? "true" : undefined}
+          data-has-header-action={headerAction != null ? "true" : undefined}
+          aria-expanded={expanded}
+          aria-controls={controlsId}
+          onClick={(event) => {
+            const openDenied = isCollapsed
+              && deniedActionCount > 0
+              && event.target instanceof Element
+              && event.target.closest("[data-denied-action-count]") != null;
+            onToggle(openDenied);
+          }}
+        >
+          <span className="agent-loop-worked-divider-label">{label}</span>
+          <ProcessDisclosureChevron expanded={expanded} className="agent-loop-worked-divider-chevron" />
+          {deniedActionCount > 0 && (
+            <span
+              className="agent-loop-worked-divider-denied"
+              data-denied-action-count="true"
+              title={deniedTooltip}
+            >
+              <GuardianReviewGlyph size={14} />
+              <span>{deniedLabel}</span>
+            </span>
+          )}
+        </button>
+        {headerAction}
+      </div>
+      {description != null && (
+        <div className="agent-loop-worked-divider-description">{description}</div>
+      )}
+    </div>
+  );
+}
 
 type TimelineGroupKind = "work" | "thinking" | "narration" | "context" | "notice" | "subagent_completion" | "collaboration";
 type TimelineGroup = {
@@ -58,6 +231,16 @@ export const isStreamErrorActivityCell = (cell: AgentLoopProcessCell): boolean =
   });
 };
 
+/** Structured compaction check aligned to 49173 (contextCompaction item type).
+ * Accepts legacy `status_notice` cells only via structured metadata or canonical compaction IDs. */
+export const isContextCompactionCell = (cell: AgentLoopProcessCell): boolean => {
+  if (cell.kind === "context_compaction") return true;
+  if (cell.kind !== "status_notice") return false;
+  const noticeKind = (cell as { noticeKind?: string }).noticeKind;
+  if (noticeKind === "context_compaction") return true;
+  return cell.id === "compact" || cell.id.startsWith("compact-") || cell.id.startsWith("context-compaction-");
+};
+
 const timelineGroupKind = (cell: AgentLoopProcessCell): TimelineGroupKind => {
   if (cell.kind === "thinking") {
     return isProcessNarration(cell) ? "narration" : "thinking";
@@ -67,8 +250,7 @@ const timelineGroupKind = (cell: AgentLoopProcessCell): TimelineGroupKind => {
   }
   if (cell.kind === "error" || isStreamErrorActivityCell(cell)) return "notice";
   if (cell.kind === "guardian_review" && cell.review.status !== "in_progress") return "notice";
-  if (cell.kind === "context_compaction") return "context";
-  if (cell.kind === "status_notice" && /压缩|compac/i.test(`${cell.title} ${cell.message || ""}`)) return "context";
+  if (isContextCompactionCell(cell)) return "context";
   if (cell.kind === "status_notice") return "notice";
   return "work";
 };
@@ -292,7 +474,7 @@ const WorkGroup = memo(function WorkGroup({ group, renderCell, expandWorkGroups,
         </span>
       </button>
       {disclosure.mounted && (
-        <div ref={disclosure.element} className="agent-loop-timeline-group-disclosure" aria-hidden={!expanded} style={{ pointerEvents: expanded ? "auto" : "none" }}>
+        <div ref={disclosure.element} className="agent-loop-timeline-group-disclosure" aria-hidden={!expanded}>
           <div id={detailId} className="agent-loop-timeline-group-items agent-loop-process-steps">
             <ProcessShimmerContext.Provider value={false}>
               {keyed.map(({ cell, key }) => renderCell({ key, cell, className: "chat-turn-process-cell agent-loop-process-cell" }))}
@@ -308,7 +490,8 @@ const WorkGroup = memo(function WorkGroup({ group, renderCell, expandWorkGroups,
   && previous.group.cells.length === next.group.cells.length && previous.group.cells.every((cell, index) => cell === next.group.cells[index]));
 
 function CollapsibleThinkingCell({ cell, renderCell }: { cell: Extract<AgentLoopProcessCell, { kind: "thinking" }>; renderCell: RenderAgentCell }) {
-  const { locale } = useI18n();
+  const { formatMessage, locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const [expansionPreference, setExpanded, userToggled] = useTranscriptReadingPreference(`thinking:${cell.id}`, false);
   const expanded = useTranscriptSearch() || expansionPreference;
   const [now, setNow] = useState(() => Date.now());
@@ -326,12 +509,19 @@ function CollapsibleThinkingCell({ cell, renderCell }: { cell: Extract<AgentLoop
     : (!cell.isStreaming && elapsedMs != null && elapsedMs > 0 ? "<1s" : "");
   const elapsedLabel = formattedElapsed
     ? (cell.isStreaming
-      ? (locale === "en-US" ? `Thinking · ${formattedElapsed}` : `正在思考 · ${formattedElapsed}`)
-      : (locale === "en-US" ? `Thought for ${formattedElapsed}` : `思考了 ${formattedElapsed}`))
+      ? (isZh ? `正在思考 · ${formattedElapsed}` : `Thinking · ${formattedElapsed}`)
+      : formatMessage({
+          id: REASONING_MESSAGES.thoughtWithElapsed.id,
+          defaultMessage: isZh ? "已思考 {elapsed}" : REASONING_MESSAGES.thoughtWithElapsed.defaultMessage,
+        }, { elapsed: formattedElapsed }))
     : "";
   const caption = cell.content.trim().split(/\r?\n/)[0];
   return (
-    <section className="agent-loop-thinking-disclosure" data-thinking-expanded={expanded}>
+    <section
+      className="agent-loop-thinking-disclosure"
+      data-thinking-expanded={expanded}
+      data-reasoning-status={cell.isStreaming ? "streaming" : "completed"}
+    >
       <button
         type="button"
         className="agent-loop-timeline-group-title agent-loop-thinking-toggle"
@@ -341,7 +531,7 @@ function CollapsibleThinkingCell({ cell, renderCell }: { cell: Extract<AgentLoop
       >
         <span>{elapsedLabel || caption}</span>
         {elapsedLabel && caption && (
-          <span style={{ color: "var(--text-muted)", fontWeight: 400, marginLeft: 6, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          <span className="agent-loop-thinking-caption">
             {caption}
           </span>
         )}
@@ -447,14 +637,16 @@ const SubagentCompletionGroup = memo(function SubagentCompletionGroup({
   const joinPair = locale === "en-US" ? " and " : "和";
   const joinComma = locale === "en-US" ? ", " : "、";
   const moreLabel = locale === "en-US" ? `${items.length - 2} more` : `其他 ${items.length - 2} 个`;
+  const openSubagentAria = (name: string) => (locale === "en-US" ? `Open subagent: ${name}` : `打开子智能体：${name}`);
+  const openSubagentTitle = (name: string) => (locale === "en-US" ? `View ${name} work log` : `查看 ${name} 的工作记录`);
   const renderName = (item: typeof items[number], key: string) => item.canOpen ? (
     <span
       key={key}
       className="agent-loop-subagent-name"
       role="button"
       tabIndex={0}
-      aria-label={`打开子智能体：${item.label}`}
-      title={`查看 ${item.label} 的工作记录`}
+      aria-label={openSubagentAria(item.label)}
+      title={openSubagentTitle(item.label)}
       onClick={item.open}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") event.preventDefault();
@@ -486,7 +678,7 @@ const SubagentCompletionGroup = memo(function SubagentCompletionGroup({
                 key={item.id}
                 type="button"
                 className="agent-loop-subagent-avatar-button"
-                aria-label={`打开子智能体：${item.label}`}
+                aria-label={openSubagentAria(item.label)}
                 title={item.label}
                 onClick={item.open}
               >
@@ -573,48 +765,112 @@ function shouldLoadTimelineHistoryOnWheel(event: React.WheelEvent<HTMLDivElement
   return true;
 }
 
-export const AgentTimeline = memo(function AgentTimeline({ cells, renderCell, showAllOpenWork = false, expandWorkGroups = false, isRunning = false, onHistoryStartReached }: { cells: AgentLoopProcessCell[]; renderCell: RenderAgentCell; showAllOpenWork?: boolean; expandWorkGroups?: boolean; isRunning?: boolean; onHistoryStartReached?: () => void }) {
+export const AgentTimeline = memo(function AgentTimeline({
+  cells,
+  renderCell,
+  showAllOpenWork = false,
+  expandWorkGroups = false,
+  isRunning = false,
+  onHistoryStartReached,
+  workedDurationMs,
+  workedStartedAt,
+  workedStatus,
+  deniedActionCount,
+  workedCollapsed,
+  defaultWorkedCollapsed = false,
+  onToggleWorked,
+}: {
+  cells: AgentLoopProcessCell[];
+  renderCell: RenderAgentCell;
+  showAllOpenWork?: boolean;
+  expandWorkGroups?: boolean;
+  isRunning?: boolean;
+  onHistoryStartReached?: () => void;
+  workedDurationMs?: number | null;
+  workedStartedAt?: number;
+  workedStatus?: WorkedDividerStatus;
+  deniedActionCount?: number;
+  workedCollapsed?: boolean;
+  defaultWorkedCollapsed?: boolean;
+  onToggleWorked?: (openDenied?: boolean) => void;
+}) {
   const groups = useMemo(() => groupTimelineCells(cells), [cells]);
   const thinkingStatus = useMemo(() => isRunning ? latestReasoningSummary(cells) : null, [cells, isRunning]);
+  const hasWorkedDivider = workedDurationMs !== undefined
+    || workedStartedAt !== undefined
+    || workedStatus !== undefined
+    || (deniedActionCount ?? 0) > 0;
+  const [internalCollapsed, setInternalCollapsed] = useState(defaultWorkedCollapsed);
+  const effectiveCollapsed = workedCollapsed ?? internalCollapsed;
+  const searching = useTranscriptSearch();
+  const bodyExpanded = !hasWorkedDivider || searching || !effectiveCollapsed;
+  const bodyId = useId();
+  const dividerDisclosure = useProcessDisclosure(bodyExpanded);
+  const timelineItems = groups.flatMap((group) => {
+    if (group.kind === "subagent_completion") {
+      return [
+        <SubagentCompletionGroup
+          key={group.key}
+          cells={group.cells as CollaborationCellState[]}
+        />,
+      ];
+    }
+    if (group.kind === "thinking") {
+      return group.cells
+        .filter((cell) => (
+          cell.kind === "thinking"
+          && (cell.isStreaming || cell.collapsible)
+        ))
+        .map((cell) => cell.kind === "thinking" && cell.collapsible
+          ? <CollapsibleThinkingCell key={cell.id} cell={cell} renderCell={renderCell} />
+          : <Fragment key={cell.id}>{renderCell({ cell, className: "chat-turn-process-cell agent-loop-process-cell" })}</Fragment>);
+    }
+    if (group.kind === "work") {
+      const activeGroup = isRunning && group === groups.at(-1)
+        && group.cells.some((cell) => (cell.kind === "exec" || cell.kind === "activity" || cell.kind === "guardian_review") && cell.segmentClosed !== true);
+      const grouped = group.cells.length > 1 || activeGroup || group.cells.some(unfinishedWork)
+        || group.cells.some(cell => workLabel(cell) === "Edit" && new Set(workFilePaths(cell)).size > 1);
+      if (grouped && group.cells.some((cell) => cell.kind === "guardian_review" || workLabel(cell) !== undefined)) {
+        return [<WorkGroup key={group.key} group={group} renderCell={renderCell} isRunning={activeGroup} thinkingStatus={thinkingStatus} expandWorkGroups={expandWorkGroups || showAllOpenWork} />];
+      }
+      return withStableRenderKeys(group.cells).map(({ cell, key }) => (
+        <Fragment key={key}>{renderCell({ cell, className: "chat-turn-process-cell agent-loop-process-cell" })}</Fragment>
+      ));
+    }
+    return withStableRenderKeys(group.cells).map(({ cell, key }) => (
+      <Fragment key={key}>{renderCell({ cell, className: "chat-turn-process-cell agent-loop-process-cell" })}</Fragment>
+    ));
+  });
   return (
     <div className="chat-turn-process-stack agent-loop-timeline" onWheelCapture={(event) => {
       if (onHistoryStartReached && shouldLoadTimelineHistoryOnWheel(event, event.currentTarget)) onHistoryStartReached();
     }}>
-      {groups.flatMap((group) => {
-        if (group.kind === "subagent_completion") {
-          return [
-            <SubagentCompletionGroup
-              key={group.key}
-              cells={group.cells as CollaborationCellState[]}
-            />,
-          ];
-        }
-        if (group.kind === "thinking") {
-          return group.cells
-            .filter((cell) => (
-              cell.kind === "thinking"
-              && (cell.isStreaming || cell.collapsible)
-            ))
-            .map((cell) => cell.kind === "thinking" && cell.collapsible
-              ? <CollapsibleThinkingCell key={cell.id} cell={cell} renderCell={renderCell} />
-              : <Fragment key={cell.id}>{renderCell({ cell, className: "chat-turn-process-cell agent-loop-process-cell" })}</Fragment>);
-        }
-        if (group.kind === "work") {
-          const activeGroup = isRunning && group === groups.at(-1)
-            && group.cells.some((cell) => (cell.kind === "exec" || cell.kind === "activity" || cell.kind === "guardian_review") && cell.segmentClosed !== true);
-          const grouped = group.cells.length > 1 || activeGroup || group.cells.some(unfinishedWork)
-            || group.cells.some(cell => workLabel(cell) === "Edit" && new Set(workFilePaths(cell)).size > 1);
-          if (grouped && group.cells.some((cell) => cell.kind === "guardian_review" || workLabel(cell) !== undefined)) {
-            return [<WorkGroup key={group.key} group={group} renderCell={renderCell} isRunning={activeGroup} thinkingStatus={thinkingStatus} expandWorkGroups={expandWorkGroups || showAllOpenWork} />];
-          }
-          return withStableRenderKeys(group.cells).map(({ cell, key }) => (
-            <Fragment key={key}>{renderCell({ cell, className: "chat-turn-process-cell agent-loop-process-cell" })}</Fragment>
-          ));
-        }
-        return withStableRenderKeys(group.cells).map(({ cell, key }) => (
-          <Fragment key={key}>{renderCell({ cell, className: "chat-turn-process-cell agent-loop-process-cell" })}</Fragment>
-        ));
-      })}
+      {hasWorkedDivider ? (
+        <>
+          <WorkedDurationDivider
+            status={workedStatus ?? (isRunning ? "working" : "worked")}
+            durationMs={workedDurationMs}
+            startedAt={workedStartedAt}
+            deniedActionCount={deniedActionCount}
+            isCollapsed={!bodyExpanded}
+            controlsId={bodyId}
+            onToggle={(openDenied) => {
+              if (workedCollapsed === undefined) setInternalCollapsed((prev) => !prev);
+              onToggleWorked?.(openDenied);
+            }}
+          />
+          {dividerDisclosure.mounted && (
+            <div
+              id={bodyId}
+              ref={dividerDisclosure.element}
+              className="agent-loop-worked-divider-body"
+              aria-hidden={!bodyExpanded}
+            >
+              {timelineItems}
+            </div>
+          )}
+        </>
+      ) : timelineItems}
     </div>
   );
 });

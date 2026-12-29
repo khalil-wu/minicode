@@ -279,6 +279,272 @@ async def github_login_events(command: str):
                 await terminate_process_tree(process)
 
 
+def _normalize_reviewer_state(raw_state: object, *, default: str = "") -> str:
+    state = str(raw_state or "").strip().upper()
+    if state == "APPROVED":
+        return "approved"
+    if state in {"CHANGES_REQUESTED", "REQUEST_CHANGES"}:
+        return "changes_requested"
+    if state == "COMMENTED":
+        return "commented"
+    if state == "DISMISSED":
+        return "dismissed"
+    if state in {"PENDING", "WAITING", "REVIEW_REQUIRED"}:
+        return "waiting"
+    if state == "UNREVIEWED":
+        return "waiting"
+    return default
+
+
+def _build_reviewer_entry(
+    raw: dict,
+    *,
+    default_state: str = "",
+) -> dict | None:
+    login = str(raw.get("login") or raw.get("username") or raw.get("slug") or "").strip()
+    name = str(raw.get("name") or "").strip()
+    if not login and not name:
+        return None
+    entry: dict = {"login": login or name}
+    if name:
+        entry["name"] = name
+    avatar_url = str(raw.get("avatar_url") or raw.get("avatarUrl") or "").strip()
+    if avatar_url:
+        entry["avatar_url"] = avatar_url
+    state = _normalize_reviewer_state(raw.get("state"), default=default_state)
+    if state:
+        entry["state"] = state
+    return entry
+
+
+def _normalize_github_requested_reviewers(raw: dict) -> list[dict]:
+    requests = raw.get("reviewRequests")
+    if not isinstance(requests, list):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for req in requests:
+        if not isinstance(req, dict):
+            continue
+        entry = _build_reviewer_entry(req, default_state="waiting")
+        if entry is None:
+            continue
+        key = entry["login"].lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(entry)
+    return out
+
+
+def _normalize_github_reviewer_entries(raw: dict) -> list[dict]:
+    by_login: dict[str, dict] = {}
+    reviews = raw.get("reviews")
+    if isinstance(reviews, list):
+        for review in reviews:
+            if not isinstance(review, dict):
+                continue
+            author = review.get("author")
+            if not isinstance(author, dict):
+                continue
+            entry = _build_reviewer_entry(
+                {**author, "state": review.get("state")},
+                default_state="",
+            )
+            if entry is None:
+                continue
+            key = entry["login"].lower()
+            prev = by_login.get(key)
+            if prev is None:
+                by_login[key] = entry
+            else:
+                # Latest substantive review wins; preserve avatar/name if missing.
+                if entry.get("state"):
+                    prev["state"] = entry["state"]
+                if entry.get("name") and not prev.get("name"):
+                    prev["name"] = entry["name"]
+                if entry.get("avatar_url") and not prev.get("avatar_url"):
+                    prev["avatar_url"] = entry["avatar_url"]
+    for req in _normalize_github_requested_reviewers(raw):
+        key = req["login"].lower()
+        prev = by_login.get(key)
+        if prev is None:
+            by_login[key] = dict(req)
+        else:
+            prev["state"] = "waiting"
+            if req.get("name") and not prev.get("name"):
+                prev["name"] = req["name"]
+            if req.get("avatar_url") and not prev.get("avatar_url"):
+                prev["avatar_url"] = req["avatar_url"]
+    return list(by_login.values())
+
+
+def _normalize_gitlab_reviewer_entries(raw: dict) -> list[dict]:
+    raw_reviewers = raw.get("reviewers")
+    if not isinstance(raw_reviewers, list):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for rv in raw_reviewers:
+        if not isinstance(rv, dict):
+            continue
+        entry = _build_reviewer_entry(rv, default_state="waiting")
+        if entry is None:
+            continue
+        key = entry["login"].lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(entry)
+    return out
+
+
+_CI_FAILURE_STATES = frozenset({
+    "FAILURE",
+    "FAILED",
+    "ERROR",
+    "TIMED_OUT",
+    "ACTION_REQUIRED",
+    "STARTUP_FAILURE",
+    "STALE",
+    "CANCELLED",
+    "CANCELED",
+})
+_CI_PENDING_STATES = frozenset({
+    "IN_PROGRESS",
+    "QUEUED",
+    "WAITING",
+    "PENDING",
+    "REQUESTED",
+    "EXPECTED",
+    "RUNNING",
+    "CREATED",
+    "PREPARING",
+    "WAITING_FOR_RESOURCE",
+    "MANUAL",
+    "SCHEDULED",
+})
+_CI_NEUTRAL_STATES = frozenset({"NEUTRAL", "SKIPPED"})
+
+
+def _normalize_status_rollup(raw_checks: object) -> tuple[str, dict | None]:
+    if not isinstance(raw_checks, list) or not raw_checks:
+        return "unknown", None
+    success = 0
+    failure = 0
+    pending = 0
+    neutral = 0
+    for chk in raw_checks:
+        if not isinstance(chk, dict):
+            continue
+        conclusion = str(chk.get("conclusion") or "").strip().upper()
+        state = str(chk.get("state") or "").strip().upper()
+        status = str(chk.get("status") or "").strip().upper()
+        token = conclusion or state
+        if token in _CI_FAILURE_STATES:
+            failure += 1
+        elif token == "SUCCESS":
+            success += 1
+        elif token in _CI_NEUTRAL_STATES:
+            neutral += 1
+        elif token in _CI_PENDING_STATES or status in _CI_PENDING_STATES:
+            pending += 1
+        elif status == "COMPLETED" and not token:
+            neutral += 1
+        elif token or status:
+            pending += 1
+    total = success + failure + pending + neutral
+    if total == 0:
+        return "unknown", None
+    if failure > 0:
+        overall = "failure"
+    elif pending > 0:
+        overall = "pending"
+    elif success > 0:
+        overall = "success"
+    elif neutral > 0:
+        overall = "neutral"
+    else:
+        overall = "unknown"
+    return overall, {
+        "state": overall,
+        "total": total,
+        "success": success,
+        "failure": failure,
+        "pending": pending,
+        "neutral": neutral,
+    }
+
+
+def _normalize_gitlab_ci_status(head_pipeline: object) -> tuple[str, dict | None]:
+    if not isinstance(head_pipeline, dict):
+        return "unknown", None
+    pipe_status = str(head_pipeline.get("status") or "").strip().upper()
+    if not pipe_status:
+        return "unknown", None
+    if pipe_status in _CI_FAILURE_STATES:
+        overall = "failure"
+        counts = (0, 1, 0, 0)
+    elif pipe_status == "SUCCESS":
+        overall = "success"
+        counts = (1, 0, 0, 0)
+    elif pipe_status in _CI_NEUTRAL_STATES:
+        overall = "neutral"
+        counts = (0, 0, 0, 1)
+    elif pipe_status in _CI_PENDING_STATES:
+        overall = "pending"
+        counts = (0, 0, 1, 0)
+    else:
+        return "unknown", None
+    s, f, p, n = counts
+    return overall, {
+        "state": overall,
+        "total": 1,
+        "success": s,
+        "failure": f,
+        "pending": p,
+        "neutral": n,
+    }
+
+
+def _normalize_github_pr_list_item(raw: dict) -> dict:
+    item = dict(raw)
+    requested = _normalize_github_requested_reviewers(raw)
+    reviewers = _normalize_github_reviewer_entries(raw)
+    ci_status, status_rollup = _normalize_status_rollup(raw.get("statusCheckRollup"))
+    item["requested_reviewers"] = requested
+    item["reviewers"] = reviewers
+    item["ci_status"] = ci_status
+    item["status_rollup"] = status_rollup
+    return item
+
+
+async def _resolve_github_viewer_login(root: Path | None, *, host: str | None = None) -> str | None:
+    try:
+        rc, out_text, _ = await _run_gh(root, "api", "user", "--jq", ".login", timeout=5, host=host)
+        if rc == 0:
+            login = out_text.strip()
+            if login and "\n" not in login and login.lower() != "null":
+                return login
+    except (GitHubCommandError, OSError, asyncio.TimeoutError):
+        pass
+    return None
+
+
+async def _resolve_gitlab_viewer_login(root: Path | None, *, host: str | None = None) -> str | None:
+    try:
+        rc, out_text, _ = await _run_glab(root, "api", "user", timeout=5, host=host)
+        if rc == 0 and out_text.strip():
+            payload = json.loads(out_text)
+            if isinstance(payload, dict):
+                username = str(payload.get("username") or payload.get("login") or "").strip()
+                if username:
+                    return username
+    except (GitHubCommandError, OSError, asyncio.TimeoutError, json.JSONDecodeError):
+        pass
+    return None
+
+
 async def list_pull_requests(
     root: Path | None,
     *,
@@ -301,6 +567,7 @@ async def list_pull_requests(
             "eligible": False,
             "authenticated": False,
             "provider": "github",
+            "viewer_login": None,
             "items": [],
             "message": "GitHub CLI (gh) 尚未安装或未配置。",
         }
@@ -323,6 +590,7 @@ async def list_pull_requests(
                 "eligible": False,
                 "authenticated": False,
                 "provider": "github",
+                "viewer_login": None,
                 "items": [],
                 "message": "当前工作区未关联 GitHub 远程仓库。",
             }
@@ -333,6 +601,7 @@ async def list_pull_requests(
                 "eligible": False,
                 "authenticated": False,
                 "provider": "github",
+                "viewer_login": None,
                 "items": [],
                 "message": "当前工作区未关联 GitHub 远程仓库。",
             }
@@ -343,13 +612,15 @@ async def list_pull_requests(
                 "eligible": False,
                 "authenticated": False,
                 "provider": "github",
+                "viewer_login": None,
                 "items": [],
                 "message": f"当前工作区 GitHub 主机（{repo_host}）与目标主机（{clean_host}）不匹配。",
             }
 
     fields = (
         "number,title,state,isDraft,url,headRefName,baseRefName,"
-        "author,updatedAt,additions,deletions,changedFiles,reviewDecision,mergeable"
+        "author,updatedAt,additions,deletions,changedFiles,reviewDecision,mergeable,"
+        "reviewRequests,reviews,statusCheckRollup"
     )
     args = [
         "pr",
@@ -363,17 +634,25 @@ async def list_pull_requests(
     ]
     if repo_ref:
         args.extend(["-R", repo_ref])
-    process = await spawn_exec(
-        command,
-        *args,
-        cwd=str(root) if root is not None else None,
-        env=github_command_env(host=repo_host),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+
+    async def _fetch_pr_list() -> tuple[int, bytes, bytes]:
+        process = await spawn_exec(
+            command,
+            *args,
+            cwd=str(root) if root is not None else None,
+            env=github_command_env(host=repo_host),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        output, error = await communicate(process, timeout=20)
+        return int(process.returncode or 0), output, error
+
+    (returncode, output, error), viewer_login = await asyncio.gather(
+        _fetch_pr_list(),
+        _resolve_github_viewer_login(root, host=repo_host),
     )
-    output, error = await communicate(process, timeout=20)
-    if process.returncode:
+    if returncode:
         detail = error.decode("utf-8", errors="replace").strip() or "读取 Pull Request 列表失败。"
         lowered = detail.lower()
         authenticated = not any(tok in lowered for tok in ("auth", "login", "token", "not logged"))
@@ -382,20 +661,23 @@ async def list_pull_requests(
             "eligible": True,
             "authenticated": authenticated,
             "provider": "github",
+            "viewer_login": viewer_login if authenticated else None,
             "items": [],
             "message": detail,
         }
     try:
-        items = json.loads(output or b"[]")
+        raw_items = json.loads(output or b"[]")
     except json.JSONDecodeError as exc:
         raise GitHubCommandError("GitHub returned unreadable pull request list") from exc
-    if not isinstance(items, list):
+    if not isinstance(raw_items, list):
         raise GitHubCommandError("GitHub returned an invalid pull request list")
+    items = [_normalize_github_pr_list_item(item) for item in raw_items if isinstance(item, dict)]
     return {
         "available": True,
         "eligible": True,
         "authenticated": True,
         "provider": "github",
+        "viewer_login": viewer_login,
         "items": items,
         "message": "",
     }
@@ -2791,10 +3073,13 @@ def _normalize_gitlab_mr(raw: dict, *, include_detail: bool = False) -> dict:
     raw_state = str(raw.get("state") or "opened").strip().lower()
     mapped_state = {"opened": "OPEN", "closed": "CLOSED", "merged": "MERGED"}.get(raw_state, raw_state.upper())
     author = raw.get("author") if isinstance(raw.get("author"), dict) else {}
-    author_obj = {
+    author_obj: dict = {
         "login": str(author.get("username") or author.get("login") or ""),
         "name": str(author.get("name") or author.get("username") or ""),
     }
+    author_avatar = str(author.get("avatar_url") or author.get("avatarUrl") or "").strip()
+    if author_avatar:
+        author_obj["avatar_url"] = author_avatar
     diff_refs = raw.get("diff_refs") if isinstance(raw.get("diff_refs"), dict) else {}
     head_sha = str(raw.get("sha") or diff_refs.get("head_sha") or "")
     merge_status = str(raw.get("detailed_merge_status") or raw.get("merge_status") or "").upper()
@@ -2806,6 +3091,9 @@ def _normalize_gitlab_mr(raw: dict, *, include_detail: bool = False) -> dict:
         changed_files = int(str(changes_count).rstrip("+")) if changes_count is not None else 0
     except ValueError:
         changed_files = 0
+    reviewers = _normalize_gitlab_reviewer_entries(raw)
+    head_pipeline = raw.get("head_pipeline") if isinstance(raw.get("head_pipeline"), dict) else None
+    ci_status, status_rollup = _normalize_gitlab_ci_status(head_pipeline)
     item: dict = {
         "provider": "gitlab",
         "number": int(raw.get("iid") or raw.get("number") or 0),
@@ -2819,6 +3107,10 @@ def _normalize_gitlab_mr(raw: dict, *, include_detail: bool = False) -> dict:
         "updatedAt": str(raw.get("updated_at") or ""),
         "changedFiles": changed_files,
         "mergeable": mergeable,
+        "requested_reviewers": reviewers,
+        "reviewers": reviewers,
+        "ci_status": ci_status,
+        "status_rollup": status_rollup,
     }
     if not include_detail:
         return item
@@ -2959,6 +3251,7 @@ async def list_gitlab_merge_requests(
             "eligible": False,
             "authenticated": False,
             "provider": "gitlab",
+            "viewer_login": None,
             "items": [],
             "message": "GitLab CLI (glab) 尚未安装或未配置。",
         }
@@ -2981,6 +3274,7 @@ async def list_gitlab_merge_requests(
                 "eligible": False,
                 "authenticated": False,
                 "provider": "gitlab",
+                "viewer_login": None,
                 "items": [],
                 "message": "当前工作区未关联 GitLab 远程仓库。",
             }
@@ -2991,6 +3285,7 @@ async def list_gitlab_merge_requests(
                 "eligible": False,
                 "authenticated": False,
                 "provider": "gitlab",
+                "viewer_login": None,
                 "items": [],
                 "message": "当前工作区未关联 GitLab 远程仓库。",
             }
@@ -3001,6 +3296,7 @@ async def list_gitlab_merge_requests(
                 "eligible": False,
                 "authenticated": False,
                 "provider": "gitlab",
+                "viewer_login": None,
                 "items": [],
                 "message": f"当前工作区 GitLab 主机（{mr_host}）与目标主机（{clean_host}）不匹配。",
             }
@@ -3014,7 +3310,10 @@ async def list_gitlab_merge_requests(
         args.append("--all")
     if repo_ref:
         args.extend(["-R", repo_ref])
-    rc, out_text, err_text = await _run_glab(root, *args, timeout=20, host=mr_host)
+    (rc, out_text, err_text), viewer_login = await asyncio.gather(
+        _run_glab(root, *args, timeout=20, host=mr_host),
+        _resolve_gitlab_viewer_login(root, host=mr_host),
+    )
     if rc:
         detail = err_text or out_text or "读取 Merge Request 列表失败。"
         lowered = detail.lower()
@@ -3024,6 +3323,7 @@ async def list_gitlab_merge_requests(
             "eligible": True,
             "authenticated": authenticated,
             "provider": "gitlab",
+            "viewer_login": viewer_login if authenticated else None,
             "items": [],
             "message": detail,
         }
@@ -3039,6 +3339,7 @@ async def list_gitlab_merge_requests(
         "eligible": True,
         "authenticated": True,
         "provider": "gitlab",
+        "viewer_login": viewer_login,
         "items": items,
         "message": "",
     }
