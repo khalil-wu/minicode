@@ -12,14 +12,20 @@ const source = fs.readFileSync(filename, "utf8");
 
 // Exercise all platform branches without booting an app, touching a real
 // keychain, or changing environment variables for other test processes.
-function launcher(root, { platform = "darwin", tmp = root, files = fs } = {}) {
+function helpers(root, { platform = "darwin", tmp = root, files = fs, overrides = {} } = {}) {
   const env = root === undefined ? {} : { MINICODE_E2E_ISOLATION_ROOT: root };
+  Object.assign(env, overrides);
   const mod = {};
   vm.runInNewContext(source, {
     module: mod, process: { platform, env },
     require: name => name === "node:fs" ? files : name === "node:os" ? { tmpdir: () => tmp } : require(name),
   }, { filename });
-  return profile => Array.from(mod.exports.isolatedElectronArgs("desktop/main.js", profile));
+  return mod.exports;
+}
+
+function launcher(root, options) {
+  const { isolatedElectronArgs } = helpers(root, options);
+  return profile => Array.from(isolatedElectronArgs("desktop/main.js", profile));
 }
 
 function fixture(t) {
@@ -40,6 +46,56 @@ test("macOS passes the disposable profile and mock keychain before the Electron 
   fs.mkdirSync(profile, { recursive: true });
   assert.deepEqual(launch(profile), expected);
   assert.deepEqual(launcher(undefined, { tmp: root })(profile), expected);
+});
+
+test("macOS isolates Python credentials independently of Chromium switches", () => {
+  const parent = { MINICODE_CREDENTIALS_STORE: "auto", CODEX_CREDENTIALS_STORE: "keyring",
+    PYTHON_KEYRING_BACKEND: "keyring.backends.macOS.Keyring" };
+  const env = { ...parent, ...helpers(undefined).isolatedCredentialEnv() };
+  assert.deepEqual(env, {
+    MINICODE_CREDENTIALS_STORE: "ephemeral", CODEX_CREDENTIALS_STORE: "ephemeral",
+    PYTHON_KEYRING_BACKEND: "keyring.backends.null.Keyring",
+  });
+  for (const platform of ["linux", "win32"]) {
+    assert.deepEqual({ ...parent, ...helpers(undefined, { platform }).isolatedCredentialEnv() }, parent);
+  }
+});
+
+test("a desktop test cannot load a real keychain or use an unrelated Chromium profile", () => {
+  const profile = path.resolve("test-user");
+  const { configureIsolatedElectron } = helpers(undefined, { overrides: { MINICODE_USER_DATA_DIR: profile } });
+  const attempt = (mock, requested) => configureIsolatedElectron({ commandLine: {
+    hasSwitch: name => mock && name === "use-mock-keychain",
+    getSwitchValue: name => name === "user-data-dir" ? requested : "",
+  } });
+  assert.throws(() => attempt(false, profile), /test keychain/);
+  assert.throws(() => attempt(true, path.resolve("other")), /test keychain/);
+});
+
+test("all test app directories stay under their owner and registration is local to the test", t => {
+  const { root, temp } = fixture(t);
+  const home = path.join(root, "home"), profile = path.join(root, "profile"), tmp = path.join(root, "tmp");
+  for (const folder of [home, profile, tmp]) fs.mkdirSync(folder);
+  const appPaths = {};
+  const app = {
+    setPath: (name, value) => { appPaths[name] = value; },
+    setAppLogsPath: value => { appPaths.logs = value; },
+    commandLine: { appendSwitch: (name, value) => { appPaths[name] = value; } },
+    setAsDefaultProtocolClient: () => assert.fail("attempted real protocol registration"),
+  };
+  const setup = directory => helpers(root, { platform: "linux", tmp,
+    overrides: { HOME: home, MINICODE_USER_DATA_DIR: directory },
+  }).configureIsolatedElectron(app);
+  assert.throws(() => setup(temp), /escapes/);
+  assert.deepEqual(appPaths, {});
+  setup(profile);
+  assert.equal(app.setAsDefaultProtocolClient("minicode"), false);
+  assert.deepEqual(Object.keys(appPaths).sort(),
+    ["home", "temp", "appData", "documents", "downloads", "sessionData", "crashDumps", "logs", "disk-cache-dir"].sort());
+  for (const dir of Object.values(appPaths)) {
+    assert.ok(fs.statSync(dir).isDirectory());
+    assert.ok(fs.realpathSync(dir).startsWith(root + path.sep));
+  }
 });
 
 test("macOS requires an absolute child of the selected test root", t => {
