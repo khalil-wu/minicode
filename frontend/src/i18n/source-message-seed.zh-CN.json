@@ -33,6 +33,8 @@
   "browser.bookmarks.editor.title": "书签",
   "browser.bookmarks.manager.actions": "管理 {title}",
   "browser.bookmarks.savingNotAllowed": "不允许保存书签",
+  "browser.bookmarks.showBar": "显示书签栏",
+  "browser.bookmarks.showBar.description": "在浏览器标签页的地址栏下方显示已保存的书签。",
   "browser.bookmarks.unavailable": "书签不可用",
   "browser.bookmarks.visibilityAlways": "始终显示",
   "browser.bookmarks.visibilityError": "未能保存书签栏显示设置",

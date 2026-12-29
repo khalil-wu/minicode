@@ -163,6 +163,31 @@ test("browser deep links switch between the default and local URL rows without d
   await expect(page.locator("#browser-local-url-target")).toBeVisible();
 });
 
+test("the bookmark bar switch accepts keyboard changes and preserves off across restart", async ({ desktop }) => {
+  test.setTimeout(90_000);
+  const page = desktop.page;
+  await openBrowserSettings(page);
+  const sidebar = page.locator(".settings-workspace-sidebar");
+  await sidebar.getByRole("searchbox").fill("显示书签栏");
+  await sidebar.locator(".settings-search-result").filter({ hasText: "显示书签栏" }).click();
+  await expect(page.locator("#browser-bookmarks-bar")).toBeFocused();
+  const toggle = page.getByRole("switch", { name: "显示书签栏" });
+  await page.keyboard.press("Tab");
+  await expect(toggle).toBeFocused();
+  await expect(toggle).not.toBeChecked();
+  await page.keyboard.press("Space");
+  await expect(toggle).toBeChecked();
+  const mode = (target: Page) => target.evaluate(() => localStorage.getItem("minicode.browser.bookmarksBarMode.v1"));
+  expect(await mode(page)).toBe("always");
+  await page.keyboard.press("Enter");
+  await expect(toggle).not.toBeChecked();
+  expect(await mode(page)).toBe("never");
+  const restored = await desktop.restart();
+  const settings = await openBrowserSettings(restored);
+  await expect(settings.getByRole("switch", { name: "显示书签栏" })).not.toBeChecked();
+  expect(await mode(restored)).toBe("never");
+});
+
 async function withUrlViewer(app: ElectronApplication, inspect: () => Promise<void>, installed = true) {
   const original = await app.evaluateHandle(() => globalThis.fetch);
   try {

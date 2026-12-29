@@ -249,6 +249,20 @@ export function loadBookmarksBarVisibility(): BookmarksBarVisibility {
   }
 }
 
+export function subscribeBookmarksBarVisibility(listener: (mode: BookmarksBarVisibility) => void): () => void {
+  const sync = () => listener(loadBookmarksBarVisibility());
+  const storage = (event: StorageEvent) => {
+    if (event.key === BOOKMARKS_BAR_MODE_KEY || event.key === null) sync();
+  };
+  window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, sync);
+  window.addEventListener("storage", storage);
+  sync();
+  return () => {
+    window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, sync);
+    window.removeEventListener("storage", storage);
+  };
+}
+
 export function saveBookmarksBarVisibility(mode: BookmarksBarMode): BookmarksBarVisibility | null {
   const normalized = normalizeBookmarksBarVisibility(mode);
   try {

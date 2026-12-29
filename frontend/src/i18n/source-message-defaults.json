@@ -33,6 +33,8 @@
   "browser.bookmarks.editor.title": "Bookmark",
   "browser.bookmarks.manager.actions": "Manage {title}",
   "browser.bookmarks.savingNotAllowed": "Saving bookmarks is not allowed",
+  "browser.bookmarks.showBar": "Show bookmarks bar",
+  "browser.bookmarks.showBar.description": "Show saved bookmarks below the address bar on browser tabs.",
   "browser.bookmarks.unavailable": "Bookmarks unavailable",
   "browser.bookmarks.visibilityAlways": "Always show",
   "browser.bookmarks.visibilityError": "Could not save bookmarks bar setting",

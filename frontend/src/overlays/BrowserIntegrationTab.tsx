@@ -11,10 +11,9 @@ import { BrowserLinkDestinations, BrowserLinkRows } from "./BrowserLinkSettings"
 import type { BrowserPluginLinkGroups } from "./BrowserPluginLinks";
 import { clearBrowserData } from "../lib/browser-data";
 import {
-  BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
   loadBookmarksBarVisibility,
   saveBookmarksBarVisibility,
-  type BookmarksBarVisibility,
+  subscribeBookmarksBarVisibility,
 } from "../panels/browser-bookmarks";
 import { BrowserProfileImportDialog, isBrowserProfileImportAllowed } from "./BrowserProfileImportDialog";
 import "./BrowserIntegrationTab.css";
@@ -68,7 +67,8 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
   const [browserError, setBrowserError] = useState("");
   const [saving, setSaving] = useState(false);
   const [choosingDirectory, setChoosingDirectory] = useState(false);
-  const [bookmarksBarVisibility, setBookmarksBarVisibility] = useState<BookmarksBarVisibility>(() => loadBookmarksBarVisibility());
+  const [bookmarksBarVisibility, setBookmarksBarVisibility] = useState(loadBookmarksBarVisibility);
+  const showBookmarksBar = bookmarksBarVisibility === "always";
   const settingsRevision = useRef(0);
   useEffect(() => {
     if (active) return;
@@ -77,13 +77,10 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
     setBookmarksOpen(false);
     if (section !== "general") setSection("general");
   }, [active, section, setSection]);
-  useEffect(() => {
-    const syncBar = () => setBookmarksBarVisibility(loadBookmarksBarVisibility());
-    window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBar);
-    return () => window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBar);
-  }, []);
-  const updateBookmarksBarVisibility = (next: BookmarksBarVisibility) => {
-    if (saveBookmarksBarVisibility(next) === null) {
+  useEffect(() => active ? subscribeBookmarksBarVisibility(setBookmarksBarVisibility) : undefined, [active]);
+  const updateBookmarksBarVisibility = () => {
+    // 49173 CBcf.C → Qbpr.t/v. The legacy new-tab mode reads as off.
+    if (saveBookmarksBarVisibility(showBookmarksBar ? "never" : "always") === null) {
       pushToast(formatMessage({ id: "browser.bookmarks.visibilityError" }), "error");
     }
   };
@@ -196,23 +193,20 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
           <BrowserLinkRows preferences={preferences} update={updatePreference} onManage={() => setSection("link-destinations")} />
           <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("显示完整 URL")}</div><div className="settings-row-description">{t("在地址栏中显示路径、查询参数和片段")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("显示完整 URL")} aria-checked={preferences.showFullUrl} data-active={preferences.showFullUrl} onClick={() => updatePreference({ showFullUrl: !preferences.showFullUrl })}><span /></button></div>
         </>}
-        <div className="settings-row">
+        <div id="browser-bookmarks-bar" data-settings-search-entry="" tabIndex={-1} className="settings-row">
           <div className="settings-row-copy">
-            <div className="settings-row-title">{locale === "en-US" ? "Bookmarks bar" : "书签栏"}</div>
-            <div className="settings-row-description">{locale === "en-US" ? "Choose when to show the bookmarks bar in the built-in browser." : "选择在内置浏览器中何时显示书签栏。"}</div>
+            <div className="settings-row-title">{formatMessage({ id: "browser.bookmarks.showBar" })}</div>
+            <div className="settings-row-description">{formatMessage({ id: "browser.bookmarks.showBar.description" })}</div>
           </div>
-          <SelectMenu
-            ariaLabel={locale === "en-US" ? "Bookmarks bar" : "书签栏"}
-            className="settings-select settings-select-regular"
-            align="end"
-            value={bookmarksBarVisibility}
-            onValueChange={value => updateBookmarksBarVisibility(value as BookmarksBarVisibility)}
-          >
-            <option value="new-tab">{locale === "en-US" ? "Show on new tabs" : "仅新标签页"}</option>
-            <option value="always">{locale === "en-US" ? "Always show" : "始终显示"}</option>
-            <option value="never">{locale === "en-US" ? "Never show" : "从不显示"}</option>
-          </SelectMenu>
+          <div className="settings-row-control">
+            <button type="button" className="settings-toggle" role="switch"
+              aria-label={formatMessage({ id: "browser.bookmarks.showBar" })}
+              aria-checked={showBookmarksBar} data-active={showBookmarksBar}
+              onClick={updateBookmarksBarVisibility}><span /></button>
+          </div>
         </div>
+        <BrowserDataSettings />
+        {isDesktop() && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("浏览历史记录")}</div><div className="settings-row-description">{t("查看和管理在内置浏览器中访问过的页面")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理浏览历史")} onClick={() => setSection("history")}>{t("管理")}</button></div>}
         <div className="settings-row">
           <div className="settings-row-copy">
             <div className="settings-row-title">{locale === "en-US" ? "Bookmarks" : "书签"}</div>
@@ -230,8 +224,6 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
             {t("管理")}
           </button>
         </div>
-        <BrowserDataSettings />
-        {isDesktop() && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("浏览历史记录")}</div><div className="settings-row-description">{t("查看和管理在内置浏览器中访问过的页面")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理浏览历史")} onClick={() => setSection("history")}>{t("管理")}</button></div>}
         {preferences && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("批注截图")}</div><div className="settings-row-description">{t("截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量")}</div></div><SelectMenu ariaLabel={t("批注截图")} className="settings-select settings-select-regular" align="end" value={preferences.annotationScreenshotsMode} onValueChange={value => updatePreference({ annotationScreenshotsMode: value as typeof preferences.annotationScreenshotsMode })}><option value="always">{t("始终包含")}</option><option value="necessary">{t("仅限拖拽选中区域")}</option></SelectMenu></div>}
       </div>
     </section>
