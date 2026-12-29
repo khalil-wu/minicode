@@ -191,6 +191,23 @@ async function beforePack(context) {
     source_sha256: sha(JSON.stringify({ inputs: captured.inputs, frontend: receipt.source, environment: receipt.environment })), frontend: receipt,
     platform: context.electronPlatformName, arch: context.arch });
 }
+// The startup check deliberately reads only critical entry points. A release
+// must match every file in the prepared workbench, including its native
+// dependencies. Use the build-side identity so a changed in-package receipt
+// cannot authorize a changed dependency after signing.
+function verifyPackagedWorkbench(resources, context, manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"))) {
+  const { resolveProductionVSCodeWorkbenchRuntime } = require("../vscode-workbench-runtime");
+  const { receiptFile } = require("../vscode-workbench-production.json");
+  const root = path.join(resources, "vscode-workbench");
+  const platform = context.electronPlatformName;
+  const arch = typeof context.arch === "string" ? context.arch : require("builder-util").Arch[context.arch];
+  const expected = manifest.payload[`resources/vscode-workbench/${receiptFile}`];
+  if (!platform || !arch || !expected ||
+      !resolveProductionVSCodeWorkbenchRuntime(root, { platform, arch, verifyFullClosure: true }) ||
+      sha256(path.join(root, receiptFile)) !== expected) {
+    throw new Error("Packaged VS Code workbench differs from its captured production runtime");
+  }
+}
 async function afterPack(context) {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   equal(frontendInputs(), manifest.frontend.source, "Frontend source during packaging");
@@ -216,6 +233,7 @@ async function afterPack(context) {
   }
   const packaged = JSON.parse(fs.readFileSync(path.join(resources, "release-identity.json"), "utf8"));
   equal(packaged, manifest, "Packaged identity");
+  verifyPackagedWorkbench(resources, context, manifest);
   if (context.electronPlatformName === "win32" && context.packager.forceCodeSigning) {
     const payload = await require("./windows-release-signing").signPackagedRuntimes(context.packager, resources, manifest);
     const signed = JSON.parse(fs.readFileSync(path.join(resources, "release-identity.json"), "utf8"));
@@ -223,5 +241,5 @@ async function afterPack(context) {
   }
   console.log(`Release source and payload identity verified: ${manifest.source_sha256}`);
 }
-module.exports = { beforePack, afterPack, equal, hashes, files, packageInputs, excludeLocalResources, windowsUpdateMarker, verifyWindowsUpdateMarker };
+module.exports = { beforePack, afterPack, equal, hashes, files, packageInputs, excludeLocalResources, windowsUpdateMarker, verifyWindowsUpdateMarker, verifyPackagedWorkbench };
 if (require.main === module) recordFrontend(process.argv[2]);

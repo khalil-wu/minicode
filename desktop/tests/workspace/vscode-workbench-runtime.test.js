@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { productionArtifactFiles } = require("../../scripts/prepare-vscode-workbench");
+const { verifyPackagedWorkbench } = require("../../scripts/release-identity");
 const { resolveVSCodeWorkbenchRuntime, resolveProductionVSCodeWorkbenchRuntime } = require("../../vscode-workbench-runtime");
 const { WEBVIEW_CONSUMERS } = require("../../vscode-webview-protocol");
 const source = require("../../vscode-workbench-source.json");
@@ -15,9 +16,8 @@ const production = require("../../vscode-workbench-production.json");
 const gallery = require("../../vscode-workbench-gallery.json");
 const sha256 = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 
-// The hidden Worker host starts first. A visible vscode-webview: shell alone
-// cannot activate the installed extension's onView handler or restore its state.
-test("production admission pins declared browser entries and the original Worker host iframe before installed views can open or restore", async t => {
+const watchdog = "node_modules/@vscode/native-watchdog/build/Release/watchdog.node";
+async function createWorkbench(t) {
   const appRoot = await fs.mkdtemp(path.join(os.tmpdir(), "minicode-web-extension-"));
   t.after(() => fs.rm(appRoot, { recursive: true, force: true }));
   const root = path.join(appRoot, "vscode-workbench");
@@ -30,7 +30,7 @@ test("production admission pins declared browser entries and the original Worker
   for (const relative of [...WEBVIEW_CONSUMERS, "extensions/references-view/package.json", ...Object.values(entries), frame, `node${binSuffix}`, "out/bootstrap-fork.js", "out/server-main.js",
     production.facadeModule, "out/vs/code/browser/workbench/workbench.html", "out/vs/code/browser/workbench/workbench.css", "out/nls.messages.js",
     "out/vs/workbench/api/node/extensionHostProcess.js", "out/vs/workbench/api/worker/extensionHostWorkerMain.js", "License.txt", "ThirdPartyNotices.txt",
-    `${verifier}/package.json`, `${verifier}/${production.signatureVerification.consumer}`, `${verifier}/bin/vsce-sign${binSuffix}`, `${verifier}/LICENSE.txt`]) {
+    `${verifier}/package.json`, `${verifier}/${production.signatureVerification.consumer}`, `${verifier}/bin/vsce-sign${binSuffix}`, `${verifier}/LICENSE.txt`, watchdog]) {
     const file = path.join(root, relative);
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, relative === frame ? original
@@ -49,8 +49,36 @@ test("production admission pins declared browser entries and the original Worker
     files, artifactSHA256: sha256(JSON.stringify(files)) };
   const writeReceipt = () => fs.writeFile(path.join(root, production.receiptFile), JSON.stringify(receipt));
   const admit = () => resolveVSCodeWorkbenchRuntime({ appRoot, packaged: true });
-  const filename = path.join(root, frame);
   await writeReceipt();
+  return { appRoot, root, frame, original, entries, receipt, files, writeReceipt, admit };
+}
+
+test("packaging checks every workbench dependency against the captured receipt", async t => {
+  const { appRoot, root, receipt, files, writeReceipt, admit } = await createWorkbench(t);
+  const context = { electronPlatformName: process.platform, arch: process.arch };
+  const manifest = { payload: { [`resources/vscode-workbench/${production.receiptFile}`]: sha256(JSON.stringify(receipt)) } };
+  const verify = () => verifyPackagedWorkbench(appRoot, context, manifest);
+  assert.doesNotThrow(verify);
+  assert.equal(admit()?.isBuilt, true);
+  assert.throws(() => verifyPackagedWorkbench(appRoot,
+    { ...context, arch: process.arch === "x64" ? "arm64" : "x64" }, manifest), /Packaged VS Code workbench/);
+  const dependency = path.join(root, watchdog);
+  await fs.unlink(dependency);
+  assert.throws(verify, /Packaged VS Code workbench/);
+  await fs.writeFile(dependency, "changed dependency");
+  assert.throws(verify, /Packaged VS Code workbench/);
+  files[watchdog] = sha256("changed dependency");
+  receipt.artifactSHA256 = sha256(JSON.stringify(files));
+  await writeReceipt();
+  assert.equal(resolveProductionVSCodeWorkbenchRuntime(root)?.isBuilt, true);
+  assert.throws(verify, /Packaged VS Code workbench/, "a rewritten in-package receipt must not replace captured input");
+});
+
+// The hidden Worker host starts first. A visible vscode-webview: shell alone
+// cannot activate the installed extension's onView handler or restore its state.
+test("production admission pins declared browser entries and the original Worker host iframe before installed views can open or restore", async t => {
+  const { appRoot, root, frame, original, entries, receipt, files, writeReceipt, admit } = await createWorkbench(t);
+  const filename = path.join(root, frame);
   assert.equal(admit()?.isBuilt, true);
   const browserEntry = path.join(root, entries["vscode.references-view"]);
   const browserEntryBytes = await fs.readFile(browserEntry);
