@@ -301,6 +301,47 @@ async def test_failed_replacement_restores_previous_profile_and_key_without_echo
         assert config.get_provider_profile_settings(pid)["api_key"] == KEY
 
 
+@pytest.mark.parametrize("provider", ["custom", "openai", "anthropic", "ollama", "lmstudio", "gcp"])
+def test_provider_request_debug_repr_excludes_authentication_material(provider):
+    data = {"headers": {"Authorization": AUTH}}
+    if provider != "gcp":
+        data["api_key"] = KEY
+    if provider in {"custom", "openai", "anthropic"}:
+        data["image_api_key"] = IMAGE_KEY
+    if provider == "gcp":
+        data["credentials_path"] = KEY
+    for model in (routes_llm.LLMSettingsUpdateRequest, routes_llm.LLMModelsRefreshRequest):
+        value = model.model_validate({"provider": provider, provider: data})
+        assert all(secret not in str(value) and secret not in repr(value) for secret in (KEY, IMAGE_KEY, AUTH))
+        assert value.model_dump(exclude_unset=True)[provider] == data
+
+
+@pytest.mark.asyncio
+async def test_bedrock_host_configuration_stays_private_across_read_edit_and_restart(profile):
+    public_aws = {"region": "us-east-1", "endpoint": "mantle", "profile": "fixture"}
+    managed = {**public_aws, "credential_id": KEY, "auth_refresh": {"args": [AUTH]}}
+    section = {
+        "provider": "custom", "base_url": URL, "model": "example", "wire_api": "responses", "aws": managed,
+    }
+    profile.path.write_text(json.dumps({"llm": {
+        "provider": "custom", "active_custom_provider_id": "first", "custom": section,
+        "provider_profiles": {"first": section}, "provider_history": [{**section, "profile_id": "first"}],
+    }}))
+    async with client() as api:
+        settings = public_payload(await api.get(SETTINGS))
+        assert settings["provider_profiles"]["first"]["aws"] == public_aws
+        assert settings["provider_history"][0]["aws"] == public_aws
+        edit = {
+            "provider": "custom", "profile_id": "first", "profile_mode": "edit", "validation_mode": "edit",
+            "confirm_sensitive_change": True, "custom": {"display_name": "Renamed", "base_url": URL},
+        }
+        updated = public_payload(await api.put(SETTINGS, json=edit))
+        assert updated["provider_profiles"]["first"]["aws"] == public_aws
+        profile.restart()
+        assert config.get_provider_profile_settings("first", resolve_credentials=False)["aws"] == managed
+        assert not profile.writes
+
+
 @pytest.mark.asyncio
 async def test_one_settings_read_checks_each_saved_item_once_and_does_not_cache_afterwards(profile, monkeypatch):
     async with client() as api:

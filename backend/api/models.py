@@ -134,8 +134,8 @@ class UploadResponse(BaseModel):
 class OpenAISettingsPayload(BaseModel):
     profile_id: str = ""
     display_name: str = Field(default="", max_length=256)
-    api_key: str = ""
-    headers: dict[str, str] = Field(default_factory=dict)
+    api_key: str = Field(default="", repr=False)
+    headers: dict[str, str] = Field(default_factory=dict, repr=False)
     auth_header: bool = False
     base_url: str = ""
     model: str = ""
@@ -152,7 +152,7 @@ class OpenAISettingsPayload(BaseModel):
     prompt_cache_retention: str = ""
     reasoning_effort_levels: list[str] = Field(default_factory=list)
     image_mode: Literal["disabled", "inherit", "custom"] = "inherit"
-    image_api_key: str = ""
+    image_api_key: str = Field(default="", repr=False)
     image_base_url: str = ""
     image_model: str = ""
     image_size: str = "1024x1024"
@@ -162,8 +162,8 @@ class OpenAISettingsPayload(BaseModel):
 class AnthropicSettingsPayload(BaseModel):
     profile_id: str = ""
     display_name: str = Field(default="", max_length=256)
-    api_key: str = ""
-    headers: dict[str, str] = Field(default_factory=dict)
+    api_key: str = Field(default="", repr=False)
+    headers: dict[str, str] = Field(default_factory=dict, repr=False)
     auth_header: bool = False
     base_url: str = ""
     model: str = ""
@@ -178,7 +178,7 @@ class AnthropicSettingsPayload(BaseModel):
     thinking_budget: int = Field(default=0, ge=0)
     proxy_mode: Literal["inherit", "direct"] = "inherit"
     image_mode: Literal["disabled", "inherit", "custom"] = "inherit"
-    image_api_key: str = ""
+    image_api_key: str = Field(default="", repr=False)
     image_base_url: str = ""
     image_model: str = ""
     image_size: str = "1024x1024"
@@ -187,10 +187,10 @@ class AnthropicSettingsPayload(BaseModel):
 
 class CustomSettingsPayload(BaseModel):
     profile_id: str = ""
-    aws: dict[str, Any] | None = None
+    aws: dict[str, Any] | None = Field(default=None, repr=False)
     display_name: str = Field(default="", max_length=256)
-    api_key: str = ""
-    headers: dict[str, str] = Field(default_factory=dict)
+    api_key: str = Field(default="", repr=False)
+    headers: dict[str, str] = Field(default_factory=dict, repr=False)
     auth_header: bool = False
     base_url: str = ""
     model: str = ""
@@ -208,7 +208,7 @@ class CustomSettingsPayload(BaseModel):
     prompt_cache_retention: str = ""
     reasoning_effort_levels: list[str] = Field(default_factory=list)
     image_mode: Literal["disabled", "inherit", "custom"] = "inherit"
-    image_api_key: str = ""
+    image_api_key: str = Field(default="", repr=False)
     image_base_url: str = ""
     image_model: str = ""
     image_size: str = "1024x1024"
@@ -217,8 +217,8 @@ class CustomSettingsPayload(BaseModel):
 
 class OSSSettingsPayload(BaseModel):
     display_name: str = Field(default="", max_length=256)
-    api_key: str = ""
-    headers: dict[str, str] = Field(default_factory=dict)
+    api_key: str = Field(default="", repr=False)
+    headers: dict[str, str] = Field(default_factory=dict, repr=False)
     base_url: str = ""
     model: str = ""
     available_models: list[str] = Field(default_factory=list)
@@ -238,10 +238,10 @@ class GCPSettingsPayload(BaseModel):
     model: str = ""
     available_models: list[str] = Field(default_factory=list)
     auth_mode: Literal["adc", "command", "credentials_file"] = "adc"
-    credentials_path: str = ""
+    credentials_path: str = Field(default="", repr=False)
     reasoning_effort: str = ""
     proxy_mode: Literal["inherit", "direct"] = "inherit"
-    headers: dict[str, str] = Field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict, repr=False)
 
 
 class OSSModelPrepareRequest(BaseModel):

@@ -644,7 +644,7 @@ def test_save_llm_settings_keeps_key_for_empty_or_shortened_submissions(monkeypa
         return {}, None
     monkeypatch.setattr(config_providers, "_credential_changes", capture_changes)
 
-    for value in ("", "••••", "tes…-key"):
+    for value in ("", "••••", "••••••••", "tes…-key"):
         config.save_llm_settings({
             "provider": "custom",
             "custom": {
