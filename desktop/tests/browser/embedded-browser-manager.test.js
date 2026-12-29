@@ -3559,6 +3559,35 @@ test("DESKTOP-03 & W9FDR-05: transferViewToWindow supports lossless create() cla
   const matched = manager.findTransferableViewForUrl({ windowInstanceId: "win-a", url: "https://example.org/workspace" });
   assert.equal(matched?.id, "orig-tab-1");
 
+  // A renderer can disappear after its BrowserWindow was created. A failed
+  // transfer must leave the same live page attached and claimable by win-a.
+  const original = [...winA.children][0];
+  const request = { id: matched.id, fromWindowInstanceId: "win-a", toWindowInstanceId: "win-b" };
+  const lookup = windowInstanceId => manager.getTransferableViewInfo({ id: matched.id, windowInstanceId });
+  winB.webContents.isDestroyed = () => true;
+  assert.equal(manager.transferViewToWindow(request), null);
+  winB.webContents.isDestroyed = () => false;
+  original.setBounds({ x: 15, y: 27, width: 640, height: 420 });
+  original.setVisible(true);
+  original.getVisible = () => original.visible;
+  const attach = winB.contentView.addChildView;
+  winB.contentView.addChildView = view => {
+    attach(view);
+    winB.webContents.isDestroyed = () => true;
+  };
+  assert.throws(() => manager.transferViewToWindow(request), /closed while transferring/);
+  assert.equal(winA.children.has(original), true);
+  assert.equal(winB.children.size, 0);
+  assert.equal(original.visible, true);
+  assert.deepEqual(original.getBounds(), { x: 15, y: 27, width: 640, height: 420 });
+  assert.equal(lookup("win-a").conversationId, "conv-source");
+  assert.equal(lookup("win-a").awaitingHandoff, false);
+  assert.equal(lookup("win-b"), null);
+  assert.equal(loadUrlCalls.length, 1);
+  assert.equal(closedViews.length, 0);
+  winB.webContents.isDestroyed = () => false;
+  winB.contentView.addChildView = attach;
+
   // Transfer view from win-a to win-b with explicit target conversationId
   const transferred = manager.transferViewToWindow({
     id: "orig-tab-1",
