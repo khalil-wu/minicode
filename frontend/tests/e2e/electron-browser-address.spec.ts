@@ -39,6 +39,12 @@ test("the address centers independently, reveals commands on hover and opens the
     await page.mouse.move(390, 300);
     await expect(address).not.toBeFocused();
     await expect(address).toHaveValue(host);
+    const previewScheduling = () => app.evaluate(({ webContents }, url) => {
+      const view = webContents.getAllWebContents().find(view => view.getURL() === url);
+      if (!view) throw new Error("Local preview vanished during scheduling check");
+      return { captured: view.isBeingCaptured(), throttled: view.getBackgroundThrottling() };
+    }, url);
+    await expect.poll(previewScheduling).toMatchObject({ throttled: false });
     await expect(site.locator("svg")).toHaveCSS("opacity", "0");
     await expect(external).toHaveCSS("opacity", "0");
     await expect(toolbar.getByRole("button", { name: "将此页面加入书签" })).toBeVisible();
@@ -92,11 +98,18 @@ test("the address centers independently, reveals commands on hover and opens the
       const snapshot = page.locator(".mc-browser-occluded-snapshot");
       await expect(snapshot).toBeVisible();
       await expect.poll(native).toMatchObject({ visible: false, width: 0, height: 0 });
+      // The Electron debugger can keep a capture active even while hidden.
+      // Desktop 49173 eyh throttles a hidden guest only after capture stops.
+      await expect.poll(async () => {
+        const { captured, throttled } = await previewScheduling();
+        return throttled === !captured;
+      }).toBe(true);
       const { id } = await native();
       await external.click();
       await expect(page.getByRole("tooltip")).toHaveCount(0);
       await expect(snapshot).toHaveCount(0);
       await expect.poll(native).toMatchObject({ id, visible: true });
+      await expect.poll(previewScheduling).toMatchObject({ throttled: false });
     } finally {
       await owner.dispose();
     }
