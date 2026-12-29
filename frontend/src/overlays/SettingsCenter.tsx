@@ -29,7 +29,7 @@ import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
 import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
 import { browserSitePageForRoute, browserSiteSearchCategory, type BrowserSitePage } from "./browser-site-navigation";
-import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, BROWSER_LINK_SETTINGS, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, browserSectionForSearch, browserToolbarSection, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
+import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, BROWSER_LINK_SETTINGS, BROWSER_PERMISSION_SETTINGS, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, browserSectionForSearch, browserToolbarSection, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
 import { NUMBER_SHORTCUT_GROUPS, numberGroupSettingId } from "../lib/shortcut-navigation";
@@ -884,6 +884,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       if (option.settingId === BROWSER_LINK_SETTINGS.pluginLinks.settingId && !pluginLinks.length) return false;
       if (option.settingId === "browser-browsing-history" && !isDesktop()) return false;
       if (option.tab === "browser") {
+        if (Object.values(BROWSER_PERMISSION_SETTINGS).some(entry => entry.settingId === option.settingId)
+          && (!isDesktop() || !desktop()?.embeddedBrowser?.getSettings)) return false;
         const section = browserToolbarSection(option.settingId);
         if ((section === "sites" || browserSiteSearchCategory(option.settingId)) && !desktop()?.embeddedBrowser?.getSitePolicy) return false;
         if ((section === "sites" || section === "passwords" || section === "contacts" || section === "extensions") && !isDesktop()) return false;

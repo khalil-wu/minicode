@@ -15,6 +15,18 @@ const panels: SettingsSearchPanel[] = [
 const option = (tab: SearchableSettingsOption["tab"], title: string, description = "", keywords = ""): SearchableSettingsOption => ({ tab, title, sourceTitle: title, description, keywords });
 
 describe("Native Settings search destinations", () => {
+  it.each([
+    ["历史记录", "browser-history-access", "History"],
+    ["默认使用网站工具", "browser-site-tools", "Use site tools by default"],
+    ["网站权限", "browser-website-permissions", "Website permissions"],
+    ["启用完整 CDP 访问权限", "browser-full-cdp", "Enable full CDP access"],
+  ])("keeps %s on the browser permission row instead of opening a site category", (title, settingId, enTitle) => {
+    const matches = catalog.filter(entry => entry.tab === "browser" && entry.title === title);
+    expect(matches).toMatchObject([{ settingId, enTitle }]);
+    expect(browserSiteSearchCategory(settingId)).toBeUndefined();
+    expect(browserSectionForSearch(settingId)).toBe("general");
+  });
+
   it("routes the browser permission catalog to the matching local category", () => {
     const entries = catalog.filter(entry => entry.tab === "browser");
     expect(browserSiteEntries).toHaveLength(19);
