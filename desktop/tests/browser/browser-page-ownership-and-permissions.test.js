@@ -415,7 +415,7 @@ async function loopbackHistoryFixture(t) {
     };
     contents.isLoading = () => loading;
     contents.navigationHistory = {
-      length: () => entries.length, getActiveIndex: () => active, getEntryAtIndex: index => entries[index],
+      length: () => entries.length, getActiveIndex: () => active, getEntryAtIndex: index => entries[index], getAllEntries: () => entries,
       canGoBack: () => active > 0, canGoForward: () => active < entries.length - 1,
       goBack: () => move(active - 1), goForward: () => move(active + 1), goToIndex: move,
     };
@@ -449,6 +449,21 @@ async function loopbackHistoryFixture(t) {
   return { ...h, owner, typed, contents, targets, entries, moves, origins, urls, cancelled, commit, back, stop,
     hold: () => { hold = true; }, release: () => release() };
 }
+
+test("a modified history click can copy an exact live cross-origin entry without trusting imported or changed URLs", async t => {
+  const h = await loopbackHistoryFixture(t);
+  const { owner, typed, entries, urls } = h;
+  const clone = () => h.manager.cloneTab({ ...owner, navigation: "back" }, typed);
+  const original = entries[0];
+  entries[0] = { url: original.url + "?changed", title: "Imported" };
+  assert.equal(await clone(), false);
+  entries[0] = original;
+  assert.equal(await clone(), true);
+  assert.equal(h.views.length, 2);
+  assert.deepEqual(h.views[1].webContents.loadCalls, [urls[0]]);
+  assert.equal(h.contents.getURL(), urls[1]);
+  assert.deepEqual(h.moves, []);
+});
 
 test("manual loopback history grants only the clicked live tab's exact entry and original main-frame request", async t => {
   const h = await loopbackHistoryFixture(t);

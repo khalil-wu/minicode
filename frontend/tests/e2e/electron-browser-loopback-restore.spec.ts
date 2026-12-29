@@ -182,6 +182,17 @@ desktopTest("manual loopback history follows toolbar and menu choices between di
     expect(documents.length).toBeGreaterThanOrEqual(2);
     expect(new Set(documents)).toEqual(new Set([200]));
     await page.screenshot({ path: info.outputPath("loopback-history.png") });
+    // The old port is no longer the source tab's current manual target.
+    // An explicit modified click can restore it into a fresh background view.
+    const count = visits[0];
+    await back.click({ modifiers: ["ControlOrMeta"] });
+    await expect.poll(() => visits[0]).toBe(count + 1);
+    const findCopy = () => app.context().pages().find(candidate => candidate !== guest && candidate.url() === urls[0]);
+    await expect.poll(() => Boolean(findCopy())).toBe(true);
+    await expect(findCopy()!.getByRole("heading")).toHaveText(`Restore fixture ${count + 1}`);
+    await expect(guest).toHaveURL(urls[1]);
+    await expect(page.getByRole("tab", { name: /Sibling fixture/ })).toHaveAttribute("aria-selected", "true");
+    await page.screenshot({ path: info.outputPath("loopback-copy.png") });
   } finally {
     await close();
   }
