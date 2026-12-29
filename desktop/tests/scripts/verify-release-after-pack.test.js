@@ -5,6 +5,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { WinPackager } = require("app-builder-lib");
+const { MacTargetHelper } = require("app-builder-lib/out/mac/MacTargetHelper");
 const { getMainFileMatchers, getNodeModuleFileMatcher } = require("app-builder-lib/out/fileMatcher");
 const { doMergeConfigs } = require("app-builder-lib/out/util/config/config");
 const { preparePackagedMacPty } = require("../../scripts/verify-release-after-pack");
@@ -28,6 +30,46 @@ test("the release packages only its own verified native app-server files and pla
       ...Object.keys(pin.bundleFiles ?? {}).map(name => `${pin.bundle}/${name}`)];
     assert.deepEqual([...runtime[0].filter].sort(), paths.map(name => `${target}/${name}`).sort());
   }
+});
+
+test("only the upstream CLI keeps its pinned bytes when electron-builder signs MiniCode", async () => {
+  const mac = new MacTargetHelper({ config: {}, resourceList: [], platformSpecificBuildOptions: build.mac });
+  const app = "/output/MiniCode.app";
+  const options = await mac.buildSignOptions(app, null, "distribution", false, build.mac, null, 3);
+  const resources = app + "/Contents/Resources";
+  const bundle = resources + "/native-app-server-runtime/aarch64-apple-darwin/CodexCLI.app";
+  assert.equal(options.ignore(bundle), true);
+  assert.equal(options.ignore(bundle + "/Contents/MacOS/codex"), true);
+  assert.equal(options.ignore(bundle + ".other"), false);
+  assert.equal(options.ignore(app), false);
+  assert.equal(options.ignore(resources + "/app.asar.unpacked/node_modules/node-pty/build/Release/spawn-helper"), false);
+
+  const win = { platformSpecificBuildOptions: build.win, shouldSignFile: WinPackager.prototype.shouldSignFile };
+  const transform = WinPackager.prototype.createTransformerForExtraFiles.call(win, { appOutDir: "/output" });
+  const binary = "/desktop/native-app-server-runtime/x86_64-pc-windows-msvc/bin/codex.exe";
+  assert.equal(transform(binary), null);
+  assert.equal(transform("D:" + binary.replaceAll("/", "\\")), null);
+  assert.ok(transform("/desktop/windows-sandbox-runtime/codex.exe"));
+  assert.ok(win.shouldSignFile("/output/MiniCode.exe"));
+  assert.ok(win.shouldSignFile("/output/MiniCode-setup.exe"));
+});
+
+test("the afterSign hook requires the packaged CLI receipt and refuses a different payload", async t => {
+  const appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "postsign-"));
+  t.after(() => fs.rmSync(appOutDir, { recursive: true, force: true }));
+  const afterSign = require(path.join(desktopRoot, build.afterSign));
+  const ctx = { appOutDir, electronPlatformName: "win32", arch: "x64" };
+  const target = "x86_64-pc-windows-msvc";
+  const dir = path.join(appOutDir, "resources", "native-app-server-runtime", target);
+  await assert.rejects(afterSign(ctx), /runtime\.json/);
+  const pin = reference.targets[target];
+  fs.mkdirSync(path.dirname(path.join(dir, pin.binary)), { recursive: true });
+  fs.writeFileSync(path.join(dir, "runtime.json"), JSON.stringify({
+    identity: "codex-app-server", target, binary: pin.binary, sha256: pin.sha256,
+    version: reference.version, sourceGitRevision: reference.sourceGitRevision, referenceBuild: pin.referenceBuild,
+  }));
+  fs.writeFileSync(path.join(dir, pin.binary), "unexpected replacement");
+  await assert.rejects(afterSign(ctx), /runtime identity mismatch/);
 });
 
 test("electron-builder keeps the active PTY binary and helper without broadening the application file list", () => {
