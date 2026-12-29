@@ -1,8 +1,9 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import { createPortal } from "react-dom";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { createPortal, flushSync } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useI18n } from "../i18n";
+import { BookmarkBarIcon } from "../panels/BrowserBookmarkIcons";
 import { fileIcon } from "../lib/file-icons";
 import {
   isEditableElementFocused,
@@ -183,8 +184,6 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   const [topicRailOpen, setTopicRailOpen] = useState(false);
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
   const [selectedTopicKey, setSelectedTopicKey] = useState<string | null>(null);
-  const [previewPosition, setPreviewPosition] = useState<{ left: number; top: number } | null>(null);
-  const [fade, setFade] = useState({ top: false, bottom: false });
   const listRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
@@ -225,22 +224,13 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   const currentIndexes = useMemo(() => markerRange(currentIds, positions), [currentIds, positions]);
   const currentId = ids[currentIndexes.first];
 
-  const updateFade = useCallback(() => {
-    const list = listRef.current;
-    if (!list) return;
-    const top = list.scrollTop > 0;
-    const bottom = list.scrollTop + list.clientHeight < list.scrollHeight - 1;
-    setFade(previous => previous.top === top && previous.bottom === bottom ? previous : { top, bottom });
-  }, []);
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!list) return;
-    updateFade();
     const marker = markerAnchors.current.get(currentId);
     if (!marker || pointerRef.current) return;
     if (typeof IntersectionObserver === "undefined") {
       keepNavigationMarkerVisible(list, marker);
-      updateFade();
       return;
     }
     // Like the desktop rail, only read offsets if the marker is clipped.
@@ -250,12 +240,11 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
       const entry = entries.at(-1);
       if (active && entry && entry.intersectionRatio < 1 && !pointerRef.current && list.contains(marker)) {
         keepNavigationMarkerVisible(list, marker);
-        updateFade();
       }
     }, { root: list, threshold: 1 });
     observer.observe(marker);
     return () => { active = false; observer.disconnect(); };
-  }, [currentId, itemIdsKey, portal, updateFade]);
+  }, [currentId, itemIdsKey, portal]);
 
   useLayoutEffect(() => {
     const scroll = getScrollElement();
@@ -330,7 +319,7 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   }, [getScrollElement, ids, positions]);
 
   useLayoutEffect(() => {
-    if (!previewItem || !portal) { setPreviewPosition(null); return; }
+    if (!previewItem || !portal) return;
     const position = () => {
       const marker = markerAnchors.current.get(previewItem.id);
       const preview = previewRef.current;
@@ -340,9 +329,13 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
       if (anchor.bottom < list.top || anchor.top > list.bottom) { setPreviewId(null); return; }
       const width = preview.offsetWidth;
       const height = preview.offsetHeight;
-      const left = Math.min(anchor.right, window.innerWidth - width - 8);
-      const top = Math.max(8, Math.min(anchor.top + anchor.height / 2 - height / 2, window.innerHeight - height - 8));
-      setPreviewPosition(previous => previous?.left === left && previous.top === top ? previous : { left, top });
+      const dpr = window.devicePixelRatio || 1;
+      const left = Math.round(Math.min(anchor.right, window.innerWidth - width - 8) * dpr) / dpr;
+      const top = Math.round(Math.max(8, Math.min(anchor.top + anchor.height / 2 - height / 2, window.innerHeight - height - 8)) * dpr) / dpr;
+      // Position during the mount commit so an immediate ArrowRight can focus
+      // the button. An extra state update leaves it hidden until the next commit.
+      preview.style.left = `${left}px`;
+      preview.style.top = `${top}px`;
     };
     const resize = new ResizeObserver(position);
     if (previewRef.current) resize.observe(previewRef.current);
@@ -414,12 +407,23 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
       } : undefined}
       className="thread-navigation-button" data-thread-user-message-navigation-item-id={id}
       data-scrub-target={scrubbing || undefined} data-preview-target={hovered || undefined}
+      id={preview ? `${tooltipId}-marker` : undefined}
       aria-current={current ? "true" : undefined} aria-describedby={preview ? tooltipId : undefined}
+      aria-keyshortcuts={onBookmarkChange ? "ArrowRight" : undefined}
       aria-label={bookmarked ? t("跳转到用户消息 {position}，已添加书签", { position: index + 1 }) : t("跳转到用户消息 {position}", { position: index + 1 })}
-      onPointerEnter={() => { setPreviewId(id); setHoverId(id); }}
+      onPointerEnter={() => {
+        setHoverId(id);
+        if (!pointerRef.current && !previewRef.current?.querySelector(":focus-visible")) setPreviewId(id);
+      }}
       onFocus={() => { setPreviewId(id); }}
       onBlur={event => { if (!navRef.current?.contains(event.relatedTarget as Node) && !previewRef.current?.contains(event.relatedTarget as Node)) setPreviewId(null); }}
-      onKeyDown={event => { if (event.key === "ArrowRight" && onBookmarkChange) { event.preventDefault(); previewRef.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus(); } }}
+      onKeyDown={event => {
+        if (event.key !== "ArrowRight" || !onBookmarkChange) return;
+        event.preventDefault();
+        // ZkIU (49173) mounts the preview before focusing it, including after Escape.
+        flushSync(() => setPreviewId(id));
+        previewRef.current?.querySelector<HTMLButtonElement>("button[aria-pressed]:enabled")?.focus();
+      }}
       onClick={() => {
         if (suppressClickRef.current) { suppressClickRef.current = false; return; }
         const item = committedItems.current[index];
@@ -457,8 +461,7 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
       {bookmarkedCount > 0 && <span className="thread-topic-rail-count">{bookmarkedCount}</span>}
     </button>
     {showMarkers && <div ref={listRef} className="thread-navigation-list" data-floating-navigation-rail-list data-thread-user-message-navigation-rail-list
-      data-scrubbing={scrubId !== null || undefined} data-fade-top={fade.top || undefined} data-fade-bottom={fade.bottom || undefined}
-      onScroll={updateFade}
+      data-scrubbing={scrubId !== null || undefined}
       onPointerEnter={() => { hoveringRef.current = true; }}
       onPointerLeave={() => { hoveringRef.current = false; setHoverId(null); }}
       onPointerDownCapture={event => {
@@ -498,8 +501,8 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
       })}
     </div>}
     {previewItem && createPortal(<div ref={previewRef} id={tooltipId} role={onBookmarkChange ? "dialog" : "tooltip"}
+      aria-labelledby={onBookmarkChange ? `${tooltipId}-marker` : undefined}
       className="thread-navigation-preview" data-thread-user-message-navigation-tooltip-preview
-      style={{ left: previewPosition?.left ?? 0, top: previewPosition?.top ?? 0, visibility: previewPosition ? "visible" : "hidden" } as CSSProperties}
       onPointerLeave={event => { if (!navRef.current?.contains(event.relatedTarget as Node) && !previewRef.current?.contains(document.activeElement)) setPreviewId(null); }}>
       <NavigationPreview item={previewItem} onBookmarkChange={onBookmarkChange} />
     </div>, document.body)}
@@ -657,7 +660,10 @@ function NavigationPreview({ item, onBookmarkChange }: Pick<Props, "onBookmarkCh
       {onBookmarkChange && <button type="button" disabled={item.bookmarkId === null && !item.isBookmarked}
         aria-label={item.isBookmarked ? t("移除书签") : t("为此轮添加书签")} aria-pressed={item.isBookmarked === true}
         onClick={event => { event.stopPropagation(); onBookmarkChange(item, !item.isBookmarked); }}>
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5h6a1 1 0 0 1 1 1v10L8 11l-4 2.5v-10a1 1 0 0 1 1-1Z" fill={item.isBookmarked ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1" /></svg>
+        {/* 49173 142398.211ca9dc27.js, filled bookmark. */}
+        {item.isBookmarked ? <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M10.2 1.475c1.8375 0 3.325 1.4875 3.325 3.325v7.275c0 1.55-1.6875 2.525-3.0375 1.75l-2-1.15c-0.3-0.175-0.675-0.175-0.975 0l-2 1.15c-1.35 0.775-3.0375-0.2-3.0375-1.75v-7.275c0-1.8375 1.4875-3.325 3.325-3.325h4.4z" fill="currentColor" />
+        </svg> : <BookmarkBarIcon />}
       </button>}
     </div>
     {preview.response && <div className="thread-navigation-preview-response">

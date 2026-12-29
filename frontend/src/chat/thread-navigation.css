@@ -11,20 +11,35 @@
 .thread-navigation-rail[data-reduced-motion] { animation: none; }
 
 .thread-navigation-list {
-  --navigation-fade-top: 0px;
-  --navigation-fade-bottom: 0px;
+  position: relative;
   display: flex;
   flex-direction: column;
   max-height: min(70vh, 40rem);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  mask-image: linear-gradient(to bottom, transparent, #000 var(--navigation-fade-top), #000 calc(100% - var(--navigation-fade-bottom)), transparent);
 }
 
 .thread-navigation-list::-webkit-scrollbar { display: none; }
-.thread-navigation-list[data-fade-top] { --navigation-fade-top: 40px; }
-.thread-navigation-list[data-fade-bottom] { --navigation-fade-bottom: 40px; }
+
+/* Codex 49173 c1686baad7bb.css, vertical-scroll-fade-mask and edge-fade.
+   The rail uses 2.5rem at each edge, interpolated by the scroll timeline. */
+@property --navigation-fade-top { syntax: "<length>"; inherits: false; initial-value: 0; }
+@property --navigation-fade-bottom { syntax: "<length>"; inherits: false; initial-value: 0; }
+@keyframes thread-navigation-edge-fade {
+  0%, 1% { --navigation-fade-top: 0px; --navigation-fade-bottom: 2.5rem; }
+  99%, 100% { --navigation-fade-top: 2.5rem; --navigation-fade-bottom: 0px; }
+}
+@supports (animation-timeline: scroll(self y)) {
+  .thread-navigation-list {
+    animation-name: thread-navigation-edge-fade;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-timeline: scroll(self y);
+    mask: linear-gradient(to bottom in oklch, oklch(60% 0 0 / 0), oklch(85% 0 0) var(--navigation-fade-top) calc(100% - var(--navigation-fade-bottom)), oklch(60% 0 0 / 0));
+  }
+}
+
 .thread-navigation-group {
   display: flex;
   flex-direction: column;
@@ -47,7 +62,7 @@
   border: 0;
   border-radius: 0;
   outline: none;
-  color: var(--text-secondary);
+  color: var(--codex-text-foreground-tertiary);
   background: transparent;
   box-shadow: none;
   cursor: pointer;
@@ -62,8 +77,9 @@
   display: flex;
   width: 30px;
   height: 2px;
-  color: var(--text-secondary);
+  color: var(--codex-text-foreground-tertiary);
   opacity: var(--marker-opacity);
+  transition: color 80ms ease-out, opacity 80ms ease-out;
 }
 
 .thread-navigation-marker::before {
@@ -73,7 +89,7 @@
   background: currentColor;
   transform: scaleX(calc(.2308 + .7692 * var(--marker-progress)));
   transform-origin: left;
-  transition: transform var(--duration-thread-navigation) var(--easing-thread-navigation);
+  transition: transform 150ms var(--easing-enter-snappy);
 }
 
 .thread-navigation-marker[data-bookmarked] { --marker-opacity: 1; }
@@ -86,7 +102,7 @@
   border-radius: 50%;
   background: currentColor;
   transform: translateX(calc(26px * (.2308 + .7692 * var(--marker-progress))));
-  transition: transform var(--duration-thread-navigation) var(--easing-thread-navigation);
+  transition: transform 150ms var(--easing-enter-snappy);
 }
 
 .thread-navigation-button[aria-current="true"] .thread-navigation-marker {
@@ -96,7 +112,7 @@
 .thread-navigation-button[aria-current="true"] .thread-navigation-marker[data-bookmarked] { --marker-opacity: 1; }
 .thread-navigation-list:has([data-scrub-target]) .thread-navigation-button[aria-current="true"]:not([data-scrub-target]) .thread-navigation-marker {
   --marker-opacity: .4;
-  color: var(--text-secondary);
+  color: var(--codex-text-foreground-tertiary);
 }
 .thread-navigation-list[data-scrubbing] .thread-navigation-marker[data-neighbor-distance="1"] { --marker-progress: .7; }
 .thread-navigation-list[data-scrubbing] .thread-navigation-marker[data-neighbor-distance="2"] { --marker-progress: .4; }
@@ -108,13 +124,14 @@
 }
 .thread-navigation-list[data-scrubbing] .thread-navigation-marker::before,
 .thread-navigation-list[data-scrubbing] .thread-navigation-marker::after,
+.thread-navigation-rail[data-reduced-motion] .thread-navigation-marker,
 .thread-navigation-rail[data-reduced-motion] .thread-navigation-marker::before,
 .thread-navigation-rail[data-reduced-motion] .thread-navigation-marker::after { transition-duration: 0ms; }
 
 @media (hover: hover) {
   .thread-navigation-list:not([data-scrubbing]):not(:has([data-scrub-target])):hover .thread-navigation-button[aria-current="true"]:not(:hover):not(:focus-visible) .thread-navigation-marker {
     --marker-opacity: .4;
-    color: var(--text-secondary);
+    color: var(--codex-text-foreground-tertiary);
   }
   .thread-navigation-list:not([data-scrubbing]):not(:has([data-scrub-target])):hover .thread-navigation-marker[data-neighbor-distance="1"] { --marker-progress: .7; }
   .thread-navigation-list:not([data-scrubbing]):not(:has([data-scrub-target])):hover .thread-navigation-marker[data-neighbor-distance="2"] { --marker-progress: .4; }
@@ -135,8 +152,8 @@
   overflow: hidden;
   padding: 8px;
   border-radius: 12px;
-  background: var(--surface-raised);
-  box-shadow: var(--shadow-popover);
+  background: var(--codex-surface-elevated-secondary);
+  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl-spread);
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: var(--text-sm);
@@ -151,16 +168,24 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: 8px;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--codex-text-foreground-tertiary);
   cursor: pointer;
 }
-.thread-navigation-preview-title > button:hover { background: var(--surface-hover); color: var(--text-primary); }
+.thread-navigation-preview-title > button:enabled:hover { color: var(--text-primary); }
+.thread-navigation-preview-title > button[aria-pressed="true"] {
+  color: var(--text-primary);
+  background: var(--codex-background-secondary-soft-hover);
+}
+.thread-navigation-preview-title > button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
 .thread-navigation-preview-title > button:disabled { opacity: .4; cursor: default; }
 .thread-navigation-preview-response {
   display: -webkit-box;
@@ -168,7 +193,7 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   margin-top: 4px;
-  color: var(--text-secondary);
+  color: var(--codex-text-foreground-tertiary);
   line-height: 20px;
 }
 .thread-navigation-preview-response:has(table) { display: block; max-height: 60px; }
@@ -177,17 +202,24 @@
 .thread-navigation-preview-response :is(code, pre) { font-family: var(--font-mono); font-size: inherit; }
 .thread-navigation-preview-response table { border-collapse: collapse; }
 .thread-navigation-preview-response :is(td, th) { padding: 0 4px; }
-.thread-navigation-preview-outputs { display: flex; align-items: center; min-width: 0; gap: 12px; margin-top: 8px; color: var(--text-secondary); }
+.thread-navigation-preview-outputs { display: flex; align-items: center; min-width: 0; gap: 12px; margin-top: 8px; color: var(--codex-text-foreground-tertiary); }
 .thread-navigation-preview-outputs > span { display: inline-flex; align-items: center; min-width: 0; gap: 4px; }
 .thread-navigation-preview-outputs > span > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .thread-navigation-preview-outputs svg { flex-shrink: 0; }
 .thread-navigation-preview-outputs .thread-navigation-more { flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.thread-navigation-loading { color: var(--text-secondary); }
+.thread-navigation-loading { color: var(--codex-text-foreground-tertiary); }
 
 @keyframes thread-navigation-appear { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .thread-navigation-rail { animation: none; }
-  .thread-navigation-marker::before, .thread-navigation-marker::after { transition-duration: 0ms; }
+  .thread-navigation-marker, .thread-navigation-marker::before, .thread-navigation-marker::after { transition-duration: 0ms; }
+}
+
+/* Keep the extra topics entry outside the centered 49173 marker list. */
+.thread-navigation-rail:not([data-compact-rail]) .thread-topic-rail-trigger {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
 }
 
 .thread-topic-rail-trigger {
