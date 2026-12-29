@@ -986,16 +986,21 @@ async function exercise(audit) {
       const archiveGeometry = await title.evaluate(element => {
         const row = element.closest(".settings-row"), date = row.querySelector("time"), copy = element.closest(".settings-row-copy");
         const titleStyle = getComputedStyle(element), dateStyle = getComputedStyle(date), rowStyle = getComputedStyle(row);
-        const deleteStyle = getComputedStyle(row.querySelector(".settings-archive-icon-action"));
+        const deleteEl = row.querySelector(".settings-archive-delete-button");
+        const deleteStyle = getComputedStyle(deleteEl);
+        const projectActionEl = element.closest("section")?.querySelector(".settings-archive-icon-action");
+        const projectActionStyle = projectActionEl ? getComputedStyle(projectActionEl) : null;
         return { tag: element.tagName, titleSize: titleStyle.fontSize, titleWeight: titleStyle.fontWeight,
           dateSize: dateStyle.fontSize, gap: getComputedStyle(copy).gap,
           padding: [rowStyle.paddingTop, rowStyle.paddingRight, rowStyle.paddingBottom, rowStyle.paddingLeft],
           leftDifference: element.getBoundingClientRect().left - date.getBoundingClientRect().left,
-          deleteButton: { width: deleteStyle.width, height: deleteStyle.height, border: deleteStyle.borderTopWidth, background: deleteStyle.backgroundColor } };
+          deleteButton: { height: deleteStyle.height, border: deleteStyle.borderTopWidth, danger: deleteEl.dataset.danger },
+          projectAction: projectActionStyle ? { width: projectActionStyle.width, height: projectActionStyle.height, border: projectActionStyle.borderTopWidth, background: projectActionStyle.backgroundColor } : null };
       });
       assert.deepEqual(archiveGeometry, { tag: "SPAN", titleSize: "13px", titleWeight: "500", dateSize: "13px", gap: "4px",
-        padding: ["12px", "0px", "12px", "0px"], leftDifference: 0,
-        deleteButton: { width: "28px", height: "28px", border: "0px", background: "rgba(0, 0, 0, 0)" } });
+        padding: ["12px", "16px", "12px", "16px"], leftDifference: 0,
+        deleteButton: { height: "28px", border: "1px", danger: "true" },
+        projectAction: { width: "28px", height: "28px", border: "0px", background: "rgba(0, 0, 0, 0)" } });
       await capture("settings-archive-populated", { archiveGeometry });
       await title.click();
       assert.equal(await page.evaluate(() => window.__zustandStore.getState().conversationId), terminalError.conversation_id);
