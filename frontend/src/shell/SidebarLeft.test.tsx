@@ -229,6 +229,19 @@ describe("SidebarLeft session status", () => {
       expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: 0, leftSidebarExpandedWidth: 260 });
     });
 
+    it("recognizes an in-window exit into native content without closing on unrelated renderer transitions", () => {
+      const { container } = render(<><SidebarLeft /><div className="mc-browser-native-stage" /></>);
+      const stage = container.querySelector<HTMLElement>(".mc-browser-native-stage")!;
+      vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(new DOMRect(450, 90, 450, 600));
+      move(1);
+      const aside = screen.getByTestId("app-shell-floating-left-panel");
+      fireEvent.mouseOut(window, { clientX: 450, clientY: 28 });
+      fireEvent.mouseOut(window, { clientX: 300, clientY: 120 });
+      expect(aside.inert).toBe(false);
+      fireEvent.mouseOut(window, { clientX: 450, clientY: 120 });
+      expect(aside.inert).toBe(true);
+    });
+
     it("honors window focus, outside mouseout, and settings and ignores embedded drawers", () => {
       const view = render(<SidebarLeft />);
       fireEvent.blur(window);

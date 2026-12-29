@@ -1125,6 +1125,34 @@ describe("BrowserPanel", () => {
     expect(runtimeMocks.navigate).not.toHaveBeenCalled();
   });
 
+  it("tracks a mounted left sidebar only while floating and covering native browser pixels", async () => {
+    let sidebarWidth = 260;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.tagName === "ASIDE" ? new DOMRect(0, 0, sidebarWidth, 760) : new DOMRect(260, 150, 640, 600);
+    });
+    runtimeMocks.list.mockResolvedValueOnce([page("split", "Split", "https://example.com/", true)]);
+    const { container } = render(<><aside /><BrowserPanel /></>);
+    const aside = container.querySelector("aside")!;
+    const full = expect.objectContaining({ id: "split", width: 640, height: 600 });
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(full));
+    // Merely touching the browser's edge must not freeze the live page.
+    aside.setAttribute("data-app-shell-floating-left-panel", "");
+    await act(async () => { await new Promise(requestAnimationFrame); });
+    expect(runtimeMocks.capture).not.toHaveBeenCalled();
+    expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(full);
+    sidebarWidth += 1;
+    fireEvent.resize(window);
+    await loadOccludedSnapshot();
+    expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ id: "split", width: 0, height: 0 }));
+    aside.removeAttribute("data-app-shell-floating-left-panel");
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(full));
+    expect(document.querySelector(".mc-browser-occluded-snapshot")).toBeNull();
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+    expect(runtimeMocks.capture).toHaveBeenCalledExactlyOnceWith({
+      id: "split", conversationId: "conv-browser", expectedUrl: "https://example.com/", purpose: "occlusion",
+    });
+  });
+
   it("tracks composer resizes only while the draft can overlap the native page", async () => {
     const observed = new Map<Element, ResizeObserverCallback>();
     vi.stubGlobal("ResizeObserver", class {

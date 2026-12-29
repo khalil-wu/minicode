@@ -81,8 +81,18 @@ export function useFloatingSidebar(enabled: boolean, width: number, resizing: bo
       refresh();
     }, 17);
     const leave = (event: MouseEvent) => {
-      if (event.relatedTarget || (event.clientX >= 0 && event.clientX < window.innerWidth
-        && event.clientY >= 0 && event.clientY < window.innerHeight)) return;
+      if (event.relatedTarget) return;
+      const { clientX: x, clientY: y } = event;
+      if (x >= 0 && x < window.innerWidth && y >= 0 && y < window.innerHeight) {
+        // Entering a native WebContentsView leaves this renderer even if the
+        // pointer stays inside the window. Ignore unrelated null transitions.
+        if (!visible || x <= current.current.width) return;
+        const nativeStage = [...document.querySelectorAll(".mc-browser-native-stage")].some(node => {
+          const bounds = node.getBoundingClientRect();
+          return x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom;
+        });
+        if (!nativeStage) return;
+      }
       move.cancel();
       pointer.current = null;
       hoverTrigger(false);
