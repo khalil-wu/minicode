@@ -19,6 +19,162 @@ const settle = (page: Page) => page.evaluate(async () => {
   await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 });
 
+test("floating sidebar follows fullscreen state, focus, drag limits and nested help", async ({ desktop: { app, page } }, info) => {
+  test.setTimeout(90_000);
+  const owner = await app.browserWindow(page);
+  const input = page.getByRole("textbox", { name: "消息输入", exact: true });
+  const sidebar = page.locator(".mc-sidebar-left");
+  const trigger = page.locator("header.mc-header [data-app-shell-sidebar-trigger]");
+  const floating = page.getByTestId("app-shell-floating-left-panel");
+  const pin = floating.getByRole("button", { name: "打开左侧栏", exact: true });
+  const handle = floating.locator(".mc-sidebar-left-resize-handle");
+  const preference = () => page.evaluate(() => {
+    const { leftSidebarWidth: pinned, leftSidebarExpandedWidth: expanded } = (window as any).__zustandStore.getState();
+    return { pinned, expanded };
+  });
+  const closed = async () => {
+    await expect(floating).toHaveCount(0);
+    await expect(sidebar).toHaveAttribute("aria-hidden", "true");
+    await expect(sidebar).toHaveJSProperty("inert", true);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  };
+  const open = async () => {
+    await page.mouse.move(4, 223);
+    await expect(floating).toHaveCSS("opacity", "1");
+    await expect(pin).toBeVisible();
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(sidebar).toHaveJSProperty("inert", false);
+  };
+  const capture = async (name: string) => {
+    await settle(page);
+    const png = await owner.evaluate(async window => (await window.capturePage()).toPNG().toString("base64"));
+    await writeFile(info.outputPath(name + ".png"), Buffer.from(png, "base64"));
+  };
+  // Exercise the window manager and preload without moving the user to another macOS Space.
+  const windowState = async (full: boolean) => {
+    await owner.evaluate((win, value) => {
+      const original = Object.getOwnPropertyDescriptor(win, "isFullScreen");
+      try {
+        Object.defineProperty(win, "isFullScreen", { configurable: true, value: () => value });
+        win.emit(value ? "enter-full-screen" : "leave-full-screen");
+      } finally {
+        if (original) Object.defineProperty(win, "isFullScreen", original);
+        else Reflect.deleteProperty(win, "isFullScreen");
+      }
+    }, full);
+    await expect.poll(() => page.locator("header.mc-header").evaluate(el =>
+      parseFloat(getComputedStyle(el).getPropertyValue("--spacing-token-safe-header-left")) === 6)).toBe(full);
+  };
+  const samples = [];
+  try {
+    await owner.evaluate(win => win.setContentSize(1016, 705));
+    const draft = "悬浮菜单不会改变草稿";
+    await input.fill(draft);
+    await page.mouse.move(660, 300);
+    await page.keyboard.press("ControlOrMeta+Shift+s");
+    await closed();
+    const before = await trigger.boundingBox();
+    await page.mouse.move(5, 223);
+    await settle(page);
+    await closed();
+    // Dispatch focus signals explicitly. The isolated offscreen window is never activated.
+    await page.evaluate(() => window.dispatchEvent(new FocusEvent("blur")));
+    await page.mouse.move(4, 223);
+    await settle(page);
+    await closed();
+    await page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")));
+    await expect(floating).toHaveCSS("opacity", "1");
+    await expect(input).toBeFocused();
+    await page.mouse.move(670, 300);
+    await closed();
+
+    for (const mode of ["light", "dark"] as const) {
+      await page.evaluate(theme => (window as any).__zustandStore.getState().setThemeMode(theme), mode);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
+      if (process.platform === "darwin") await windowState(true);
+      await open();
+      const fullscreen = await pin.boundingBox();
+      expect(fullscreen!.x).toBeCloseTo((await trigger.boundingBox())!.x, 0);
+      if (process.platform === "darwin") expect(fullscreen!.x).toBeCloseTo(10, 0);
+      await capture("float-fullscreen-" + mode);
+      if (process.platform === "darwin") await windowState(false);
+      await expect.poll(async () => (await pin.boundingBox())!.x).toBeCloseTo(before!.x, 0);
+      const restored = await pin.boundingBox();
+      const metrics = await preference();
+      expect(metrics).toEqual({ pinned: 0, expanded: 260 });
+      samples.push({ mode, fullscreen, restored, metrics });
+      await capture("float-windowed-" + mode);
+      await pin.click();
+      await expect(trigger).toHaveAttribute("aria-expanded", "true");
+      await expect(floating).toHaveCount(0);
+      await expect.poll(preference).toEqual({ pinned: 260, expanded: 260 });
+      await trigger.click();
+      await closed();
+      await page.mouse.move(670, 300);
+      await settle(page);
+    }
+    await open();
+    const drag = async (x: number) => {
+      const first = (await floating.boundingBox())!;
+      await page.mouse.move(first.width - 4, 290);
+      await expect(handle).toHaveAttribute("data-mouse-ready", "true");
+      await page.mouse.down();
+      try {
+        await page.mouse.move(x, 290, { steps: 6 });
+        await expect(floating).toHaveCount(1);
+      } finally { await page.mouse.up(); }
+      await expect(page.locator("body")).not.toHaveClass(/layout-dragging/);
+    };
+    await drag(50);
+    await expect.poll(preference).toEqual({ pinned: 0, expanded: 240 });
+    await expect(sidebar).toHaveAttribute("data-open", "true");
+    await expect(floating).toHaveCSS("width", "240px");
+    await capture("float-minimum-after");
+    await drag(750);
+    await expect.poll(preference).toEqual({ pinned: 0, expanded: 520 });
+    await closed();
+    await open();
+    await page.mouse.dblclick(516, 290);
+    await expect.poll(preference).toEqual({ pinned: 0, expanded: 260 });
+    await closed();
+    await open();
+
+    const profile = floating.getByRole("button", { name: "打开个人资料菜单", exact: true });
+    await profile.click();
+    const help = page.getByRole("menuitem", { name: "帮助", exact: true });
+    await help.hover();
+    const shortcuts = page.getByRole("menuitem", { name: "键盘快捷键", exact: true });
+    await expect(shortcuts).toBeVisible();
+    await shortcuts.hover();
+    await expect(floating).toHaveCSS("opacity", "1");
+    await capture("float-help-submenu");
+    await shortcuts.press("ArrowLeft");
+    await expect(shortcuts).toBeHidden();
+    await expect(help).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByRole("menuitem", { name: "新功能", exact: true })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(shortcuts).toBeFocused();
+    await page.keyboard.press("Enter");
+    const dialog = page.locator(".mc-shortcuts-help-dialog");
+    await expect(dialog).toBeVisible();
+    await expect(help).toBeHidden();
+    await page.mouse.move(665, 290);
+    await closed();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(input).toHaveText(draft);
+    await input.focus();
+    await page.keyboard.press("ControlOrMeta+Shift+s");
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(preference).toEqual({ pinned: 260, expanded: 260 });
+    await expect(input).toBeFocused();
+    await writeFile(info.outputPath("float-states.json"), JSON.stringify({ before, samples }, null, 2));
+  } finally {
+    await owner.dispose();
+  }
+});
+
 test("More releases the floating sidebar after pointer, keyboard and context-menu handoffs", async ({ desktop: { page }, nativeMenu }) => {
   test.setTimeout(65_000);
   const input = page.getByRole("textbox", { name: "消息输入", exact: true });

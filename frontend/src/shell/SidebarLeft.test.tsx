@@ -170,6 +170,30 @@ describe("SidebarLeft session status", () => {
       expect(localStorage.getItem("minicode.layout.left-width")).toBeNull();
     });
 
+    it("uses the release point when pointer capture suppresses mouse events at both resize limits", () => {
+      render(<SidebarLeft />);
+      move(4);
+      const aside = screen.getByTestId("app-shell-floating-left-panel");
+      const handle = screen.getByRole("separator");
+      // Preventing pointerdown on a captured separator suppresses compatibility
+      // mousemove until the drag ends. The last hover sample is outside 240px.
+      move(256);
+      sidebarPointer(handle, "pointerdown", 256);
+      sidebarPointer(window, "pointermove", 50);
+      sidebarPointer(window, "pointerup", 50);
+      expect([aside.style.width, aside.inert]).toEqual(["240px", false]);
+      expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: 0, leftSidebarExpandedWidth: 240 });
+
+      move(236);
+      sidebarPointer(handle, "pointerdown", 236);
+      sidebarPointer(window, "pointermove", 750);
+      expect([aside.style.width, aside.inert]).toEqual(["520px", false]);
+      sidebarPointer(window, "pointerup", 750);
+      expect(screen.queryByTestId("app-shell-floating-left-panel")).toBeNull();
+      expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: 0, leftSidebarExpandedWidth: 520 });
+      expect(document.body.classList.contains("layout-dragging")).toBe(false);
+    });
+
     it("debounces the native toggle, keeps the panel under the pointer and pins without a second sidebar", () => {
       const { container } = render(<><HeaderBar nativeTitlebar leftPanelAvailable leftPanelOpen={false}
         rightPanelAvailable={false} rightPanelOpen={false}
