@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import path from "node:path";
 import { test } from "./fixtures/desktop-session";
 
@@ -149,6 +150,107 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     expect(pinned.stage!.x).toBeGreaterThan(collapsed.stage!.x);
     await writeFile(info.outputPath("floating.json"), JSON.stringify({ collapsed, hovering, resized, dark, pinned }, null, 2));
   } finally {
+    await owner.dispose();
+  }
+});
+
+test("a floating sidebar yields only the intersecting WebContentsView and restores its page", async ({ desktop: { app, page } }, info) => {
+  test.setTimeout(90_000);
+  let visits = 0;
+  const server = createServer((request, response) => {
+    if (request.url === "/") visits++;
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    response.end('<!doctype html><title>Sidebar fixture</title><body style="background: #bed7ff"><input aria-label="Guest draft"></body>');
+  });
+  const owner = await app.browserWindow(page);
+  try {
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const url = "http://127.0.0.1:" + (server.address() as { port: number }).port + "/";
+    await owner.evaluate(window => window.setContentSize(1246, 911));
+    await page.evaluate(() => {
+      const state = (window as any).__zustandStore.getState();
+      state.setThemeMode("light");
+      state.setLeftSidebarWidth(0);
+      return state.createConversation({ bindWorkspace: false, appMode: "cowork" });
+    });
+    await page.waitForFunction(() => (window as any).__zustandStore.getState().conversationId);
+    await page.keyboard.press("ControlOrMeta+t");
+    const address = page.getByRole("textbox", { name: "搜索或输入网址", exact: true });
+    await address.fill(url);
+    await address.press("Enter");
+    await expect(page.getByRole("tab", { name: /Sidebar fixture/ })).toBeVisible();
+    const guest = app.context().pages().find(view => view.url() === url);
+    if (!guest) throw new Error("Native browser page is missing");
+    const native = () => owner.evaluate((window, url) => {
+      const view = window.contentView.children.find((child: Electron.View): child is Electron.WebContentsView =>
+        "webContents" in child && (child as Electron.WebContentsView).webContents.getURL() === url);
+      if (!view) throw new Error("WebContentsView is detached");
+      return { id: view.webContents.id, visible: view.getVisible(), ...view.getBounds() };
+    }, url);
+    const stableNative = async () => {
+      // The surface stays at its full width while the clipping sidebar moves.
+      // The separator reaches its final hit area only at transition end.
+      await page.waitForFunction(() => Array.from(document.querySelectorAll(".mc-sidebar-left, .mc-sidebar-right"))
+        .every(node => node.getAnimations().every(animation => animation.effect?.getComputedTiming().iterations === Infinity
+          || (!animation.pending && ["finished", "idle"].includes(animation.playState)))));
+      await settle(page);
+      let previous = await native();
+      let matches = 0;
+      await expect.poll(async () => {
+        const current = await native();
+        matches = current.visible && previous.x === current.x && previous.width === current.width
+          && previous.y === current.y && previous.height === current.height ? matches + 1 : 0;
+        previous = current;
+        return matches;
+      }, { intervals: [75] }).toBeGreaterThanOrEqual(3);
+      return previous;
+    };
+    const draft = guest.getByRole("textbox", { name: "Guest draft" });
+    await draft.fill("Keep me");
+    const panel = page.getByTestId("app-shell-floating-left-panel");
+    const snapshot = page.locator(".mc-browser-occluded-snapshot");
+    const hover = async () => {
+      await page.mouse.move(1, 30);
+      await expect(panel).toHaveCSS("opacity", "1");
+      await settle(page);
+    };
+    await expect.poll(async () => (await native()).x).toBeGreaterThanOrEqual(260);
+    await expect.poll(async () => (await native()).visible).toBe(true);
+    const split = await stableNative();
+    await hover();
+    expect(await native()).toEqual(split);
+    await expect(snapshot).toHaveCount(0);
+    // Offscreen Playwright routes mouse moves to each renderer separately.
+    // Reproduce the boundary mouseout into the live native child explicitly.
+    await page.evaluate(({ x, y }) => window.dispatchEvent(new MouseEvent("mouseout", {
+      bubbles: true, relatedTarget: null, clientX: x + 20, clientY: y + 20,
+    })), split);
+    await guest.mouse.move(20, 20);
+    await expect(panel).toHaveCount(0);
+    await page.getByRole("button", { name: "进入完整视图", exact: true }).click();
+    await expect.poll(async () => (await native()).x).toBeLessThan(260);
+    await expect.poll(async () => (await native()).visible).toBe(true);
+    await settle(page);
+    const expanded = await stableNative();
+    await hover();
+    await expect(snapshot).toBeVisible();
+    await expect.poll(() => snapshot.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+    const obscured = await native();
+    expect(obscured).toMatchObject({ id: expanded.id, visible: false, width: 0, height: 0 });
+    await page.screenshot({ path: info.outputPath("left-guest.png") });
+    await page.mouse.move(560, 300);
+    await expect(panel).toHaveCount(0);
+    await expect(snapshot).toHaveCount(0);
+    await expect.poll(native).toEqual(expanded);
+    await expect(draft).toHaveValue("Keep me");
+    await page.getByRole("button", { name: "退出全屏视图", exact: true }).click();
+    await expect.poll(native).toEqual(split);
+    expect(visits).toBe(1);
+    await expect(draft).toHaveValue("Keep me");
+    await writeFile(info.outputPath("device.json"), JSON.stringify({ split, expanded, obscured, restored: await native(), visits }));
+  } finally {
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
     await owner.dispose();
   }
 });

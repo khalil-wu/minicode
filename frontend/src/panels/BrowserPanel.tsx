@@ -206,7 +206,8 @@ const RENDERER_OVERLAYS = '[role="menu"], [role="listbox"], [role="dialog"], .to
 const COMPOSER_REGION = ".chat-pane-composer-region";
 const FLOATING_COMPOSER = `.workbench-primary[data-floating="true"] ${COMPOSER_REGION}`;
 const SIDEBAR_RESIZE_TARGET = ".mc-sidebar-right-resize-target";
-const RENDERER_BOUNDS_ELEMENTS = `${RENDERER_OVERLAYS}, ${COMPOSER_REGION}, ${SIDEBAR_RESIZE_TARGET}`;
+const FLOATING_LEFT_PANEL = "[data-app-shell-floating-left-panel]";
+const RENDERER_BOUNDS_ELEMENTS = `${RENDERER_OVERLAYS}, ${COMPOSER_REGION}, ${SIDEBAR_RESIZE_TARGET}, ${FLOATING_LEFT_PANEL}`;
 const DISMISSED_SITES_STORAGE_KEY = "minicode.browserDismissedSites";
 
 interface SuggestedBrowserSite {
@@ -1321,6 +1322,17 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     // Only its clipping viewport changes size during that transition.
     const clip = element.closest(".mc-sidebar-right-content");
     if (clip) observer.observe(clip);
+    const trackOverlay = (overlay: HTMLElement, track: boolean) => {
+      if (track === overlaysRef.current.has(overlay)) return false;
+      if (track) {
+        overlaysRef.current.add(overlay);
+        observer.observe(overlay);
+      } else {
+        overlaysRef.current.delete(overlay);
+        observer.unobserve(overlay);
+      }
+      return true;
+    };
     const trackOverlays = (node: Node, added: boolean, selector = RENDERER_BOUNDS_ELEMENTS) => {
       if (!(node instanceof HTMLElement)) return false;
       const overlays = [...node.querySelectorAll<HTMLElement>(selector)];
@@ -1330,15 +1342,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         // A docked composer resizes alongside the browser during panel motion,
         // but only a floating one can change the native page's bottom edge.
         const track = added && (!overlay.matches(COMPOSER_REGION) || overlay.matches(FLOATING_COMPOSER));
-        if (track === overlaysRef.current.has(overlay)) continue;
-        changed = true;
-        if (track) {
-          overlaysRef.current.add(overlay);
-          observer.observe(overlay);
-        } else {
-          overlaysRef.current.delete(overlay);
-          observer.unobserve(overlay);
-        }
+        changed = trackOverlay(overlay, track) || changed;
       }
       return changed;
     };
@@ -1352,6 +1356,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         if (mutation.type === "attributes" && mutation.target instanceof HTMLElement) {
           if (mutation.attributeName === "data-floating" && mutation.target.matches(".workbench-primary")) {
             changed = trackOverlays(mutation.target, true, COMPOSER_REGION) || changed;
+          } else if (mutation.attributeName === "data-app-shell-floating-left-panel") {
+            // The same sidebar stays mounted as it floats over the workspace.
+            changed = trackOverlay(mutation.target, mutation.target.matches(FLOATING_LEFT_PANEL)) || changed;
           } else if (mutation.target.matches(SIDEBAR_RESIZE_TARGET)) changed = true;
         }
         for (const node of mutation.addedNodes) changed = trackOverlays(node, true) || changed;
@@ -1361,7 +1368,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     });
     // Overlay mount/unmount and actual resize lifecycle trigger IPC. Text updates do not
     // scan the document or resize the native browser.
-    overlayObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-resizing", "data-floating"] });
+    overlayObserver.observe(document.body, {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ["data-resizing", "data-floating", "data-app-shell-floating-left-panel"],
+    });
     const onScroll = (event: Event) => {
       const scroller = event.target;
       // A sibling transcript cannot move the browser or its hit targets.
