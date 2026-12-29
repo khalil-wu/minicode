@@ -1883,9 +1883,9 @@ export interface MiniCodeDesktop {
     openConversation(conversationId: string): Promise<{ windowOwnerId: string; windowInstanceId: string }>;
     detachTarget?(payload:
       | { kind: "file"; path: string; workspaceRoot?: string }
-      | { kind: "browser"; url: string; viewId?: string; workspaceRoot?: string; conversationId?: string }
+      | { kind: "browser"; url: string; viewId?: string; workspaceRoot?: string; conversationId?: string; requireTransfer?: boolean }
       | { kind: "conversation"; conversationId: string }
-    ): Promise<{ windowOwnerId: string; windowInstanceId: string }>;
+    ): Promise<{ windowOwnerId: string; windowInstanceId: string; detached?: boolean; transferred?: boolean; viewId?: string }>;
     getState(): Promise<DesktopWindowState>;
     setTitle?(title: string): Promise<string>;
     setAlwaysOnTop?(flag: boolean): Promise<boolean>;
@@ -1895,6 +1895,7 @@ export interface MiniCodeDesktop {
       url?: string;
       conversationId?: string;
       closeWindow?: boolean;
+      requireTransfer?: boolean;
     }): Promise<{ restored: boolean; transferred?: boolean; viewId?: string; targetWindowInstanceId?: string }>;
     returnToMain?(payload?: string | { conversationId?: string | null }): Promise<boolean>;
     getAppearance(): Promise<WindowAppearanceState>;
