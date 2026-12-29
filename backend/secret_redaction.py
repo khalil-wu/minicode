@@ -143,7 +143,7 @@ def redact_diagnostic_text(value: str) -> str:
         text = _DIAGNOSTIC_PRIVATE_KEY.sub("[REDACTED PRIVATE KEY]", text)
     if "//" in text and "@" in text:
         text = re.sub(r"//[^/\s?#]*@(?=[^/\s?#]+)", "//[REDACTED]@", text)
-    if "%" in text and "=" in text:
+    if "=" in text and any(separator in text for separator in "?&#;"):
         text = _DIAGNOSTIC_QUERY.sub(_mask_query, text)
     # Most log records are ordinary status lines. For large ASCII batches,
     # avoid repeated case-insensitive scans when no field can match.
