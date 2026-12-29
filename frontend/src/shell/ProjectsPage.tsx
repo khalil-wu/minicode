@@ -178,12 +178,13 @@ export function ProjectsPage() {
           <label className="mc-projects-search"><Search size={16} /><input aria-label={t("搜索项目")} placeholder={t("搜索项目")} value={query} onChange={event => setQuery(event.target.value)} /></label>
           <button className="settings-action-button" type="button" onClick={() => setEditor({})}><Plus size={15} />{t("创建")}</button>
         </div>
-        <div className="mc-projects-columns">
+        <div className="mc-projects-columns" data-projects-header="true">
           <SortColumnHeader label={t("名称")} active={sort === "name"} direction={sortDirection} directionLabel={directionLabel} onClick={() => toggleSort("name")} />
           <SortColumnHeader label={t("已更新")} active={sort === "updated"} direction={sortDirection} directionLabel={directionLabel} onClick={() => toggleSort("updated")} />
+          <span aria-hidden="true" />
         </div>
       </header>
-      <div className="mc-projects-list">
+      <div className="mc-projects-list" data-projects-rows="true">
         {listStateBranch === "error" && (
           <div className="mc-projects-state is-error" role="alert">
             <span>{recentWorkspacesError || connectionError || t("无法加载项目")}</span>
@@ -191,7 +192,16 @@ export function ProjectsPage() {
           </div>
         )}
         {listStateBranch === "loading" && (
-          <p className="mc-projects-state" role="status">{t("正在加载项目…")}</p>
+          <div className="mc-projects-skeleton" role="status" aria-live="polite">
+            <span className="sr-only">{t("正在加载项目…")}</span>
+            {["64%", "48%", "56%", "40%"].map((width, idx) => (
+              <div className="mc-projects-skeleton-row" key={idx} aria-hidden="true">
+                <span className="mc-projects-skeleton-bar" style={{ width }} />
+                <span className="mc-projects-skeleton-bar is-date" />
+                <span />
+              </div>
+            ))}
+          </div>
         )}
         {listStateBranch === "no-match" && (
           <p className="mc-projects-state" role="status">{t("没有匹配的项目或聊天")}</p>
@@ -210,33 +220,43 @@ export function ProjectsPage() {
             : null;
           const validUpdatedDate = updatedDate && !Number.isNaN(updatedDate.getTime()) ? updatedDate : null;
           return (
-            <section className="mc-project-row" key={project.path}>
-              <div className="mc-project-heading">
-                <ProjectMarker name={project.name} appearance={project.appearance} onChange={appearance => { void saveProject({ path: project.path, appearance }).catch(reason => pushToast(String(reason), "error")); }} />
-                <button type="button" className="mc-project-name" title={projectWorkspaceRoots(project).join("\n")} onClick={() => { void activateWorkspaceFolder(projectExecutionRoot(project), "cowork").then(path => { if (path) close(); }); }}>{displayName}</button>
-                <button
-                  type="button"
-                  className="mc-project-icon"
-                  aria-label={t("展开/折叠项目")}
-                  aria-expanded={isExpanded}
-                  aria-controls={isExpanded ? chatsRegionId : undefined}
-                  onClick={() => {
-                    if (searchForcedExpanded) setSearchCollapsed(current => toggleSetValue(current, project.path));
-                    else setExpanded(current => toggleSetValue(current, project.path));
-                  }}
-                >
-                  {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                </button>
-                {validUpdatedDate
-                  ? <time dateTime={validUpdatedDate.toISOString()}>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(validUpdatedDate)}</time>
-                  : <time aria-label={locale === "en-US" ? "Unknown updated time" : "未知更新时间"}>—</time>}
-                <button type="button" className="mc-project-icon" aria-label={formatMessage({ id: "projectsIndex.projectActions" })}
-                  aria-haspopup="menu" aria-expanded={menu?.path === project.path}
-                  onClick={event => setMenu(menu?.path === project.path ? null : {
-                    path: project.path, anchor: event.currentTarget, method: event.detail === 0 ? "keyboard" : "pointer",
-                  })}><MoreHorizontal size={17} /></button>
-                <button type="button" className="mc-project-icon" aria-label={t(project.pinned === true ? "取消置顶项目" : "置顶项目")} aria-pressed={project.pinned === true} onClick={() => setProjectPinned(project.path, !project.pinned, formatMessage)}><Pin size={16} fill={project.pinned === true ? "currentColor" : "none"} /></button>
-                <button type="button" className="mc-project-icon" aria-label={t("在项目中开始新聊天")} onClick={() => newChat(project)}><SquarePen size={17} /></button>
+            <section className="mc-project-row" data-project-row-wrapper="true" key={project.path}>
+              <div className="mc-project-heading" data-project-row="true" data-expanded={isExpanded ? "true" : undefined}>
+                <div className="mc-project-name-cell">
+                  <div className="mc-project-marker-slot">
+                    <ProjectMarker name={project.name} appearance={project.appearance} onChange={appearance => { void saveProject({ path: project.path, appearance }).catch(reason => pushToast(String(reason), "error")); }} />
+                  </div>
+                  <div className="mc-project-title-group">
+                    <button type="button" className="mc-project-name" title={projectWorkspaceRoots(project).join("\n")} onClick={() => { void activateWorkspaceFolder(projectExecutionRoot(project), "cowork").then(path => { if (path) close(); }); }}>{displayName}</button>
+                    <button
+                      type="button"
+                      className="mc-project-icon mc-project-toggle"
+                      aria-label={t("展开/折叠项目")}
+                      aria-expanded={isExpanded}
+                      aria-controls={isExpanded ? chatsRegionId : undefined}
+                      onClick={() => {
+                        if (searchForcedExpanded) setSearchCollapsed(current => toggleSetValue(current, project.path));
+                        else setExpanded(current => toggleSetValue(current, project.path));
+                      }}
+                    >
+                      {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                    </button>
+                  </div>
+                </div>
+                <div className="mc-project-updated-cell">
+                  {validUpdatedDate
+                    ? <time dateTime={validUpdatedDate.toISOString()}>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(validUpdatedDate)}</time>
+                    : <time aria-label={locale === "en-US" ? "Unknown updated time" : "未知更新时间"}>-</time>}
+                </div>
+                <div className="mc-project-actions-cell">
+                  <button type="button" className="mc-project-icon" aria-label={formatMessage({ id: "projectsIndex.projectActions" })}
+                    aria-haspopup="menu" aria-expanded={menu?.path === project.path}
+                    onClick={event => setMenu(menu?.path === project.path ? null : {
+                      path: project.path, anchor: event.currentTarget, method: event.detail === 0 ? "keyboard" : "pointer",
+                    })}><MoreHorizontal size={17} /></button>
+                  <button type="button" className="mc-project-icon" aria-label={t(project.pinned === true ? "取消置顶项目" : "置顶项目")} aria-pressed={project.pinned === true} onClick={() => setProjectPinned(project.path, !project.pinned, formatMessage)}><Pin size={16} fill={project.pinned === true ? "currentColor" : "none"} /></button>
+                  <button type="button" className="mc-project-icon" aria-label={t("在项目中开始新聊天")} onClick={() => newChat(project)}><SquarePen size={17} /></button>
+                </div>
               </div>
               {isExpanded && (
                 <div

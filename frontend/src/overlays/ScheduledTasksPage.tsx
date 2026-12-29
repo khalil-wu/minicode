@@ -635,22 +635,10 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
           {disabledPlugin && (
             <div
               role="alert"
+              className="scheduled-plugin-warning"
               data-testid="automation-plugin-unavailable-banner"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                flexWrap: "wrap",
-                gap: 10,
-                padding: "10px 12px",
-                marginBottom: 10,
-                borderRadius: 8,
-                border: "1px solid var(--status-warn)",
-                background: "var(--surface-hover)",
-                fontSize: 12.5,
-              }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div className="scheduled-plugin-warning-text">
                 <AlertTriangle size={15} aria-hidden="true" />
                 <span>
                   {isEn
@@ -732,6 +720,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
   const [inboxState, setInboxState] = useState<RunInboxState>(() => readRunInboxState());
   const [showArchived, setShowArchived] = useState(false);
   const [runMenu, setRunMenu] = useState<{ run: ScheduledTaskRunEntry; position: { x: number; y: number }; anchor?: HTMLButtonElement } | null>(null);
+  const [historyActionsAnchor, setHistoryActionsAnchor] = useState<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
   useEffect(() => {
@@ -848,76 +837,47 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
   }, [displayedRuns, locale]);
   const invalidTimezone = formattedRuns.find(item => item.formatted.invalidTimezone)?.formatted.invalidTimezone ?? null;
   const emptyConfirmed = !loading && !error && page !== null && formattedRuns.length === 0;
+  const hasUnreadDisplayed = displayedRuns.some((item) => item.unread);
   return <section className="scheduled-task-history" aria-label={tr("运行历史")}>
     {formattedRuns.length > 0 && (
-      <div
-        data-testid="scheduled-history-toolbar"
-        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8, flexWrap: "wrap" }}
-      >
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          {!showArchived && (
-            <>
-              <button
-                type="button"
-                className="settings-action-button"
-                data-testid="scheduled-history-mark-all-read"
-                onClick={() => void markRunReadState(displayedRuns.map((item) => item.run), false)}
-              >
-                {isEn ? "Mark all read" : "全部标为已读"}
-              </button>
-              <button
-                type="button"
-                className="settings-action-button"
-                data-testid="scheduled-history-archive-all"
-                disabled={displayedRuns.length === 0}
-                onClick={async () => {
-                  const confirmed = await showConfirm({
-                    title: isEn ? "Archive all automation runs?" : "确定归档全部运行记录？",
-                    message: isEn
-                      ? `Archive all ${displayedRuns.length} visible runs for this automation.`
-                      : `将归档当前显示的全部 ${displayedRuns.length} 条运行记录。`,
-                    confirmLabel: isEn ? "Archive all" : "全部归档",
-                    danger: true,
-                  });
-                  if (!confirmed) return;
-                  await setRunsArchivedState(displayedRuns.map((item) => item.run), true);
-                }}
-              >
-                {isEn ? "Archive all" : "全部归档"}
-              </button>
-            </>
-          )}
-          {showArchived && displayedRuns.length > 0 && (
+      <div className="scheduled-history-header" data-testid="scheduled-history-toolbar">
+        <span className="scheduled-history-title">{isEn ? "Previous runs" : "运行记录"}</span>
+        <div className="scheduled-history-header-actions">
+          {(archivedCount > 0 || showArchived) && (
             <button
               type="button"
               className="settings-action-button"
-              data-testid="scheduled-history-unarchive-all"
-              onClick={() => void setRunsArchivedState(displayedRuns.map((item) => item.run), false)}
+              data-testid="scheduled-history-toggle-archived"
+              onClick={() => setShowArchived((value) => !value)}
             >
-              {isEn ? "Unarchive all" : "全部取消归档"}
+              {showArchived
+                ? (isEn ? "Show active runs" : "返回运行记录")
+                : (isEn ? `Archived (${archivedCount})` : `已归档（${archivedCount}）`)}
             </button>
           )}
-        </div>
-        {(archivedCount > 0 || showArchived) && (
           <button
             type="button"
-            className="settings-action-button"
-            data-testid="scheduled-history-toggle-archived"
-            onClick={() => setShowArchived((value) => !value)}
+            className="mc-icon-button"
+            data-testid="scheduled-history-actions"
+            aria-label={isEn ? "Previous run actions" : "运行记录操作"}
+            aria-haspopup="menu"
+            aria-expanded={Boolean(historyActionsAnchor)}
+            onClick={(event) => {
+              const anchor = event.currentTarget;
+              setHistoryActionsAnchor((prev) => (prev === anchor ? null : anchor));
+            }}
           >
-            {showArchived
-              ? (isEn ? "Show active runs" : "返回运行记录")
-              : (isEn ? `Archived (${archivedCount})` : `已归档（${archivedCount}）`)}
+            <MoreHorizontal size={16} />
           </button>
-        )}
+        </div>
       </div>
     )}
     {invalidTimezone && <p className="scheduled-task-note" role="status">{tr("任务时区“{timezone}”无效，已按本地时间显示运行历史。", { timezone: invalidTimezone })}</p>}
     {emptyConfirmed && <p className="scheduled-task-note" role="status">{tr("尚无运行记录")}</p>}
     {groupedRuns.map((group) => (
-      <div key={group.key} data-testid={`scheduled-history-date-group-${group.key}`} style={{ display: "grid", gap: 4, marginBottom: 10 }}>
-        <div style={{ fontSize: 11, fontWeight: 600, color: "var(--text-muted)", padding: "2px 4px" }}>{group.label}</div>
-        {group.items.map(({ run, timestamp, formatted, unread }) => (
+      <div key={group.key} className="scheduled-history-date-group" data-testid={`scheduled-history-date-group-${group.key}`}>
+        <div className="scheduled-history-date-label">{group.label}</div>
+        {group.items.map(({ run, timestamp, formatted, unread, archived }) => (
           <div
             key={run.id}
             className="scheduled-history-run-row"
@@ -928,8 +888,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
           >
             <button
               type="button"
-              className="scheduled-history-run-button"
-              style={{ flex: 1, fontWeight: unread ? 600 : undefined }}
+              className={unread ? "scheduled-history-run-button is-unread" : "scheduled-history-run-button"}
               data-run-status={run.status}
               data-unread={unread ? "true" : undefined}
               disabled={!run.conversation_id}
@@ -939,7 +898,19 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
                 useAppStore.getState().requestConversationSwitch(run.conversation_id!);
               }}
             >
-              <span>{run.result_summary || (run.status === "failed" && run.error ? `${run.status}: ${run.error}` : run.status)}</span>
+              <span className="scheduled-history-run-lead">
+                <span
+                  aria-hidden="true"
+                  className={
+                    unread && archived
+                      ? "scheduled-run-dot is-danger"
+                      : unread
+                        ? "scheduled-run-dot is-unread"
+                        : "scheduled-run-dot"
+                  }
+                />
+                <span className="scheduled-history-run-title">{run.result_summary || (run.status === "failed" && run.error ? `${run.status}: ${run.error}` : run.status)}</span>
+              </span>
               <time dateTime={timestamp}>{formatted.text}</time>
             </button>
             <button
@@ -962,6 +933,48 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
     ))}
     {active && (!page || page.has_more) && <button type="button" className="scheduled-history-more" disabled={loading} onClick={() => { void loadMore(); }}>{loading ? tr("正在读取…") : tr("显示更多运行记录")}</button>}
     {error && <p role="alert">{error}</p>}
+    {historyActionsAnchor && (
+      <ContextMenu
+        anchor={historyActionsAnchor}
+        position={{
+          x: historyActionsAnchor.getBoundingClientRect().right,
+          y: historyActionsAnchor.getBoundingClientRect().bottom,
+        }}
+        ariaLabel={isEn ? "Previous run actions" : "运行记录操作"}
+        onClose={() => setHistoryActionsAnchor(null)}
+        items={showArchived ? [
+          {
+            label: isEn ? "Unarchive all" : "全部取消归档",
+            disabled: displayedRuns.length === 0,
+            onClick: () => void setRunsArchivedState(displayedRuns.map((item) => item.run), false),
+          },
+        ] : [
+          {
+            label: isEn ? "Mark all as read" : "全部标为已读",
+            disabled: !hasUnreadDisplayed,
+            onClick: () => void markRunReadState(displayedRuns.map((item) => item.run), false),
+          },
+          {
+            label: isEn ? "Archive all" : "全部归档",
+            disabled: displayedRuns.length === 0,
+            onClick: () => {
+              void (async () => {
+                const confirmed = await showConfirm({
+                  title: isEn ? "Archive all automation runs?" : "确定归档全部运行记录？",
+                  message: isEn
+                    ? `Archive all ${displayedRuns.length} visible runs for this automation.`
+                    : `将归档当前显示的全部 ${displayedRuns.length} 条运行记录。`,
+                  confirmLabel: isEn ? "Archive all" : "全部归档",
+                  danger: true,
+                });
+                if (!confirmed) return;
+                await setRunsArchivedState(displayedRuns.map((item) => item.run), true);
+              })();
+            },
+          },
+        ]}
+      />
+    )}
     {runMenu && (
       <ContextMenu
         anchor={runMenu.anchor}
