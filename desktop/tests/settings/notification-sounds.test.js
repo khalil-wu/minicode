@@ -12,6 +12,7 @@ const preferences = require("../../preferences");
 
 test("packaged built-in notification assets have their actual bytes in the release source and payload identity", () => {
   const script = path.join(desktopRoot, "scripts", "release-identity.js");
+  const requireScript = require("node:module").createRequire(script);
   const packageFile = path.join(desktopRoot, "package.json");
   const pkg = JSON.parse(fs.readFileSync(packageFile, "utf8"));
   const moduleBox = { exports: {} };
@@ -22,7 +23,7 @@ test("packaged built-in notification assets have their actual bytes in the relea
     require(name) { return name === "node:fs" ? { ...fs, readFileSync(file, ...args) {
       if (file === packageFile) return JSON.stringify({ ...pkg, build: { ...pkg.build, extraResources: [] } });
       return fs.readFileSync(file, ...args);
-    } } : requireDesktop(name); },
+    } } : requireScript(name); },
   });
   const identity = moduleBox.exports.packageInputs();
   for (const selection of ["default", "classic"]) {
