@@ -9,7 +9,7 @@ import { useAppStore } from "../stores";
 import { closeCodeReview, openCodeReview } from "../lib/code-review-navigation";
 import { handlePreviewEvent } from "../chat/preview-events";
 import type { ServerEvent } from "../protocol/events";
-import { embeddedBrowserSettings } from "../../tests/support/browser-settings";
+import { embeddedBrowserSettings, embeddedBrowserSettingsSnapshot } from "../../tests/support/browser-settings";
 import type { EmbeddedBrowserState, EmbeddedBrowserSettingsSnapshot, EmbeddedBrowserSettingsPatch } from "../desktop/runtime";
 import { BrowserPanel, formatUnfocusedBrowserAddress, normalizeBrowserInput, type BrowserPanelHandle } from "./BrowserPanel";
 import { BrowserDownloadsControl } from "./BrowserDownloadsPopover";
@@ -72,7 +72,7 @@ const runtimeMocks = vi.hoisted(() => ({
   getNavigationHistory: vi.fn(async () => [{ id: "native-entry", label: "Previous page", faviconUrl: null }]),
   goToHistoryEntry: vi.fn(async () => true),
   cloneTab: vi.fn(async () => true),
-  inspect: vi.fn(async () => ({ ok: true, value: [] })),
+  inspect: vi.fn(async () => ({ ok: true, value: [] as unknown })),
   getSettings: vi.fn(async () => embeddedBrowserSettings({ origin: "https://example.com" })),
   setSettings: vi.fn(async (payload: EmbeddedBrowserSettingsPatch) => embeddedBrowserSettings({
     promptForDownloadLocation: payload.promptForDownloadLocation ?? false,
@@ -245,6 +245,17 @@ const page = (id: string, title: string, url: string, active?: boolean) => ({
 const openBrowserAction = (name: string) => {
   fireEvent.click(screen.getByRole("button", { name: "浏览器选项" }));
   fireEvent.click((screen.queryByRole("menuitem", { name }) ?? screen.getByRole("menuitemcheckbox", { name })));
+};
+
+const testSelection = (selector = "#target") => ({
+  ok: true,
+  value: { selector, text: "Test target", rect: { x: 10, y: 20, width: 110, height: 44 }, viewport: { width: 800, height: 600 } },
+});
+
+const selectAnnotation = async () => {
+  runtimeMocks.inspect.mockResolvedValueOnce(testSelection());
+  fireEvent.click(screen.getByRole("button", { name: "询问 ChatGPT" }));
+  return screen.findByRole("region", { name: "页面批注" });
 };
 
 describe("BrowserPanel", () => {
@@ -2248,6 +2259,56 @@ describe("BrowserPanel", () => {
     tooltip.unmount();
   });
 
+  it.each([
+    ["http://127.255.10.20/", "提出修改要求"],
+    ["https://docs.localhost./index", "提出修改要求"],
+    ["http://[::1]:8999/", "提出修改要求"],
+    ["http://0.0.0.0/", "提出修改要求"],
+    ["https://localhost.example/", "询问 ChatGPT"],
+    ["https://example.org/", "询问 ChatGPT"],
+    ["file:///workspace/index.html", "为此页面添加批注"],
+  ])("chooses the annotation button label for %s from the committed document", async (url, label) => {
+    const native = page("annotation", "Annotation page", url, true);
+    runtimeMocks.list.mockResolvedValueOnce([native]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: native.title });
+    const trigger = await screen.findByRole("button", { name: label });
+    expect(trigger.getAttribute("aria-pressed")).toBe("false");
+    expect(trigger.querySelector("svg")?.getAttribute("data-source-icon")).toBe("cursor-frame-light-16");
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索或输入网址" }), { target: { value: "https://other.example/" } });
+    expect(screen.getByRole("button", { name: label })).toBe(trigger);
+  });
+
+  it("cancels an annotation on disable, ignores late replies and admits a fresh attempt after reactivation", async () => {
+    const native = page("guarded", "Guarded", "https://guarded.example/", true);
+    const original = pending<ReturnType<typeof embeddedBrowserSettings>>();
+    runtimeMocks.getSettings.mockReturnValueOnce(original.promise);
+    runtimeMocks.list.mockResolvedValueOnce([native]);
+    const pendingPick = pending<ReturnType<typeof testSelection>>();
+    runtimeMocks.inspect.mockReturnValueOnce(pendingPick.promise);
+    render(<BrowserPanel />);
+    const trigger = await screen.findByRole("button", { name: "询问 ChatGPT" }) as HTMLButtonElement;
+    const change = runtimeMocks.onSettingsChanged.mock.calls[0][0];
+    fireEvent.click(trigger);
+    await waitFor(() => expect(runtimeMocks.inspect).toHaveBeenCalledWith("conv-browser", "guarded", "annotation",
+      expect.objectContaining({ expectedUrl: native.url })));
+    act(() => change(embeddedBrowserSettingsSnapshot({ browserEnabled: false })));
+    await waitFor(() => expect(runtimeMocks.inspect).toHaveBeenLastCalledWith("conv-browser", "guarded", "cancel-annotation",
+      expect.objectContaining({ expectedUrl: native.url })));
+    await act(async () => {
+      original.resolve(embeddedBrowserSettings());
+      pendingPick.resolve(testSelection("#stale"));
+    });
+    expect(trigger.disabled).toBe(true);
+    act(() => { window.dispatchEvent(new Event("browser:toggle-annotation-mode")); });
+    expect(trigger.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByRole("region", { name: "页面批注" })).toBeNull();
+    act(() => change(embeddedBrowserSettingsSnapshot({ browserEnabled: true })));
+    const panel = await selectAnnotation();
+    expect(panel.querySelector(".mc-browser-selected-target")?.getAttribute("title")).toBe("#target");
+    expect(panel.querySelector('[title="#stale"]')).toBeNull();
+  });
+
   it("opens annotation mode from the toolbar toggle, supports region capture, and previews saved screenshots via openAttachmentPreview", async () => {
     useAppStore.setState({ isConnected: true });
     const { captureBrowserAnnotationAttachments } = await import("./browser-annotation-capture");
@@ -2257,20 +2318,23 @@ describe("BrowserPanel", () => {
       composerAttachments: [{ id: "att-1", name: "shot.png", type: "image/png", size: 12, status: "ready", progress: 100, conversationId: "conv-browser", workspaceRoot: "", artifactId: "art-shot" }],
     });
     runtimeMocks.list.mockResolvedValueOnce([page("annotate-page", "Annotate", "https://example.com/", true)]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Annotate" });
+    const panel = await selectAnnotation();
+    expect(runtimeMocks.inspect).toHaveBeenCalledWith("conv-browser", "annotate-page", "annotation",
+      expect.objectContaining({ expectedUrl: "https://example.com/" }));
+    fireEvent.click(within(panel).getByRole("button", { name: "移除元素 1" }));
     runtimeMocks.inspect.mockResolvedValueOnce({
       ok: true,
       value: { selector: "", text: "Hero banner", rect: { x: 10, y: 20, width: 120, height: 40 }, viewport: { width: 800, height: 600 } },
     });
-    render(<BrowserPanel />);
-    await screen.findByRole("tab", { name: "Annotate" });
-    openBrowserAction("批注");
     fireEvent.click(await screen.findByRole("button", { name: "框选区域" }));
     await waitFor(() => expect(runtimeMocks.inspect).toHaveBeenCalledWith("conv-browser", "annotate-page", "region"));
     await screen.findByText("已选择 120 × 40 px");
     fireEvent.change(screen.getByRole("textbox", { name: "批注内容" }), { target: { value: "Fix contrast" } });
     fireEvent.click(screen.getByRole("button", { name: "加入对话" }));
     await waitFor(() => expect(useAppStore.getState().attachments.some((item) => item.artifactId === "art-shot")).toBe(true));
-    openBrowserAction("批注");
+    fireEvent.click(screen.getByRole("button", { name: "询问 ChatGPT" }));
     const previewButton = await screen.findByRole("button", { name: "预览截图" });
     fireEvent.click(previewButton);
     expect(recentOpen.attachment).toHaveBeenCalledWith({
@@ -3125,7 +3189,7 @@ describe("BrowserPanel", () => {
 
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "Annotate Guard" });
-    openBrowserAction("批注");
+    await selectAnnotation();
     const noteBox = screen.getByRole("textbox", { name: "批注内容" }) as HTMLTextAreaElement;
     fireEvent.change(noteBox, { target: { value: "Keep my annotation text" } });
     fireEvent.click(screen.getByRole("button", { name: "发送页面反馈" }));
@@ -3413,7 +3477,7 @@ describe("BrowserPanel", () => {
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "Comment Page" });
 
-    openBrowserAction("页内评论气泡");
+    fireEvent.click(within(await selectAnnotation()).getByRole("button", { name: "评论" }));
     const overlay = await screen.findByRole("region", { name: "页内评论气泡" });
     await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
       id: "tab-comment",
@@ -3452,7 +3516,7 @@ describe("BrowserPanel", () => {
     // W10FW4-06: Switching to a tab with no active comment overlay sessions clears stale draft/session state.
     act(() => emitNative({ ...page("tab-clean", "Clean Page", "https://clean.example/", true), type: "page" }));
     fireEvent.click(await screen.findByRole("tab", { name: "Clean Page" }));
-    openBrowserAction("页内评论气泡");
+    fireEvent.click(within(await selectAnnotation()).getByRole("button", { name: "评论" }));
     await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
       id: "tab-clean",
       action: "list",
@@ -3467,7 +3531,7 @@ describe("BrowserPanel", () => {
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "Design Page" });
 
-    openBrowserAction("样式调优");
+    fireEvent.click(within(await selectAnnotation()).getByRole("button", { name: "调整" }));
     const panel = await screen.findByRole("region", { name: "样式调优" });
     await waitFor(() => expect(runtimeMocks.designOverlay).toHaveBeenCalledWith(expect.objectContaining({
       id: "tab-design",
