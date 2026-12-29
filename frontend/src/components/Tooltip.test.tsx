@@ -283,3 +283,22 @@ it("W5FE2-12: exposes role=tooltip and aria-describedby on non-interactive tips,
   const iconBtn = nonInteractive.getByRole("button", { name: "Icon action" });
   expect(iconBtn.getAttribute("aria-describedby")).toBeTruthy();
 });
+
+it("dismisses both pending and visible hints when the trigger consumes pointer and click events", () => {
+  vi.useFakeTimers();
+  render(<Tip content="Open in external browser">
+    <button onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>Open</button>
+  </Tip>);
+  const trigger = screen.getByRole("button", { name: "Open" });
+  const press = () => { fireEvent.pointerDown(trigger, { button: 0 }); fireEvent.click(trigger); };
+  fireEvent.pointerMove(trigger);
+  press();
+  act(() => vi.advanceTimersByTime(300));
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  fireEvent.pointerLeave(trigger);
+  fireEvent.pointerMove(trigger);
+  act(() => vi.advanceTimersByTime(300));
+  expect(screen.getByRole("tooltip")).toBeTruthy();
+  press();
+  expect(screen.queryByRole("tooltip")).toBeNull();
+});
