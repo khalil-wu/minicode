@@ -313,8 +313,10 @@ jobs:
           source="$RUNNER_TEMP/linux-wheel-source"
           mkdir -p "$source" "$RUNNER_TEMP/linux-wheel"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git archive HEAD backend skills pyproject.toml setup.py MANIFEST.in frontend/public/apps frontend/public/pets frontend/public/theme-boot.js | tar -x -C "$source" \
+          git archive HEAD backend skills bundled-skills pyproject.toml setup.py MANIFEST.in frontend/public/apps frontend/public/pets frontend/public/theme-boot.js | tar -x -C "$source" \
+            --exclude='backend/tests/*' --exclude='backend/evals/*' --exclude='backend/agent/code_mode_resources/*' \
             --exclude='backend/permissions/resources/execpolicy/*' --exclude='backend/network/resources/*'
+          python3 scripts/platform/prepare_linux_code_mode.py "$source/backend/agent/code_mode_resources"
           mkdir -p "$source/backend/permissions/resources/execpolicy" "$source/backend/network/resources"
           chmod +x backend/permissions/resources/execpolicy/x86_64-unknown-linux-gnu/minicode-execpolicy backend/network/resources/x86_64-unknown-linux-gnu/minicode-network
           cp -a backend/permissions/resources/execpolicy/x86_64-unknown-linux-gnu "$source/backend/permissions/resources/execpolicy/"
@@ -384,6 +386,8 @@ jobs:
         run: bash scripts/platform/prepare-ci-linux-sandbox.sh
       - name: Install bundled editor language services
         run: npm ci --prefix desktop/language-services --omit=dev --no-audit --no-fund
+      - name: Stage the pinned Code Mode host for Linux tests
+        run: python scripts/platform/prepare_linux_code_mode.py backend/agent/code_mode_resources
       - name: Install backend
         run: python -m pip install --upgrade pip && pip install -e ".[dev]"
       - name: Compile Python

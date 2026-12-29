@@ -1,9 +1,11 @@
 """Build command contracts, including simulated CI manifests without native execution."""
 import ast
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
+import tarfile
 
 import pytest
 
@@ -12,6 +14,42 @@ ROOT = Path(__file__).resolve().parents[2]
 WINDOWS_TARGET = "x86_64-pc-windows-msvc"
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 RESOURCE_FAMILIES = ("permissions/resources/execpolicy", "network/resources", "agent/code_mode_resources")
+
+
+def test_linux_code_mode_extracts_only_verified_v1_members_and_cleans_failed_staging(tmp_path, monkeypatch):
+    from scripts.platform import prepare_linux_code_mode as host
+
+    root = tmp_path / "resources"
+    archive = tmp_path / "fixture.tgz"
+    samples = {host.BINARY: b"fixture", "codex-package.json": json.dumps({"target": host.VENDOR}).encode()}
+    with tarfile.open(archive, "w:gz") as package:
+        for member, data in [
+            ("unselected", b"unrelated"),
+            (f"package/vendor/{host.VENDOR}/bin/{host.BINARY}", samples[host.BINARY]),
+            (f"package/vendor/{host.VENDOR}/codex-package.json", samples["codex-package.json"]),
+        ]:
+            info = tarfile.TarInfo(member)
+            info.size = len(data)
+            package.addfile(info, io.BytesIO(data))
+    with pytest.raises(ValueError, match="archive identity"):
+        host.prepare(root, archive)
+    assert list(root.iterdir()) == []
+    monkeypatch.setattr(host, "ARCHIVE_SHA256", host.digest(archive))
+    with pytest.raises(ValueError, match="package members"):
+        host.prepare(root, archive)
+    assert list(root.iterdir()) == []
+    for name, data in samples.items():
+        monkeypatch.setitem(host.FILES, name, hashlib.sha256(data).hexdigest())
+    directory = host.prepare(root, archive)
+    assert directory == root / LINUX_TARGET
+    receipt = json.loads((directory / "runtime.json").read_text())
+    assert receipt["target"] == LINUX_TARGET and receipt["transport"] == "v1-stdio"
+    assert receipt["vendor_target"] == "x86_64-unknown-linux-musl"
+    assert {file.name for file in directory.iterdir()} == {*receipt["files"], "runtime.json"}
+    for name, expected in receipt["files"].items():
+        assert host.digest(directory / name) == expected
+    with pytest.raises(FileExistsError):
+        host.prepare(root, archive)
 
 
 @pytest.fixture
