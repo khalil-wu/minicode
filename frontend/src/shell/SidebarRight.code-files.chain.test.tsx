@@ -107,7 +107,7 @@ describe("SidebarRight Code Files component", () => {
   it("uses the default English dynamic aria-label and the unprefixed Files exception", async () => {
     await openNewTab("en-US");
     expect(screen.getByRole("tab", { name: "Open New tab" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "File" }));
+    fireEvent.click(screen.getByRole("button", { name: "Files" }));
     await screen.findByText("compare.ts");
     expect(screen.getByRole("tab", { name: "Open file" })).toBeTruthy();
   });
