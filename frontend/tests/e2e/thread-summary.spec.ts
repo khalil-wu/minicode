@@ -20,6 +20,14 @@ test.beforeEach(async ({ page }) => {
       "/api/thread-metadata/sections": { sections: [] },
       "/api/settings/feature-flags": { flags: [{ name: "plugins", source: "default" }], effective: { plugins: { enabled: false } } },
       "/api/plugins": { plugins: [] },
+      "/api/settings/git": { branch_prefix: "codex/", always_force_push: false, create_draft_pull_requests: true,
+        pull_request_merge_method: "merge", commit_instructions: "", pull_request_instructions: "",
+        review_delivery: "inline", git_based_review: true },
+      "/api/settings/hooks": { hooks: [], warnings: [], errors: [], entries: [] },
+      "/api/official-agents": { connections: [], providers: [] },
+      "/api/official-agents/conversations/summary-browser": { binding: null, models: [], connection: null, unavailable_reason: null },
+      "/api/workspace/tree": { workspace_root: url.searchParams.get("workspace_root"),
+        requested_path: url.searchParams.get("path") || ".", entries: [] },
       "/api/llm/settings": { provider: "custom", active_model: "fixture-model", provider_history: [],
         custom: { model: "fixture-model", available_models: ["fixture-model"], wire_api: "chat", has_api_key: false } },
       "/api/llm/draft-selection": { current_model: "fixture-model", available_models: ["fixture-model"], models_source: "configured",
@@ -132,7 +140,13 @@ test("summary and right pane coexist across real ResizeObserver thresholds witho
   await expect(input).toHaveText("Keep this unsent summary draft");
   await toggle.click();
   await expect(summary).toHaveAttribute("data-surface", "inline");
-  await summary.getByRole("button", { name: "子智能体", exact: true }).click();
+  const section = summary.getByRole("button", { name: /^子智能体/ });
+  await expect(section).toHaveAttribute("aria-expanded", "true");
+  await section.click();
+  await expect(section).toHaveAttribute("aria-expanded", "false");
+  await expect(sidebar).not.toBeVisible();
+  await section.click();
+  await summary.getByRole("button", { name: "打开子智能体：Layout audit", exact: true }).click();
   await expect(summary).toHaveCount(0);
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   expect(await page.evaluate(() => (window as any).__zustandStore.getState().contextCardPinned)).toBe(true);
@@ -197,7 +211,7 @@ test("manual unpinned summary coexists with an already open right pane and keeps
   await toggle.click();
   await expect(summary).toHaveAttribute("data-surface", "popover");
   await expect(summary).toHaveCSS("width", "300px");
-  await summary.getByRole("button", { name: "子智能体", exact: true }).click();
+  await summary.getByRole("button", { name: "打开子智能体：Layout audit", exact: true }).click();
   await expect(summary).toHaveAttribute("data-surface", "popover");
   await page.locator("#workbench-right-sidebar").getByRole("tab").first().click();
   await expect(summary).toBeVisible();
@@ -219,13 +233,13 @@ test("reopening the selected compact drawer hides the manually reopened summary 
   const toggle = page.getByRole("button", { name: "切换摘要", exact: true });
   await toggle.click();
   await expect(summary).toHaveAttribute("data-surface", "popover");
-  await summary.getByRole("button", { name: "子智能体", exact: true }).click();
+  await summary.getByRole("button", { name: "打开子智能体：Layout audit", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "右侧面板", exact: true })).toBeVisible();
   await expect(summary).toHaveCount(0);
   await page.getByRole("button", { name: "关闭右侧面板", exact: true }).click();
   await toggle.click();
   await expect(summary).toHaveAttribute("data-surface", "popover");
-  await summary.getByRole("button", { name: "子智能体", exact: true }).click();
+  await summary.getByRole("button", { name: "打开子智能体：Layout audit", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "右侧面板", exact: true })).toBeVisible();
   await expect(summary).toHaveCount(0);
   expect(await page.evaluate(() => {

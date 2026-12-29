@@ -6,6 +6,29 @@ test.describe("Modal routing and layering", () => {
     await expect(page.locator('.composer-input-region [data-composer-input]').first()).toBeVisible();
   });
 
+  test("browser application menus stay open after the triggering click and dismiss on demand", async ({ page }) => {
+    const nav = page.getByRole("navigation", { name: "应用程序菜单" });
+    const menu = page.getByRole("menu");
+    for (const [label, item] of [["文件", "新聊天"], ["编辑", "撤销"], ["视图", "打开终端"], ["帮助", "键盘快捷键"]]) {
+      const trigger = nav.getByRole("button", { name: label, exact: true });
+      await trigger.click();
+      await expect(trigger).toHaveAttribute("aria-expanded", "true");
+      await expect(menu.getByRole("menuitem", { name: item, exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+      await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    }
+    const view = nav.getByRole("button", { name: "视图" });
+    await view.click();
+    await expect(menu).toBeVisible();
+    await view.click();
+    await expect(menu).toHaveCount(0);
+    await view.click();
+    await expect(menu).toBeVisible();
+    await page.getByRole("textbox", { name: "消息输入", exact: true }).click();
+    await expect(menu).toHaveCount(0);
+  });
+
   test("opening Settings closes the Command palette", async ({ page }) => {
     await page.keyboard.press("ControlOrMeta+K");
     const commandPalette = page.getByRole("dialog", { name: "命令面板" });

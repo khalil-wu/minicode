@@ -457,7 +457,12 @@ test.describe("Bug Fix: authoritative live projection", () => {
 
     await expect(page.locator(".agent-loop-reply-area").getByText("真实答案只出现一次。")).toBeVisible();
     await expect(page.getByText("真实答案只出现一次。", { exact: true })).toHaveCount(1);
-    await expect(page.locator(".agent-loop-work-area").getByText("正在检查真实调用链。")).toBeVisible();
+    const work = page.locator(".agent-loop-work-area");
+    await expect(work).toHaveAttribute("data-collapsed", "true");
+    await work.getByRole("button", { name: "展开处理步骤" }).click();
+    await expect(processText).toBeVisible();
+    await expect(page.getByText("正在检查真实调用链。", { exact: true })).toHaveCount(1);
+    await expect(page.getByText("真实答案只出现一次。", { exact: true })).toHaveCount(1);
   });
 
   test("shows real delegation starts before the task result without inventing starts from instructions", async ({ page }) => {
@@ -530,22 +535,25 @@ test.describe("Bug Fix: authoritative live projection", () => {
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().focusedSubagentId)).toBe("worker-ada");
   });
 
-  test("keeps Home and the work-mode menu visible and directly clickable", async ({ page }) => {
+  test("keeps New chat and the work-mode menu visible and directly clickable", async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
     await page.evaluate(() => (window as any).__zustandStore.setState({ leftSidebarWidth: 272 }));
-    const home = page.getByRole("button", { name: "首页", exact: true });
+    const newChat = page.getByRole("button", { name: "新聊天", exact: true });
     const switcher = page.getByRole("button", { name: "切换工作模式", exact: true });
-    for (const control of [home, switcher]) {
+    for (const control of [newChat, switcher]) {
       await expect(control).toBeVisible();
       expect(await control.evaluate(element => {
         const r = element.getBoundingClientRect();
         return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest("button") === element;
       })).toBe(true);
     }
+    await newChat.click();
+    await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore.getState().activeConversationDraftId))).toBe(true);
     await switcher.click();
-    await page.getByRole("menuitem", { name: "代码", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Code", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().appMode)).toBe("code");
-    await home.click();
+    await switcher.click();
+    await page.getByRole("menuitem", { name: "MiniCode", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().appMode)).toBe("cowork");
   });
 });
@@ -631,23 +639,13 @@ test.describe("Slash command menu", () => {
   });
 
   test("typing / in composer shows slash command menu", async ({ page }) => {
-    // Find the composer input
-    const composer = page.locator(
-      'textarea, input[placeholder*="message" i], [contenteditable="true"]'
-    ).first();
-
-    if (await composer.isVisible()) {
-      await composer.click();
-      await composer.fill("/");
-      await page.waitForTimeout(300);
-
-      // A menu/overlay should appear with slash commands
-      // Use a more specific selector to avoid matching plan status text
-      const slashItem = page.locator("span").filter({ hasText: /^\/plan$/ }).first();
-      const menuVisible = await slashItem.isVisible().catch(() => false);
-
-      expect(menuVisible).toBeTruthy();
-    }
+    const composer = page.getByRole("textbox", { name: "消息输入", exact: true });
+    await composer.fill("/");
+    const menu = page.locator('.composer-menu-list[data-kind="slash"]');
+    await expect(menu.getByRole("option", { name: "计划模式 开启计划模式" })).toBeVisible();
+    await expect(menu.getByRole("option", { name: /^\/compact\b/ })).toBeVisible();
+    await composer.fill("/plan");
+    await expect(menu.getByRole("option", { name: "计划模式 开启计划模式" })).toBeVisible();
   });
 
   test("selecting /compact sends user_message over WebSocket", async ({
