@@ -142,10 +142,11 @@ export async function waitForNavigationMessage(
   itemId: string,
   signal: AbortSignal,
   paintFrames = 0,
+  ready?: (prompt: HTMLElement) => boolean,
 ): Promise<HTMLElement | null> {
   const immediate = findNavigationMessage(scroll, itemId);
   if (signal.aborted || !scroll.isConnected || typeof requestAnimationFrame !== "function") return null;
-  if (immediate && !paintFrames) return immediate;
+  if (immediate && !paintFrames && (!ready || ready(immediate))) return immediate;
   const deadline = performance.now() + 1500;
   let mounted = immediate;
   let frames = 0;
@@ -174,7 +175,7 @@ export async function waitForNavigationMessage(
       } else if (found) {
         frames++;
       }
-      if (found && frames >= paintFrames) {
+      if (found && frames >= paintFrames && (!ready || ready(found))) {
         finish(found);
         return;
       }

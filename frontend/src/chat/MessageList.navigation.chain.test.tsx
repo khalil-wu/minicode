@@ -154,6 +154,45 @@ describe("MessageList navigation reveal and follow chain", () => {
     expect(errors.mock.calls.flat().join(" ")).not.toContain("flushSync was called from inside a lifecycle method");
   });
 
+  it("waits for the virtualizer to commit a late prompt measurement before releasing its destination", async () => {
+    const sizes = new Map<Element, (height: number) => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(element: Element) {
+        if (!element.hasAttribute("data-index")) return;
+        sizes.set(element, height => this.callback([{
+          target: element, borderBoxSize: [{ blockSize: height, inlineSize: 872 }],
+        } as unknown as ResizeObserverEntry], this));
+      }
+      unobserve(element: Element) { sizes.delete(element); }
+      disconnect() { sizes.clear(); }
+    });
+    render(<MessageList />);
+    await screen.findByRole("navigation");
+    const scroll = screen.getByTestId("message-list-scroll");
+    fireEvent.click(marker("history-a-user-6")!);
+    await act(async () => { await Promise.resolve(); });
+    const previous = scroll.querySelector<HTMLElement>('[data-index="5"]')!;
+    expect(sizes.has(previous)).toBe(true);
+    // The preceding question arrives after the reply's first paint, while the
+    // virtualizer still uses the old row height for the target's transform.
+    Object.defineProperty(previous, "offsetHeight", { configurable: true, value: 293 });
+    appendReplyDelta(" during measurement", 11873);
+    const prompt = await waitFor(() => {
+      const row = scroll.querySelector<HTMLElement>('[data-message-id="history-a-user-6"]');
+      expect(row).not.toBeNull();
+      return row!;
+    });
+    for (let frame = 0; frame < 4; frame++) await nextFrame();
+    expect(jumps).toEqual([]);
+    prompt.getBoundingClientRect = () => bounds(64, 6 * 228 + 73 - scroll.scrollTop, 872, 220);
+    act(() => sizes.get(previous)!(293));
+    await waitFor(() => expect(jumps).toEqual([{ id: "history-a-user-6", options: { block: "start", behavior: "instant" } }]));
+    await nextFrame();
+    expect(scroll.scrollTop).toBe(6 * 228 + 73);
+    expect(scroll.textContent).toContain("during measurement");
+  });
+
   it("places only the newest virtual destination and waits for measured rows through live deltas", async () => {
     render(<MessageList />);
     await screen.findByRole("navigation");
