@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import sys
 import threading
 from typing import Any
 
@@ -136,7 +137,7 @@ class _FileCredentialBackend:
 
 
 class _AutoCredentialProxy:
-    """Use OS keyring when operational; fall back seamlessly to mode-0600 file store on headless unavailability."""
+    """Prefer the OS backend and retain access to existing file-mode records."""
 
     def __init__(
         self,
@@ -188,6 +189,12 @@ class _AutoCredentialProxy:
 
             if not isinstance(exc, PasswordDeleteError):
                 raise
+            # keyring 25 wraps both Keychain cancellation and a missing item in
+            # PasswordDeleteError. Only the latter may remove a fallback copy.
+            if sys.platform == "darwin" and exc.__cause__ is not None:
+                api = sys.modules.get("keyring.backends.macOS.api")
+                if not isinstance(exc.__cause__, getattr(api, "NotFound", ())):
+                    raise CredentialBackendError("Keychain refused to delete the credential") from exc
         deleted_file = False
         try:
             self._file.delete_password(service, username)
@@ -275,6 +282,8 @@ def load_credential_backend(
         )
     except ImportError as exc:
         if mode == "auto":
+            if sys.platform == "darwin":
+                raise CredentialBackendError("Keychain support is unavailable") from exc
             logger.debug("OS keyring package unavailable; falling back to mode-0600 file credential store: %s", exc)
             return file_backend, (CredentialBackendError,), (CredentialNotFoundError,)
         raise
@@ -289,10 +298,16 @@ def load_credential_backend(
     if mode == "keyring":
         return keyring, errors, delete_errors
 
-    # Codex `auto` mode: use OS keyring when available, fall back seamlessly to mode-0600 file store on headless hosts.
+    # A locked or unavailable macOS Keychain is not consent to write plaintext.
+    # Existing file entries remain readable only after a successful native miss.
     if _keyring_is_unavailable(keyring):
+        if sys.platform == "darwin":
+            raise CredentialBackendError("Keychain is unavailable")
         logger.debug("No working OS keyring detected; using mode-0600 local file credential store.")
         return file_backend, errors, delete_errors
+
+    if sys.platform == "darwin":
+        return _AutoCredentialProxy(keyring, file_backend, ()), errors, delete_errors
 
     return (
         _AutoCredentialProxy(
