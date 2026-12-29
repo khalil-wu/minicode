@@ -48,9 +48,14 @@ async def test_committed_native_history_and_journal_pair_on_next_wire(tmp_path, 
         settings=SimpleNamespace(max_tool_calls=0), agent_state=SimpleNamespace(tool_calls=[]),
         turn_start_tool_call_count=0)
     executor = StreamingToolExecution(owner, "iteration")
-    executor.calls = {call.id: call for call in committed}
+    # StreamingToolExecution.submit distinguishes client-side tool searches
+    # from ordinary calls, while the stream tracks only the provider IDs.
+    executor.calls = {(call.id, call.native_type == "tool_search_call"): call for call in committed}
     executor.history_message = history
-    state = StreamAttemptState(tool_calls=calls, response_items=items, committed_tool_ids=set(executor.calls), provider_done=True)
+    state = StreamAttemptState(
+        tool_calls=calls, response_items=items,
+        committed_tool_ids={call.id for call in committed}, provider_done=True,
+    )
 
     async def provider_events():
         yield ProviderStreamResult(action, state, StreamTextState(), StreamingToolTracker(), UsageInfo(), UsageInfo(), "max_output_tokens" if not accept_tail else "tool_calls", "commentary", 0)
@@ -62,6 +67,11 @@ async def test_committed_native_history_and_journal_pair_on_next_wire(tmp_path, 
     kept = history.provider_items[0]["content"] if provider == "anthropic" else history.provider_items
     assert reasoning in kept
     assert hosted in kept
+    native_ids = [
+        item["id" if item["type"] == "tool_use" else "call_id"]
+        for item in kept if item["type"] in {"tool_use", "function_call", "custom_tool_call"}
+    ]
+    assert native_ids == [call.id for call in committed]
     if provider == "anthropic":
         assert hosted_result in kept
         adapter = object.__new__(AnthropicAdapter)
