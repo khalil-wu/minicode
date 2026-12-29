@@ -16,8 +16,10 @@ import logging
 import json
 import re
 import time
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from threading import Lock
 from typing import Any
 
 from backend.mcp.codex_json_schema import (
@@ -116,6 +118,40 @@ from backend.tools.base import (
 from backend.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
+
+
+# Workspace activation creates fresh registries for recurring MCP catalogs.
+# Remember only successful schema checks, never tools, permissions or schema text.
+_VALID_SCHEMA_LIMIT = 256
+_valid_schemas: OrderedDict[tuple[type, bytes], None] = OrderedDict()
+_valid_schemas_lock = Lock()
+
+
+def _check_input_schema(schema: dict[str, Any]) -> None:
+    validator = validator_for(schema)
+    try:
+        encoded = json.dumps(schema, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        # Non-JSON values like tuple-valued "required" must not match a
+        # previously admitted array just because they serialize identically.
+        cacheable = len(encoded) <= 64 * 1024 and json.loads(encoded) == schema
+    except (TypeError, ValueError, RecursionError):
+        cacheable = False
+    if not cacheable:
+        validator.check_schema(schema)
+        return
+
+    key = (validator, hashlib.sha256(encoded).digest())
+    with _valid_schemas_lock:
+        if key in _valid_schemas:
+            _valid_schemas.move_to_end(key)
+            return
+
+    validator.check_schema(schema)
+    with _valid_schemas_lock:
+        _valid_schemas[key] = None
+        _valid_schemas.move_to_end(key)
+        if len(_valid_schemas) > _VALID_SCHEMA_LIMIT:
+            _valid_schemas.popitem(last=False)
 
 
 def normalize_name_for_mcp(name: str) -> str:
@@ -1155,7 +1191,7 @@ class MCPToolRegistry:
                 logger.warning("[MCPRegistry] Skipped %s: input schema must describe an object", proxy.name)
                 continue
             try:
-                validator_for(schema).check_schema(schema)
+                _check_input_schema(schema)
             except SchemaError as exc:
                 logger.warning("[MCPRegistry] Skipped %s: invalid input schema: %s", proxy.name, exc.message)
                 continue
