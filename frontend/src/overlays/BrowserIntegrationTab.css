@@ -413,6 +413,17 @@
 .settings-browser-permissions-pager button:hover:not(:disabled), .settings-browser-remove-site:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }
 .settings-browser-permissions-pager button:disabled, .settings-browser-remove-site:disabled { opacity: .4; cursor: default; }
 .settings-browser-permission-select { width: max-content; max-width: 100%; color: var(--text-primary); }
+/* 49173 G6yb.A contentWidth="sm" is a minimum. Keep long labels free to grow. */
+.settings-browser-permission-menu:has(.settings-browser-permission-dot) .mc-select-option { min-width: min(168px, calc(100vw - 30px)); }
+.settings-browser-permission-menu .mc-select-option-content { gap: 8px; }
+.settings-browser-permission-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--codex-text-foreground-tertiary);
+}
+.settings-browser-permission-dot[data-permission="allow"] { background: light-dark(#00a240, #008635); }
+.settings-browser-permission-dot[data-permission="block"] { background: var(--color-text-danger); }
 .settings-browser-permission-locked { display: inline-flex; max-width: 100%; }
 .settings-browser-permission-locked .mc-select-option-icon { color: var(--text-secondary); }
 .settings-browser-permission-inherited .mc-select-trigger-label { color: var(--text-secondary); }

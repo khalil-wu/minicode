@@ -32,9 +32,9 @@ const show = (settings: BrowserUseSettings = browserUseSettings(), onChange = vi
   return { ...view, onChange, onManageSites };
 };
 const trigger = (label: string) => screen.getByRole("button", { name: name => name.startsWith(`${label}，当前：`) });
-const choose = (label: string, choice: string) => {
+const choose = (label: string, choice: string, role: "menuitem" | "option" = "menuitem") => {
   fireEvent.click(trigger(label));
-  fireEvent.click(screen.getByRole("option", { name: choice, exact: true }));
+  fireEvent.click(screen.getByRole(role, { name: choice, exact: true }));
 };
 const addDialog = () => {
   fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
@@ -49,7 +49,7 @@ describe("Browser Use permission preferences and exceptions", () => {
     expect(trigger("浏览器历史记录权限").textContent).toBe("自动批准");
     expect(screen.queryByRole("button", { name: "管理网站设置" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Chrome 历史记录权限/ })).toBeNull();
-    choose("浏览器历史记录权限", "永不允许");
+    choose("浏览器历史记录权限", "永不允许", "option");
     await waitFor(() => expect(onChange).toHaveBeenCalledWith({ operation: "preferences", chromeHistoryApprovalMode: "disabled" }));
     fireEvent.click(screen.getByRole("link", { name: "了解更多" }));
     expect(openExternal).toHaveBeenCalledWith("https://help.openai.com/articles/20001423");
@@ -64,8 +64,8 @@ describe("Browser Use permission preferences and exceptions", () => {
     expect(screen.getByRole("switch", { name: "启用完整的 CDP 访问权限" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByRole("columnheader", { name: /调试/ })).toBeNull();
     fireEvent.click(trigger("默认浏览权限"));
-    expect(screen.getByRole("option", { name: "始终允许" })).toHaveProperty("disabled", true);
-    expect(screen.queryByRole("option", { name: "阻止" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "始终允许" })).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("menuitem", { name: "阻止" })).toBeNull();
     fireEvent.keyDown(document, { key: "Escape" });
     const dialog = addDialog();
     const field = within(dialog).getByRole("textbox", { name: "网站" });
@@ -74,8 +74,8 @@ describe("Browser Use permission preferences and exceptions", () => {
     fireEvent.change(field, { target: { value: "*.example.test" } });
     await within(dialog).findByRole("status");
     fireEvent.click(trigger("网站的浏览权限"));
-    expect(screen.queryByRole("option", { name: "需要批准" })).toBeNull();
-    fireEvent.click(screen.getByRole("option", { name: "阻止" }));
+    expect(screen.queryByRole("menuitem", { name: "需要批准" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "阻止" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "更多选项" }));
     expect(within(dialog).queryByRole("button", { name: /CDP/ })).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "添加", exact: true }));
@@ -101,7 +101,7 @@ describe("Browser Use permission preferences and exceptions", () => {
 
   it("saves history, website tools and full CDP as independent preferences", async () => {
     const { onChange, onManageSites } = show();
-    choose("浏览器历史记录权限", "禁用");
+    choose("浏览器历史记录权限", "禁用", "option");
     fireEvent.click(screen.getByRole("switch", { name: "默认使用网站工具" }));
     fireEvent.click(screen.getByRole("switch", { name: "启用完整 CDP 访问权限" }));
     fireEvent.click(screen.getByRole("button", { name: "管理网站设置" }));
@@ -122,10 +122,14 @@ describe("Browser Use permission preferences and exceptions", () => {
     expect(inherited.textContent).toContain("始终允许");
     expect(inherited.title).toBe("使用默认权限");
     fireEvent.click(inherited);
-    expect(screen.getByRole("option", { name: "需要批准" })).toHaveProperty("disabled", true);
-    fireEvent.click(screen.getByRole("option", { name: "需要批准" }));
+    const items = within(screen.getByRole("menu")).getAllByRole("menuitem");
+    expect(items.map(item => item.querySelector("[data-permission]")?.getAttribute("data-permission")))
+      .toEqual(["default", "ask", "allow", "block"]);
+    expect(items.filter(item => item.querySelector('.mc-select-check[data-visible="true"]'))).toEqual([items[0]]);
+    expect(screen.getByRole("menuitem", { name: "需要批准" })).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("menuitem", { name: "需要批准" }));
     expect(onChange).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("option", { name: "阻止" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "阻止" }));
     expect(onChange).toHaveBeenCalledWith({ operation: "site", origin: "https://example.com", values: { origin: "block" } });
     choose("默认下载权限", "始终允许");
     expect(onChange).toHaveBeenLastCalledWith({ operation: "default", resource: "download", value: "allow" });
@@ -459,8 +463,8 @@ describe("Browser Use permission matrix paging", () => {
       defaults: { origin: "ask", download: "ask", upload: "ask", webMcp: "allow", fullCdp: "ask" },
     });
     const { onChange } = show(settings);
-    choose("Chrome 历史记录权限", "始终允许");
-    choose("完整 CDP 审批模式", "允许");
+    choose("Chrome 历史记录权限", "始终允许", "option");
+    choose("完整 CDP 审批模式", "允许", "option");
     await waitFor(() => expect(onChange.mock.calls).toEqual([
       [{ operation: "preferences", chromeHistoryApprovalMode: "neverAsk" }],
       [{ operation: "default", resource: "fullCdp", value: "allow" }],

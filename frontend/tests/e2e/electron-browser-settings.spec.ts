@@ -499,6 +499,12 @@ test("website permission columns page together and restore a blocked site's pref
   const siteName = site.getByRole("rowheader");
   await expect(table).toHaveAttribute("data-page-size", "3");
   await table.evaluate(table => table.scrollIntoView({ block: "center", behavior: "instant" }));
+  const defaultBrowse = table.getByRole("button", { name: "默认浏览权限" });
+  await defaultBrowse.press("ArrowDown");
+  await expect(page.getByRole("menu")).toHaveCSS("width", "102px");
+  await expect(page.getByRole("menuitem", { name: "需要批准" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(defaultBrowse).toBeFocused();
   const left = (await siteName.boundingBox())!.x;
   await next.click();
   await expect(next).toBeDisabled();
@@ -507,13 +513,13 @@ test("website permission columns page together and restore a blocked site's pref
   const tools = site.getByRole("button", { name: /的网站工具权限/ });
   await expect(tools).toHaveText("已启用");
   await tools.click();
-  await page.getByRole("option", { name: "已禁用" }).click();
+  await page.getByRole("menuitem", { name: "已禁用" }).click();
   await expect(tools).toHaveText("已禁用");
   await back.click();
   await expect(back).toBeDisabled();
   await expect.poll(() => table.evaluate(t => t.scrollLeft)).toBe(0);
   await site.getByRole("button", { name: /的浏览权限/ }).click();
-  await page.getByRole("option", { name: "阻止" }).click();
+  await page.getByRole("menuitem", { name: "阻止" }).click();
   await expect(site.getByText("—")).toHaveCount(3);
   await expect(site.getByRole("button")).toHaveCount(2);
 
@@ -522,7 +528,7 @@ test("website permission columns page together and restore a blocked site's pref
   const restoredSite = restoredTable.getByRole("row").filter({ hasText: origin });
   await expect(restoredSite.getByText("—")).toHaveCount(3);
   await restoredSite.getByRole("button", { name: /的浏览权限/ }).click();
-  await restored.getByRole("option", { name: "需要批准" }).click();
+  await restored.getByRole("menuitem", { name: "需要批准" }).click();
   await expect(restoredSite.getByRole("button", { name: /的下载权限/ })).toHaveText("阻止");
   await expect(restoredSite.getByRole("button", { name: /的网站工具权限/ })).toHaveText("已禁用");
   const remove = restoredSite.getByRole("button", { name: /移除/ });
@@ -596,9 +602,13 @@ test("adding a website preserves untouched in-app decisions including hidden CDP
   await dialog.getByRole("button", { name: "更多选项" }).click();
   await expect(dialog).toBeFocused();
   await expect(dialog.getByRole("button", { name: /CDP/ })).toHaveCount(0);
-  await dialog.getByRole("button", { name: /网站的上传权限/ }).click();
+  const upload = dialog.getByRole("button", { name: /网站的上传权限/ });
+  await upload.click();
+  await expect(page.getByRole("menu")).toHaveCSS("width", "180px");
+  await expect(page.getByRole("menuitem")).toHaveCount(4);
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("listbox")).toBeHidden();
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(upload).toBeFocused();
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "取消" }).click();
   await expect(dialog).toBeHidden();
@@ -615,8 +625,12 @@ test("adding a website preserves untouched in-app decisions including hidden CDP
   await input.fill(origin);
   await expect(dialog.getByRole("status")).toBeVisible();
   await dialog.getByRole("button", { name: "更多选项" }).click();
-  await dialog.getByRole("button", { name: /网站的上传权限/ }).click();
-  await page.getByRole("option", { name: "阻止" }).click();
+  await upload.press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: "使用默认设置" })).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(page.getByRole("menuitem", { name: "阻止" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(upload).toHaveText("阻止");
   await confirm.click();
   await expect(dialog).toBeHidden();
   const saved = await rules(page);
@@ -674,7 +688,7 @@ test("permission dialogs retain failed drafts and can close while a dispatched w
     await add.click();
     await input.fill(origin);
     await dialog.getByRole("button", { name: /网站的浏览权限/ }).click();
-    await page.getByRole("option", { name: "阻止" }).click();
+    await page.getByRole("menuitem", { name: "阻止" }).click();
     await submit.click();
     await pending(1);
     await gate.evaluate(state => state.finish(false));
@@ -786,8 +800,8 @@ test("the Chrome settings page writes only the authenticated extension and refre
     const dialog = page.getByRole("dialog", { name: "添加网站权限" });
     await dialog.getByRole("textbox").fill("*.example.test");
     await dialog.getByRole("button", { name: /网站的浏览权限/ }).click();
-    await expect(page.getByRole("option", { name: "需要批准" })).toHaveCount(0);
-    await page.getByRole("option", { name: "阻止" }).click();
+    await expect(page.getByRole("menuitem", { name: "需要批准" })).toHaveCount(0);
+    await page.getByRole("menuitem", { name: "阻止" }).click();
     await dialog.getByRole("button", { name: "添加", exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(panel.getByText("*.example.test", { exact: true })).toBeVisible();

@@ -46,14 +46,21 @@ function PermissionSelect({ resource, value, defaultValue, site, form, disabled,
 }) {
   const { t } = useI18n();
   const supportsAsk = resource !== "webMcp" && (!site || !extension);
-  const inherited = site && value === "default" && !form;
+  const atDefault = site && value === "default";
+  const inherited = atDefault && !form;
   const unavailableAsk = site && defaultValue === "allow";
   const unavailable = resource === "webMcp" && extension?.tools === false;
   const reason = unavailable ? t("settings.browserUse.webMcp.unavailableDescription")
     : locked ? t("settings.browserUse.managed.explanation") : undefined;
-  const control = <SelectMenu ariaLabel={label} className={`settings-select settings-browser-permission-select${form ? " settings-browser-permission-select-form" : ""}${site && value === "default" ? " settings-browser-permission-inherited" : ""}`} align="end" disabled={disabled || Boolean(reason)} value={value}
-    renderOptionIcon={reason ? () => <PermissionLock size={12} aria-hidden="true" /> : undefined}
-    selectedLabel={permissionLabel(t, resource, inherited ? defaultValue : value)} title={inherited ? t("使用默认权限") : undefined} onValueChange={value => onChange(value as BrowserUseSitePermissionValue)}>
+  // 49173 yPJ0.ej opens G6yb menu commands. Site rows and the add
+  // form share the small (180px) menu with colored status dots.
+  const control = <SelectMenu ariaLabel={label} itemRole="menuitem" menuMaxHeight="viewport"
+    menuCheckIcon={site ? "menuCheck" : "menuCheckMedium"}
+    popoverClassName="settings-browser-permission-menu" popoverMargin={1} sideOffset={4}
+    hideTriggerIcon={!reason} className={`settings-select settings-browser-permission-select${form ? " settings-browser-permission-select-form" : ""}${atDefault ? " settings-browser-permission-inherited" : ""}`} align="end" disabled={disabled || Boolean(reason)} value={value}
+    renderOptionIcon={reason ? () => <PermissionLock size={12} aria-hidden="true" />
+      : site ? option => <span className="settings-browser-permission-dot" data-permission={option} /> : undefined}
+    selectedLabel={permissionLabel(t, resource, inherited ? defaultValue : value)} title={atDefault && !reason ? t("使用默认权限") : undefined} onValueChange={value => onChange(value as BrowserUseSitePermissionValue)}>
     {site && <option value="default">{t("使用默认设置")}</option>}
     {supportsAsk && <option value="ask" disabled={unavailableAsk} title={unavailableAsk ? t("先将默认设置从“始终允许”改为其他选项，再为单个网站要求批准") : undefined}>{t("需要批准")}</option>}
     <option value="allow" disabled={Boolean(extension && !site && resource !== "webMcp" && !extension.autoApprove)}>
