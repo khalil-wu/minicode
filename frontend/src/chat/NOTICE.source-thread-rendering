@@ -65,3 +65,16 @@ subscribes separately to queuedMessages. MiniCode shares its existing
 immutable user rows across navigation, inline editing and the queue. Its
 local message IDs, queue states and per-snapshot thinking checks remain
 the authority for edits.
+
+Thread opening, Codex Desktop 26.1218.102019 (49173)
+
+Reference in webview.asar, webview/assets/async/. No separate license or
+copyright declaration appears in these factories.
+
+509236.6d399853fc.js near 14908604 (UKWC) registers page or transcript
+opening with a screen-reader status. Its page placeholder uses Mmak near
+14903664 and I5oe near 7024151. 151612.a343cc3fa0.js near 78507 gates the
+composer by route and archive state. 234070.ccf08e7c41.js near 176876 and
+251059 supplies the loading boundaries. The 16px up arrow is from JUlu in
+953835.37b8cf3858.js near 179906. MiniCode uses the source loading message
+and its existing brand, chat width, draft owner and snapshot readiness.

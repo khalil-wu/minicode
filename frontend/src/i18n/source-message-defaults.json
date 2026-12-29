@@ -495,6 +495,7 @@
   "localConversation.forkFromOlderTurnDialog.title": "Branch chat from here",
   "localConversation.forkFromOlderTurnDialog.worktree.description": "The new chat gets its own working directory",
   "localConversation.forkFromOlderTurnDialog.worktree.label": "Create a new worktree",
+  "localConversation.loadingTask": "Loading chat…",
   "localConversation.sideChat.empty.description": "Ask a follow-up here without interrupting the main chat",
   "localConversation.sideChat.empty.title": "Side chat",
   "localConversation.agentActivity.completed": "Worked",

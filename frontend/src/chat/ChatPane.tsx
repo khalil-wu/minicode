@@ -1,6 +1,7 @@
 import { useI18n } from "../i18n";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AlertTriangle, Archive, FolderOpen, LoaderCircle, RefreshCw, Trash2 } from "../lib/icons";
+import { AlertTriangle, Archive, FolderOpen, RefreshCw, Trash2 } from "../lib/icons";
+import { ArrowUpMedium, Plus } from "../lib/codex-source-icons";
 import { listWorkspaceTree } from "../protocol/workspace";
 import { MessageList, type MessageListHandle } from "./MessageList";
 import { OrdinaryVisualizationSurface } from "./visualizations/OrdinaryVisualizationSurface";
@@ -349,12 +350,26 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
       }}
     >
         {switching && (
-          <div role="status" aria-live="polite" className="chat-pane-switch-status" data-preview={Boolean(previewConversationId) || undefined}>
-            <LoaderCircle size={20} className="animate-spin" aria-hidden="true" />
-            <span className="sr-only">{tr("正在打开会话…")}</span>
+          <div role="status" aria-live="polite" className="chat-pane-switch-status" data-thread-opening-pending=""
+            data-preview={Boolean(previewConversationId) || undefined}>
+            {formatMessage({ id: "localConversation.loadingTask", defaultMessage: "Loading chat…" })}
           </div>
         )}
-        <div className="chat-pane-layout" aria-hidden={showLoading || undefined} style={showLoading ? { visibility: "hidden" } : undefined}>
+        {showLoading && !archivedPreview && (
+          <div data-thread-opening-composer="" aria-hidden="true" {...{ inert: "" }}>
+            <span>{tr("和 MiniCode 一起工作")}</span>
+            <div>
+              <div><Plus size={18} /></div>
+              <div><ArrowUpMedium size={18} /></div>
+            </div>
+          </div>
+        )}
+        <div
+          className="chat-pane-layout"
+          aria-hidden={showLoading || undefined}
+          {...(showLoading ? { inert: "" } : {})}
+          style={showLoading ? { visibility: "hidden" } : undefined}
+        >
         <div ref={setChatMainEl} className="chat-pane-main">
           {showSearch && (
             <Suspense fallback={null}>
