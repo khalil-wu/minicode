@@ -40,6 +40,64 @@ const questionMessage: TextContentBlock = {
   questions: [{ title: "Choice", options: ["Keep original", "Change scope"] }],
 };
 
+it("keeps historical questions off the draft and assistant delta paths", () => {
+  let historyReads = 0;
+  const first = {
+    get role() { historyReads += 1; return "user" as const; },
+    id: "earlier-prompt", content: "Earlier prompt", artifacts: [], timestamp: 1,
+  };
+  const [owner] = useAppStore.getState().messages;
+  useAppStore.setState({
+    messages: [first, {
+      ...owner,
+      blocks: [{ type: "text", itemId: "answer-text", content: "Working", isStreaming: true }],
+    }],
+  });
+  render(<>
+    <AsyncUserMessage conversationId="question-owner" turnId="earlier-turn" readOnly={false}
+      turnActive={false} message={{ ...questionMessage, itemId: "earlier-form" }} />
+    <AsyncUserMessage conversationId="question-owner" turnId={owner.turnId} readOnly={false} message={questionMessage} />
+  </>);
+
+  historyReads = 0;
+  act(() => useAppStore.getState().setDraft("new main draft"));
+  expect(historyReads).toBe(0);
+  act(() => useAppStore.getState().appendAgentMessageDelta("answer-text", " now", "question-owner", owner.id));
+  expect(useAppStore.getState().messages.at(-1)?.blocks?.[0]).toMatchObject({ content: "Working now" });
+  expect(historyReads).toBe(0);
+  expect(screen.getAllByRole("radio", { name: "Keep original" }).map(button => (button as HTMLButtonElement).disabled))
+    .toEqual([true, false]);
+});
+
+it("refreshes answers and streaming ownership on reply changes, replacement and conversation switches", () => {
+  const [owner] = useAppStore.getState().messages;
+  const finished = { ...owner, id: "later-message", isStreaming: false };
+  const reply = {
+    id: "persisted-answer", role: "user" as const, artifacts: [], timestamp: 3,
+    asyncRequestId: questionMessage.itemId, content: "Choice\nKeep original", deliveryStatus: "sent" as const,
+  };
+  useAppStore.setState({ messages: [owner, finished, reply] });
+  render(<AsyncUserMessage conversationId="question-owner" turnId={owner.turnId} readOnly={false} message={questionMessage} />);
+  const checked = (name: string) => screen.getByRole("radio", { name }).getAttribute("aria-checked");
+  const fieldset = () => screen.getByRole("group") as HTMLFieldSetElement;
+  expect(checked("Keep original")).toBe("true");
+  expect(fieldset().disabled).toBe(false);
+
+  act(() => useAppStore.setState({ messages: [owner, finished, { ...reply, deliveryStatus: "failed" }] }));
+  expect(checked("Keep original")).toBe("false");
+  act(() => useAppStore.setState({
+    conversationId: "another-thread",
+    messages: [owner, reply],
+    conversationMessages: { "question-owner": [finished, { ...reply, content: "Choice\nChange scope" }] },
+  }));
+  expect(checked("Change scope")).toBe("true");
+  expect(fieldset().disabled).toBe(true);
+  act(() => useAppStore.setState({ conversationId: "question-owner", messages: [owner, reply] }));
+  expect(checked("Keep original")).toBe("true");
+  expect(fieldset().disabled).toBe(false);
+  expect(sendChatMessage).not.toHaveBeenCalled();
+});
+
 it("confirms a single-question option after 180ms and steers only its original owning turn", async () => {
   vi.useFakeTimers();
   render(

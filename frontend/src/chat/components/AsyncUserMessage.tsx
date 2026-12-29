@@ -5,6 +5,7 @@ import { promptDraftKey } from "../../stores/prompt-drafts";
 import { isImeComposingEvent } from "../../hooks/useFocusTrap";
 import { sendChatMessage } from "../send-chat-message";
 import { useI18n } from "../../i18n";
+import { messageCollectionUpdate } from "../../lib/message-changes";
 import { File, Folder, LoaderCircle, Mic, StopFill } from "../../lib/icons";
 import { fsSearchFiles, isDesktop } from "../../desktop/runtime";
 import { searchWorkspaceFiles } from "../../protocol/workspace";
@@ -98,10 +99,11 @@ function isOwningTurnStillStreaming(
 ): boolean {
   const normalizedTurnId = turnId?.trim() || "";
   if (!normalizedTurnId) return false;
-  const assistantMessages = state.getVisibleMessages(conversationId)
-    .filter(item => item.role === "assistant" && item.turnId === normalizedTurnId);
-  if (assistantMessages.length > 0) {
-    return assistantMessages.some(item => Boolean(item.isStreaming));
+  const messages = state.getVisibleMessages(conversationId);
+  // The open assistant is usually at the tail. A turn may own several messages.
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const item = messages[index];
+    if (item.role === "assistant" && item.turnId === normalizedTurnId && item.isStreaming) return true;
   }
   return false;
 }
@@ -131,18 +133,19 @@ export function AsyncUserMessage({
   const ownerKey = promptDraftKey(draftRequest);
   const savedDraft = useAppStore(state => state.promptDrafts[ownerKey]?.userInputDraft) as AsyncUserInputDraftWithSkips | undefined;
   const workingDirectory = useAppStore(state => state.workingDirectory);
-  const storeTurnActive = useAppStore(state => isOwningTurnStillStreaming(state, conversationId, turnId));
-  const activeConversationId = useAppStore(state => state.conversationId);
-  const activeMessages = useAppStore(state => state.messages);
-  const cachedConversationMessages = useAppStore(state => state.conversationMessages[conversationId]);
-  const visibleMessages = useMemo(
-    () => (activeConversationId === conversationId ? activeMessages : cachedConversationMessages ?? EMPTY_MESSAGES),
-    [activeConversationId, conversationId, activeMessages, cachedConversationMessages],
-  );
+  const canAnswer = useAppStore(state => turnActive && !readOnly && isOwningTurnStillStreaming(state, conversationId, turnId));
+  const replyHistory = useAppStore(state => {
+    const messages = state.conversationId === conversationId
+      ? state.messages
+      : state.conversationMessages[conversationId] ?? EMPTY_MESSAGES;
+    // Only user rows can answer questions. Assistant deltas retain those rows
+    // in their base snapshot. Admission, edits and delivery changes replace it.
+    return messageCollectionUpdate(messages)?.base ?? messages;
+  });
 
   const resolution = useMemo(
-    () => resolveAsyncQuestionState(questions, itemId, visibleMessages, savedDraft),
-    [questions, itemId, visibleMessages, savedDraft],
+    () => resolveAsyncQuestionState(questions, itemId, replyHistory, savedDraft),
+    [questions, itemId, replyHistory, savedDraft],
   );
   const questionIds = useMemo(
     () => questions.map((_, index) => buildAsyncQuestionItemId(itemId, index)),
@@ -167,7 +170,6 @@ export function AsyncUserMessage({
   turnActiveRef.current = turnActive;
   readOnlyRef.current = readOnly;
 
-  const canAnswer = Boolean(turnId?.trim()) && turnActive && storeTurnActive && !readOnly;
   const activeIndex = Math.max(0, Math.min(Math.max(0, questions.length - 1), savedDraft?.questionIndex ?? 0));
   const activeQuestionId = questionIds[activeIndex] ?? "";
   const activeQuestionAnswered = Boolean(activeQuestionId && activeQuestionId in resolution.answeredByQuestionId);
