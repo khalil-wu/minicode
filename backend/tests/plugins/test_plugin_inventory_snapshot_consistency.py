@@ -409,3 +409,90 @@ def test_hook_sources_still_support_plain_inventory_payloads(versioned_plugins, 
     monkeypatch.setattr(plugins, "get_plugin_snapshot", lambda **_kwargs: inventory)
     (source,) = plugins.load_enabled_plugin_hook_sources()
     assert source["hooks"]["SessionStart"][0]["hooks"] == [{**handler, "_plugin_root": str(active.path)}]
+
+
+def _write_components(root):
+    (root / "hooks").mkdir(parents=True)
+    (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"sample": {"command": "fixture"}}}), encoding="utf-8")
+    (root / ".app.json").write_text(json.dumps({"apps": {"Sample": {"id": "sample"}}}), encoding="utf-8")
+    handler = {"type": "command", "command": "fixture"}
+    (root / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"SessionStart": [{"hooks": [handler]}]}}), encoding="utf-8",
+    )
+
+
+def _component_counts(store):
+    (entry,) = plugins.get_plugin_snapshot([store.root])["plugins"]
+    return entry["mcp_server_count"], entry["app_count"], entry["hook_count"]
+
+
+def test_missing_default_components_skip_realpath_and_refresh_next_request(versioned_plugins, monkeypatch):
+    store, _, active = versioned_plugins
+    targets = {active.path / p for p in (".app.json", ".mcp.json", "hooks/hooks.json")}
+    resolved = set()
+    resolve = Path.resolve
+
+    def track(path, *args, **kwargs):
+        if path in targets:
+            resolved.add(path)
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", track)
+    assert _component_counts(store) == (0, 0, 0)
+    assert not resolved
+    _write_components(active.path)
+    assert _component_counts(store) == (1, 1, 1)
+    assert resolved == targets
+    for path in targets:
+        path.unlink()
+    assert _component_counts(store) == (0, 0, 0)
+
+
+def _link_or_skip(link, target, *, directory=False):
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as exc:
+        if os.name == "nt":
+            pytest.skip(f"Symlinks unavailable: {exc}")
+        raise
+
+
+def test_default_component_links_stay_in_the_selected_plugin(versioned_plugins, tmp_path):
+    store, _, active = versioned_plugins
+    for root, expected in ((tmp_path / "outside", 0), (active.path / "inside", 1)):
+        _write_components(root)
+        for name in (".app.json", ".mcp.json", "hooks"):
+            _link_or_skip(active.path / name, root / name, directory=name == "hooks")
+        assert _component_counts(store) == (expected, expected, expected)
+        for name in (".app.json", ".mcp.json", "hooks"):
+            (active.path / name).unlink()
+
+
+@pytest.mark.parametrize("invalid", ["invalid\x00path", "loop"])
+def test_invalid_paths_do_not_hide_sibling_components_or_other_plugins(tmp_path, monkeypatch, invalid):
+    root = tmp_path / "installed"
+    sample = root / "sample"
+    if invalid == "loop":
+        sample.mkdir(parents=True)
+        _link_or_skip(sample / invalid, invalid)
+    default_skill = sample / "skills" / "unlisted" / "SKILL.md"
+    default_skill.parent.mkdir(parents=True)
+    default_skill.write_text("---\nname: unlisted\ndescription: Unlisted\n---\nFixture\n", encoding="utf-8")
+    good_hook = {"SessionStart": [{"hooks": [{"type": "command", "command": "fixture"}]}]}
+    for name, declarations in (
+        ("other", {"mcpServers": {"valid": {"command": "fixture"}}}),
+        ("sample", {"mcpServers": invalid, "hooks": [invalid, good_hook], "skills": invalid,
+                    "apps": invalid, "interface": {"logo": invalid}, "extensions": invalid}),
+    ):
+        manifest = root / name / ".minicode-plugin" / "plugin.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"name": name, "version": "1.0.0", **declarations}), encoding="utf-8")
+    monkeypatch.setattr(plugins, "_load_settings_json", lambda: {"plugins": {"sample@local": {"enabled": True}}})
+    snapshot = plugins.get_plugin_snapshot([root])
+    entries = {entry["name"]: entry for entry in snapshot["plugins"]}
+    assert entries["other"]["mcp_server_names"] == ["valid"]
+    broken = entries["sample"]
+    assert broken["mcp_server_count"] == broken["app_count"] == broken["skill_count"] == 0
+    assert not broken["iconVariants"] and broken["hook_count"] == 1
+    (extension,) = plugins.load_enabled_plugin_extension_sources(snapshot=snapshot)
+    assert extension["error"] and not extension.get("path")

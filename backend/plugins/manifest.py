@@ -441,21 +441,27 @@ def _merge_manifest_metadata(entry: dict[str, Any], manifest_path: Path, *, load
     if not entry.get("iconVariant") and variants:
         entry["iconVariant"] = variants[0]
 
-def _resolve_manifest_asset(manifest_path: Path, value: Any) -> Path | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    plugin_dir = plugin_directory_for_manifest(manifest_path)
+def _resolved_component_path(plugin_dir: Path, value: str) -> Path | None:
     try:
         candidate = (plugin_dir / value).resolve()
         candidate.relative_to(plugin_dir.resolve())
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
+        # Python 3.11/3.12 report symlink loops as RuntimeError.
         return None
-    return candidate if candidate.is_file() else None
+    return candidate
+
+
+def _resolve_manifest_asset(manifest_path: Path, value: Any) -> Path | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    candidate = _resolved_component_path(plugin_directory_for_manifest(manifest_path), value)
+    return candidate if candidate is not None and candidate.is_file() else None
 
 def plugin_skill_sources(plugin_dir: Path, manifest_paths: Iterable[Path] | None = None, *,
                          loaded_manifests: Mapping[Path, LoadedPluginManifest | None] | None = None) -> tuple[list[Path], bool]:
     """Resolve the same manifest roots and format for inventory and runtime discovery."""
     skills_dirs: list[Path] = []
+    explicit_skills = False
     direct_children = False
     valid_manifest = False
     for manifest_path in manifest_paths if manifest_paths is not None else _plugin_manifest_paths(plugin_dir):
@@ -474,15 +480,14 @@ def plugin_skill_sources(plugin_dir: Path, manifest_paths: Iterable[Path] | None
         for configured_path in configured_paths:
             if not isinstance(configured_path, str) or not configured_path.strip():
                 continue
-            candidate = (plugin_dir / configured_path).resolve()
-            try:
-                candidate.relative_to(plugin_dir.resolve())
-            except ValueError:
-                continue
-            skills_dirs.append(candidate)
+            explicit_skills = True
+            candidate = _resolved_component_path(plugin_dir, configured_path)
+            if candidate is not None:
+                skills_dirs.append(candidate)
     if not valid_manifest:
         return [], direct_children
-    if not skills_dirs:
+    # A broken explicit path must not opt the plugin into a different directory.
+    if not explicit_skills:
         skills_dirs.append(plugin_dir / "skills")
     if not direct_children:
         from backend.plugins.command_migration import (
@@ -806,12 +811,13 @@ def _declared_component_payload(
         paths = [declaration] if isinstance(declaration, str) and declaration.strip() else [default_path]
     payloads: list[Any] = []
     for raw_path in paths:
-        candidate = (plugin_dir / str(raw_path)).resolve()
-        try:
-            candidate.relative_to(plugin_dir.resolve())
-        except ValueError:
+        # Most plugins omit the optional default file or its top-level folder.
+        # Probe only that entry without following links. Existing paths still
+        # go through the full containment check on every request.
+        if raw_path == default_path and not os.path.lexists(plugin_dir / default_path.partition("/")[0]):
             continue
-        if not candidate.is_file():
+        candidate = _resolved_component_path(plugin_dir, raw_path)
+        if candidate is None or not candidate.is_file():
             continue
         try:
             payload = json.loads(candidate.read_text(encoding="utf-8"))
@@ -855,7 +861,7 @@ def _declared_plugin_component_path(plugin_root: Path, declaration: str) -> Path
     lexical = (plugin_root / raw).expanduser().absolute()
     try:
         lexical.resolve(strict=False).relative_to(plugin_root.resolve(strict=True))
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return None
     return lexical
 

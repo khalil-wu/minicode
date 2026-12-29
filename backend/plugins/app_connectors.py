@@ -71,7 +71,7 @@ def _resolve_relative_app_path(plugin_dir: Path, raw_path: str) -> Path | None:
         plugin_root = plugin_dir.resolve()
         candidate = (plugin_root / stripped).resolve()
         candidate.relative_to(plugin_root)
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return None
     return candidate
 
@@ -84,6 +84,8 @@ def load_plugin_app_declarations(plugin_dir: Path, declaration: Any = None) -> l
         except ValueError:
             return []
     raw_path = declaration if isinstance(declaration, str) and declaration.strip() else ".app.json"
+    if raw_path == ".app.json" and not os.path.lexists(plugin_dir / raw_path):
+        return []
     candidate = _resolve_relative_app_path(plugin_dir, raw_path)
     if candidate is None or not candidate.is_file():
         return []
