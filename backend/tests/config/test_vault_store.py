@@ -27,28 +27,28 @@ def test_corrupt_index_refuses_mutations_instead_of_wiping(tmp_path: Path) -> No
     assert vault_path.read_text(encoding="utf-8") == "{ not json"
 
 
-def test_healthy_round_trip(tmp_path: Path, monkeypatch) -> None:
-
+def test_healthy_round_trip(tmp_path: Path, credential_store) -> None:
     vault_path = tmp_path / "vault.json"
     vault = EnvVault(vault_path)
-    monkeypatch.setattr(keyring, "set_password", lambda *_a, **_k: None)
-    monkeypatch.setattr(keyring, "get_password", lambda *_a, **_k: "value")
-    monkeypatch.setattr(keyring, "delete_password", lambda *_a, **_k: None)
 
     vault.set("secret-name", "value", description="d")
     payload = json.loads(vault_path.read_text(encoding="utf-8"))
     assert payload["entries"]["secret-name"]["description"] == "d"
+    assert vault.get("secret-name") == "value"
     assert vault.delete("secret-name") is True
+    assert not credential_store
     assert vault.delete("missing") is False
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def credential_store(monkeypatch):
-
     values = {}
     monkeypatch.setattr(keyring, "get_password", lambda service, name: values.get((service, name)))
     monkeypatch.setattr(keyring, "set_password", lambda service, name, value: values.__setitem__((service, name), value))
     monkeypatch.setattr(keyring, "delete_password", lambda service, name: values.pop((service, name), None))
+    # Select only after all credential operations are backed by this fixture.
+    # The surrounding desktop test environment may use file or ephemeral mode.
+    monkeypatch.setenv("MINICODE_CREDENTIALS_STORE", "keyring")
     return values
 
 
