@@ -116,6 +116,20 @@ it("switches live work and persistent timers to the original Hungarian duration 
   }
 });
 
+it("resolves desktop sidebar headings from the catalog with matching Chinese and English fallbacks", async () => {
+  const fr = await loadLocaleMessages(findLocaleCatalog("fr-FR")!);
+  for (const [id, english, chinese, french] of [
+    ["sidebarElectron.projectsNavLink", "Projects", "项目", "Projets"],
+    ["sidebarElectron.connectionsNavLink", "Connections", "连接", "Connexions"],
+    ["sidebarElectron.chatGptWork.recents", "Recents", "最近", "Récents"],
+    ["sidebarElectron.pinnedThreads", "Pinned", "置顶", "Épinglés"],
+  ]) {
+    expect(formatSourceMessage("en-US", { id }, undefined, {})).toBe(english);
+    expect(formatSourceMessage("zh-CN", { id }, undefined, {})).toBe(chinese);
+    expect(formatSourceMessage("fr-FR", { id }, undefined, fr)).toBe(french);
+  }
+});
+
 it("retains newer Chinese messages after loading an older catalog and honors catalog overrides", async () => {
   const loaded = await loadLocaleMessages(findLocaleCatalog("zh-CN")!);
   const reset = { id: "codex.remoteHostColorPicker.reset" };

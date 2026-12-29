@@ -2253,11 +2253,13 @@ export const ConversationsTab = memo(function ConversationsTab({
           }} onReorder={async (section, moved, before, visible) => (await sectionAction("/sections/reorder", {
             section_id: section?.id ?? null, moved_id: moved, before_id: before, visible_ids: visible,
           })) !== undefined} onMoveAcrossSections={moveItemAcrossSections} />}
-        {!activityView && (pinnedConversations.length > 0 || hasPinnedFiles) && <SidebarSectionFrame heading="Pinned" label={tr("已固定")} className="mc-sidebar-pinned"
+        {!activityView && (pinnedConversations.length > 0 || hasPinnedFiles) && <SidebarSectionFrame heading="Pinned"
+          label={formatMessage({ id: "sidebarElectron.pinnedThreads" })} className="mc-sidebar-pinned"
           collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")}>
           {renderPinnedRows(pinnedConversations)}
         </SidebarSectionFrame>}
-        {!activityView && organizeMode === "project" && <SidebarSectionFrame heading="Projects" label={tr("项目")} collapsed={projectsCollapsed}
+        {!activityView && organizeMode === "project" && <SidebarSectionFrame heading="Projects"
+          label={formatMessage({ id: "sidebarElectron.projectsNavLink" })} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
             <SidebarSortMenu section="projects" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />
             {addProjectButton}
@@ -2281,7 +2283,8 @@ export const ConversationsTab = memo(function ConversationsTab({
         </SidebarSectionFrame>}
 
 
-        {!activityView && organizeMode === "connection" && <SidebarSectionFrame heading="Connections" label={isEn ? "Remote hosts" : "远程主机"} collapsed={projectsCollapsed}
+        {!activityView && organizeMode === "connection" && <SidebarSectionFrame heading="Connections"
+          label={formatMessage({ id: "sidebarElectron.connectionsNavLink" })} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
             <SidebarSortMenu section="projects" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />
             {addProjectButton}
@@ -2416,7 +2419,8 @@ export const ConversationsTab = memo(function ConversationsTab({
             <ActivityListEnd key={activityLimit + ":" + (activityCursor ?? "")} onLoad={loadMoreActivity} />}
         </div>}
         {!activityView && showsRecents && <SidebarSectionFrame heading={showArchivedChats ? "Archived" : "Recents"}
-          label={showArchivedChats ? formatMessage({ id: "sidebar.recents.filterArchived" }) : tr("最近")} className="mc-sidebar-recents"
+          label={formatMessage({ id: showArchivedChats ? "sidebar.recents.filterArchived" : "sidebarElectron.chatGptWork.recents" })}
+          className="mc-sidebar-recents"
           collapsed={recentsCollapsed} onToggle={() => toggleGroup("builtin:recents")}
           actions={<>
             <SidebarSortMenu section="chats" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode}
