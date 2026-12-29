@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
+import { sidebarWidthHost } from "../../../tests/support/sidebar-width-host";
 import { StrictMode, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,37 +12,37 @@ const mocks = vi.hoisted(() => {
     registerTheme: vi.fn((container: HTMLElement) => { const style = document.createElement("style"); style.className = "monaco-colors";
       style.textContent = ".mtk1 { color:#123456; }"; container.append(style); return { dispose: vi.fn() }; }) };
 });
-vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn() }));
-vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "file-viewer-session" }) }));
-vi.mock("../protocol/file-workspace", async importOriginal => ({ ...await importOriginal<typeof import("../protocol/file-workspace")>(),
+vi.mock("../../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn() }));
+vi.mock("../../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "file-viewer-session" }) }));
+vi.mock("../../protocol/file-workspace", async importOriginal => ({ ...await importOriginal<typeof import("../../protocol/file-workspace")>(),
   readFileWorkspacePreview: mocks.preview, readFileWorkspaceBranches: mocks.branches, readFileWorkspaceDiff: mocks.diff, readFileWorkspaceOriginal: mocks.original, readFileWorkspaceBinarySnapshot: mocks.binarySnapshot,
   readFileWorkspaceComparisonPreview: mocks.comparisonPreview, readFileWorkspaceComparisonOriginal: mocks.comparisonOriginal, readFileWorkspaceComparisonDiff: mocks.comparisonDiff }));
-vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { fileOpenTarget: "cursor", fileOpenTargetPerPath: {} } }) }));
-vi.mock("../hooks/useDesktopPreferenceTargets", () => ({ useDesktopPreferenceTargets: () => ({ targets: { fileOpenTargets: [
+vi.mock("../../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { fileOpenTarget: "cursor", fileOpenTargetPerPath: {} } }) }));
+vi.mock("../../hooks/useDesktopPreferenceTargets", () => ({ useDesktopPreferenceTargets: () => ({ targets: { fileOpenTargets: [
   { id: "cursor", label: "Cursor", kind: "editor" }, { id: "fileManager", label: "Files", kind: "fileManager" }], terminalShellTargets: [] } }) }));
-vi.mock("../desktop/runtime", async importOriginal => ({ ...await importOriginal<typeof import("../desktop/runtime")>(), desktop: () => ({ preferences: sidebarWidthHost, openPreferredPath: mocks.external }), runtime: () => ({}) }));
-vi.mock("../shell/tabs/ConversationFilesTree", () => ({ ConversationFilesTree: ({ renderFrame, owner, browserRoot }: {
+vi.mock("../../desktop/runtime", async importOriginal => ({ ...await importOriginal<typeof import("../../desktop/runtime")>(), desktop: () => ({ preferences: sidebarWidthHost, openPreferredPath: mocks.external }), runtime: () => ({}) }));
+vi.mock("../../shell/tabs/ConversationFilesTree", () => ({ ConversationFilesTree: ({ renderFrame, owner, browserRoot }: {
   renderFrame?: (tree: ReactNode, navigation: ReactNode) => ReactNode; owner: unknown; browserRoot: string;
 }) => {
   mocks.treeOwner(owner, browserRoot);
   const tree = <div role="tree" aria-label="captured file tree" />;
   return renderFrame ? renderFrame(tree, null) : tree;
 } }));
-vi.mock("../lib/monaco-colorize", () => ({ guessLanguageFromPath: mocks.guessLanguage, useColorizedLines: mocks.colorize }));
-vi.mock("../lib/save-blob", () => ({ saveBlobFile: mocks.save }));
-vi.mock("../lib/clipboard", () => ({ copyText: mocks.copy }));
-vi.mock("./monaco-runtime", async () => { mocks.monacoImport(); await mocks.monacoGate; return {}; });
+vi.mock("../../lib/monaco-colorize", () => ({ guessLanguageFromPath: mocks.guessLanguage, useColorizedLines: mocks.colorize }));
+vi.mock("../../lib/save-blob", () => ({ saveBlobFile: mocks.save }));
+vi.mock("../../lib/clipboard", () => ({ copyText: mocks.copy }));
+vi.mock("../monaco-runtime", async () => { mocks.monacoImport(); await mocks.monacoGate; return {}; });
 vi.mock("monaco-editor/editor/standalone/browser/standaloneServices.js", () => ({ StandaloneServices: {
   get: () => { mocks.themeServiceGet(); return { registerEditorContainer: mocks.registerTheme }; },
 } }));
 vi.mock("monaco-editor/editor/standalone/common/standaloneTheme.js", () => ({ IStandaloneThemeService: Symbol("token-theme-service") }));
-import { useAppStore } from "../stores";
+import { useAppStore } from "../../stores";
 import { FileViewerPanel } from "./FileViewerPanel";
 import { FileViewerRenderScope } from "./FileViewerRenderScope";
-import { workspaceFileAbsolutePath } from "../protocol/file-workspace";
-import { PanelVisibilityContext } from "../shell/panel-visibility";
-import { defaultThemePreferences } from "../lib/appearance-themes";
-import { useFileBrowserShell } from "./file-browser-state";
+import { workspaceFileAbsolutePath } from "../../protocol/file-workspace";
+import { PanelVisibilityContext } from "../../shell/panel-visibility";
+import { defaultThemePreferences } from "../../lib/appearance-themes";
+import { useFileBrowserShell } from "../file-browser-state";
 
 beforeEach(() => {
   localStorage.clear();
@@ -1187,7 +1187,7 @@ it("FE-FILE-VIEWER-FIND-OCCURRENCE-COUNT & FE-FILE-VIEWER-FIND-REFOCUS: counts e
 });
 
 it("W10UX-02: resolves exact filePath + startLine..endLine from shadow DOM selection and adds quote/edit to composer store", async () => {
-  const { useSelectionQuoteStore, selectionQuoteOwnerKey } = await import("../chat/selection-quote-store");
+  const { useSelectionQuoteStore, selectionQuoteOwnerKey } = await import("../../chat/selection-quote-store");
   const owner = { scopeId: "conversation:file-sel", conversationId: "file-sel", executionCwd: "/proj", browserRoot: "/proj" };
   useAppStore.setState({ conversationId: "file-sel" });
   useSelectionQuoteStore.getState().clearOwner(selectionQuoteOwnerKey("file-sel", null));
@@ -1251,12 +1251,9 @@ it("W10UX-02: resolves exact filePath + startLine..endLine from shadow DOM selec
 });
 
 it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to Line, CSV table, GitHub URL without .git/config 403, LSP binding header + caret column + server-provided Calls filter + status pill, and TS/JS non-422 routing", async () => {
-  const {
-    buildGitHubBlobUrl,
-    classifyReferenceKind,
-    parseDelimitedTable,
-    resolveGitHubRemoteFromDelivery,
-  } = await import("./file-viewer-extras");
+  const { buildGitHubBlobUrl, resolveGitHubRemoteFromDelivery } = await import("./github-links");
+  const { classifyReferenceKind } = await import("./lsp-locations");
+  const { parseDelimitedTable } = await import("../../lib/delimited-table");
   expect(buildGitHubBlobUrl({
     remoteUrl: "git@github.com:acme/minicode.git",
     branch: "main",
@@ -1310,7 +1307,7 @@ it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to L
     kind: "text",
     truncated: false,
   });
-  const apiMod = await import("../protocol/api");
+  const apiMod = await import("../../protocol/api");
   const seenLspRequests: Array<{ bindingToken: string | null; body: Record<string, unknown> }> = [];
   const lspFetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input, init) => {
     const url = String(input);
@@ -1548,7 +1545,7 @@ it("inherits active-line blame across source tabs until the viewer stores its ow
   const owner = { scopeId: "home:/repo", conversationId: null, executionCwd: "/repo", browserRoot: "/repo" };
   mocks.branches.mockResolvedValue(gitBranches());
   localStorage.setItem("git-active-line-blame-enabled", "true");
-  const api = await import("../protocol/api");
+  const api = await import("../../protocol/api");
   const requests = vi.spyOn(api, "fetchWithTimeout").mockImplementation(async () => new Response(JSON.stringify({ available: false, lines: [] })));
   for (const file of ["one.ts", "two.ts"]) {
     const id = useAppStore.getState().openWorkspaceFileTab(owner, file);
@@ -1569,7 +1566,7 @@ it("inherits active-line blame across source tabs until the viewer stores its ow
 });
 
 it("FE8-07: supports sandboxed HTML preview, persisted rich-view preference, Git Blame annotations, and HexBinaryViewer reuse", async () => {
-  const apiMod = await import("../protocol/api");
+  const apiMod = await import("../../protocol/api");
   const owner = { scopeId: "conversation:fe8-07", conversationId: "fe8-07", executionCwd: "/proj", browserRoot: "/proj" };
   useAppStore.setState({ conversationId: "fe8-07", draft: "" });
 
@@ -1681,7 +1678,7 @@ it("FE8-07: supports sandboxed HTML preview, persisted rich-view preference, Git
 });
 
 it("W14B-HOLD-02: integrates FileViewerPanel Shadow DOM search with unified ChatSearch without rendering a duplicate find bar", async () => {
-  const { ChatSearch } = await import("../chat/ChatSearch");
+  const { ChatSearch } = await import("../../chat/ChatSearch");
   const searchOwner = { scopeId: "conversation:c-search", conversationId: "c-search", executionCwd: "/workspace", browserRoot: "/workspace" };
   mocks.branches.mockResolvedValue({ is_git_repo: false, current_branch: null, default_base_branch: null, branches: [], commits: [] });
   mocks.preview.mockResolvedValue({
@@ -1720,8 +1717,8 @@ it("W14B-HOLD-02: integrates FileViewerPanel Shadow DOM search with unified Chat
 });
 
 it("AUDIT261205-FE-008: reflects real TS/JS language server status and surfaces unavailable/typeDefinition/implementation without text-search fallback", async () => {
-  const apiMod = await import("../protocol/api");
-  const openWorkspace = await import("../workspace/open-workspace-folder");
+  const apiMod = await import("../../protocol/api");
+  const openWorkspace = await import("../../workspace/open-workspace-folder");
   const openSourceSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
   const owner = { scopeId: "conversation:fe008", conversationId: "fe008", executionCwd: "/proj", browserRoot: "/proj" };
   useAppStore.setState({ conversationId: "fe008", draft: "" });
@@ -1811,8 +1808,8 @@ it("AUDIT261205-FE-008: reflects real TS/JS language server status and surfaces 
 });
 
 it("AUDIT261205-FE-009: invalidates late navigation responses on close, newer query B, and file switch without reopening panel or triggering stale jumps", async () => {
-  const apiMod = await import("../protocol/api");
-  const openWorkspace = await import("../workspace/open-workspace-folder");
+  const apiMod = await import("../../protocol/api");
+  const openWorkspace = await import("../../workspace/open-workspace-folder");
   const openSourceSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
   const owner = { scopeId: "conversation:fe009", conversationId: "fe009", executionCwd: "/proj", browserRoot: "/proj" };
   useAppStore.setState({ conversationId: "fe009", draft: "" });
@@ -1964,7 +1961,7 @@ it("AUDIT261205-FE-009: invalidates late navigation responses on close, newer qu
 });
 
 it("AUDIT261205-FE-010: loads real cross-file code previews with highlights and accurate definition/write/calls/unavailable classification in FileViewerPanel", async () => {
-  const apiMod = await import("../protocol/api");
+  const apiMod = await import("../../protocol/api");
   const owner = { scopeId: "conversation:fe010", conversationId: "fe010", executionCwd: "/proj", browserRoot: "/proj" };
   useAppStore.setState({ conversationId: "fe010", draft: "" });
   mocks.guessLanguage.mockImplementation((path: string) => (path.endsWith(".py") ? "python" : "plaintext"));
@@ -2044,7 +2041,7 @@ it.each([
   ["xlsx", "document", "spreadsheet"],
   ["pptx", "presentation", "presentation"],
 ])("opens parsed %s previews with the original bytes and keeps the text preview", async (ext, kind, artifactType) => {
-  const { closeArtifactEditor, getArtifactEditorRoute } = await import("../lib/artifact-editor-navigation");
+  const { closeArtifactEditor, getArtifactEditorRoute } = await import("../../lib/artifact-editor-navigation");
   const path = "report." + ext;
   const owner = { scopeId: "home:/project", conversationId: null, executionCwd: "/project", browserRoot: "/project" };
   mocks.preview.mockResolvedValue({ path, file_name: path, kind, media_type: "application/octet-stream", content: "parsed text", truncated: true });
@@ -2073,7 +2070,7 @@ it.each([
   mocks.comparisonPreview.mockResolvedValue(preview);
   const id = useAppStore.getState().openWorkspaceFileTab(owner, path, undefined, undefined, { transient: true });
   render(<FileViewerPanel tabId={id} active />);
-  const { closeArtifactEditor, getArtifactEditorRoute } = await import("../lib/artifact-editor-navigation");
+  const { closeArtifactEditor, getArtifactEditorRoute } = await import("../../lib/artifact-editor-navigation");
   let finish!: () => void;
   mocks.original.mockReturnValueOnce(new Promise((resolve) => {
     finish = () => resolve({ arrayBuffer: async () => new ArrayBuffer(1), text: async () => "a,b" });
@@ -2093,7 +2090,7 @@ it.each([
 });
 
 it.each(["csv", "tsv"] as const)("uses the current %s bytes for both import and save conflict detection", async ext => {
-  const { closeArtifactEditor, getArtifactEditorRoute } = await import("../lib/artifact-editor-navigation");
+  const { closeArtifactEditor, getArtifactEditorRoute } = await import("../../lib/artifact-editor-navigation");
   const path = "report." + ext;
   const owner = { scopeId: ext === "csv" ? "home:/project" : "conversation:file-source",
     conversationId: ext === "csv" ? null : "file-source", executionCwd: "/project", browserRoot: "/project" };

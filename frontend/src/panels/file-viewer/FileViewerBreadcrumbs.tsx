@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, LoaderCircle } from "../lib/icons";
-import { ContextMenu } from "../components/ContextMenu";
-import { useI18n } from "../i18n";
-import { normalizeWorkspacePath } from "../lib/workspace-path";
-import { workspaceFileAbsolutePath } from "../protocol/file-workspace";
-import { workspaceRequestPath } from "../protocol/workspace-request-path";
-import { useAppStore } from "../stores";
-import type { WorkspaceFileOwner } from "../stores/types";
-import { usePanelVisible } from "../shell/panel-visibility";
-import { ConversationFilesTreeBody, useConversationFilesTree } from "../shell/tabs/ConversationFilesTreeBody";
+import { ChevronRight, LoaderCircle } from "../../lib/icons";
+import { ContextMenu } from "../../components/ContextMenu";
+import { useI18n } from "../../i18n";
+import { normalizeWorkspacePath } from "../../lib/workspace-path";
+import { workspaceFileAbsolutePath } from "../../protocol/file-workspace";
+import { workspaceRequestPath } from "../../protocol/workspace-request-path";
+import { useAppStore } from "../../stores";
+import type { WorkspaceFileOwner } from "../../stores/types";
+import { usePanelVisible } from "../../shell/panel-visibility";
+import { ConversationFilesTreeBody, useConversationFilesTree } from "../../shell/tabs/ConversationFilesTreeBody";
 
 export function FileViewerBreadcrumbs({ owner, path, connected, version }: {
   owner: WorkspaceFileOwner; path: string; connected: boolean; version: number;

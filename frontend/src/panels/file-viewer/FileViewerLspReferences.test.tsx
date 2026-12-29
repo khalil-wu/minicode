@@ -4,26 +4,24 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 
 const previewMock = vi.fn();
 
-vi.mock("../protocol/file-workspace", () => ({
+vi.mock("../../protocol/file-workspace", () => ({
   readFileWorkspacePreview: (...args: unknown[]) => previewMock(...args),
 }));
 
-import * as apiMod from "../protocol/api";
-import { LanguageProvider } from "../i18n";
+import * as apiMod from "../../protocol/api";
+import { LanguageProvider } from "../../i18n";
 import { FileViewerLspReferences } from "./FileViewerLspReferences";
+import { getLanguageServerMode, probeFileViewerLspStatus, queryFileViewerLsp } from "./lsp-client";
+import { resolveIdentifierFromMouseEvent } from "./lsp-identifiers";
 import {
   buildLspSnippetPreview,
   classifyReferenceKindAtRange,
-  getLanguageServerMode,
   hydrateCrossFileLspPreviews,
   normalizeLspLocations,
-  probeFileViewerLspStatus,
-  queryFileViewerLsp,
-  resolveIdentifierFromMouseEvent,
   type LspLocationEntry,
-} from "./file-viewer-extras";
+} from "./lsp-locations";
 
-describe("AUDIT261205-FE-008/FE-010: file-viewer-extras & FileViewerLspReferences", () => {
+describe("File viewer language navigation and reference previews", () => {
   beforeEach(() => {
     previewMock.mockReset();
   });

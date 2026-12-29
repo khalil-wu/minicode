@@ -320,7 +320,7 @@ import { BrowserDownloadsControl } from "./BrowserDownloadsPopover";
 import { TerminalShellProfilePicker } from "./TerminalShellProfilePicker";
 import { PresentationEditorSlideshow } from "../editors/PresentationEditorSlideshow";
 import { EditorBreadcrumbs } from "./EditorBreadcrumbs";
-import { FileViewerPanel } from "./FileViewerPanel";
+import { FileViewerPanel } from "./file-viewer/FileViewerPanel";
 import { DiffPanel } from "./DiffPanel";
 import { EditorPanel } from "./EditorPanel";
 import { PdfAttachmentPreview } from "./PdfAttachmentPreview";

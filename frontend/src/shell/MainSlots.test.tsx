@@ -30,7 +30,7 @@ vi.mock("../chat/ChatPane", () => ({
 vi.mock("../panels/EditorPanel", () => ({
   EditorPanel: () => <div>Editor pane<input aria-label="Editor input" /></div>,
 }));
-vi.mock("../panels/FileViewerPanel", () => ({
+vi.mock("../panels/file-viewer/FileViewerPanel", () => ({
   FileViewerPanel: ({ tabId, active }: { tabId: string; active: boolean }) => <div data-testid={`file-viewer-${tabId}`} data-active={active}>File {tabId}</div>,
 }));
 

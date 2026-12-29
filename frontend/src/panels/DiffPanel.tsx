@@ -35,8 +35,10 @@ import { copyGitApplyCommand, gitApplyCommand } from "../chat/diff/copy-git-appl
 import { copyText } from "../lib/clipboard";
 import { currentFileWorkspaceOwner, fileWorkspaceOwner, readFileWorkspaceApplyPatch, readFileWorkspaceBranches, readFileWorkspaceChanges, readFileWorkspacePreview, workspaceFileAbsolutePath, type FileWorkspaceComparison } from "../protocol/file-workspace";
 import { getWebSocket } from "../hooks/useWebSocket";
-import { hydrateCrossFileLspPreviews, queryFileViewerLsp, resolveIdentifierFromMouseEvent, type LspNavMethod } from "./file-viewer-extras";
-import { FileViewerLspReferences, type LspNavigationPanel } from "./FileViewerLspReferences";
+import { queryFileViewerLsp, type LspNavMethod } from "./file-viewer/lsp-client";
+import { resolveIdentifierFromMouseEvent } from "./file-viewer/lsp-identifiers";
+import { hydrateCrossFileLspPreviews } from "./file-viewer/lsp-locations";
+import { FileViewerLspReferences, type LspNavigationPanel } from "./file-viewer/FileViewerLspReferences";
 import { ChangesFileJump, ChangedFilesTree } from "../chat/diff/ChangesFileNavigation";
 import { readGitReviewOptions, type GitReviewOptions } from "../chat/diff/git-review-options";
 import { useGitReviewSelection } from "../chat/diff/git-review-selection";

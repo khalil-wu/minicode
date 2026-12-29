@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { openConversationBrowserFilePreview } from "./open-attachment-preview";
-import { FileViewerPanel } from "../panels/FileViewerPanel";
+import { FileViewerPanel } from "../panels/file-viewer/FileViewerPanel";
 const { transport, fetchMock } = vi.hoisted(() => ({ transport: { sessionId: "browser-session" }, fetchMock: vi.fn() }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => transport }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: null }) }));

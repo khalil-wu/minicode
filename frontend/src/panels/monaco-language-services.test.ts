@@ -256,7 +256,7 @@ describe("MiniCode Monaco language services", () => {
     expect(resolveWorkspaceHtmlReference("/src/main.ts", "file:///repo/sub/index.html", "file:///repo")).toBe("file:///repo/src/main.ts");
     expect(resolveWorkspaceHtmlReference("/src/main.ts", "file:///repo/index.html")).toBe("file:///repo/src/main.ts");
 
-    const { fileViewerRows } = await import("./file-viewer-rows");
+    const { fileViewerRows } = await import("./file-viewer/file-viewer-rows");
     const stalePatch = [
       "--- a/short.txt",
       "+++ b/short.txt",

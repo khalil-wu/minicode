@@ -24,7 +24,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { compareWriteWorkspaceFile } from "../protocol/workspace";
 import type { WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import { isAbsoluteWorkspacePath, normalizeWorkspacePath, workspaceFilePathsEqual, workspacePathWithin, workspaceRootsEqual } from "./workspace-path";
-import { parseDelimitedRecords, type DelimitedLayout } from "../panels/file-viewer-extras";
+import { parseDelimitedRecords, type DelimitedLayout } from "./delimited-table";
 import type { ArtifactSourceFormat } from "./artifact-editor-navigation";
 
 export {

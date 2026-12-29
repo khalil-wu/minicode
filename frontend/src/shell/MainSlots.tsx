@@ -25,7 +25,7 @@ import { setCodeMainChatVisible, type CodeMainChatVisibility } from "./code-main
 const loadEditorPanel = () => import("../panels/EditorPanel").then((module) => ({ default: module.EditorPanel }));
 
 const LazyEditorPanel = lazy(loadEditorPanel);
-const LazyFileViewerPanel = lazy(() => import("../panels/FileViewerPanel").then(module => ({ default: module.FileViewerPanel })));
+const LazyFileViewerPanel = lazy(() => import("../panels/file-viewer/FileViewerPanel").then(module => ({ default: module.FileViewerPanel })));
 const LazyImagePreviewOverlayHost = lazy(() => import("../components/image-preview/ImagePreviewOverlayHost"));
 const LazyLocalEnvironmentActions = lazy(() => import("./LocalEnvironmentActions").then(module => ({ default: module.LocalEnvironmentActions })));
 const LazyChatActionsButton = lazy(() => import("./ChatActionsButton").then(module => ({ default: module.ChatActionsButton })));

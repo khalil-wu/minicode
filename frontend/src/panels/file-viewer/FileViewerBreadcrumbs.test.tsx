@@ -5,17 +5,17 @@ const mocks = vi.hoisted(() => {
   Object.defineProperty(window, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
   return { tree: vi.fn(), branches: vi.fn(), search: vi.fn() };
 });
-vi.mock("../protocol/file-workspace", async importOriginal => ({ ...await importOriginal<typeof import("../protocol/file-workspace")>(),
+vi.mock("../../protocol/file-workspace", async importOriginal => ({ ...await importOriginal<typeof import("../../protocol/file-workspace")>(),
   readFileWorkspaceTree: mocks.tree, readFileWorkspaceBranches: mocks.branches, searchFileWorkspace: mocks.search }));
-vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { fileOpenTarget: "minicode", fileOpenTargetPerPath: {} } }) }));
-vi.mock("../hooks/useDesktopPreferenceTargets", () => ({ useDesktopPreferenceTargets: () => ({ targets: { fileOpenTargets: [], terminalShellTargets: [] } }) }));
-vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "breadcrumb-session" }) }));
-vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn() }));
+vi.mock("../../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { fileOpenTarget: "minicode", fileOpenTargetPerPath: {} } }) }));
+vi.mock("../../hooks/useDesktopPreferenceTargets", () => ({ useDesktopPreferenceTargets: () => ({ targets: { fileOpenTargets: [], terminalShellTargets: [] } }) }));
+vi.mock("../../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "breadcrumb-session" }) }));
+vi.mock("../../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn() }));
 import { FileViewerBreadcrumbs } from "./FileViewerBreadcrumbs";
-import { ConversationFilesTree } from "../shell/tabs/ConversationFilesTree";
-import { PanelVisibilityContext } from "../shell/panel-visibility";
-import { useAppStore } from "../stores";
-import type { ConversationBrowserEntry, ConversationBrowserTree } from "../protocol/conversation-browser";
+import { ConversationFilesTree } from "../../shell/tabs/ConversationFilesTree";
+import { PanelVisibilityContext } from "../../shell/panel-visibility";
+import { useAppStore } from "../../stores";
+import type { ConversationBrowserEntry, ConversationBrowserTree } from "../../protocol/conversation-browser";
 
 const owner = { scopeId: "conversation:owner-a", conversationId: "owner-a", executionCwd: "/workspace", browserRoot: "/workspace" };
 const file = "src/styles/global.css";

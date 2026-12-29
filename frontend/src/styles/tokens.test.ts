@@ -74,7 +74,7 @@ it("keeps --hairline-width DPR-adaptive (1px base, 0.5px at 2dppx) while --codex
 
 it("excludes .mc-file-viewer-directory-menu from superellipse(1.5) 20px context-menu radius while keeping other menus on 20px", async () => {
   const postcss = (await import("postcss")).default;
-  const fileViewerCss = readFileSync(resolve(__dirname, "../panels/FileViewerPanel.css"), "utf8");
+  const fileViewerCss = readFileSync(resolve(__dirname, "../panels/file-viewer/FileViewerPanel.css"), "utf8");
   const uiPolishCss = readFileSync(resolve(__dirname, "./ui-polish.css"), "utf8");
   const parsed = postcss.parse(uiPolishCss);
   const unwrappedSupports: string[] = [];
