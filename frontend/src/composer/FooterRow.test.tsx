@@ -114,6 +114,19 @@ function provideServiceTierCatalog(tiers: ModelServiceTier[]) {
     runtimeCapabilities: { provider_capabilities: { model: "gpt-5", reasoning_effort: false, reasoning_effort_levels: [] } } });
 }
 
+const antigravity = {
+  id: "agy-google", provider: "antigravity", name: "Antigravity", binary_path: "agy",
+  enabled: true, can_run: true, state: "ready", runtime: { available: true },
+  auth: { status: "signed_in", label: "Google" },
+  models: [
+    { id: "n1", name: "Gemini Neon (High)" }, { id: "n2", name: "Gemini Neon (XHigh)" },
+    { id: "n3", name: "Gemini Neon (Medium)" }, { id: "n4", name: "Gemini Neon (Low)" },
+    { id: "c1", name: "Gemini Carbon (Medium)" }, { id: "c2", name: "Gemini Carbon (High)" },
+    { id: "c3", name: "Gemini Carbon (Low)" },
+    { id: "h1", name: "Gemini Helium (High)" }, { id: "h2", name: "Gemini Helium (XHigh)" },
+  ],
+};
+
 describe("FooterRow permission picker", () => {
   it.each(["conversation.switched", "session.restored", "session.synced", "conversation.list", "task.update", "runtime.capabilities"])(
     "restores a cached task's model, provider and effort through %s without a model-update event", (source) => {
@@ -1767,6 +1780,107 @@ describe("FooterRow permission picker", () => {
       });
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("restores a Gemini draft, changes tiers without losing slider focus or leaking a raw ID into API models", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).includes("/api/official-agents")
+      ? Response.json({ providers: [], connections: [antigravity] }) : new Response("{}", { status: 404 })));
+    const account = { connectionId: antigravity.id, provider: antigravity.provider, label: antigravity.name, model: "n2" };
+    useAppStore.setState({
+      conversationId: null, composerDraftsReady: true, activeConversationDraftId: "gemini",
+      currentModel: "n2", currentProvider: antigravity.provider, availableModels: ["gateway"], modelsSource: "configured",
+      conversationDrafts: {
+        gemini: {
+          id: "gemini", workspaceRoot: "", bindWorkspace: false, appMode: "cowork", permissionMode: "confirm",
+          permissionEdited: false, modelSelection: { mode: "default" }, selectionLoading: false, selectionError: null,
+          officialAccount: account,
+          modelProjection: {
+            current_model: "gateway", model: "gateway", provider: "custom", available_models: ["gateway"], models_source: "configured",
+            available_permission_modes: ["confirm"], config_version: "1", config_cwd: "", feature_flags: {}, composer_commands: [],
+          },
+        },
+      },
+    });
+    const mounted = render(<FooterRow sendState="idle" onSend={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "模型与推理强度：Gemini Neon，极高" }));
+    const control = reasoningControl();
+    const selected = () => useAppStore.getState().conversationDrafts.gemini.officialAccount;
+    act(() => control.focus());
+    fireEvent.keyDown(control, { key: "ArrowLeft" });
+    expect(selected()).toEqual({ ...account, model: "n1" });
+    expect(document.activeElement).toBe(control);
+    fireEvent.keyDown(control, { key: "ArrowRight" });
+    expect(selected()).toEqual(account);
+    fireEvent.click(screen.getByRole("menuitem", { name: "选择模型" }));
+    expect(screen.getAllByRole("menuitemradio", { name: /Gemini/ }).map(row => row.textContent)).toEqual([
+      "Gemini Neon", "Gemini Carbon", "Gemini Helium",
+    ]);
+    expect(screen.getByRole("menuitemradio", { name: "Gemini Neon" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("menuitemradio", { name: "gateway" })).toBeTruthy();
+    expect(screen.queryByRole("menuitemradio", { name: "n2" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Gemini Carbon" }));
+    expect(selected()).toEqual({ ...account, model: "c1" });
+    expect(reasoningThumb().getAttribute("aria-valuetext")).toBe("中");
+    chooseEffortIndex(2);
+    expect(selected()).toEqual({ ...account, model: "c2" });
+    mounted.unmount();
+    render(<FooterRow sendState="idle" onSend={() => {}} />);
+    expect(await screen.findByRole("button", { name: "模型与推理强度：Gemini Carbon，高" })).toBeTruthy();
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
+  });
+
+  it("persists Gemini tiers as IDs, rolls back rejection and reads the saved binding on remount", async () => {
+    const { resetOfficialSelectionCacheForTests } = await import("../hooks/useOfficialAgentSelection");
+    wsFixture.sessionId = "gemini-session";
+    const writes: unknown[] = [];
+    let model = "n3";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/official-agents/conversations/gemini-conv")) {
+        if (init?.method === "PATCH" || init?.method === "PUT") {
+          const body = JSON.parse(String(init.body));
+          writes.push({ method: init.method, body });
+          if (writes.length === 1) return Response.json({ detail: "Tier unavailable" }, { status: 409 });
+          model = body.model;
+        }
+        return Response.json({
+          binding: { connection_id: antigravity.id, provider: antigravity.provider, label: antigravity.name, model },
+          models: antigravity.models, connection: antigravity, unavailable_reason: null,
+        });
+      }
+      return url.includes("/api/official-agents")
+        ? Response.json({ providers: [], connections: [antigravity] }) : new Response("{}", { status: 404 });
+    }));
+    try {
+      useAppStore.setState({ isStreaming: false, conversationId: "gemini-conv", activeConversationDraftId: null, composerDraftsReady: true });
+      const mounted = render(<FooterRow sendState="idle" onSend={() => {}} />);
+      const trigger = await screen.findByRole("button", { name: "模型与推理强度：Gemini Neon，中" });
+      fireEvent.click(trigger);
+      chooseEffortIndex(3);
+      const patch = { method: "PATCH", body: { model: "n2", reasoning_effort: null } };
+      await waitFor(() => expect(writes).toEqual([patch]));
+      await waitFor(() => expect(trigger.getAttribute("aria-label")).toBe("模型与推理强度：Gemini Neon，中"));
+      chooseEffortIndex(3);
+      await waitFor(() => expect(writes).toEqual([patch, patch]));
+      await waitFor(() => expect(reasoningControl().hasAttribute("aria-disabled")).toBe(false));
+      expect(trigger.getAttribute("aria-label")).toBe("模型与推理强度：Gemini Neon，极高");
+      fireEvent.click(screen.getByRole("menuitem", { name: "选择模型" }));
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "Gemini Helium" }));
+      await waitFor(() => expect(trigger.getAttribute("aria-label")).toBe("模型与推理强度：Gemini Helium，极高"));
+      expect(writes[2]).toEqual({ method: "PUT", body: { connection_id: antigravity.id, model: "h2", reasoning_effort: null } });
+      act(() => useAppStore.setState({ isStreaming: true }));
+      expect(reasoningThumb().getAttribute("aria-disabled")).toBe("true");
+      fireEvent.keyDown(reasoningControl(), { key: "ArrowLeft" });
+      expect(writes).toHaveLength(3);
+      mounted.unmount();
+      resetOfficialSelectionCacheForTests();
+      useAppStore.setState({ isStreaming: false });
+      render(<FooterRow sendState="idle" onSend={() => {}} />);
+      expect(await screen.findByRole("button", { name: "模型与推理强度：Gemini Helium，极高" })).toBeTruthy();
+    } finally {
+      wsFixture.sessionId = undefined;
+      resetOfficialSelectionCacheForTests();
     }
   });
 

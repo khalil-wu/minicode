@@ -4,6 +4,7 @@ import { ArrowUp, ListChecks, ShieldAlert, StopFill, X, Zap } from "../lib/icons
 import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ComponentType } from "react";
 import type { EffortOption, ModelPickerMenuProps, ModelPickerView } from "./ModelPickerMenu";
 import { effortOption } from "./model-effort-options";
+import { antigravityTiers, type AntigravityTiers } from "./antigravity-models";
 import { ComposerPermissionPicker, FullAccessDetails } from "./ComposerPermissionPicker";
 
 type ModelPickerMenuComponent = ComponentType<ModelPickerMenuProps>;
@@ -246,13 +247,30 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const officialBindingEffort = normalizeCapabilityEffortLevels(
     activeOfficialBinding?.reasoning_effort ? [activeOfficialBinding.reasoning_effort] : [],
   )[0];
-  const officialDeclaredEffortLevels = normalizeCapabilityEffortLevels(activeOfficialModel?.reasoning_efforts);
+  const activeConnectionId = activeOfficialBinding?.connection_id;
+  const nativeModel = officialBindingEffort ? activeOfficialBinding?.model : undefined;
+  const boundModels = conversationId ? officialSelection.selection?.models : undefined;
+  const visibleReasoningEfforts = preferences?.enabledReasoningEfforts;
+  const tiersByConnection = useMemo(() => {
+    const result = new Map<string, AntigravityTiers>();
+    for (const connection of readyOfficialAccounts) {
+      if (connection.provider !== "antigravity") continue;
+      const active = connection.id === activeConnectionId;
+      const tiers = antigravityTiers(connection, active ? boundModels : undefined, active ? nativeModel : undefined, visibleReasoningEfforts);
+      if (tiers.size) result.set(connection.id, tiers);
+    }
+    return result;
+  }, [readyOfficialAccounts, activeConnectionId, boundModels, nativeModel, visibleReasoningEfforts]);
+  const activeTier = activeOfficialBinding
+    ? tiersByConnection.get(activeOfficialBinding.connection_id)?.get(activeOfficialBinding.model)
+    : undefined;
+  const officialDeclaredEffortLevels = activeTier?.levels ?? normalizeCapabilityEffortLevels(activeOfficialModel?.reasoning_efforts);
   const officialDefaultEffort = normalizeCapabilityEffortLevels(
     activeOfficialModel?.default_reasoning_effort ? [activeOfficialModel.default_reasoning_effort] : [],
   )[0];
-  const officialCurrentEffort = (officialBindingEffort || officialDefaultEffort || officialDeclaredEffortLevels[0] || "off") as EffortLevel;
+  const officialCurrentEffort = (officialBindingEffort || officialDefaultEffort || activeTier?.level || officialDeclaredEffortLevels[0] || "off") as EffortLevel;
   const activeModelKey = activeOfficialBinding
-    ? `official:${activeOfficialBinding.connection_id}:${activeOfficialBinding.model}`
+    ? `official:${activeOfficialBinding.connection_id}:${activeTier?.family.firstId ?? activeOfficialBinding.model}`
     : currentModel;
   const authoritativeEffort = activeOfficialBinding ? officialCurrentEffort : effortLevel;
   const [effortDraft, setEffortDraft] = useState<{ level: EffortLevel; model: string; owner: string | null | undefined; accepted: boolean } | null>(null);
@@ -546,6 +564,9 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const switchEffort = async (level: EffortLevel) => {
     if (level === displayedEffort) return;
     const owner = useAppStore.getState();
+    const tierModel = activeTier?.family.models.get(level);
+    if (activeTier && (!tierModel || owner.conversationId !== conversationId
+      || owner.activeConversationDraftId !== activeDraftId || !workspaceRootsEqual(owner.workingDirectory, workingDirectory))) return;
     if (activeOfficialBinding && owner.conversationId) {
       if (officialSelection.busy) return;
       if (officialSelection.blocked || officialUnavailableReason) {
@@ -563,16 +584,25 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     setEffortDraft(draft);
     if (activeOfficialBinding) {
       if (!owner.conversationId && owner.activeConversationDraftId && owner.conversationDrafts[owner.activeConversationDraftId]?.officialAccount) {
-        editConversationDraftOfficialAccount(
-          { ...owner.conversationDrafts[owner.activeConversationDraftId]!.officialAccount!, reasoning_effort: level },
+        const account = owner.conversationDrafts[owner.activeConversationDraftId]!.officialAccount!;
+        if (tierModel && (account.connectionId !== activeOfficialBinding.connection_id || account.model !== activeOfficialBinding.model)) {
+          setEffortDraft(null);
+          return;
+        }
+        const accepted = editConversationDraftOfficialAccount(
+          tierModel
+            ? { connectionId: account.connectionId, provider: account.provider, label: account.label, model: tierModel.id }
+            : { ...account, reasoning_effort: level },
           owner.activeConversationDraftId,
         );
-        if (request === effortRequest.current) setEffortDraft({ ...draft, accepted: true });
+        if (request === effortRequest.current) setEffortDraft(accepted && !tierModel ? { ...draft, accepted: true } : null);
         return;
       }
       let accepted = false;
       try {
-        accepted = Boolean(await officialSelection.select(activeOfficialBinding.model, level));
+        accepted = tierModel
+          ? await officialSelection.select(tierModel.id, null)
+          : await officialSelection.select(activeOfficialBinding.model, level);
       } catch {
         accepted = false;
       }
@@ -581,7 +611,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
         && after.activeConversationDraftId === owner.activeConversationDraftId
         && workspaceRootsEqual(after.workingDirectory, owner.workingDirectory);
       if (request === effortRequest.current) {
-        setEffortDraft(accepted && sameOwner ? { ...draft, accepted: true } : null);
+        setEffortDraft(accepted && sameOwner && !tierModel ? { ...draft, accepted: true } : null);
       }
       if (!accepted && sameOwner && after.isStreaming) {
         pushToast(
@@ -608,7 +638,8 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     const owner = useAppStore.getState();
     const targetModel = connection.models.find(item => item.id === modelId);
     const levels = normalizeCapabilityEffortLevels(targetModel?.reasoning_efforts);
-    const visibleLevels = levels.filter(level => preferences?.enabledReasoningEfforts === undefined
+    const pickerLevels = tiersByConnection.get(connection.id)?.get(modelId)?.levels ?? levels;
+    const visibleLevels = pickerLevels.filter(level => preferences?.enabledReasoningEfforts === undefined
       || reasoningEffortEnabled(preferences.enabledReasoningEfforts, level));
     const preferredEffort = normalizeCapabilityEffortLevels(
       targetModel?.default_reasoning_effort ? [targetModel.default_reasoning_effort] : [],
@@ -726,17 +757,22 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     if (!extraName || !currentModel || availableModelLabels[currentModel]) return availableModelLabels;
     return { ...availableModelLabels, [currentModel]: extraName };
   }, [availableModelLabels, currentModel, selectedCatalogOption?.displayName, selectedCatalogOption?.label]);
+  const activeOfficialName = activeTier?.family.name || activeOfficialModel?.name;
   const modelLabel = activeOfficialBinding
-    ? formatModelLabel(activeOfficialModel?.name || activeOfficialBinding.model || activeOfficialBinding.label || tr("默认模型"))
+    ? formatModelLabel(activeOfficialName || activeOfficialBinding.model || activeOfficialBinding.label || tr("默认模型"))
     : resolveModelDisplayLabel(currentModel, effectiveModelLabels, tr("选择模型"));
   const activeOfficialSourceLabel = activeOfficialBinding ? (activeOfficialConnection?.name || activeOfficialBinding.label) : "";
   const modelBaseTitle = activeOfficialSourceLabel
-    ? `${activeOfficialSourceLabel} · ${activeOfficialModel?.name || activeOfficialBinding?.model || modelLabel}`
+    ? `${activeOfficialSourceLabel} · ${activeOfficialName || activeOfficialBinding?.model || modelLabel}`
     : (currentModel || tr("选择模型"));
+  // draftSelectionView projects the official model ID onto currentModel.
+  // Never insert that tier as an additional model in the API catalog.
+  const projectedTier = activeTier && activeOfficialBinding?.model === currentModel && activeOfficialBinding.provider === currentProvider;
+  const apiProjection = projectedTier && !conversationId ? draftContext?.modelProjection : undefined;
   const selectableModels = selectableModelsForProvider(
     availableModels,
-    currentModel,
-    currentProvider,
+    projectedTier ? apiProjection?.current_model ?? "" : currentModel,
+    typeof apiProjection?.provider === "string" ? apiProjection.provider : currentProvider,
     modelsSource,
   );
   const unavailableMessage = officialUnavailableReason ? officialAgentUnavailableMessage(officialUnavailableReason) : "";
@@ -771,7 +807,6 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
           )
         )
       ) && modelEffortLevels.length > 0;
-  const visibleReasoningEfforts = preferences?.enabledReasoningEfforts;
   const composerEffortLevels = modelEffortLevels.filter(level => visibleReasoningEfforts === undefined
     || reasoningEffortEnabled(visibleReasoningEfforts, level));
   const effortOptions = supportsReasoningEffort
@@ -1075,6 +1110,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             effortDisabled={officialEffortDisabled}
             effortOwner={`${activeModelKey}:${composerOwnerId}:${composerEffortLevels.join(",")}`}
             officialAccounts={readyOfficialAccounts}
+            tiersByConnection={tiersByConnection}
             onOfficialModelSelect={(conn, modelId) => void selectOfficialModel(conn, modelId)}
             onModelSelect={switchModel}
             onEffortSelect={switchEffort}
