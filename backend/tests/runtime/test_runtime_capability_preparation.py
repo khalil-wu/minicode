@@ -16,7 +16,7 @@ from backend.ws.session_lifecycle import SessionLifecycle
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("include_catalogs", [False, True])
-@pytest.mark.parametrize("change", ["none", "workspace", "config", "permission", "shutdown"])
+@pytest.mark.parametrize("change", ["none", "workspace", "remount", "config", "permission", "shutdown"])
 async def test_slow_capability_disk_capture_yields_and_only_publishes_to_its_owner(tmp_path, monkeypatch, include_catalogs, change):
     config = AppConfig(llm=LLMSettings(api_key=""))
     owner = SimpleNamespace(
@@ -69,6 +69,9 @@ async def test_slow_capability_disk_capture_yields_and_only_publishes_to_its_own
         assert not task.done()
         if change == "workspace":
             owner.root = tmp_path / "other"
+        elif change == "remount":
+            lifecycle.workspace_root = owner.root
+            lifecycle.workspace_generation += 1
         elif change == "config":
             owner.config = AppConfig(llm=LLMSettings(api_key=""))
         elif change == "permission":
