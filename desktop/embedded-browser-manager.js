@@ -65,6 +65,11 @@ const CONTROL_DEFAULT_MAX_CHARS = 20_000;
 const CONTROL_MAX_CHARS = 200_000;
 const API_IMAGE_MAX_BASE64_SIZE = 5 * 1024 * 1024;
 const OCCLUSION_CAPTURE_TIMEOUT_MS = 250;
+// The first GPU readback can outlive the native window's presentation budget.
+// Keep only the in-flight promise, never a cached page image or a live view.
+const COLD_OCCLUSION_READBACK_GRACE_MS = 1000;
+const FIRST_SURFACE_RETRY_MS = 34;
+const occlusionReadyContents = new WeakSet();
 
 let getWindowByInstanceId = () => null;
 let getMainWindows = () => [];
@@ -4278,7 +4283,7 @@ function isLocalPreviewUrl(value) {
 function syncPreviewThrottling(entry) {
   const contents = entry.view?.webContents;
   if (!contents?.setBackgroundThrottling || contents.isDestroyed?.()) return;
-  if (entry.captureInFlight || entry.occlusionCapture) return;
+  if (entry.captureInFlight || (entry.occlusionCapture && !entry.occlusionCapture.hideReleased)) return;
   const active = isLocalPreviewUrl(entry.previewUrl || entry.url)
     && (entry.presented || entry.agentControls.size > 0 || contents.isBeingCaptured?.());
   if (!active && !entry.previewUnthrottled) return;
@@ -4312,8 +4317,16 @@ function settleOcclusionCapture(entry, state, image, error, { flushDeferredHide 
     clearTimeout(state.timeoutId);
     state.timeoutId = null;
   }
+  if (state.retryId) clearTimeout(state.retryId);
   if (entry.occlusionCapture === state) entry.occlusionCapture = null;
-  const contents = entry.view.webContents;
+  if (!state.hideReleased) releaseOcclusionPresentation(entry, state, flushDeferredHide);
+  if (error) state.reject(error);
+  else state.resolve(image);
+}
+
+function releaseOcclusionPresentation(entry, state, flushDeferredHide) {
+  state.hideReleased = true;
+  const contents = state.contents;
   if (!contents.isDestroyed?.()) contents.setBackgroundThrottling(state.backgroundThrottling);
   const deferredHide = state.deferredHide;
   state.deferredHide = null;
@@ -4321,6 +4334,7 @@ function settleOcclusionCapture(entry, state, image, error, { flushDeferredHide 
     flushDeferredHide
     && deferredHide
     && views.get(entry.key) === entry
+    && entry.view?.webContents === contents
     && entry.window
     && !entry.window.isDestroyed()
     && !contents.isDestroyed?.()
@@ -4328,11 +4342,9 @@ function settleOcclusionCapture(entry, state, image, error, { flushDeferredHide 
     applyBoundsAndViewport(entry, deferredHide.payload, deferredHide.bounds, deferredHide.zoomFactor);
   }
   syncPreviewThrottling(entry);
-  if (error) state.reject(error);
-  else state.resolve(image);
 }
 
-function captureOcclusionPage(entry) {
+function captureOcclusionPage(entry, stillCurrent) {
   const contents = entry.view.webContents;
   if (!entry.presented || contents.isDestroyed?.()) {
     return Promise.reject(occlusionCaptureUnavailableError());
@@ -4357,32 +4369,51 @@ function captureOcclusionPage(entry) {
       settled: false,
       resolve,
       reject,
+      contents,
       backgroundThrottling,
+      hideReleased: false,
       deferredHide: inheritedHide,
+      retryId: null,
       timeoutId: null,
     };
     entry.occlusionCapture = state;
+    const expire = () => settleOcclusionCapture(entry, state, null, occlusionCaptureUnavailableError());
     state.timeoutId = setTimeout(() => {
-      settleOcclusionCapture(entry, state, null, occlusionCaptureUnavailableError(), { flushDeferredHide: true });
+      if (state.settled) return;
+      if (!state.deferredHide || state.retryId || occlusionReadyContents.has(contents)) return expire();
+      // At 250ms always yield to the menu and restore throttling. The first
+      // copy was requested while visible. Never re-show or recapture it.
+      state.timeoutId = setTimeout(expire, COLD_OCCLUSION_READBACK_GRACE_MS);
+      releaseOcclusionPresentation(entry, state, true);
     }, OCCLUSION_CAPTURE_TIMEOUT_MS);
-    // Occlusion snapshots capture the already-presented view before any overlapping
-    // menu hide detaches or blanks its compositor surface.
-    let capturePromise;
-    try {
-      capturePromise = contents.capturePage();
-    } catch (error) {
-      settleOcclusionCapture(entry, state, null, error, { flushDeferredHide: true });
-      return;
-    }
-    Promise.resolve(capturePromise).then(
-      image => {
+    // Read the presented surface immediately. A cold compositor can reject
+    // before painting a single frame. Give only that case one chance to paint
+    // inside the same deadline, without running code in the guest.
+    const read = async (retryAllowed) => {
+      if (state.settled) return;
+      if (!entry.presented || !stillCurrent()) {
+        settleOcclusionCapture(entry, state, null, supersededOcclusionError());
+        return;
+      }
+      try {
+        const image = await contents.capturePage();
+        if (state.settled) return;
         const error = !image || image.isEmpty() ? occlusionCaptureUnavailableError() : null;
-        settleOcclusionCapture(entry, state, image, error, { flushDeferredHide: true });
-      },
-      error => {
-        settleOcclusionCapture(entry, state, null, error, { flushDeferredHide: true });
-      },
-    );
+        settleOcclusionCapture(entry, state, image, error);
+      } catch (error) {
+        if (state.settled) return;
+        if (retryAllowed && error?.message === "UnknownVizError" && !state.hideReleased
+          && entry.presented && stillCurrent() && !occlusionReadyContents.has(contents)) {
+          state.retryId = setTimeout(() => {
+            state.retryId = null;
+            void read(false);
+          }, FIRST_SURFACE_RETRY_MS);
+          return;
+        }
+        settleOcclusionCapture(entry, state, null, error);
+      }
+    };
+    void read(true);
   });
 }
 
@@ -4443,8 +4474,10 @@ function syncViewPresentation(entry) {
     void presentGuestPermission(entry);
   } else {
     if (!canPresentGuestPermission(entry)) pauseGuestPermission(entry);
-    if (entry.occlusionCapture && !entry.occlusionCapture.settled) {
-      settleOcclusionCapture(entry, entry.occlusionCapture, null, occlusionCaptureUnavailableError(), { flushDeferredHide: true });
+    const pending = entry.occlusionCapture;
+    if (pending && (!pending.hideReleased || activeViewIds.get(entry.windowInstanceId) !== entry.id)) {
+      settleOcclusionCapture(entry, pending, null, pending.hideReleased
+        ? supersededOcclusionError() : occlusionCaptureUnavailableError());
     }
     failHiddenCaptureWaiters(entry);
   }
@@ -5751,7 +5784,7 @@ function setBounds(payload = {}) {
   const pendingOcclusion = entry.occlusionCapture;
   if (pendingOcclusion && !pendingOcclusion.settled) {
     if (hiding) {
-      pendingOcclusion.deferredHide = { payload, bounds, zoomFactor };
+      if (!pendingOcclusion.hideReleased) pendingOcclusion.deferredHide = { payload, bounds, zoomFactor };
       return true;
     }
     pendingOcclusion.deferredHide = null;
@@ -6259,17 +6292,25 @@ async function capture(payload) {
   if (contents.isDestroyed?.() || contents.getURL() !== payload.expectedUrl) throw pageChangedError();
   const initialNavigationVersion = entry.navigationVersion;
   const initialDocumentVersion = entry.documentVersion;
+  const initialMount = entry.mountGeneration;
+  const initialKey = entry.key;
+  const initialWindow = entry.window;
+  const stillCurrent = () => !contents.isDestroyed?.()
+    && contents.getURL() === payload.expectedUrl
+    && entry.navigationVersion === initialNavigationVersion
+    && entry.documentVersion === initialDocumentVersion
+    && (!isOcclusion || (
+      entry.view?.webContents === contents && views.get(initialKey) === entry && entry.key === initialKey
+      && entry.window === initialWindow && !initialWindow?.isDestroyed?.() && !entry.pendingTeardown
+      && entry.mountGeneration === initialMount && !entry.deepLinkHandoff && !entry.awaitingHandoff
+      && entry.conversationId === conversationIdFrom(payload)
+      && activeViewIds.get(entry.windowInstanceId) === entry.id
+    ));
   let image = isOcclusion
-    ? await captureOcclusionPage(entry)
+    ? await captureOcclusionPage(entry, stillCurrent)
     : await capturePresentedPage(entry, { failWhenHidden: true, hiddenError: pageChangedError() });
-  if (
-    contents.isDestroyed?.()
-    || contents.getURL() !== payload.expectedUrl
-    || entry.navigationVersion !== initialNavigationVersion
-    || entry.documentVersion !== initialDocumentVersion
-  ) {
-    throw pageChangedError();
-  }
+  if (!stillCurrent()) throw pageChangedError();
+  if (isOcclusion) occlusionReadyContents.add(contents);
   if (payload.rect) {
     const size = image.getSize();
     const viewport = payload.viewport;

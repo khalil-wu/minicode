@@ -114,6 +114,82 @@ test("bookmarks use the same menu, star, visibility setting, manager and saved t
   }
 });
 
+test("a cold first frame can arrive after the bookmark dialog has hidden the native guest", async ({ desktop }, info) => {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end("<!doctype html><title>Permission fixture</title><body style='background:#c5e4fa'><h1>First frame</h1>");
+  });
+  try {
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const url = "http://127.0.0.1:" + (server.address() as { port: number }).port + "/";
+    const { page, app } = desktop;
+    await start(page, url);
+    const guest = app.context().pages().find(candidate => candidate.url() === url);
+    if (!guest) throw new Error("Missing browser document");
+    await expect(guest.getByRole("heading")).toHaveText("First frame");
+    await guest.waitForFunction(() => performance.getEntriesByType("paint").length > 0);
+    const owner = await app.browserWindow(page);
+    const probe = await owner.evaluateHandle((window, url) => {
+      const view = window.contentView.children.find((child: Electron.View): child is Electron.WebContentsView =>
+        "webContents" in child && (child as Electron.WebContentsView).webContents.getURL() === url);
+      if (!view) throw new Error("Missing guest view");
+      const wc = view.webContents;
+      const capture = wc.capturePage;
+      let release!: () => void;
+      const delayed = new Promise<void>(resolve => { release = resolve; });
+      const visibility: boolean[] = [];
+      wc.capturePage = async (...args: Parameters<Electron.WebContents['capturePage']>) => {
+        visibility.push(view.getVisible());
+        // Reproduce a cold compositor's initial rejection. The retry reads
+        // the actual local document, and only its delivery is held back.
+        if (visibility.length === 1) throw new Error("UnknownVizError");
+        const result = await capture.apply(wc, args);
+        await delayed;
+        return result;
+      };
+      return {
+        read: () => ({ visibility, visible: view.getVisible(), bounds: view.getBounds() }),
+        restore: () => { wc.capturePage = capture; release(); },
+      };
+    }, url);
+    try {
+      await page.keyboard.press("ControlOrMeta+d");
+      const editor = page.getByRole("dialog", { name: "编辑书签" });
+      await expect(editor).toBeVisible();
+      const image = page.locator(".mc-browser-occluded-snapshot");
+      await expect.poll(() => probe.evaluate(p => p.read())).toMatchObject({
+        visibility: [true, true], visible: false, bounds: { width: 0, height: 0 },
+      });
+      await expect(image).toHaveCount(0);
+      await probe.evaluate(p => p.restore());
+      await expect(image).toBeVisible();
+      expect(await image.evaluate(async (el: HTMLImageElement) => {
+        await el.decode();
+        const context = document.createElement("canvas").getContext("2d")!;
+        context.drawImage(el, Math.floor(el.naturalWidth / 2), Math.floor(el.naturalHeight / 2), 1, 1, 0, 0, 1, 1);
+        return Array.from(context.getImageData(0, 0, 1, 1).data);
+      })).toEqual([197, 228, 250, 255]);
+      await expect(editor).toBeVisible();
+      expect((await probe.evaluate(p => p.read())).visible).toBe(false);
+      await page.screenshot({ path: info.outputPath("bookmark-cold-readback.png") });
+      await page.keyboard.press("Escape");
+      await expect(editor).toBeHidden();
+      await expect(page.getByRole("tooltip")).toHaveText("编辑书签");
+      await page.keyboard.press("Escape");
+      await expect(image).toHaveCount(0);
+      await expect.poll(() => probe.evaluate(p => p.read())).toMatchObject({ visible: true });
+      await expect(guest).toHaveURL(url);
+    } finally {
+      await probe.evaluate(p => p.restore());
+      await probe.dispose();
+      await owner.dispose();
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
 test("reloading the same URL behind the bookmark dialog never leaves the previous document on screen", async ({ desktop }, info) => {
   let revision = 0;
   const server = createServer((req, res) => {
