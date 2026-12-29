@@ -943,8 +943,19 @@ test("toolbar clicks open the anchored editor immediately and cancellation stays
     const input = card.getByRole("textbox", { name: "添加评论…" });
     const adjust = card.getByRole("button", { name: "调整" });
     const note = "Remember this comment";
-    const before = await guest.evaluate(() => [innerWidth, innerHeight]);
     const stage = page.locator(".mc-browser-native-stage");
+    // The local fixture may finish loading in the middle of the sidebar
+    // opening transition. Wait for that transition and the native bounds IPC.
+    await settle(page);
+    await page.evaluate(() => Promise.allSettled(document.getAnimations()
+      .filter(animation => animation.playState === "running" && Number(animation.effect?.getComputedTiming().endTime) <= 1500)
+      .map(animation => animation.finished.then(() => undefined))));
+    await expect.poll(async () => {
+      const bounds = await stage.boundingBox();
+      const [width, height] = await guest.evaluate(() => [innerWidth, innerHeight]);
+      return !!bounds && Math.floor(bounds.width) === width && Math.floor(bounds.height) === height;
+    }).toBe(true);
+    const before = await guest.evaluate(() => [innerWidth, innerHeight]);
     const originalFrame = await stage.boundingBox();
     const sample = async (name: string, height: number) => {
       await settle(page);
