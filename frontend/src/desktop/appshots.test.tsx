@@ -141,6 +141,67 @@ function RoutedComposer() {
   return settingsOpen ? null : <CapturableComposer />;
 }
 
+it("skips document scans and route IPC on transcript changes but publishes draft and switch ownership", async () => {
+  const f = bindNative(); mocks.requirements.mockResolvedValue({ requirements: {} });
+  render(<><AppshotsBridge /><CapturableComposer /></>);
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ allowed: true, canAccept: true })));
+  f.api.publishRoute.mockClear();
+  const pages = vi.spyOn(document, "querySelector");
+  const dialogs = vi.spyOn(document, "querySelectorAll");
+  const text = document.createElement("div");
+  document.body.append(text);
+  try {
+    await act(async () => {
+      for (let i = 0; i < 100; i++) {
+        text.textContent = String(i);
+        text.className = "streaming-" + i;
+        useAppStore.setState(state => ({ messages: [...state.messages] }));
+      }
+    });
+    expect(pages.mock.calls.filter(([selector]) => selector.includes("plugin-editor-page"))).toHaveLength(0);
+    expect(dialogs.mock.calls.filter(([selector]) => selector.includes("modal-backdrop"))).toHaveLength(0);
+    expect(f.api.publishRoute).not.toHaveBeenCalled();
+    act(() => useAppStore.setState({ pendingConversationSwitchId: "other" }));
+    expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: false }));
+    act(() => useAppStore.setState({ pendingConversationSwitchId: null, conversationId: null, activeConversationDraftId: "fresh", appMode: "cowork" }));
+    expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: true, isNewChatRoute: true, draftId: "fresh", appMode: "cowork" }));
+    act(() => useAppStore.setState({ composerDraftsReady: false }));
+    expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: false }));
+  } finally { text.remove(); }
+});
+
+it("tracks DOM-only surfaces, hidden ancestors and dismissal without waiting for the next token", async () => {
+  const f = bindNative(); mocks.requirements.mockResolvedValue({ requirements: {} });
+  const view = render(<><AppshotsBridge /><CapturableComposer /></>);
+  const accepts = (canAccept: boolean) => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ allowed: true, canAccept }));
+  await waitFor(() => accepts(true));
+  const root = document.createElement("div");
+  const dialog = document.createElement("div");
+  root.append(dialog);
+  dialog.setAttribute("role", "alertdialog");
+  dialog.setAttribute("aria-modal", "true");
+  try {
+    document.body.append(root);
+    f.shortcut("current"); // Synchronous check before the mutation callback runs.
+    await waitFor(() => accepts(false));
+    expect(f.api.capture).not.toHaveBeenCalled();
+    for (const attr of ["hidden", "inert", "aria-hidden"]) {
+      root.setAttribute(attr, "true"); await waitFor(() => accepts(true));
+      root.removeAttribute(attr); await waitFor(() => accepts(false));
+    }
+    dialog.removeAttribute("role"); dialog.removeAttribute("aria-modal"); await waitFor(() => accepts(true));
+    dialog.className = "dialog modal-backdrop"; await waitFor(() => accepts(false));
+    dialog.className = "dialog"; await waitFor(() => accepts(true));
+    dialog.dataset.testid = "code-review-page"; await waitFor(() => accepts(false));
+    delete dialog.dataset.testid; await waitFor(() => accepts(true));
+    dialog.className = "overlay-backdrop"; await waitFor(() => accepts(false));
+    root.remove(); await waitFor(() => accepts(true));
+    view.unmount(); f.api.publishRoute.mockClear();
+    document.body.append(root); await Promise.resolve();
+    expect(f.api.publishRoute).not.toHaveBeenCalled();
+  } finally { root.remove(); }
+});
+
 it("routes the current-chat shortcut to its existing composer and retains the actual native failure", async () => {
   const f = bindNative(); mocks.requirements.mockResolvedValue({ requirements: {} });
   f.api.frontmostWindow.mockResolvedValue({ ...context, appName: "MiniCode already focused" });

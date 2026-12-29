@@ -8,7 +8,7 @@ import { readAgentConfigSettings } from "../protocol/agent-config-settings";
 import { applyComposerAppshotEvent, captureComposerOwner, completeComposerAppshot, failComposerAppshot,
   reserveComposerAppshot } from "../composer/uploads";
 import { closeAutomations, getAutomationsPageState, subscribeAutomationsPage } from "../lib/automations-navigation";
-import { hasOpenModalDialogInDom } from "../lib/shortcut-context";
+import { hasOpenModalDialogInDom, OPEN_MODAL_DIALOG_SELECTOR } from "../lib/shortcut-context";
 import { appshotComposerAvailable, subscribeAppshotComposer, useAppshotsAvailability } from "./appshots";
 import { desktop, type AppshotRoute, type AppshotTarget, type MiniCodeDesktop } from "./runtime";
 
@@ -22,7 +22,11 @@ export interface CaptureAppshotEventDetail {
   target?: AppshotTarget;
 }
 
-function isComposerObscuredBySurface(state: ReturnType<typeof useAppStore.getState>): boolean {
+type RouteState = ReturnType<typeof useAppStore.getState>;
+const fullPageSelector = '[data-testid="plugin-editor-page"], [data-testid="code-review-page"]';
+const surfaceSelector = OPEN_MODAL_DIALOG_SELECTOR + ", " + fullPageSelector;
+
+function hasObscuringPage(state: RouteState): boolean {
   return Boolean(
     state.settingsOpen
     || state.modelsOpen
@@ -36,31 +40,49 @@ function isComposerObscuredBySurface(state: ReturnType<typeof useAppStore.getSta
     || state.testExplorerOpen
     || state.pullRequestsOpen
     || state.projectEditTarget
-    || state.agentEditorOpen
-    || getAutomationsPageState().open
-    || hasOpenModalDialogInDom()
-    || (typeof document !== "undefined" && Boolean(document.querySelector('[data-testid="plugin-editor-page"], [data-testid="code-review-page"]'))),
+    || state.agentEditorOpen,
   );
+}
+
+function isComposerObscuredBySurface(state: RouteState): boolean {
+  return hasObscuringPage(state) || getAutomationsPageState().open
+    || hasOpenModalDialogInDom()
+    || (typeof document !== "undefined" && Boolean(document.querySelector(fullPageSelector)));
+}
+
+function routeChanged(next: RouteState, previous: RouteState): boolean {
+  return next.conversationId !== previous.conversationId || next.activeConversationDraftId !== previous.activeConversationDraftId
+    || next.workingDirectory !== previous.workingDirectory || next.appMode !== previous.appMode
+    || next.pendingConversationSwitchId !== previous.pendingConversationSwitchId || next.composerDraftsReady !== previous.composerDraftsReady
+    || hasObscuringPage(next) !== hasObscuringPage(previous);
+}
+
+function containsSurface(node: Node): boolean {
+  return node instanceof Element && (node.matches(surfaceSelector) || (node.childElementCount > 0 && !!node.querySelector(surfaceSelector)));
+}
+
+// DOM-only pages and portalled dialogs can open or close without a store update.
+// Inspect changed subtrees only. Text deltas and ordinary class changes are common.
+function surfaceChanged(record: MutationRecord): boolean {
+  const { target, attributeName, oldValue } = record;
+  if (attributeName && target instanceof Element) {
+    if (attributeName === "class") {
+      return target.classList.contains("modal-backdrop") || target.classList.contains("overlay-backdrop")
+        || /(?:^|\s)(?:modal|overlay)-backdrop(?:\s|$)/.test(oldValue ?? "");
+    }
+    if (attributeName === "role") return target.getAttribute("aria-modal") === "true";
+    if (attributeName === "aria-modal") return oldValue === "true" || target.matches('[role="dialog"], [role="alertdialog"]');
+    if (attributeName === "data-testid") return target.matches(fullPageSelector) || oldValue === "plugin-editor-page" || oldValue === "code-review-page";
+    return containsSurface(target);
+  }
+  for (const node of record.addedNodes) if (containsSurface(node)) return true;
+  for (const node of record.removedNodes) if (containsSurface(node)) return true;
+  return false;
 }
 
 function dismissObscuringSurfacesForAppshot(): void {
   if (getAutomationsPageState().open) closeAutomations();
-  const state = useAppStore.getState();
-  if (
-    state.settingsOpen
-    || state.modelsOpen
-    || state.projectsOpen
-    || state.skillsMarketplaceOpen
-    || state.commandPaletteOpen
-    || state.quickOpenVisible
-    || state.shortcutsHelpOpen
-    || state.liveArtifactsOpen
-    || state.taskRunnerOpen
-    || state.testExplorerOpen
-    || state.pullRequestsOpen
-    || state.projectEditTarget
-    || state.agentEditorOpen
-  ) {
+  if (hasObscuringPage(useAppStore.getState())) {
     useAppStore.setState({
       settingsOpen: false,
       modelsOpen: false,
@@ -153,11 +175,17 @@ export function AppshotsBridge() {
       void api.publishRoute(route).catch(reason => console.error("Appshot composer routing could not be published", reason));
     };
     publish();
-    const stopState = useAppStore.subscribe(publish);
+    const stopState = useAppStore.subscribe((next, previous) => { if (routeChanged(next, previous)) publish(); });
+    const surfaces = new MutationObserver(records => { if (records.some(surfaceChanged)) publish(); });
+    surfaces.observe(document.documentElement, {
+      subtree: true, childList: true, attributeOldValue: true,
+      attributeFilter: ["class", "role", "aria-modal", "data-testid", "hidden", "inert", "aria-hidden"],
+    });
     const stopComposer = subscribeAppshotComposer(publish);
     const stopAutomations = subscribeAutomationsPage(publish);
     return () => {
       stopState();
+      surfaces.disconnect();
       stopComposer();
       stopAutomations();
       void api.publishRoute({ ...currentRoute(false), canAccept: false }).catch(reason => console.error("Appshot composer routing could not be released", reason));
