@@ -53,6 +53,7 @@ const terminalCloseMock = vi.fn(async (_id: string) => true);
 const getBrowserTabMock = vi.fn<NonNullable<BrowserPanelHandle["getTab"]>>(() => null);
 const toggleBrowserMuteMock = vi.fn(async (_id: string) => {});
 const browserCloseMock = vi.fn(async (_id: string) => true);
+const browserActivateMock = vi.fn();
 
 vi.mock("../desktop/runtime", async load => ({
   ...await load<typeof import("../desktop/runtime")>(),
@@ -90,7 +91,7 @@ vi.mock("../panels/BrowserPanel", () => ({
       id, title:id === "fixture-browser-1" ? "浏览器" : `浏览器 ${id.split("-").at(-1)}`, active:active === id, url: "", loading: false,
     }))); }, [active, ids, onTabsChanged]);
     useImperativeHandle(ref, () => ({ getTab: getBrowserTabMock, toggleMute: toggleBrowserMuteMock,
-      activate: id => { setActive(id); useAppStore.getState().setRightStackTab("browser"); }, close: async id => {
+      activate: id => { browserActivateMock(id); setActive(id); useAppStore.getState().setRightStackTab("browser"); }, close: async id => {
       if (!await browserCloseMock(id)) return false;
       const wasActive = active === id, index = ids.indexOf(id), remaining = ids.filter(value => value !== id);
       setIds(remaining);
@@ -186,6 +187,7 @@ const resetSidebarState = () => {
   getBrowserTabMock.mockReset().mockReturnValue(null);
   toggleBrowserMuteMock.mockClear();
   browserCloseMock.mockReset().mockResolvedValue(true);
+  browserActivateMock.mockClear();
   useMcpAppSurfaces.setState({ entries: [], fileRequests: [] });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600, writable: true });
   vi.stubGlobal("ResizeObserver", class {
@@ -1301,6 +1303,60 @@ describe("SidebarRight activity", () => {
     expect(document.activeElement).toBe(inert);
     fireEvent.keyDown(inert, { key: "ArrowLeft" });
     expect(document.activeElement).toBe(last);
+  });
+
+  it("activates shared mouse tabs before drag and consumes only the following pointer click", async () => {
+    browserFixtureCount = 2;
+    useAppStore.setState({ rightStackTab: "browser", appMode: "cowork" });
+    render(<SidebarRight />);
+    const first = await screen.findByRole("tab", { name: "浏览器" });
+    const second = screen.getByRole("tab", { name: "浏览器 2" });
+    first.focus();
+    const press = { button: 0, pointerType: "mouse", pointerId: 7, clientX: 230, clientY: 18 };
+    fireEvent.pointerDown(second, press);
+    expect(second.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(second);
+    fireEvent.pointerUp(second, press);
+    fireEvent.click(second, { detail: 1 });
+    expect(browserActivateMock).toHaveBeenCalledExactlyOnceWith("fixture-browser-2");
+    fireEvent.pointerDown(first, press);
+    fireEvent.pointerMove(first, { ...press, clientX: 280 });
+    fireEvent.pointerUp(first, { ...press, clientX: 280 });
+    fireEvent.click(first, { detail: 1 });
+    expect(first.getAttribute("aria-selected")).toBe("true");
+    expect(browserActivateMock).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(second, { ...press, pointerType: "touch" });
+    expect(first.getAttribute("aria-selected")).toBe("true");
+    fireEvent.pointerUp(second, { ...press, pointerType: "touch" });
+    fireEvent.click(second, { detail: 1 });
+    expect(second.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(first, { detail: 0 });
+    expect(browserActivateMock).toHaveBeenCalledTimes(4);
+    expect(first.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("leaves the active tab alone on a Mac control-click, context press or middle press", async () => {
+    browserFixtureCount = 2;
+    const runtime = window.__MINICODE_RUNTIME__;
+    try {
+      window.__MINICODE_RUNTIME__ = { desktop: { platformInfo: { platform: "darwin" } } } as never;
+      useAppStore.setState({ rightStackTab: "browser", appMode: "cowork" });
+      render(<SidebarRight />);
+      const first = await screen.findByRole("tab", { name: "浏览器" });
+      const second = screen.getByRole("tab", { name: "浏览器 2" });
+      first.focus();
+      for (const gesture of [{ button: 2 }, { button: 1 }, { button: 0, ctrlKey: true }]) {
+        fireEvent.pointerDown(second, { ...gesture, pointerType: "mouse", pointerId: 4 });
+        expect(fireEvent.mouseDown(second, gesture)).toBe(false);
+        fireEvent.pointerUp(second, { ...gesture, pointerType: "mouse", pointerId: 4 });
+      }
+      fireEvent.click(second, { ctrlKey: true, detail: 1 });
+      expect(browserActivateMock).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(first);
+      expect(first.getAttribute("aria-selected")).toBe("true");
+    } finally {
+      window.__MINICODE_RUNTIME__ = runtime;
+    }
   });
 
   it("mixes browser pages and panels in one draggable keyboard order without remounting owners", async () => {
