@@ -6228,11 +6228,11 @@ async function capture(payload) {
   const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
   const contents = entry.view.webContents;
   const isOcclusion = payload.purpose === "occlusion";
-  const pageChangedError = () => new Error(
-    isOcclusion
-      ? "浏览器页面正在切换，已放弃过期的遮挡快照。"
-      : "浏览器页面已经变化，请重新选择批注位置。",
-  );
+  // Navigation invalidates the overlay request just like closing its menu.
+  // The IPC bridge discards only superseded occlusions, never genuine failures.
+  const pageChangedError = () => isOcclusion
+    ? supersededOcclusionError("浏览器页面正在切换，已放弃过期的遮挡快照。")
+    : new Error("浏览器页面已经变化，请重新选择批注位置。");
   if (contents.isDestroyed?.() || contents.getURL() !== payload.expectedUrl) throw pageChangedError();
   const initialNavigationVersion = entry.navigationVersion;
   const initialDocumentVersion = entry.documentVersion;
