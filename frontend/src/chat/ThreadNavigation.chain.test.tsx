@@ -287,6 +287,27 @@ describe("ThreadNavigation native behavior chain", () => {
     fireEvent.keyDown(bookmark, { key: "Escape" });
     expect(document.activeElement).toBe(preview);
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(preview.getAttribute("aria-keyshortcuts")).toBe("ArrowRight");
+    expect(preview.hasAttribute("aria-describedby")).toBe(false);
+    const visibleAtFocus: string[] = [];
+    const checkVisibility = (event: FocusEvent) => {
+      const dialog = (event.target as Element).closest<HTMLElement>('[role="dialog"]');
+      if (dialog) visibleAtFocus.push(getComputedStyle(dialog).visibility);
+    };
+    document.addEventListener("focusin", checkVisibility);
+    try {
+      expect(fireEvent.keyDown(preview, { key: "ArrowRight" })).toBe(false);
+    } finally {
+      document.removeEventListener("focusin", checkVisibility);
+    }
+    expect(visibleAtFocus).toEqual(["visible"]);
+    const reopened = screen.getByRole("dialog");
+    expect(reopened.getAttribute("aria-labelledby")).toBe(preview.id);
+    expect(preview.getAttribute("aria-describedby")).toBe(reopened.id);
+    expect(document.activeElement).toBe(reopened.querySelector("button"));
+    fireEvent.pointerOver(marker("user-65"));
+    expect(document.activeElement).toBe(reopened.querySelector("button"));
+    expect(reopened.getAttribute("aria-labelledby")).toBe(preview.id);
     expect(scans).not.toHaveBeenCalled();
   });
 
