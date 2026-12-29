@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv } from "./fixtures/electron";
 import type { Socket } from "node:net";
 
 type JsonRecord = Record<string, unknown>;
@@ -391,7 +391,7 @@ require(${JSON.stringify(desktopMain)});
 async function launchDesktop(backend: MultiAgentBackend, userDataDir: string, entry: string) {
   const { ELECTRON_RUN_AS_NODE: _electronRunAsNode, ...cleanEnv } = process.env;
   return electron.launch({ executablePath: electronExecutable,
-    args: [...(process.platform === "win32" ? [] : ["--disable-gpu", "--no-sandbox"]), "--lang=zh-CN", entry], cwd: desktopEntry,
+    args: [...(process.platform === "win32" ? [] : ["--disable-gpu", "--no-sandbox"]), "--lang=zh-CN", ...isolatedElectronArgs(entry, userDataDir)], cwd: desktopEntry,
     env: { ...cleanEnv, ...backend.peer.env, MINICODE_SKIP_BACKEND: "1",
       ...electronFrontendEnv(`http://127.0.0.1:${frontendPort}/`), MINICODE_API_BASE_URL: `http://127.0.0.1:${backend.port}`,
       MINICODE_WS_BASE_URL: `ws://127.0.0.1:${backend.port}`, MINICODE_RUNTIME_TOKEN: `e2e-${randomUUID()}`,

@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test as desktopTest } from "./fixtures/desktop-session";
-import { electronFrontendEnv, pythonExecutable } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, pythonExecutable } from "./fixtures/electron";
 
 const desktop = path.resolve(import.meta.dirname, "../../../desktop");
 const electron = createRequire(path.join(desktop, "package.json"))("electron") as string;
@@ -55,9 +55,10 @@ test("a suspended manual loopback tab reaches the first restored document and re
     // Playwright's default focus emulation marks hidden pages as captured.
     // Keep the production capture guard and attach without those overrides.
     app = spawn(electron, [
-      "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "--use-mock-keychain", "--password-store=basic",
+      "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
+      ...(process.platform === "linux" ? ["--password-store=basic"] : []),
       ...(env.MINICODE_DISABLE_CHROMIUM_SANDBOX === "1" ? ["--no-sandbox"] : []),
-      path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs"),
+      ...isolatedElectronArgs(path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs"), profile),
     ], { cwd: desktop, stdio: ["ignore", "ignore", "pipe"], env: {
       ...env, ...electronFrontendEnv(), MINICODE_PYTHON: pythonExecutable(), MINICODE_USER_DATA_DIR: profile,
       MINICODE_BACKEND_PORT: "0", MINICODE_CONFIG_DIR: path.join(profile, "config"),

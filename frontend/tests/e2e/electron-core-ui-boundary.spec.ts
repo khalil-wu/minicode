@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv, frontendFile, hostShellCommand, pickComposerFiles, pythonExecutable } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, frontendFile, hostShellCommand, pickComposerFiles, pythonExecutable } from "./fixtures/electron";
 import { pathToFileURL } from "node:url";
 
 type Fact = Record<string, any>;
@@ -129,7 +129,7 @@ async function launchDesktop(profile: string, provider: Provider) {
 require(${JSON.stringify(path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs"))});
 globalThis.__coreQaReload = () => require(${JSON.stringify(path.join(root, "desktop/window-manager.js"))}).reloadWindow(BrowserWindow.getAllWindows()[0]);`);
   const { ELECTRON_RUN_AS_NODE: _node, ...environment } = process.env;
-  const app = await electron.launch({ executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"), args: [shim], cwd: path.join(root, "desktop"), env: {
+  const app = await electron.launch({ executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"), args: isolatedElectronArgs(shim, profile), cwd: path.join(root, "desktop"), env: {
     ...environment, MINICODE_PYTHON: pythonExecutable(), MINICODE_USER_DATA_DIR: profile, MINICODE_STATE_ROOT: profile, MINICODE_CONFIG_DIR: config, MINICODE_BACKEND_PORT: String(await freePort()), ...electronFrontendEnv(), MINICODE_DISABLE_HARDWARE_ACCELERATION: "1",
     MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "no-system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "no-requirements.toml"), MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"),
     LLM_PROVIDER: "custom", CUSTOM_API_KEY: "core-ui-key", CUSTOM_BASE_URL: providerUrl, CUSTOM_MODEL: models[0], CUSTOM_WIRE_API: "chat", CUSTOM_REASONING_EFFORT: "", CUSTOM_SMALL_FAST_MODEL: "",

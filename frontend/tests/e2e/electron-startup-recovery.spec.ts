@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv } from "./fixtures/electron";
 
 const desktop = path.resolve(import.meta.dirname, "../../../desktop");
 const electron = createRequire(path.join(desktop, "package.json"))("electron") as string;
@@ -18,7 +18,7 @@ test("startup recovery can reveal logs, retry a failed sidecar, and quit on the 
     }));
     const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
     app = await _electron.launch({ executablePath: electron, cwd: desktop,
-      args: [path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs")],
+      args: isolatedElectronArgs(path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs"), profile),
       env: { ...environment, ...electronFrontendEnv(), MINICODE_USER_DATA_DIR: profile,
         MINICODE_CONFIG_DIR: path.join(profile, "config"), MINICODE_STATE_ROOT: profile,
         MINICODE_SKIP_BACKEND: "0", MINICODE_BACKEND_HOST: "127.0.0.1",

@@ -7,7 +7,7 @@ import { createServer as createPortServer } from "node:net";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv, frontendFile, pythonExecutable } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, frontendFile, pythonExecutable } from "./fixtures/electron";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const model = "large-output-loopback";
@@ -95,7 +95,7 @@ async function exerciseReconnect(largeFrame: boolean) {
     frontend: frontendFile(), python }, null, 2));
   try {
     app = await _electron.launch({ executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
-      args: [path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs")], cwd: path.join(root, "desktop"), env: { ...environment,
+      args: isolatedElectronArgs(path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs"), profile), cwd: path.join(root, "desktop"), env: { ...environment,
         MINICODE_USER_DATA_DIR: profile, MINICODE_STATE_ROOT: profile, MINICODE_CONFIG_DIR: profile,
         MINICODE_BACKEND_PORT: String(backendPort), ...electronFrontendEnv(),
         MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "requirements.toml"),

@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv, pythonExecutable } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, pythonExecutable } from "./fixtures/electron";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const electron = createRequire(path.join(root, "desktop/package.json"))("electron") as string;
@@ -29,7 +29,7 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     await new Promise<void>(resolve => socket.close(() => resolve()));
     const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
     app = await _electron.launch({ executablePath: electron, cwd: path.join(root, "desktop"),
-      args: [path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs")],
+      args: isolatedElectronArgs(path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs"), profile),
       env: { ...environment, ...electronFrontendEnv(), MINICODE_PYTHON: pythonExecutable(),
         MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(port), MINICODE_CONFIG_DIR: path.join(profile, "config"),
         MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "requirements.toml"),

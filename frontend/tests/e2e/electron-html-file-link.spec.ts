@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { electronFrontendEnv, frontendFile, pythonExecutable } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, frontendFile, pythonExecutable } from "./fixtures/electron";
 
 type Fact = Record<string, any>;
 type WireMessage = { role: string; content: string | Array<{ text?: string }> };
@@ -190,7 +190,7 @@ async function availablePort() {
 
 async function launch(profile: string, providerUrl: string) {
   const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
-  return electron.launch({ executablePath: electronExecutable, args: [path.join(desktopRoot, "main.js")], cwd: desktopRoot,
+  return electron.launch({ executablePath: electronExecutable, args: isolatedElectronArgs(path.join(desktopRoot, "main.js"), profile), cwd: desktopRoot,
     env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_STATE_ROOT: profile,
       MINICODE_PYTHON: pythonExecutable(), MINICODE_BACKEND_PORT: String(await availablePort()),
       ...electronFrontendEnv(), MINICODE_DISABLE_HARDWARE_ACCELERATION: "1",
