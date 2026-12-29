@@ -68,6 +68,8 @@ const runtimeMocks = vi.hoisted(() => ({
   activate: vi.fn(async () => true),
   setBounds: vi.fn(async () => true),
   runAction: vi.fn(async () => true),
+  getNavigationHistory: vi.fn(async () => [{ id: "native-entry", label: "Previous page", faviconUrl: null }]),
+  goToHistoryEntry: vi.fn(async () => true),
   inspect: vi.fn(async () => ({ ok: true, value: [] })),
   getSettings: vi.fn(async () => embeddedBrowserSettings({ origin: "https://example.com" })),
   setSettings: vi.fn(async (payload: EmbeddedBrowserSettingsPatch) => embeddedBrowserSettings({
@@ -199,6 +201,8 @@ vi.mock("../desktop/runtime", async (importOriginal) => {
     embeddedBrowserSetBounds: runtimeMocks.setBounds,
     embeddedBrowserNavigate: runtimeMocks.navigate,
     embeddedBrowserRunAction: runtimeMocks.runAction,
+    embeddedBrowserGetNavigationHistory: runtimeMocks.getNavigationHistory,
+    embeddedBrowserGoToHistoryEntry: runtimeMocks.goToHistoryEntry,
     embeddedBrowserInspect: runtimeMocks.inspect,
     embeddedBrowserGetSettings: runtimeMocks.getSettings,
     embeddedBrowserSetSettings: runtimeMocks.setSettings,
@@ -843,6 +847,70 @@ describe("BrowserPanel", () => {
     preferencesMock.current = null;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each(["ArrowDown", "ContextMenu", "Shift+F10", "right-click"])("opens native history with %s and selects only the returned token", async gesture => {
+    runtimeMocks.list.mockResolvedValueOnce([{ ...page("site", "Current", "https://example.com/b", true), canGoBack: true }]);
+    render(<BrowserPanel />);
+    const navigation = await screen.findByRole("group", { name: "导航" });
+    const back = within(navigation).getByRole("button", { name: "返回" });
+    if (gesture === "right-click") fireEvent.contextMenu(back);
+    else fireEvent.keyDown(back, { key: gesture === "Shift+F10" ? "F10" : gesture, shiftKey: gesture === "Shift+F10" });
+    const previous = await screen.findByRole("menuitem", { name: "Previous page" });
+    expect(runtimeMocks.getNavigationHistory).toHaveBeenCalledWith("conv-browser", "site", "back");
+    if (gesture !== "right-click") expect(document.activeElement).toBe(previous);
+    fireEvent.click(previous);
+    expect(runtimeMocks.goToHistoryEntry).toHaveBeenCalledWith("conv-browser", "site", "native-entry");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(runtimeMocks.runAction).not.toHaveBeenCalledWith("conv-browser", "site", "back");
+  });
+
+  it("honors the drag threshold and long press, cancels on release and consumes the ensuing mouse click", async () => {
+    vi.stubGlobal("PointerEvent", MouseEvent);
+    runtimeMocks.list.mockResolvedValueOnce([{ ...page("site", "Current", "https://example.com/b", true), canGoForward: true }]);
+    render(<BrowserPanel />);
+    const forward = await screen.findByRole("button", { name: "前进" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.pointerDown(forward, { clientY: 21 });
+      fireEvent.pointerMove(window, { clientY: 28 });
+      fireEvent.pointerUp(window);
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(runtimeMocks.getNavigationHistory).not.toHaveBeenCalled();
+      fireEvent.pointerDown(forward, { clientY: 21 });
+      await act(async () => vi.advanceTimersByTimeAsync(499));
+      expect(runtimeMocks.getNavigationHistory).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(runtimeMocks.getNavigationHistory).toHaveBeenCalledWith("conv-browser", "site", "forward");
+      fireEvent.pointerUp(forward);
+      fireEvent.click(forward, { detail: 1 });
+      expect(runtimeMocks.runAction).not.toHaveBeenCalledWith("conv-browser", "site", "forward");
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      expect(screen.queryByRole("menu")).toBeNull();
+      fireEvent.pointerDown(forward, { clientY: 21 });
+      await act(async () => { fireEvent.pointerMove(window, { clientY: 29 }); });
+      expect(runtimeMocks.getNavigationHistory).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("menu")).toBeTruthy();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cancels stale history on a new gesture and supports Shift reload without affecting normal reloads", async () => {
+    runtimeMocks.list.mockResolvedValueOnce([{ ...page("site", "Current", "https://example.com/b", true), canGoBack: true }]);
+    const history = pending<{ id: string; label: string; faviconUrl: null }[]>();
+    runtimeMocks.getNavigationHistory.mockReturnValueOnce(history.promise);
+    render(<BrowserPanel />);
+    const back = await screen.findByRole("button", { name: "返回" });
+    fireEvent.contextMenu(back);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await act(async () => history.resolve([{ id: "stale", label: "Old", faviconUrl: null }]));
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(back);
+    expect(runtimeMocks.runAction).toHaveBeenCalledWith("conv-browser", "site", "back");
+    const reload = screen.getByRole("button", { name: "重新加载页面" });
+    fireEvent.click(reload, { shiftKey: true });
+    expect(runtimeMocks.runAction).toHaveBeenCalledWith("conv-browser", "site", "reload", true);
+    fireEvent.click(reload);
+    expect(runtimeMocks.runAction).toHaveBeenCalledWith("conv-browser", "site", "reload");
   });
 
   it("normalizes domains, local addresses, and search queries", () => {
@@ -1891,7 +1959,7 @@ describe("BrowserPanel", () => {
     } else {
       if (operation === "reload-rejected") runtimeMocks.runAction.mockRejectedValueOnce(new Error("Old reload failed"));
       else runtimeMocks.runAction.mockResolvedValueOnce(false);
-      fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+      fireEvent.click(screen.getByRole("button", { name: "重新加载页面" }));
     }
     await waitFor(() => expect(runtimeMocks.list).toHaveBeenCalledTimes(2));
     fireEvent.change(address, { target: { value: "https://latest.example/" } });
@@ -1911,7 +1979,7 @@ describe("BrowserPanel", () => {
     runtimeMocks.runAction.mockReturnValueOnce(reload.promise);
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "Page A" });
-    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    fireEvent.click(screen.getByRole("button", { name: "重新加载页面" }));
     const address = screen.getByRole("textbox", { name: "搜索或输入网址" }) as HTMLInputElement;
     fireEvent.change(address, { target: { value: "https://latest.example/" } });
     fireEvent.submit(address.closest("form")!);
@@ -2308,7 +2376,7 @@ describe("BrowserPanel", () => {
     fireEvent.blur(address);
 
     runtimeMocks.runAction.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    fireEvent.click(screen.getByRole("button", { name: "重新加载页面" }));
     await waitFor(() => expect(runtimeMocks.runAction).toHaveBeenCalledExactlyOnceWith("conv-browser", "nav-stop", "reload"));
     expect(address.value).toBe("127.0.0.1:4173/a?slow-base=two");
 

@@ -1,9 +1,10 @@
 import { BrowserTab as BrowserTabFace, type BrowserTabSummary } from "./BrowserTab";
 export type { BrowserTabSummary } from "./BrowserTab";
 import { translateApp, useI18n } from "../i18n";
+import { BrowserNavigationButton } from "./BrowserNavigationButton";
+import { Tip } from "../components/Tooltip";
+import { RefreshCw as ReloadIcon, X as StopIcon } from "../lib/codex-source-icons";
 import {
-  ArrowLeft,
-  ArrowRight,
   ArrowUp,
   Bug,
   Crosshair,
@@ -725,6 +726,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const { open: annotationOpen, note: annotationNote, selector: annotationSelector, pickedElement } = annotationDraft;
   const annotationOpenRef = useRef(annotationOpen);
   annotationOpenRef.current = annotationOpen;
+  const reloadLabel = formatMessage({ id: activeTab.loading ? "thread.browser.stop" : "thread.browser.reload" });
   const activeTabUrlRef = useRef(activeTab.url);
   activeTabUrlRef.current = activeTab.url;
   useEffect(() => {
@@ -1842,6 +1844,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const runNavigationAction = useCallback(async (
     tabId: string,
     action: "back" | "forward" | "reload" | "stop" | "focus",
+    ignoreCache = false,
   ) => {
     const owner = ownerRef.current;
     const generation = ownerGenerationRef.current;
@@ -1853,7 +1856,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       && ownerGenerationRef.current === generation
       && navigationRequestsRef.current.get(tabId) === request;
     try {
-      const accepted = await embeddedBrowserRunAction(owner, tabId, action);
+      const accepted = await (ignoreCache
+        ? embeddedBrowserRunAction(owner, tabId, action, true)
+        : embeddedBrowserRunAction(owner, tabId, action));
       if (!isCurrent()) return;
       if (accepted) {
         if (action === "stop") {
@@ -2645,41 +2650,31 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       })()}
 
       <div ref={toolbarRef} className="mc-browser-toolbar">
-        <div className="mc-browser-navigation">
-        <button
-          type="button"
-          aria-label={t("后退")}
-          title={t("后退")}
-          disabled={!activeTab.canGoBack}
-          onClick={() => void runNavigationAction(activeTab.id, "back")}
-        >
-          <ArrowLeft size={16} />
-        </button>
-        <button
-          type="button"
-          aria-label={t("前进")}
-          title={t("前进")}
-          disabled={!activeTab.canGoForward}
-          onClick={() => void runNavigationAction(activeTab.id, "forward")}
-        >
-          <ArrowRight size={16} />
-        </button>
-        <button
-          type="button"
-          aria-label={activeTab.loading ? t("停止加载") : t("刷新")}
-          title={activeTab.loading ? t("停止加载") : t("刷新")}
-          disabled={!activeTab.url && !activeTab.loading}
-          onClick={() => {
-            const action = activeTab.loading ? "stop" : "reload";
-            if (action === "stop") {
-              setAddressFocused(false);
-              if (document.activeElement === addressRef.current) addressRef.current?.blur();
-            }
-            void runNavigationAction(activeTab.id, action);
-          }}
-        >
-          {activeTab.loading ? <X size={16} /> : <RefreshCw size={16} />}
-        </button>
+        <div className="mc-browser-navigation" role="group" aria-label={formatMessage({ id: "browserToolbar.navigation" })}>
+          <BrowserNavigationButton conversationId={conversationId} tabId={activeTab.id} url={activeTab.url}
+            direction="back" label={formatMessage({ id: "thread.browser.back" })} disabled={!activeTab.canGoBack}
+            onNavigate={() => void runNavigationAction(activeTab.id, "back")} />
+          <BrowserNavigationButton conversationId={conversationId} tabId={activeTab.id} url={activeTab.url}
+            direction="forward" label={formatMessage({ id: "thread.browser.next" })} disabled={!activeTab.canGoForward}
+            onNavigate={() => void runNavigationAction(activeTab.id, "forward")} />
+          <span className="mc-browser-navigation-divider" aria-hidden="true" />
+          <Tip content={reloadLabel} side="bottom">
+            <button
+              type="button"
+              aria-label={reloadLabel}
+              aria-busy={activeTab.loading}
+              disabled={!activeTab.url && !activeTab.loading}
+              onClick={event => {
+                if (activeTab.loading) {
+                  setAddressFocused(false);
+                  if (document.activeElement === addressRef.current) addressRef.current?.blur();
+                }
+                void runNavigationAction(activeTab.id, activeTab.loading ? "stop" : "reload", !activeTab.loading && event.shiftKey);
+              }}
+            >
+              {activeTab.loading ? <StopIcon aria-hidden="true" /> : <ReloadIcon aria-hidden="true" />}
+            </button>
+          </Tip>
         </div>
         <form
           className="mc-browser-address"

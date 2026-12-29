@@ -1,0 +1,17 @@
+Codex Desktop 26.1218.102019 (49173), macOS arm64
+webview.asar a86afd07a59a80f4f4f2c980f919725d1f862be4206926edbe06f2d278ecbaa1
+app.asar ae9f7458936080367bfb1f6f1f371cf8651557f06545f0c1fd0e5c03086eb5f9
+
+The navigation controls follow webview/assets/async/175306.92d5634262.js
+(c5vc.L, N, T and D), 853387.958d54e856.js (the toolbar, command
+dispatch and labels), 182679.3d3ec8027c.js (PaxY.J, G6yb, qb5k)
+and 900f986371e1.css (compact joined controls). The 16px SVG paths
+in the shared icon registry come from 451501.83ee92752d.js (dCMi.z,
+MQ8k.G and YEzI.S) and 226176.2d3c9fe3ee.js (ytHp.Q and Xy83.b).
+
+The native history lookup and selection follow .vite/build/
+early-bootstrap-601-25fd1694ab86a9a9.js, getNavigationHistory,
+getHistoryTab and goToHistoryEntry. MiniCode maps its existing IPC
+owner and window identity to the live WebContents. The standard
+Electron build also invalidates selections on navigation and transfer
+and uses the globe fallback when its session lacks faviconService.

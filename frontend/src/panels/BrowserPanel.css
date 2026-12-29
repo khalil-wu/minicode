@@ -101,8 +101,7 @@
 .mc-browser-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); }
 
 .mc-browser-new-tab,
-.mc-browser-toolbar > button,
-.mc-browser-navigation > button {
+.mc-browser-toolbar > button {
   display: grid;
   width: 30px;
   height: 30px;
@@ -124,9 +123,10 @@
   display: flex;
   min-height: 48px;
   align-items: center;
-  gap: 8px;
-  padding: 7px 8px;
-  border-bottom: 1px solid var(--border-subtle);
+  flex: none;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: var(--hairline-width, 1px) solid var(--codex-border-default);
   background: var(--surface-base);
 }
 
@@ -136,8 +136,66 @@
   background: var(--surface-panel);
 }
 
-.mc-browser-navigation { display: flex; align-items: center; gap: 2px; }
-.mc-browser-navigation > button { width: 28px; height: 28px; border-radius: var(--radius-full); }
+/* c5vc.L, PaxY.J joined controls in the compact viewer toolbar. */
+.mc-browser-navigation {
+  -webkit-app-region: no-drag;
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 32px;
+  padding: 2px;
+  border-radius: var(--radius-full);
+  color: var(--text-primary);
+}
+
+.mc-browser-navigation::before {
+  --viewer-control-bg: var(--color-background-viewer-control, light-dark(
+    var(--codex-surface-elevated, var(--codex-background-control)), var(--codex-surface-elevated-secondary)
+  ));
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(var(--viewer-control-bg), var(--viewer-control-bg));
+  box-shadow: var(--codex-shadow-viewer-surface);
+}
+
+.mc-browser-navigation-divider {
+  width: 1px;
+  height: 16px;
+  margin-inline: 4px;
+  background: var(--codex-border-default);
+}
+
+.mc-browser-navigation button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: inherit;
+  cursor: var(--cursor-interaction, pointer);
+}
+
+.mc-browser-toolbar .mc-browser-navigation button:disabled { color: var(--codex-text-foreground-tertiary); opacity: .4; }
+.mc-browser-toolbar .mc-browser-navigation button:is(:hover, [aria-expanded="true"]):not(:disabled) {
+  background: var(--codex-background-secondary-ghost-hover);
+}
+.mc-browser-navigation button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--codex-ring, var(--accent));
+}
+
+.context-menu-surface.mc-browser-history-menu .mc-menu-leading-icon { opacity: 1; }
+.context-menu-surface.mc-browser-history-menu .mc-menu-item { border-radius: 12px; }
 .mc-browser-toolbar > button { width: 32px; height: 32px; }
 .mc-browser-toolbar > .mc-browser-always-on-top[aria-pressed="true"] {
   background: var(--surface-hover);
