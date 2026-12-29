@@ -26,6 +26,7 @@ import { browserOwnerId, readBrowserWorkbench, writeBrowserWorkbench, type Brows
 import { openNewBrowserTab, resumeBrowserTab } from "../chat/open-web-in-browser";
 import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { currentNewConversationOptions } from "../lib/new-conversation";
+import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import {
   isValidSpotlightReturnFocus,
   readFileMaskHistory,
@@ -298,7 +299,7 @@ export function SpotlightPage({
         scope: "actions",
         title: isEn ? "New chat" : "新建聊天",
         subtitle: isEn ? "Start a new conversation" : "开始新的会话",
-        badge: "Mod+N",
+        badge: formatShortcutForDisplay("Mod+N"),
         run: () => {
           const opts = currentNewConversationOptions(useAppStore.getState());
           void useAppStore.getState().createConversation({
@@ -313,7 +314,7 @@ export function SpotlightPage({
         scope: "actions",
         title: isEn ? "Open settings" : "打开设置",
         subtitle: isEn ? "Configure app, agent, and workspace preferences" : "配置应用、代理与工作区偏好",
-        badge: "Mod+,",
+        badge: formatShortcutForDisplay("Mod+,"),
         run: () => {
           openSettings("general");
           finishClose();
@@ -335,7 +336,7 @@ export function SpotlightPage({
         scope: "actions",
         title: isEn ? "Open command palette" : "打开命令面板",
         subtitle: isEn ? "Run workspace and editor commands" : "运行工作区与编辑器命令",
-        badge: "Mod+K",
+        badge: formatShortcutForDisplay("Mod+K"),
         run: () => {
           const validTarget = standalone
             ? null
@@ -351,7 +352,7 @@ export function SpotlightPage({
         scope: "actions",
         title: isEn ? "New browser tab" : "新建浏览器标签页",
         subtitle: isEn ? "Open the built-in browser panel" : "在右侧栏打开内置浏览器标签页",
-        badge: "Mod+T",
+        badge: formatShortcutForDisplay("Mod+T"),
         run: () => {
           openNewBrowserTab();
           finishClose();

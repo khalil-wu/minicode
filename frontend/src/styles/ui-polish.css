@@ -105,6 +105,7 @@ html[data-pointer-cursors] :is(body, #root) :where(button, a[href], [role="butto
     .skills-search input,
     .mc-sidebar-catalog-search input,
     .mc-new-tab-search-field input,
+    .mc-spotlight-input-row input,
     .workspace-search-input input,
     .file-tree-find-input,
     .plugin-marketplace-fields input,
