@@ -37,7 +37,7 @@ from backend.network.credential_broker import (
     PROXY_ATTRIBUTION_TOKEN_ENV_KEY,
     PROXY_ENV_KEYS,
 )
-from backend.secret_redaction import redact_json_secrets, redact_secrets
+from backend.secret_redaction import redact_diagnostic_text, redact_json_secrets
 
 _SENSITIVE_PROXY_MARKER_KEYS: frozenset[str] = frozenset({
     BROKERED_CREDENTIALS_ENV_KEY,
@@ -90,7 +90,7 @@ class FeedbackRingLogBuffer:
     def append(self, text: str) -> None:
         if not text:
             return
-        safe_line = redact_secrets(text)
+        safe_line = redact_diagnostic_text(text)
         if not safe_line.endswith("\n"):
             safe_line += "\n"
         encoded = safe_line.encode("utf-8", errors="replace")
@@ -213,7 +213,7 @@ def _serialize_guardian_failure_record(
         "id": record_id,
         "thread_id": clean_thread_id,
         "created_at_ms": created_at_ms,
-    })
+    }, for_diagnostics=True)
     encoded = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
     return GuardianFailureRecord(
         id=record_id,
@@ -361,7 +361,7 @@ def _redact_url_credentials(raw: str) -> str:
             return f"{scheme}[REDACTED]@{host}{port}{parsed.path}"
     except ValueError:
         pass
-    return redact_secrets(text)
+    return redact_diagnostic_text(text)
 
 
 def collect_connectivity_diagnostics() -> bytes:
@@ -390,7 +390,7 @@ def collect_connectivity_diagnostics() -> bytes:
         if val:
             any_ca = True
             exists = os.path.exists(val)
-            lines.append(f"{key}={redact_secrets(val)} (exists={exists})")
+            lines.append(f"{key}={redact_diagnostic_text(val)} (exists={exists})")
     if not any_ca:
         lines.append("(system/certifi defaults)")
 
@@ -403,6 +403,8 @@ def collect_connectivity_diagnostics() -> bytes:
 
 
 def _safe_attachment_basename(filename: str) -> str:
+    if redact_diagnostic_text(filename) != filename:
+        return "attachment"
     raw = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
     if not raw or raw in {".", ".."}:
         return "attachment"
@@ -459,9 +461,28 @@ def _read_extra_file_attachment(path: Path, remaining_bytes: int) -> FeedbackAtt
     if size > remaining_bytes:
         raise ValueError(f"selected attachment {path} exceeds the remaining uncompressed size limit")
     raw = path.read_bytes()
-    if _is_text_like(path.name, None):
-        raw = redact_secrets(raw.decode("utf-8", errors="replace")).encode("utf-8")
     return FeedbackAttachment(filename=path.name, buffer=raw, content_type="text/plain")
+
+
+def _redact_text_attachment(attachment: FeedbackAttachment) -> bytes:
+    text = attachment.buffer.decode("utf-8", errors="replace")
+    suffix = Path(attachment.filename).suffix.lower()
+    content_type = (attachment.content_type or "").partition(";")[0].lower()
+
+    def clean_record(raw: str) -> str:
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            return redact_diagnostic_text(raw)
+        # A free-form HTTP header may be inside a JSON string. Mask that
+        # string before serialization, so adjacent error fields survive.
+        return json.dumps(redact_json_secrets(parsed, for_diagnostics=True), ensure_ascii=False)
+
+    if suffix in {".ndjson", ".jsonl"} or "ndjson" in content_type:
+        return "".join(clean_record(line) + "\n" for line in text.splitlines() if line.strip()).encode("utf-8")
+    if suffix == ".json" or content_type.endswith(("/json", "+json")):
+        return clean_record(text).encode("utf-8")
+    return redact_diagnostic_text(text).encode("utf-8")
 
 
 def save_feedback_archive(
@@ -482,7 +503,7 @@ def save_feedback_archive(
     if not parent.is_dir():
         raise FileNotFoundError(f"feedback save parent directory does not exist: {parent}")
 
-    redacted_report = redact_json_secrets(report)
+    redacted_report = redact_json_secrets(report, for_diagnostics=True)
     report_bytes = (json.dumps(redacted_report, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     remaining = max(0, int(max_bytes))
 
@@ -509,15 +530,13 @@ def save_feedback_archive(
                         attachment = item
                     payload_bytes = attachment.buffer
                     if _is_text_like(attachment.filename, attachment.content_type):
-                        payload_bytes = redact_secrets(
-                            payload_bytes.decode("utf-8", errors="replace")
-                        ).encode("utf-8")
+                        payload_bytes = _redact_text_attachment(attachment)
                     basename = _safe_attachment_basename(attachment.filename)
                     entry = f"attachments/{index:04d}/{basename}"
                     zf.writestr(entry, _consume(payload_bytes))
                     manifest.append({
                         "entry": entry,
-                        "filename": attachment.filename,
+                        "filename": basename,
                         "contentType": attachment.content_type,
                     })
                 manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
