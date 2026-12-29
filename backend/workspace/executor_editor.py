@@ -250,7 +250,12 @@ class ExecutorEditorService(ExecutorWorkspaceService):
             base = original_canonical if original_canonical is not None else original_cwd
             if canonical != base and _is_dangerous_path(canonical.relative_to(base)):
                 raise HTTPException(403, "Refusing to access protected path.")
-        if not self.context.turn_environment.is_remote and not in_workspace:
+        if not in_workspace and self.context.turn_environment.is_remote:
+            # A remote attachment owns its selected roots. The controller's
+            # local trust store cannot authorize a directory on that host.
+            if not any(canonical.is_relative_to(root) for root in self.workspace_roots):
+                raise HTTPException(403, "Git folder is outside the selected workspace roots.")
+        elif not in_workspace:
             from backend.workspace.trust import is_workspace_trusted
 
             if not is_workspace_trusted(canonical.to_local_path()):
@@ -867,19 +872,10 @@ class ExecutorEditorService(ExecutorWorkspaceService):
             current = (await run("branch", "--show-current")).stdout.decode("utf-8", errors="replace").strip()
             default = await default_base_branch(root, self)
             return {"is_git_repo": True, "branches": branches, "current_branch": current, "default_base_branch": default, **self.identity()}
-        if operation == "status":
+        if operation in {"status", "diff"}:
             from backend.config import PermissionSettings
             from backend.permissions.checker import PermissionChecker, _environment_path_check
 
-            prefix = (await run("rev-parse", "--show-prefix")).stdout.decode("utf-8", errors="replace").removesuffix("\n")
-            toplevel = self.resolve(verified.stdout.decode("utf-8", errors="replace").strip())
-            # Omit pathspec when inside a subdirectory so Git still reports
-            # renames/copies originating outside prefix (e.g. repo-root .env -> sub/renamed).
-            # Entries outside prefix are filtered out below so siblings are never disclosed.
-            status_args = ("status", "--porcelain=v1", "--branch", "-z", "--untracked-files=all")
-            if not prefix:
-                status_args = (*status_args, "--", ".")
-            result = parse_workspace_git_status_records((await run(*status_args)).stdout.decode("utf-8", errors="replace"))
             checker = getattr(self.context, "permission_checker", None)
             if checker is None:
                 checker = PermissionChecker(PermissionSettings(), None)
@@ -892,6 +888,16 @@ class ExecutorEditorService(ExecutorWorkspaceService):
             def readable(candidate):
                 return self.scope.resolve_access(candidate.uri).can_read and path_allowed(candidate.uri)
 
+        if operation == "status":
+            prefix = (await run("rev-parse", "--show-prefix")).stdout.decode("utf-8", errors="replace").removesuffix("\n")
+            toplevel = self.resolve(verified.stdout.decode("utf-8", errors="replace").strip())
+            # Omit pathspec when inside a subdirectory so Git still reports
+            # renames/copies originating outside prefix (e.g. repo-root .env -> sub/renamed).
+            # Entries outside prefix are filtered out below so siblings are never disclosed.
+            status_args = ("status", "--porcelain=v1", "--branch", "-z", "--untracked-files=all")
+            if not prefix:
+                status_args = (*status_args, "--", ".")
+            result = parse_workspace_git_status_records((await run(*status_args)).stdout.decode("utf-8", errors="replace"))
             for key in ("modified", "staged", "untracked"):
                 filtered = []
                 for raw_dest, raw_source in result[key]:
@@ -915,12 +921,12 @@ class ExecutorEditorService(ExecutorWorkspaceService):
             if base_ref != "HEAD":
                 baseline = (await run("merge-base", "HEAD", baseline)).stdout.decode("ascii").strip()
             changed = (await run("diff", "--relative", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", baseline, "--", name)).stdout.decode("utf-8", errors="replace").split("\0")
-            allowed_paths = [value for value in changed if value and self.scope.resolve_access(root.joinpath(value).uri).can_read]
+            allowed_paths = [value for value in changed if value and readable(root.joinpath(value))]
             patches = []
             if allowed_paths:
                 patches.append((await run("diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", baseline, "--", *allowed_paths)).stdout.decode("utf-8", errors="replace"))
             for value in (await run("ls-files", "--others", "--exclude-standard", "-z", "--", name)).stdout.decode("utf-8", errors="replace").split("\0"):
-                if value and self.scope.resolve_access(root.joinpath(value).uri).can_read:
+                if value and readable(root.joinpath(value)):
                     try:
                         contents = await self.read_file(root.joinpath(value).uri)
                     except HTTPException:

@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -601,55 +602,70 @@ def test_run_command_tool_executes_powershell_cmdlets_on_windows(tmp_path: Path)
     assert 'not recognized' not in result.content.lower()
 
 
-def test_legacy_search_and_git_tools_return_current_tool_result_shape(
-    tmp_path: Path,
-) -> None:
-    from backend.tools.git_tools import GitDiffTool, GitLogTool, GitStatusTool
+@pytest.fixture
+def git_command() -> str:
+    # Resolve Apple's developer-tools shim before entering the command sandbox.
+    if sys.platform == "darwin" and shutil.which("git") == "/usr/bin/git":
+        return shlex.quote(subprocess.check_output(["xcrun", "--find", "git"], text=True).strip())
+    return "git"
 
-    (tmp_path / "sample.py").write_text(
-        "def hello():\n    return 'world'\n", encoding="utf-8"
-    )
-    context = ToolExecutionContext(permission=PermissionContext(mode="bypass", source="test"), workspace_root=tmp_path)
+
+@pytest.fixture
+def git_command_tool(tmp_path: Path):
+    artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    try:
+        yield RunCommandTool(artifacts)
+    finally:
+        artifacts.shutdown()
+
+
+def test_search_and_git_commands_return_current_tool_result_shape(
+    tmp_path: Path, git_command: str, git_command_tool: RunCommandTool,
+) -> None:
+    sample = tmp_path / "sample.py"
+    sample.write_text("def hello():\n    return 'world'\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "sample.py"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "-c", "user.name=MiniCode test", "-c", "user.email=test@example.invalid",
+                    "commit", "--no-gpg-sign", "-qm", "initial sample"], cwd=tmp_path, check=True)
+    sample.write_text("def hello():\n    return 'changed'\n", encoding="utf-8")
+    context = _native_command_context(git_command_tool, tmp_path, sandbox_policy=SandboxPolicy(workspace_root=tmp_path))
 
     async def _exercise() -> list[ToolResult]:
         return [
-            await GitStatusTool(tmp_path).execute({}, context),
-            await GitDiffTool(tmp_path).execute({}, context),
-            await GitLogTool(tmp_path).execute({"limit": 1}, context),
+            await execute_command(git_command_tool, {"command": f"{git_command} {command}", "login": False}, context)
+            for command in ("status --short", "diff -- sample.py", "log -1 --oneline")
+        ] + [
             await GlobFilesTool(tmp_path).execute({"pattern": "*.py"}),
             await GrepFilesTool(tmp_path).execute({"pattern": "hello", "glob": "*.py"}),
         ]
 
     results = asyncio.run(_exercise())
-
     assert all(isinstance(result, ToolResult) for result in results)
     assert all(isinstance(result.content, str) for result in results)
+    for result, expected in zip(results, ("sample.py", "+    return 'changed'", "initial sample", "sample.py", "hello"), strict=True):
+        assert not result.is_error, result.content
+        assert expected in result.content
 
 
-def test_git_status_uses_execution_context_workspace_root(tmp_path: Path) -> None:
-    from backend.tools.git_tools import GitStatusTool
-
+def test_git_status_uses_execution_context_workspace_root(
+    tmp_path: Path, git_command: str, git_command_tool: RunCommandTool,
+) -> None:
     repo = tmp_path / "repo"
-    repo.mkdir()
     src = repo / "src"
-    src.mkdir()
+    src.mkdir(parents=True)
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     (src / "workspace-marker.txt").write_text("active workspace", encoding="utf-8")
+    (repo / "outside-selection.txt").write_text("sibling", encoding="utf-8")
     subprocess.run(["git", "add", "src/workspace-marker.txt"], cwd=repo, check=True)
 
-    async def _exercise() -> ToolResult:
-        return await GitStatusTool(Path.cwd()).execute(
-            {"path": "./src"},
-            context=ToolExecutionContext(
-                permission=PermissionContext(mode="bypass", source="test"),
-                workspace_root=repo,
-            ),
-        )
-
-    result = asyncio.run(_exercise())
-
-    assert result.is_error is False
+    context = _native_command_context(git_command_tool, repo, sandbox_policy=SandboxPolicy(workspace_root=repo))
+    result = asyncio.run(execute_command(git_command_tool, {
+        "command": f"{git_command} status --short -- .", "cwd": "./src", "login": False,
+    }, context))
+    assert result.is_error is False, result.content
     assert "workspace-marker.txt" in result.content
+    assert "outside-selection.txt" not in result.content
 
 
 def test_legacy_search_tools_use_execution_context_workspace_root(

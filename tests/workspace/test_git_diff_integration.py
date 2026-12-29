@@ -10,6 +10,7 @@ import pytest
 from backend.diff.git_integration import GitCommandError, get_uncommitted_diff, get_working_tree_diff, is_git_worktree
 from backend.diff.git_integration import get_staged_diff, get_untracked_files, stage_file, unstage_all, unstage_file
 from backend.services.workspace_api_service import workspace_git_diff_payload, workspace_git_status_payload, workspace_git_worktree_payload
+from backend.tests.executor.test_executor_editor_api import editor_server, executor_host
 from backend.workspace.worktree import WorktreeManager
 
 
@@ -71,49 +72,45 @@ def _init_repo(tmp_path) -> None:
     subprocess.run(["git", "config", "user.name", "MiniCode test"], cwd=tmp_path, check=True)
 
 
-def test_git_diff_tool_hides_denied_files_but_keeps_renegated_ones(
-    tmp_path, monkeypatch, run_real_git_without_platform_sandbox,
-) -> None:
-    """A denylist negation must not be swallowed by a broader deny pattern.
-
-    The default denylist denies ``.env.*`` and then re-allows ``.env.example``.
-    Translating the raw patterns into git pathspecs lost the negation, so a
-    tracked ``.env.example`` change was silently missing from every bare
-    git_diff while the permission checker considered it readable.
-    """
-
+@pytest.mark.asyncio
+async def test_executor_git_diff_hides_denied_files_but_keeps_renegated_ones(editor_server) -> None:
+    """The executor should apply the same path rules to Git status and diff."""
     from backend.config import PermissionSettings
     from backend.permissions.checker import PermissionChecker
-    from backend.tools.git_tools import GitDiffTool
-    from backend.sandbox import SandboxPolicy
 
-    monkeypatch.setattr("backend.tools.git_tools._run_git", run_real_git_without_platform_sandbox)
-    _init_repo(tmp_path)
-    for name in (".env", ".env.example", "keep.txt"):
-        (tmp_path / name).write_text("before\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "commit", "-qm", "initial"], cwd=tmp_path, check=True)
-    for name in (".env", ".env.example", "keep.txt"):
-        (tmp_path / name).write_text("before\nafter\n", encoding="utf-8")
+    root = editor_server.host.workspace
+    _init_repo(root)
+    names = (".env", ".env.example", "keep.txt")
+    for name in names:
+        (root / name).write_text("before\n", encoding="utf-8")
+    _git(root, "add", "--", *names)
+    _git(root, "commit", "--no-gpg-sign", "-qm", "initial")
+    for name in names:
+        (root / name).write_text(f"before\nafter {name}\n", encoding="utf-8")
 
     checker = PermissionChecker(PermissionSettings())
     assert checker.is_path_allowed(".env.example", context=None) is True
     assert checker.is_path_allowed(".env", context=None) is False
 
-    class _Ctx:
-        workspace_root = tmp_path
-        permission = None
-        permission_checker = checker
-        sandbox_policy = SandboxPolicy(workspace_root=tmp_path, readable_roots=(tmp_path,))
-        cancel_event = None
-
-    result = asyncio.run(GitDiffTool().execute({}, context=_Ctx()))
-
-    assert not result.is_error
-    assert "diff --git a/.env.example" in result.content
-    assert "diff --git a/keep.txt" in result.content
-    assert "diff --git a/.env\n" not in result.content
-    assert "diff --git a/.env " not in result.content
+    (root / ".env.local").write_text("private fixture\n", encoding="utf-8")
+    (root / "new.txt").write_text("added fixture\n", encoding="utf-8")
+    client, params = editor_server.client, editor_server.params
+    status = await client.get("/api/workspace/git/status", params=params)
+    assert status.status_code == 200, status.text
+    assert set(status.json()["modified"]) == {".env.example", "keep.txt"}
+    assert "new.txt" in status.json()["untracked"]
+    assert ".env.local" not in status.json()["untracked"]
+    result = await client.get("/api/workspace/git/diff", params=params)
+    assert result.status_code == 200, result.text
+    patch = result.json()["diff"]
+    assert "diff --git a/.env.example" in patch
+    assert "diff --git a/keep.txt" in patch
+    assert "diff --git a/.env\n" not in patch
+    assert "diff --git a/.env " not in patch
+    assert "+after .env\n" not in patch
+    assert "+added fixture" in patch
+    assert ".env.local" not in patch
+    assert "private fixture" not in patch
 
 
 def _git(root: Path, *args: str) -> str:
