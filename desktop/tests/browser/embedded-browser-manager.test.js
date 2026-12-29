@@ -2164,6 +2164,33 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
   assert.equal(savedRes.comments.length, 1);
   assert.equal(hostSends.at(-1).payload.type, "comment-overlay-saved");
 
+  const savedAttachment = await manager.commentOverlay({
+    ...target, action: "attach", commentId: savedRes.comment.id, text: "untrusted replacement",
+  });
+  assert.equal(savedAttachment.comment.text, "Increase contrast");
+  assert.equal((await manager.commentOverlay({ ...target, action: "attach", commentId: "absent" })).stale, true);
+
+  const retry = await manager.commentOverlay({ ...request, capturePreview: false });
+  const submit = { ...target, expectedUrl, action: "submit-direct", sessionId: retry.sessionId, text: "Recover after failure" };
+  let pendingClaim;
+  const waiting = manager.commentOverlay(submit, ({ active, comment, mode }) => {
+    assert.equal(active(), true);
+    assert.equal(mode, "send");
+    assert.equal(comment.text, submit.text);
+    return new Promise(resolve => { pendingClaim = () => resolve(active()); });
+  });
+  assert.equal((await manager.commentOverlay({ ...submit, text: "duplicate" }, () => true)).pending, true);
+  createdContents.url = "https://other.example/";
+  pendingClaim();
+  assert.equal((await waiting).sourceUnavailable, true);
+  createdContents.url = expectedUrl;
+  const retained = await manager.commentOverlay({ ...target, action: "list" });
+  assert.equal(retained.sessions.length, 1);
+  assert.equal(retained.sessions[0].text, submit.text);
+  assert.equal((await manager.commentOverlay(submit, ({ active }) => active())).routedToSource, true);
+  assert.equal((await manager.commentOverlay({ ...target, action: "list" })).sessions.length, 0);
+  await assert.rejects(manager.commentOverlay(submit, () => true), /session not found/);
+
   const session2 = await manager.commentOverlay({
     ...target,
     action: "open",

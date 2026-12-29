@@ -1285,6 +1285,98 @@ test("DESKTOP-03 & W9FDR-05: detachTarget preserves initialWorkspaceRoot, remote
   assert.equal(browserWin.isDestroyed(), true);
 });
 
+test("detached browser comments can be claimed once by the exact source while the document is still active", async (t) => {
+  const { manager } = windowFixture(t);
+  const source = await manager.createMainWindow();
+  const sourceId = manager.getWindowRecord(source).windowInstanceId;
+  const other = await manager.createNewWindow();
+  const detached = await manager.createNewWindow({
+    detached: true, detachedKind: "browser", sourceWindowInstanceId: sourceId,
+  });
+  const handlers = new Map();
+  let deadline;
+  const ipc = load("ipc-handlers.js", {
+    electron: { ipcMain: {
+      on: (key, fn) => handlers.set(key, fn),
+      handle: (key, fn) => handlers.set(key, fn),
+    } },
+  }, {
+    setTimeout: (fn, ms) => { assert.equal(ms, 5000); deadline = fn; },
+    clearTimeout() {},
+  });
+  const url = "https://example.org/app";
+  const target = { id: "tab-1", conversationId: "owner", expectedUrl: url };
+  const comment = { id: "note", text: "source only", url, previewDataUrl: "private image" };
+  let active = true;
+  let transferredFrom = sourceId;
+  ipc.init({
+    getWindowForSender: manager.getWindowForSender, getWindowRecord: manager.getWindowRecord,
+    getWindowByInstanceId: manager.getWindowByInstanceId, focusMainWindow: manager.focusMainWindow,
+    getRemoteDesktop: () => ({ invokes: () => false }),
+    embeddedBrowserManager: {
+      commentOverlay: (request, forward) => {
+        if (!forward) return { local: true };
+        assert.equal(request.window_instance_id, manager.getWindowRecord(detached).windowInstanceId);
+        return forward({ ...target, comment, mode: "send", transferredFrom, active: () => active });
+      },
+    },
+  });
+  ipc.registerIpcHandlers();
+  const call = (win, payload) => handlers.get("minicode:embeddedBrowser:commentOverlay")(
+    { sender: win.webContents, senderFrame: win.webContents.mainFrame }, payload);
+  const submit = () => call(detached, { ...target, action: "submit-direct", window_instance_id: "forged" });
+  const claim = () => {
+    const { channel, payload } = source.sent.at(-1);
+    assert.equal(channel, "minicode:embeddedBrowser:event");
+    assert.equal(payload.type, "comment-overlay-direct-submit");
+    assert.equal(payload.comment, undefined);
+    assert.equal(payload.url, url);
+    assert.ok(payload.commentTransferId);
+    return { ...target, action: "claim-submission", transferId: payload.commentTransferId };
+  };
+
+  assert.equal(call(source, { action: "submit-direct", sourceWindowInstanceId: sourceId }).local, true);
+  const first = submit();
+  const request = claim();
+  assert.equal(call(other, request).ok, false);
+  assert.equal(call(detached, request).ok, false);
+  assert.equal(call(source, { ...request, conversationId: "elsewhere" }).ok, false);
+  assert.equal(call(source, { ...request, id: "tab-2" }).ok, false);
+  assert.equal(call(source, { ...request, expectedUrl: "https://other.example/" }).ok, false);
+  const accepted = call(source, request);
+  assert.equal(accepted.mode, "send");
+  assert.equal(accepted.comment.text, comment.text);
+  assert.equal(accepted.comment.previewDataUrl, null);
+  assert.equal(await first, true);
+  assert.equal(call(source, request).ok, false);
+
+  const stale = submit();
+  active = false;
+  assert.equal(call(source, claim()).ok, false);
+  assert.equal(await stale, false);
+  active = true;
+  const declined = submit();
+  assert.equal(call(source, { ...claim(), decline: true }).ok, false);
+  assert.equal(await declined, false);
+  const timeout = submit();
+  const expired = claim();
+  deadline();
+  assert.equal(await timeout, false);
+  assert.equal(call(source, expired).ok, false);
+
+  transferredFrom = "different-source";
+  assert.equal(await submit(), false);
+  transferredFrom = sourceId;
+  manager.getWindowRecord(source).remoteHostId = "remote";
+  assert.equal(await submit(), false);
+  manager.getWindowRecord(source).remoteHostId = null;
+  const pending = submit();
+  source.destroy();
+  assert.equal(await pending, false);
+  assert.equal(await submit(), false);
+  assert.equal(other.sent.some(({ payload }) => payload?.commentTransferId), false);
+});
+
 test("W10DW7-02: restoreDetachedTarget and focusSourceWindow reject non-detached callers, isolate remoteHostId, validate browser URLs before transfer, and normalize remote paths", async (t) => {
   const { manager } = windowFixture(t);
   const dispatched = [];

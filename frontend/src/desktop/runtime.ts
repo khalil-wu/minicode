@@ -525,6 +525,7 @@ export interface EmbeddedBrowserState {
   zoomPercent?: number;
   showBanner?: boolean;
   commentOverlay?: BrowserCommentOverlaySession;
+  commentTransferId?: string;
   comment?: BrowserSavedComment;
   comments?: BrowserSavedComment[];
   commentId?: string;
@@ -2128,11 +2129,15 @@ export interface MiniCodeDesktop {
         | "save"
         | "submit"
         | "submit-direct"
+        | "attach"
+        | "claim-submission"
         | "delete-comment"
         | "close"
         | "cancel";
       sessionId?: string;
       commentId?: string;
+      transferId?: string;
+      decline?: boolean;
       primaryAnchor?: Partial<BrowserOverlayAnchor>;
       anchor?: Partial<BrowserOverlayAnchor> | null;
       additionalAnchors?: Array<Partial<BrowserOverlayAnchor>>;

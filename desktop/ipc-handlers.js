@@ -2675,7 +2675,67 @@ function registerIpcHandlers() {
     return embeddedBrowser?.runNavigationAction(browserPayload(_event, payload), { manualNavigation: true }) ?? false;
   }));
   ipcMain.handle("minicode:embeddedBrowser:pageCommand", withMainSender("minicode:embeddedBrowser:pageCommand", (event, payload) => embeddedBrowser.runPageCommand(browserPayload(event, payload))));
-  ipcMain.handle("minicode:embeddedBrowser:commentOverlay", withMainSender("minicode:embeddedBrowser:commentOverlay", (event, payload) => embeddedBrowser.commentOverlay(browserPayload(event, payload))));
+  // 49173 lleC.A waits up to 5s for the original browser-comment
+  // consumer. Never substitute the last focused or another same-host window.
+  const commentTransfers = new Map();
+  const handOffComment = (win, record, { id, conversationId, transferredFrom, comment, mode, active }) => {
+    const sourceId = record.sourceWindowInstanceId;
+    const source = sourceId && ctx.getWindowByInstanceId?.(sourceId);
+    const available = () => {
+      if (!source || source === win || source.isDestroyed() || win.isDestroyed()
+          || source.webContents.isDestroyed?.() || source.webContents.isLoadingMainFrame?.()
+          || source.webContents.isCrashed?.() || transferredFrom !== sourceId) return false;
+      const owner = getWindowRecord(source);
+      return owner?.windowInstanceId === sourceId && owner.detachedKind !== "browser"
+        && (owner.remoteHostId ?? null) === (record.remoteHostId ?? null)
+        && !owner.unloadIntent && !owner.closeDialogPending && active();
+    };
+    if (!available()) return false;
+    return new Promise(resolve => {
+      const transferId = crypto.randomUUID();
+      const finish = accepted => {
+        clearTimeout(timeout);
+        commentTransfers.delete(transferId);
+        win.off("closed", cancel);
+        source.off("closed", cancel);
+        resolve(accepted);
+      };
+      const cancel = () => finish(false);
+      const timeout = setTimeout(cancel, 5000);
+      win.once("closed", cancel);
+      source.once("closed", cancel);
+      commentTransfers.set(transferId, (target, request) => {
+        if (target !== source || id !== request.id || conversationId !== request.conversationId
+            || request.expectedUrl !== comment.url) return { ok: false };
+        if (request.decline || !available()) {
+          cancel();
+          return { ok: false };
+        }
+        finish(true);
+        // The source only needs text and anchors, never a guest screenshot.
+        return { ok: true, comment: { ...comment, previewDataUrl: null }, mode };
+      });
+      try {
+        ctx.focusMainWindow(source);
+        source.webContents.send("minicode:embeddedBrowser:event", {
+          id, conversationId, type: "comment-overlay-direct-submit", commentTransferId: transferId,
+          url: comment.url, title: "", loading: false, canGoBack: false, canGoForward: false,
+        });
+      } catch {
+        cancel();
+      }
+    });
+  };
+  ipcMain.handle("minicode:embeddedBrowser:commentOverlay", withMainSender("minicode:embeddedBrowser:commentOverlay", (event, payload) => {
+    const win = getWin(event);
+    const record = getWindowRecord(win);
+    if (payload?.action === "claim-submission") {
+      return commentTransfers.get(payload.transferId)?.(win, payload) ?? { ok: false };
+    }
+    const forward = record.detached && record.detachedKind === "browser"
+      ? request => handOffComment(win, record, request) : undefined;
+    return embeddedBrowser.commentOverlay(browserPayload(event, payload), forward);
+  }));
   ipcMain.handle("minicode:embeddedBrowser:designOverlay", withMainSender("minicode:embeddedBrowser:designOverlay", (event, payload) => embeddedBrowser.designOverlay(browserPayload(event, payload))));
   ipcMain.handle("minicode:embeddedBrowser:recover", withMainSender("minicode:embeddedBrowser:recover", (event, payload) => embeddedBrowser.recover(browserPayload(event, payload))));
   ipcMain.handle("minicode:embeddedBrowser:downloads", withMainSender("minicode:embeddedBrowser:downloads", () => embeddedBrowser.listDownloads()));

@@ -51,6 +51,7 @@ export function BrowserCommentOverlay({
     const fn = desktop()?.embeddedBrowser?.commentOverlay;
     if (!fn) throw new Error(isEn ? "Comment overlay IPC is unavailable." : "当前环境不支持页面评论气泡 IPC。");
     const result = await fn({ id: tabId, conversationId, expectedUrl: url, ...payload });
+    if (result?.sourceUnavailable) throw new Error(isEn ? "The source chat is unavailable. Your comment is still here." : "原聊天窗口不可用，已保留评论。");
     if (result?.ok === false) throw new Error(isEn ? "The page changed. Select the target again." : "浏览器页面已经变化，请重新选择批注位置。");
     return result;
   }, [conversationId, isEn, tabId, url]);
@@ -227,7 +228,7 @@ export function BrowserCommentOverlay({
       if (comment) {
         if (mode === "submit-direct") {
           onClose();
-          await onSubmitComment(comment, "send");
+          if (!result.routedToSource) await onSubmitComment(comment, "send");
         } else {
           pushToast(isEn ? "Comment pinned on page." : "已在页面中固定评论气泡。", "success");
         }
@@ -253,6 +254,22 @@ export function BrowserCommentOverlay({
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleAttach = async (item: BrowserSavedComment) => {
+    if (busy || !canSubmitToChat || finalizing.current) return;
+    finalizing.current = true;
+    setBusy("attach");
+    setError("");
+    try {
+      const result = await callOverlay({ action: "attach", commentId: item.id });
+      if (!result.routedToSource && result.comment) await onSubmitComment(result.comment as BrowserSavedComment, "attach");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      finalizing.current = false;
       setBusy(null);
     }
   };
@@ -431,8 +448,8 @@ export function BrowserCommentOverlay({
                 <button
                   type="button"
                   className="mc-browser-comment-btn"
-                  disabled={!canSubmitToChat}
-                  onClick={() => void onSubmitComment(comment, "attach")}
+                  disabled={!canSubmitToChat || busy !== null}
+                  onClick={() => void handleAttach(comment)}
                 >
                   {isEn ? "Add to chat" : "加入对话"}
                 </button>
