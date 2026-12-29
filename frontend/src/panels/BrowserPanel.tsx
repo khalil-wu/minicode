@@ -3127,28 +3127,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         />
       )}
 
-      {zoomBanner !== null && activeTab.url && (
-        <div
-          className="mc-browser-zoom-banner"
-          role="status"
-          data-browser-zoom-banner="true"
-          onMouseEnter={() => zoom.hoverBanner(true)}
-          onMouseLeave={() => zoom.hoverBanner(false)}
-        >
-          <button type="button" aria-label={t("缩小")} onClick={() => zoom.stepZoom(-1)}>
-            <Minus size={13} />
-          </button>
-          <span className="mc-browser-zoom-banner-value">{zoomBanner}%</span>
-          <button type="button" aria-label={t("放大")} onClick={() => zoom.stepZoom(1)}>
-            <Plus size={13} />
-          </button>
-          <button type="button" className="mc-browser-zoom-banner-reset" disabled={zoomBanner === 100} onClick={zoom.resetZoom}>
-            <RotateCcw size={12} />
-            <span>{locale === "en-US" ? "Reset" : "重置"}</span>
-          </button>
-        </div>
-      )}
-
       {activeTab.url && (
         <BrowserAgentControlBar
           conversationId={conversationId}
@@ -3165,6 +3143,28 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       )}
 
       <div ref={surfaceRef} className="mc-browser-surface" data-empty={!activeTab.url ? "true" : "false"} data-device={Boolean(viewport && activeTab.url)}>
+        {/* Codex 49173 webview 853387/eD: eT sits inside the viewport, below every header row. */}
+        {zoomBanner !== null && activeTab.url && (
+          <div
+            className="mc-browser-zoom-banner"
+            role="status"
+            data-browser-zoom-banner="true"
+            onMouseEnter={() => zoom.hoverBanner(true)}
+            onMouseLeave={() => zoom.hoverBanner(false)}
+          >
+            <button type="button" aria-label={t("缩小")} onClick={() => zoom.stepZoom(-1)}>
+              <Minus size={13} />
+            </button>
+            <span className="mc-browser-zoom-banner-value">{zoomBanner}%</span>
+            <button type="button" aria-label={t("放大")} onClick={() => zoom.stepZoom(1)}>
+              <Plus size={13} />
+            </button>
+            <button type="button" className="mc-browser-zoom-banner-reset" disabled={zoomBanner === 100} onClick={zoom.resetZoom}>
+              <RotateCcw size={12} />
+              <span>{locale === "en-US" ? "Reset" : "重置"}</span>
+            </button>
+          </div>
+        )}
         {activeTab.url && (
           <BrowserAgentCursorLayer
             conversationId={conversationId}

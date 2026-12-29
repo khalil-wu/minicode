@@ -3478,6 +3478,7 @@ describe("BrowserPanel", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       show();
+      expect(banner()!.parentElement).toBe(document.querySelector(".mc-browser-surface"));
       expect((within(banner()!).getByRole("button", { name: "重置" }) as HTMLButtonElement).disabled).toBe(true);
       act(() => vi.advanceTimersByTime(1999));
       expect(banner()).not.toBeNull();

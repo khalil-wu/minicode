@@ -991,7 +991,7 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-diagnostic-actions button { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 12px; border: 1px solid var(--border-subtle); border-radius: 7px; background: var(--surface-page); color: var(--text-primary); cursor: pointer; font-size: var(--text-xs); }
 .mc-browser-diagnostic-actions .mc-browser-diagnostic-primary { background: var(--accent-primary); border-color: var(--accent-primary); color: var(--text-on-accent); }
 
-.mc-browser-zoom-banner { position: absolute; top: 48px; right: 12px; z-index: var(--z-popover); display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--border-subtle); border-radius: 999px; box-shadow: var(--shadow-medium); background: var(--surface-page); color: var(--text-primary); font-size: var(--text-xs); }
+.mc-browser-zoom-banner { position: absolute; top: 12px; right: 12px; z-index: var(--z-popover); display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--border-subtle); border-radius: 999px; box-shadow: var(--shadow-medium); background: var(--surface-page); color: var(--text-primary); font-size: var(--text-xs); }
 .mc-browser-zoom-banner button { display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; color: inherit; cursor: pointer; padding: 2px 4px; border-radius: 5px; }
 .mc-browser-zoom-banner button:hover { background: var(--surface-hover); }
 .mc-browser-zoom-banner-value { font-variant-numeric: tabular-nums; min-width: 38px; text-align: center; }
