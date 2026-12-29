@@ -11,7 +11,7 @@ const { FileMatcher, copyFiles, getFileMatchers, getMainFileMatchers, getNodeMod
 const { NodeModuleCopyHelper } = require("app-builder-lib/out/util/NodeModuleCopyHelper");
 const { excludeLocalAppDependencies, verifyAppDependencies } = require("../../scripts/release-identity");
 const { doMergeConfigs } = require("app-builder-lib/out/util/config/config");
-const { preparePackagedMacPty } = require("../../scripts/verify-release-after-pack");
+const { preparePackagedMacPty, verifyPackagedMacPty } = require("../../scripts/verify-release-after-pack");
 const { prepareWindowsCodeMode, verifyCodeModeRuntime } = require("../../scripts/prepare-code-mode-runtime");
 const { isWindowsOnlyResource } = require("../../scripts/verify-release-before-pack");
 const { resolveSwiftCompiler } = require("../../scripts/compile-swift-helper");
@@ -421,4 +421,48 @@ test("the macOS PTY gate requires an unpacked pair, fixes the packaged mode and 
   assert.equal(fs.statSync(helper).mode & 0o777, 0o755);
   assert.equal(fs.statSync(source).mode & 0o777, 0o644);
   assert.throws(() => preparePackagedMacPty(resources, "x64"), /node-pty addon/);
+  // A present build/Release addon can still fail to load. node-pty next
+  // tries lib/build/Release and later the platform prebuild.
+  const root = path.resolve(dir, "../..");
+  const fallbacks = [path.join(root, "build/Release"), path.join(root, "lib/build/Release"), dir];
+  for (const location of fallbacks) {
+    fs.mkdirSync(location, { recursive: true });
+    fs.writeFileSync(path.join(location, "pty.node"), "native");
+    fs.copyFileSync(source, path.join(location, "spawn-helper"));
+  }
+  fs.unlinkSync(helper);
+  fs.symlinkSync(source, helper);
+  assert.throws(verify, /linked/);
+  assert.equal(fs.statSync(path.join(fallbacks[0], "spawn-helper")).mode & 0o777, 0o644);
+  fs.unlinkSync(helper);
+  fs.copyFileSync(source, helper);
+  verify();
+  for (const location of fallbacks) {
+    assert.equal(fs.statSync(path.join(location, "spawn-helper")).mode & 0o7777, 0o755);
+  }
+});
+
+test("the macOS PTY architecture and execution gate is read-only after packaging", {
+  skip: process.platform !== "darwin",
+}, t => {
+  const resources = fs.mkdtempSync(path.join(os.tmpdir(), "signed-pty-check-"));
+  t.after(() => fs.rmSync(resources, { recursive: true, force: true }));
+  const moduleRoot = path.dirname(require.resolve("node-pty/package.json"));
+  const dir = path.join(resources, "app.asar.unpacked/node_modules/node-pty/build/Release");
+  fs.mkdirSync(dir, { recursive: true });
+  const source = ["build/Release", "build/Debug", "prebuilds/darwin-" + process.arch]
+    .map(folder => path.join(moduleRoot, folder)).find(folder => fs.existsSync(path.join(folder, "pty.node")));
+  assert.ok(source, "Missing installed macOS node-pty binaries");
+  const helper = path.join(dir, "spawn-helper");
+  for (const name of ["pty.node", "spawn-helper"]) fs.copyFileSync(path.join(source, name), path.join(dir, name));
+  const verify = () => verifyPackagedMacPty(resources, process.arch);
+  preparePackagedMacPty(resources, process.arch);
+  verify();
+  fs.chmodSync(helper, 0o644);
+  assert.throws(verify, /EACCES|permission denied/);
+  assert.equal(fs.statSync(helper).mode & 0o777, 0o644);
+  fs.unlinkSync(helper);
+  fs.writeFileSync(helper, "invalid native binary");
+  fs.chmodSync(helper, 0o755);
+  assert.throws(verify, /Cannot verify node-pty architecture/);
 });
