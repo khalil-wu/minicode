@@ -7,6 +7,8 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
@@ -81,15 +83,8 @@ def _synchronized_store_mutation(method):
 
     @wraps(method)
     def wrapper(self, *args, **kwargs):
-        self.root.parent.mkdir(parents=True, exist_ok=True)
-        with self._mutation_lock:
-            try:
-                return method(self, *args, **kwargs)
-            finally:
-                if method.__name__ not in {"list", "active"}:
-                    from backend.plugins.manifest import invalidate_plugin_store_cache
-
-                    invalidate_plugin_store_cache(self.root)
+        with self.locked():
+            return method(self, *args, **kwargs)
 
     return wrapper
 
@@ -139,6 +134,13 @@ class PluginStore:
         self._mutation_lock = FileLock(str(_store_lock_path(self.root)), timeout=60)
         if create:
             self.root.mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def locked(self) -> Iterator[None]:
+        """Keep related reads under the same reentrant cross-process store lock."""
+        self.root.parent.mkdir(parents=True, exist_ok=True)
+        with self._mutation_lock:
+            yield
 
     def version_path(self, marketplace: str, name: str, version: str) -> Path:
         market_segment = _safe_segment(marketplace)

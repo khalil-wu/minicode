@@ -14,7 +14,7 @@ from backend.plugins.layout import (
     is_safe_plugin_manifest_path,
     plugin_manifest_path,
 )
-from backend.plugins.manifest import plugin_directory_for_manifest
+from backend.plugins.manifest import _PluginStoreSnapshot, plugin_directory_for_manifest
 
 # Compatibility seam for tests that monkeypatch backend.commands.plugins.STATE_ROOT.
 # Leave unset (None) so production and config-isolated callers always resolve
@@ -50,7 +50,9 @@ def default_plugin_roots() -> list[Path]:
     return unique
 
 
-def _iter_plugin_manifests(plugin_roots: Iterable[Path]) -> list[Path]:
+def _iter_plugin_manifests(
+    plugin_roots: Iterable[Path], *, stores: _PluginStoreSnapshot | None = None,
+) -> list[Path]:
     """Discover active MiniCode plugin manifests deterministically.
 
     Marketplace materializations use ``<marketplace>/<plugin>/<version>`` with
@@ -82,13 +84,16 @@ def _iter_plugin_manifests(plugin_roots: Iterable[Path]) -> list[Path]:
                 root_found = find_plugin_manifest_path(root)
                 if root_found is not None:
                     candidates.append(root_found)
-                candidates.extend(_active_versioned_manifests(root))
+                candidates.extend(_active_versioned_manifests(root, stores=stores))
                 cache_dir = root / "cache"
                 if cache_dir.is_dir() and not cache_dir.is_symlink():
-                    candidates.extend(_active_versioned_manifests(cache_dir))
+                    candidates.extend(_active_versioned_manifests(cache_dir, stores=stores))
         for candidate in candidates:
             resolved_manifest = find_plugin_manifest_path(plugin_directory_for_manifest(candidate))
             if resolved_manifest is None:
+                continue
+            if stores is not None and candidate in stores.contents and candidate != resolved_manifest:
+                # A concurrent replacement changed the manifest layout after the locked read.
                 continue
             key = canonical_file_path_key(resolved_manifest)
             if key in seen:
@@ -98,7 +103,7 @@ def _iter_plugin_manifests(plugin_roots: Iterable[Path]) -> list[Path]:
     return sorted(manifests, key=lambda path: str(path).casefold())
 
 
-def _active_versioned_manifests(root: Path) -> list[Path]:
+def _active_versioned_manifests(root: Path, *, stores: _PluginStoreSnapshot | None = None) -> list[Path]:
     # The canonical store validates metadata, selectors and path provenance
     # before exposing an active record.  Do not bypass that boundary by
     # globbing a forged ``<market>/<plugin>/<version>`` directory directly.
@@ -108,7 +113,10 @@ def _active_versioned_manifests(root: Path) -> list[Path]:
         try:
             from backend.plugins.store import PluginStore
 
-            records = PluginStore(root).list(active_only=True)
+            store = PluginStore(root)
+            if stores is not None:
+                return stores.manifests(store)
+            records = store.list(active_only=True)
         except Exception:
             return []
         result: list[Path] = []
