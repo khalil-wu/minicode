@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useAppStore } from "../stores";
 import { getWebSocket } from "./useWebSocket";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
@@ -15,14 +15,27 @@ export type OfficialAgentSelection = {
 type Snapshot = { owner: string; selection?: OfficialAgentSelection; error?: string };
 const changedEvent = "official-agents:connections-changed";
 
-const cachedSelections = new Map<string, OfficialAgentSelection>();
+const selectionOwner = (sessionId: string | undefined, conversationId: string | null | undefined, connected: boolean) =>
+  connected && sessionId && conversationId ? JSON.stringify([sessionId, conversationId]) : "";
+class SelectionRevoked extends Error {}
+const readSelection = async (response: Response): Promise<OfficialAgentSelection> => {
+  if (!response.ok) {
+    const message = errorMessageFromResponseText(await response.text(), response.statusText);
+    if ([401, 403, 404, 410].includes(response.status)) throw new SelectionRevoked(message);
+    throw new Error(message);
+  }
+  return await response.json() as OfficialAgentSelection;
+};
+
+// The composer observes the active reader's answer. A conversation ID may recur
+// after a reconnect, or after a different backend takes over the same window.
+let cachedSelection: { owner: string; reader: symbol; selection: OfficialAgentSelection } | undefined;
 const cacheListeners = new Set<() => void>();
 const notifySelectionCache = () => { for (const listener of cacheListeners) listener(); };
-const writeSelectionCache = (conversationId: string | null | undefined, selection: OfficialAgentSelection | undefined) => {
-  const key = String(conversationId || "").trim();
-  if (!key) return;
-  if (selection) cachedSelections.set(key, selection);
-  else cachedSelections.delete(key);
+const writeSelectionCache = (owner: string, reader: symbol, selection?: OfficialAgentSelection) => {
+  if (selection) cachedSelection = { owner, reader, selection };
+  else if (cachedSelection?.reader === reader) cachedSelection = undefined;
+  else return;
   notifySelectionCache();
 };
 const subscribeSelectionCache = (listener: () => void) => {
@@ -30,18 +43,18 @@ const subscribeSelectionCache = (listener: () => void) => {
   return () => { cacheListeners.delete(listener); };
 };
 
-/** Reactive read of the last fetched official-account binding for a conversation (shared by FooterRow, Composer, ChatPane). */
 export function useCachedOfficialAgentSelection(conversationId: string | null | undefined): OfficialAgentSelection | undefined {
-  const key = String(conversationId || "").trim();
+  const connected = useAppStore(state => state.isConnected);
+  const owner = selectionOwner(getWebSocket()?.sessionId, conversationId, connected);
   return useSyncExternalStore(
     subscribeSelectionCache,
-    () => (key ? cachedSelections.get(key) : undefined),
+    () => cachedSelection?.owner === owner ? cachedSelection.selection : undefined,
     () => undefined,
   );
 }
 
 export const resetOfficialSelectionCacheForTests = () => {
-  cachedSelections.clear();
+  cachedSelection = undefined;
   notifySelectionCache();
 };
 
@@ -65,9 +78,10 @@ export function useOfficialAgentSelection(visible: boolean) {
   const isConnected = useAppStore(state => state.isConnected);
   const blocked = useAppStore(state => Boolean(state.pendingConversationSwitchId) || state.isStreaming);
   const sessionId = getWebSocket()?.sessionId;
-  const owner = conversationId && sessionId && isConnected ? JSON.stringify([sessionId, conversationId]) : "";
+  const owner = selectionOwner(sessionId, conversationId, isConnected);
   const active = visible && Boolean(owner);
-  const currentOwner = useRef(""); currentOwner.current = active ? owner : "";
+  const reader = useMemo(() => Symbol(), [active, owner]);
+  const currentReader = useRef<symbol>();
   const request = useRef<AbortController>();
   const epoch = useRef(0);
   const mutation = useRef<symbol>();
@@ -80,25 +94,25 @@ export function useOfficialAgentSelection(visible: boolean) {
   }, [conversationId, sessionId]);
 
   const read = useCallback(() => {
-    if (!active || mutation.current) return;
+    if (!active || currentReader.current !== reader || mutation.current) return;
     request.current?.abort(); const controller = request.current = new AbortController(), revision = ++epoch.current;
-    void fetchWithTimeout(route(), { headers: authHeaders(), signal: controller.signal, cache: "no-store" }).then(async response => {
-      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      return await response.json() as OfficialAgentSelection;
-    }).then(selection => {
-      if (!controller.signal.aborted && currentOwner.current === owner && epoch.current === revision) {
+    void fetchWithTimeout(route(), { headers: authHeaders(), signal: controller.signal, cache: "no-store" })
+      .then(readSelection).then(selection => {
+        if (controller.signal.aborted || currentReader.current !== reader || epoch.current !== revision) return;
         setSnapshot({ owner, selection });
-        writeSelectionCache(conversationId, selection);
-      }
-    }).catch((error: unknown) => {
-      if (!controller.signal.aborted && currentOwner.current === owner && epoch.current === revision) setSnapshot(previous => ({
-        ...(previous.owner === owner ? previous : {}), owner, error: error instanceof Error ? error.message : String(error),
-      }));
-    });
-  }, [active, owner, route]);
+        writeSelectionCache(owner, reader, selection);
+      }).catch((error: unknown) => {
+        if (controller.signal.aborted || currentReader.current !== reader || epoch.current !== revision) return;
+        if (error instanceof SelectionRevoked) writeSelectionCache(owner, reader);
+        setSnapshot(previous => ({
+          ...(previous.owner === owner && !(error instanceof SelectionRevoked) ? previous : {}),
+          owner, error: error instanceof Error ? error.message : String(error),
+        }));
+      });
+  }, [active, owner, reader, route]);
 
   useEffect(() => {
-    currentOwner.current = active ? owner : "";
+    currentReader.current = active ? reader : undefined;
     setBusy(false); mutation.current = undefined;
     // The retained settings page can miss a rebind while hidden. A previous
     // null binding must not authorize an API save on the next visit.
@@ -107,16 +121,17 @@ export function useOfficialAgentSelection(visible: boolean) {
     read(); window.addEventListener(changedEvent, read);
     return () => {
       window.removeEventListener(changedEvent, read);
-      currentOwner.current = ""; epoch.current += 1; request.current?.abort(); mutation.current = undefined;
+      currentReader.current = undefined; writeSelectionCache(owner, reader);
+      epoch.current += 1; request.current?.abort(); mutation.current = undefined;
     };
-  }, [active, owner, read]);
+  }, [active, owner, read, reader]);
 
   const mutate = useCallback(async (method: "PATCH" | "PUT" | "DELETE", body?: Record<string, unknown>, onSuccess?: () => void) => {
-    if (!active || blocked || mutation.current || !owner) return false;
+    if (!active || currentReader.current !== reader || blocked || mutation.current || !owner) return false;
     const operation = mutation.current = Symbol(); setBusy(true);
     epoch.current += 1; request.current?.abort();
     const controller = request.current = new AbortController();
-    const owned = () => currentOwner.current === owner && mutation.current === operation;
+    const owned = () => currentReader.current === reader && mutation.current === operation;
     try {
       const response = await fetchWithTimeout(route(), {
         method,
@@ -124,23 +139,28 @@ export function useOfficialAgentSelection(visible: boolean) {
         ...(body ? { body: JSON.stringify(body) } : {}),
         signal: controller.signal,
       });
-      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      const selection = await response.json() as OfficialAgentSelection;
+      const selection = await readSelection(response);
       if (owned()) {
         setSnapshot({ owner, selection });
-        writeSelectionCache(conversationId, selection);
+        writeSelectionCache(owner, reader, selection);
         onSuccess?.();
         return true;
       }
       return false;
     } catch (error) {
-      if (owned()) pushToast(error instanceof Error ? error.message : String(error), "error");
+      if (owned()) {
+        if (error instanceof SelectionRevoked) {
+          writeSelectionCache(owner, reader);
+          setSnapshot({ owner, error: error.message });
+        }
+        pushToast(error instanceof Error ? error.message : String(error), "error");
+      }
       return false;
     } finally { if (owned()) { mutation.current = undefined; setBusy(false); } }
-  }, [active, blocked, conversationId, owner, route]);
+  }, [active, blocked, owner, reader, route]);
 
   const select = useCallback(async (model: string, reasoning_effort?: string | null): Promise<boolean> => {
-    if (!active || blocked || mutation.current || !current?.selection?.binding || current.selection.unavailable_reason) {
+    if (!active || currentReader.current !== reader || blocked || mutation.current || !current?.selection?.binding || current.selection.unavailable_reason) {
       return false;
     }
     const currentEffort = current.selection.binding.reasoning_effort ?? undefined;
@@ -149,7 +169,7 @@ export function useOfficialAgentSelection(visible: boolean) {
       return true;
     }
     return mutate("PATCH", { model, ...(reasoning_effort !== undefined ? { reasoning_effort } : {}) }, notifyOfficialAgentsChanged);
-  }, [active, blocked, current?.selection?.binding, current?.selection?.unavailable_reason, mutate]);
+  }, [active, blocked, current?.selection?.binding, current?.selection?.unavailable_reason, mutate, reader]);
 
   const rebind = useCallback(async (connectionId: string, model: string, reasoning_effort?: string | null) => {
     return mutate("PUT", {
