@@ -5,6 +5,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
 import { FileTypeHandlersTab } from "./FileTypeHandlersTab";
+import { BrowserPluginLinks } from "./BrowserPluginLinks";
+import * as toast from "./ToastContainer";
 import { SettingsCenter } from "./SettingsCenter";
 import {
   BUILT_IN_VIEWER_SELECTION,
@@ -12,6 +14,8 @@ import {
   matchDeepLinkPattern,
   matchingFileViewers,
   MCP_DEEP_LINK_SERVER_PREFIX,
+  pluginLinkGroups,
+  pluginLinkPreferenceKey,
   pluginViewerIdentity,
   preferredViewerStorageKey,
   resolvePreferredFileViewer,
@@ -226,6 +230,28 @@ afterEach(() => {
 });
 
 describe("plugin viewer preferences core logic", () => {
+  it("groups only matching bound origins by host and plugin, without adding associations", () => {
+    const viewer = { ...URL_VIEWER_A, patterns: ["https://owned.invalid/*", "http://other.invalid:8800/*"] };
+    const standalone = { ...viewer, pluginId: null };
+    expect(pluginLinkPreferenceKey(standalone)).toBe(
+      'mcp-plugin-links:{"hostId":"local","serverName":"owned-app","projectConfigScope":null}',
+    );
+    const valid = {
+      [MCP_DEEP_LINK_SERVER_PREFIX + "https://owned.invalid"]: viewer.serverKey,
+      [MCP_DEEP_LINK_SERVER_PREFIX + "http://other.invalid:8800"]: viewer.serverKey,
+    };
+    const extra = {
+      [MCP_DEEP_LINK_SERVER_PREFIX + "https://owned.invalid/path"]: viewer.serverKey,
+      [MCP_DEEP_LINK_SERVER_PREFIX + "https://somewhere.invalid"]: viewer.serverKey,
+      [MCP_DEEP_LINK_SERVER_PREFIX + "not a url"]: viewer.serverKey,
+    };
+    const catalog = { hostId: "local", fileViewers: [], urlViewers: [viewer, viewer, { ...viewer, hostId: "remote" }] };
+    expect(pluginLinkGroups(catalog, extra)).toEqual([]);
+    expect(pluginLinkGroups(catalog, { ...valid, ...extra })).toEqual([{
+      key: 'mcp-plugin-links:["local","plugin.owned-app"]', viewer, sites: ["http://other.invalid:8800", "owned.invalid"],
+    }]);
+  });
+
   it("matches longest compound extension before shorter suffix and validates installed identity", () => {
     const gzViewer: PluginFileViewer = { ...ALPHA_VIEWER, server: "gz", extensions: ["gz"] };
     const tarGzViewer: PluginFileViewer = { ...BETA_VIEWER, server: "targz", extensions: ["tar.gz"] };
@@ -909,6 +935,78 @@ describe("Open-chain consumption for plugin file and URL viewers", () => {
       workspaceRoot: "/workspace",
       targetId: "vscode",
     });
+  });
+
+  it("retains bindings when toggled off, routes to the browser, and reopens a plugin only after re-enabling", async () => {
+    const origin = MCP_DEEP_LINK_SERVER_PREFIX + "https://owned.invalid";
+    const saved = { [origin]: URL_VIEWER_A.serverKey };
+    const { openExternal, settingsRequests, getPrefs } = createDesktopStub({
+      initialPreferredUrlViewers: saved,
+      catalogs: { local: { hostId: "local", fileViewers: [], urlViewers: [URL_VIEWER_A] } },
+    });
+    const first = render(<BrowserPluginLinks />);
+    const toggle = await screen.findByRole("switch", { name: "Owned App plugin" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    first.unmount();
+    expect(getPrefs().preferredUrlViewers).toEqual(saved);
+    await openPreferredWebLink("https://owned.invalid/docs", "conv-1");
+    expect(openExternal).toHaveBeenCalledWith("https://owned.invalid/docs");
+    expect(settingsRequests.some(item => item.action === "open-plugin-viewer")).toBe(false);
+    render(<BrowserPluginLinks />);
+    const restored = await screen.findByRole("switch", { name: "Owned App plugin" });
+    expect(restored.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(restored);
+    await waitFor(() => expect(restored.getAttribute("aria-checked")).toBe("true"));
+    await openPreferredWebLink("https://owned.invalid/docs", "conv-1");
+    expect(settingsRequests.filter(item => item.action === "open-plugin-viewer")).toHaveLength(1);
+    expect(openExternal).toHaveBeenCalledTimes(1);
+    expect(getPrefs().preferredUrlViewers).toEqual(saved);
+  });
+
+  it("does not leak the native failure or change plugin state on write failure and allows retry", async () => {
+    const { getPrefs } = createDesktopStub({
+      initialPreferredUrlViewers: { [MCP_DEEP_LINK_SERVER_PREFIX + "https://owned.invalid"]: URL_VIEWER_A.serverKey },
+      catalogs: { local: { hostId: "local", fileViewers: [], urlViewers: [URL_VIEWER_A] } },
+      failSetOnce: true,
+    });
+    const notify = vi.spyOn(toast, "pushToast").mockReturnValue(null);
+    render(<LanguageProvider locale="zh-CN"><BrowserPluginLinks /></LanguageProvider>);
+    const toggle = await screen.findByRole("switch", { name: "Owned App plugin" });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("无法保存浏览器设置。", "error"));
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(getPrefs()[pluginLinkPreferenceKey(URL_VIEWER_A)]).toBeUndefined();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    expect(getPrefs()[pluginLinkPreferenceKey(URL_VIEWER_A)]).toBe(false);
+  });
+
+  it.each(["switch", "binding", "workspace", "conversation", "pending"])("rechecks %s changes during catalog lookup before handing the URL to the plugin", async change => {
+    const notify = vi.spyOn(toast, "pushToast").mockReturnValue(null);
+    let finish!: (catalog: PluginViewerCatalog) => void;
+    const { openExternal, settingsRequests, stub } = createDesktopStub({
+      initialPreferredUrlViewers: { [MCP_DEEP_LINK_SERVER_PREFIX + "https://owned.invalid"]: URL_VIEWER_A.serverKey },
+      catalogs: { local: () => new Promise(resolve => { finish = resolve; }) },
+    });
+    const open = openPreferredWebLink("https://owned.invalid/docs", "conv-1");
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    if (change === "switch") await stub.preferences.set({ [pluginLinkPreferenceKey(URL_VIEWER_A)]: false });
+    if (change === "binding") await stub.preferences.set({ preferredUrlViewers: {} });
+    if (change === "workspace") useAppStore.setState({ workingDirectory: "/work-b" });
+    if (change === "conversation") useAppStore.setState({ conversationId: "conv-2" });
+    if (change === "pending") useAppStore.setState({ pendingConversationSwitchId: "conv-2" });
+    finish({ hostId: "local", fileViewers: [], urlViewers: [URL_VIEWER_A] });
+    if (change === "switch" || change === "binding") {
+      expect(await open).toBe(true);
+      expect(openExternal).toHaveBeenCalledWith("https://owned.invalid/docs");
+    } else {
+      expect(await open).toBe(false);
+      expect(openExternal).not.toHaveBeenCalled();
+      expect(notify).toHaveBeenCalledWith("会话已切换，请回到原请求后打开链接。", "error");
+    }
+    expect(settingsRequests.some(item => item.action === "open-plugin-viewer")).toBe(false);
   });
 
   it("opens saved plugin URL viewer and falls back to browser when uninstalled or explicit external target", async () => {

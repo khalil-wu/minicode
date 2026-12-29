@@ -145,6 +145,21 @@ const OPTIONS = {
 const DICTATION_SERVICE_KEYS = ["speechEnabled", "speechProvider", "speechModel", "speechLanguage", "microphoneId"];
 const DICTATION_KEYS = [...DICTATION_SERVICE_KEYS, "dictationDictionary"];
 const MCP_DEEP_LINK_SERVER_PREFIX = "mcp-deep-link-server:";
+const MCP_PLUGIN_LINKS_PREFIX = "mcp-plugin-links:";
+
+// 49173 JqMS.A stores an independent boolean for a host/plugin pair.
+// Standalone MCP servers have no plugin ID and use the host/server identity.
+function isPluginLinksKey(key) {
+  if (!key.startsWith(MCP_PLUGIN_LINKS_PREFIX)) return false;
+  const id = key.slice(MCP_PLUGIN_LINKS_PREFIX.length);
+  const valid = value => typeof value === "string" && value.trim().length > 0;
+  try {
+    const scope = JSON.parse(id);
+    if (Array.isArray(scope)) return scope.length === 2 && scope.every(valid) && JSON.stringify(scope) === id;
+    return valid(scope?.hostId) && valid(scope.serverName)
+      && JSON.stringify({ hostId: scope.hostId, serverName: scope.serverName, projectConfigScope: null }) === id;
+  } catch { return false; }
+}
 const isShortcutKeymap = (value) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   for (const [k, v] of Object.entries(value)) {
@@ -290,6 +305,9 @@ function init(file, defaults = {}) {
   if (!isPlainStringMap(preferences.preferredUrlViewers, key => key.startsWith(MCP_DEEP_LINK_SERVER_PREFIX) && key.length > MCP_DEEP_LINK_SERVER_PREFIX.length)) {
     preferences.preferredUrlViewers = {};
   }
+  for (const key of Object.keys(preferences)) {
+    if (isPluginLinksKey(key) && typeof preferences[key] !== "boolean") preferences[key] = false;
+  }
   if (!Array.isArray(preferences.mutedThreadIds)) {
     preferences.mutedThreadIds = [];
   } else {
@@ -386,6 +404,7 @@ function setPreferences(patch) {
     if (key === "notificationSound" && isNotificationSound(value)) continue;
     if (key === "preferredViewers" && isPlainStringMap(value)) continue;
     if (key === "preferredUrlViewers" && isPlainStringMap(value, k => k.startsWith(MCP_DEEP_LINK_SERVER_PREFIX) && k.length > MCP_DEEP_LINK_SERVER_PREFIX.length)) continue;
+    if (typeof value === "boolean" && isPluginLinksKey(key)) continue;
     if (key === "enabledReasoningEfforts" && Array.isArray(value)
       && value.every(level => typeof level === "string" && level.length > 0 && level === level.trim().toLowerCase())) continue;
     if (DICTATION_KEYS.includes(key) && isDictationValue(key, value)) continue;

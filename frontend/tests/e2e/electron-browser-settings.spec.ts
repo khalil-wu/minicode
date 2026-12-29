@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type ElectronApplication, type Page } from "@playwright/test";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "./fixtures/desktop-session";
@@ -161,4 +161,88 @@ test("browser deep links switch between the default and local URL rows without d
   await expect(page.locator("#browser-web-default button")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator("#browser-local-url-target")).toBeVisible();
+});
+
+async function withUrlViewer(app: ElectronApplication, inspect: () => Promise<void>, installed = true) {
+  const original = await app.evaluateHandle(() => globalThis.fetch);
+  try {
+    // Only substitute the local catalog response. Keep the settings bridge and
+    // preferences IPC intact. No plugin or external browser is launched here.
+    await app.evaluate((_, available) => {
+      const request = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        if (input instanceof URL && input.pathname === "/api/settings/file-type-handlers/catalog"
+          && input.searchParams.get("host_id") === "local" && init?.method === "GET") {
+          const viewer = {
+            hostId: "local", server: "owned-app", serverKey: '["owned-app"]', serverTitle: "Owned App",
+            tool: { name: "open_link" }, resourceUri: "ui://owned-app/index.html",
+            pluginId: "plugin.owned-app", title: "Owned App", patterns: ["https://owned.invalid/*"],
+          };
+          const other = {
+            ...viewer, server: "other-app", serverKey: '["other-app"]', serverTitle: "Other App",
+            resourceUri: "ui://other-app/index.html", pluginId: "plugin.other-app", title: "Other App",
+            patterns: ["https://other.invalid/*"],
+          };
+          return Response.json({ hostId: "local", fileViewers: [], urlViewers: [available ? viewer : other] });
+        }
+        return request(input, init);
+      };
+    }, installed);
+    await inspect();
+  } finally {
+    await app.evaluate((_, request) => { globalThis.fetch = request; }, original);
+    await original.dispose();
+  }
+}
+
+test("a disabled plugin remains off after restart and its URL binding outlives the catalog entry", async ({ desktop }) => {
+  test.setTimeout(90_000);
+  const key = 'mcp-plugin-links:["local","plugin.owned-app"]';
+  const preferredUrlViewers = {
+    "mcp-deep-link-server:https://owned.invalid": '["owned-app"]',
+    "mcp-deep-link-server:https://other.invalid": '["other-app"]',
+  };
+  const file = path.join(desktop.profile, "desktop-preferences.json");
+  const readPreferences = async () => JSON.parse(await readFile(file, "utf8"));
+  const manage = (page: Page) => page.getByRole("button", { name: /^网页 URL 和链接打开位置/ });
+  const toggle = (page: Page) => page.getByRole("switch", { name: "Owned App plugin" });
+  await desktop.page.evaluate(preferredUrlViewers =>
+    (window as any).__MINICODE_RUNTIME__.desktop.preferences.set({ preferredUrlViewers }), preferredUrlViewers);
+  await withUrlViewer(desktop.app, async () => {
+    await openBrowserSettings(desktop.page);
+    await manage(desktop.page).click();
+    await expect(toggle(desktop.page)).toBeChecked();
+    await expect(desktop.page.getByText("owned.invalid", { exact: true })).toBeVisible();
+    await toggle(desktop.page).click();
+    await expect(toggle(desktop.page)).not.toBeChecked();
+    await expect.poll(readPreferences).toMatchObject({ preferredUrlViewers, [key]: false });
+    await desktop.page.keyboard.press("Escape");
+    await manage(desktop.page).click();
+    await expect(toggle(desktop.page)).toHaveAttribute("aria-checked", "false");
+  });
+  const restored = await desktop.restart();
+  await withUrlViewer(desktop.app, async () => {
+    await openBrowserSettings(restored);
+    await manage(restored).click();
+    await expect(toggle(restored)).toHaveAttribute("aria-checked", "false");
+    await expect.poll(readPreferences).toMatchObject({ preferredUrlViewers, [key]: false });
+    await restored.keyboard.press("Escape");
+  });
+  await withUrlViewer(desktop.app, async () => {
+    await manage(restored).click();
+    // Wait for the replacement catalog before asserting absence of the old viewer.
+    await expect(restored.getByRole("switch", { name: "Other App plugin" })).toBeChecked();
+    await expect(toggle(restored)).toHaveCount(0);
+    await expect.poll(readPreferences).toMatchObject({ preferredUrlViewers, [key]: false });
+    await restored.keyboard.press("Escape");
+  }, false);
+  await withUrlViewer(desktop.app, async () => {
+    await manage(restored).click();
+    await expect(toggle(restored)).toHaveAttribute("aria-checked", "false");
+    await toggle(restored).click();
+    await expect.poll(readPreferences).toMatchObject({ preferredUrlViewers, [key]: true });
+    await restored.evaluate(() => (window as any).__MINICODE_RUNTIME__.desktop.preferences.set({ preferredUrlViewers: {} }));
+    await expect(toggle(restored)).toHaveCount(0);
+    await expect.poll(readPreferences).toMatchObject({ preferredUrlViewers: {}, [key]: true });
+  });
 });
