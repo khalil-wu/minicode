@@ -261,10 +261,16 @@ export function usePageHistory() {
       }
       return;
     }
-    // Shortcuts can dismiss Models directly and expose the existing workspace.
-    const root = (current.activeRoot === "projects" || current.activeRoot === "models") && areaOf(page) === "home"
-      ? "home"
-      : current.activeRoot;
+    // Dismissing the catalog or Scheduled can expose the original workspace
+    // or a new draft. A switch to a different thread is still a visit within
+    // the active root, with its own Back and Forward history.
+    const home = current.roots.home;
+    const saved = home?.entries[home.index];
+    const returningToWorkspace = areaOf(page) === "home" && (
+      current.activeRoot === "projects" || current.activeRoot === "models"
+      || page.kind !== "conversation" || (saved && key(resolvedTarget(saved, state)) === key(page))
+    );
+    const root = returningToWorkspace ? "home" : current.activeRoot;
     const history = current.roots[root] ?? { entries: [], index: -1 };
     const previous = history.entries[history.index];
     if (previous && key(previous) === key(page)) {
