@@ -12,12 +12,9 @@ import { clearBrowserData, useBrowserDataClearing } from "../lib/browser-data";
 import { isBrowserProfileImportAllowed } from "../lib/browser-profile-import";
 import { RefreshCw } from "../lib/codex-source-icons";
 import { allowDebugMenu } from "../lib/desktop-debug";
-import { openSettings } from "../lib/settings-navigation";
 import { createSourceIconFactory } from "../lib/source-icon";
 import { mountDialog } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
-import { useAppStore } from "../stores";
-import type { UISlice } from "../stores/types";
 import type { BrowserPageZoom } from "./browser-zoom";
 import {
   subscribeBookmarksBarVisibility,
@@ -25,6 +22,7 @@ import {
   saveBookmarksBarVisibility,
   type BookmarksBarVisibility,
 } from "./browser-bookmarks";
+import { browserSettings } from "./browser-settings-navigation";
 import { browserBookmarksMenu, type BrowserBookmarkMenuActions } from "./BrowserBookmarkMenu";
 import "./BrowserOptionsMenu.css";
 
@@ -83,11 +81,6 @@ async function openProfileImport() {
     import("../overlays/SettingsCenter.css"),
   ]);
   return mountDialog<void>(onClose => <BrowserProfileImportDialog onClose={onClose} />);
-}
-
-function browserSettings(section: UISlice["browserSettingsSection"] = "general") {
-  useAppStore.getState().setBrowserSettingsSection(section);
-  openSettings("browser");
 }
 
 // Codex Desktop 49173, 175306.92d5634262.js LTJV.l. Host capabilities

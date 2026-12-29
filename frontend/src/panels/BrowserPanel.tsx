@@ -7,6 +7,7 @@ import { BrowserNavigationButton } from "./BrowserNavigationButton";
 import { BrowserAnnotationButton } from "./BrowserAnnotationButton";
 import { BrowserBookmarkButton, type BrowserBookmarkHandle } from "./BrowserBookmarkButton";
 import { BrowserBookmarkCommands, type BookmarkCommands } from "./BrowserBookmarkCommands";
+import { BrowserBookmarkBar } from "./BrowserBookmarkBar";
 import type { BrowserBookmarkMenuActions } from "./BrowserBookmarkMenu";
 import { useBrowserBookmarkLibrary } from "./useBrowserBookmarkLibrary";
 import { Tip } from "../components/Tooltip";
@@ -610,7 +611,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   }, [browserHydrated, onTabsChanged, tabs, activeId, isTabAudioMuted]);
   const [annotationDrafts, setAnnotationDrafts] = useState<Record<string, AnnotationDraft>>({});
   const [annotationPickerPage, setAnnotationPickerPage] = useState<string | null>(null);
-  const [annotationsEnabled, setAnnotationsEnabled] = useState(true);
+  const [browserEnabled, setBrowserEnabled] = useState<boolean>();
+  const annotationsEnabled = browserEnabled !== false;
   const [feedbackSubmittingPage, setFeedbackSubmittingPage] = useState<string | null>(null);
   const [feedbackStatus, setFeedbackStatus] = useState<Record<string, string>>({});
   const [savedAnnotationPreviews, setSavedAnnotationPreviews] = useState<Record<string, { artifactId: string; name: string; mediaType?: string; conversationId: string }>>({});
@@ -753,7 +755,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         .then(settings => {
           if (cancelled) return;
           if (settings && !updatedSettings) {
-            setAnnotationsEnabled(settings.browserEnabled !== false);
+            setBrowserEnabled(settings.browserEnabled);
             alwaysShowDeviceToolbar.current = Boolean(settings.deviceToolbarAlwaysOnNewTabs);
             applyBlockedFromPolicy((settings as { sitePolicy?: { origins?: Record<string, Record<string, string>> } }).sitePolicy);
           }
@@ -770,7 +772,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     }
     const stop = onEmbeddedBrowserSettingsChanged(settings => {
       updatedSettings = true;
-      setAnnotationsEnabled(settings.browserEnabled !== false);
+      setBrowserEnabled(settings.browserEnabled);
       alwaysShowDeviceToolbar.current = settings.deviceToolbarAlwaysOnNewTabs;
       applyBlockedFromPolicy((settings as { sitePolicy?: { origins?: Record<string, Record<string, string>> } }).sitePolicy);
     });
@@ -928,9 +930,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const next = bookmarksBarMode === "always" ? "new-tab" : bookmarksBarMode === "new-tab" ? "never" : "always";
     if (!saveBookmarksBarVisibility(next)) pushToast(formatMessage({ id: "browser.bookmarks.visibilityError" }), "error");
   };
-  const showBookmarksBar = bookmarks.length > 0 && (hasLibrary
-    ? bookmarksBarMode === "always" && !!activeTab.url
-    : bookmarksBarMode === "always" || (bookmarksBarMode === "new-tab" && !activeTab.url));
+  const showLibraryBar = hasLibrary && browserVisible && bookmarksBarMode === "always" && !!activeTab.url;
+  const showLegacyBar = !hasLibrary && bookmarks.length > 0
+    && (bookmarksBarMode === "always" || (bookmarksBarMode === "new-tab" && !activeTab.url));
   useEffect(() => {
     if (!isDesktop() || !browserVisible) return;
     if (typeof desktop()?.browser?.history !== "function") return;
@@ -2670,6 +2672,12 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     else void navigate(activeTab.id, url);
   };
 
+  const bookmarkActions: BrowserBookmarkMenuActions | undefined = hasLibrary ? {
+    library: bookmarkLibrary, loading: bookmarkStatus === "loading",
+    onBookmarkPage: () => bookmarkButton.current?.open(),
+    onOpen: openBookmark,
+    onContextMenu: (event, bookmark) => bookmarkCommands.current?.show(event, bookmark),
+  } : undefined;
   return (
     <div ref={panelRef} tabIndex={-1} className="mc-browser-panel" onKeyDown={event => {
       if (!(event.ctrlKey || event.metaKey) || !activeTab.url) return;
@@ -2952,7 +2960,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         <PreviewServerManager commandAnchor={moreMenuButtonRef} onOpenChange={schedulePopoverBounds} />
       </div>
 
-      {showBookmarksBar && (
+      {showLibraryBar && bookmarkActions && <BrowserBookmarkBar key={`bar:${pageKey}`} {...bookmarkActions}
+        url={activeTab.url} managerEnabled={browserEnabled === true} />}
+      {showLegacyBar && (
         <div className="mc-browser-bookmarks-bar" role="toolbar" aria-label={t("书签栏")}>
           <div className="mc-browser-bookmarks-list">
             {bookmarks.map((bm) => (
@@ -3012,12 +3022,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             setInspectorPage(inspectorOpen ? null : pageKey);
           }}
           bookmarksBarMode={bookmarksBarMode}
-          bookmarkActions={hasLibrary ? {
-            library: bookmarkLibrary, loading: bookmarkStatus === "loading",
-            onBookmarkPage: () => bookmarkButton.current?.open(),
-            onOpen: openBookmark,
-            onContextMenu: (event, bookmark) => bookmarkCommands.current?.show(event, bookmark),
-          } : undefined}
+          bookmarkActions={bookmarkActions}
         />
       )}
       <BrowserFindBar

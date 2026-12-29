@@ -1,0 +1,108 @@
+/* SCLO.b and LkTL.G, including J69L.D compactToolbar (900f986371e1.css).
+   One 8px gap between rows, a single hairline below the entire toolbar. */
+.mc-browser-toolbar:has(+ .mc-browser-library-bar) {
+  min-height: 40px;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.mc-browser-library-bar {
+  flex: none;
+  min-width: 0;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--codex-border-default);
+  background: var(--surface-base);
+}
+.mc-bookmark-toolbar {
+  --bookmark-row-height: 20px;
+  display: grid;
+  height: var(--bookmark-row-height);
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: max-content;
+  overflow: clip;
+  padding-inline: 8px;
+  color: var(--codex-text-foreground-tertiary);
+  user-select: none;
+}
+.mc-bookmark-empty {
+  display: flex;
+  align-items: center;
+  height: var(--bookmark-row-height);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}
+.mc-bookmark-flow { display: flow-root; font-size: 0; line-height: 1; reading-flow: source-order; }
+.mc-bookmark-flow > [data-bookmark-pill] {
+  float: inline-start;
+  margin-inline-end: 4px;
+  display: flex;
+  height: var(--bookmark-row-height);
+  align-items: center;
+}
+.mc-bookmark-flow .bookmark-drag-row[data-horizontal] { margin: 0; padding: 0; }
+.mc-bookmark-flow .bookmark-drop-line {
+  inset: 0 auto;
+  height: auto;
+  width: 2px;
+}
+.mc-bookmark-flow .bookmark-drop-line[data-placement="before"] { inset-inline-start: -3px; }
+.mc-bookmark-flow .bookmark-drop-line[data-placement="after"] { inset-inline-end: -3px; }
+.mc-bookmark-flow .mc-tip { display: flex; }
+.mc-bookmark-overflow {
+  position: relative;
+  display: inline-block;
+  width: 32px;
+  height: clamp(0px, calc(100% - var(--bookmark-row-height)), var(--bookmark-row-height));
+  overflow: clip;
+  vertical-align: top;
+  reading-order: 1;
+}
+.mc-bookmark-overflow::before { content: ""; display: block; height: var(--bookmark-row-height); }
+.mc-bookmark-overflow > span { position: absolute; inset: 0; container: bookmark-overflow / size; }
+@container bookmark-overflow (height: 0px) {
+  .mc-bookmark-overflow .mc-bookmark-pill { display: none; }
+}
+.mc-bookmark-pill {
+  -webkit-app-region: no-drag;
+  display: flex;
+  position: relative;
+  isolation: isolate;
+  height: var(--bookmark-row-height);
+  max-width: 160px;
+  gap: 4px;
+  align-items: center;
+  padding: 0 8px;
+  border: 0 solid currentColor;
+  border-radius: 9999px;
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  background-color: var(--color-background-viewer-control, light-dark(rgb(255 255 255 / 96%), var(--codex-surface-elevated-secondary)));
+  box-shadow: inset 0 0 0 var(--hairline-width) var(--codex-border-default), 0 1px 2px #0000000d;
+  cursor: var(--cursor-interaction, pointer);
+}
+.mc-bookmark-pill::after {
+  content: "";
+  pointer-events: none;
+  border-radius: inherit;
+  corner-shape: inherit;
+  z-index: -1;
+  position: absolute;
+  inset: 0;
+}
+.mc-bookmark-pill > svg { flex: none; }
+.mc-bookmark-pill:enabled:is(:hover, [aria-expanded="true"])::after {
+  background-color: var(--codex-background-secondary-ghost-hover);
+}
+.mc-bookmark-pill:enabled:active::after {
+  background-color: light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, var(--text-primary) 16%, transparent));
+}
+.mc-bookmark-pill:disabled { color: var(--text-disabled); opacity: 1; cursor: default; }
+#root .mc-bookmark-pill:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--codex-ring-secondary); }
+.context-menu-surface.mc-bookmark-bar-menu.mc-bookmark-folder-menu[role="menu"] {
+  width: max-content;
+  min-width: 0;
+}

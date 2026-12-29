@@ -9,7 +9,7 @@ import {
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useI18n } from "../i18n";
-import { BookmarkEditor } from "../overlays/BrowserBookmarkForms";
+import { BookmarkEditor, BookmarkFolderEditor } from "../overlays/BrowserBookmarkForms";
 import { CompactDialogClose, SidebarCompactDialog } from "../shell/SidebarCompactDialog";
 import { DesktopContextMenu } from "../shell/SidebarNativeMenu";
 import { normalizeBookmarkUrl } from "./browser-bookmarks";
@@ -60,8 +60,9 @@ export const BrowserBookmarkCommands = forwardRef<BookmarkCommands, Props>(funct
     ]} />;
 });
 
-function BookmarkDialog({ bookmark, library, fallbackFocus, onClose }: Pick<Props, "library" | "fallbackFocus"> & {
-  bookmark: Bookmark; onClose: () => void;
+export function BookmarkDialog({ bookmark, library, fallbackFocus, onClose }: Pick<Props, "library"> & {
+  fallbackFocus: RefObject<HTMLElement>;
+  bookmark: Bookmark | null; onClose: () => void;
 }) {
   const { formatMessage } = useI18n();
   const dialog = useFocusTrap(true, fallbackFocus);
@@ -76,8 +77,11 @@ function BookmarkDialog({ bookmark, library, fallbackFocus, onClose }: Pick<Prop
     finally { pending.current = false; setBusy(false); }
   };
   return createPortal(<SidebarCompactDialog dialogRef={dialog} pendingRef={pending}
-    backdropClassName="bookmark-dialog" title={formatMessage({ id: "browser.bookmarks.editTitle" })}
+    backdropClassName="bookmark-dialog" title={formatMessage({ id: bookmark ? "browser.bookmarks.editTitle" : "browser.bookmarks.newFolder" })}
     onClose={close} closeButton={<CompactDialogClose disabled={busy} onClose={close} />}>
-    <BookmarkEditor presentation="dialog" library={library} bookmark={bookmark} onAction={act} onClose={close} />
+    {bookmark
+      ? <BookmarkEditor presentation="dialog" library={library} bookmark={bookmark} onAction={act} onClose={close} />
+      : <BookmarkFolderEditor folder={null} available={!busy} defaultFolderChildrenEditable={library.defaultFolderChildrenEditable}
+          onAction={act} onSaved={close} onCancel={close} />}
   </SidebarCompactDialog>, document.body);
 }

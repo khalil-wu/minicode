@@ -200,3 +200,127 @@ test("native bookmark actions show the URL, edit safely, restore focus and open 
     }
   }
 });
+
+test("compact bar opens only direct children, persists horizontal moves and hides clipped buttons from keyboard users", async ({ desktop }) => {
+  test.setTimeout(110_000);
+  const server = createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end("<!doctype html><title>" + (req.url === "/" ? "Permission fixture" : "Destination") + "</title>");
+  });
+  const { app, page } = desktop;
+  const native = await installNativeContextMenuProbe(app);
+  let disposed = false;
+  try {
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const url = "http://127.0.0.1:" + (server.address() as { port: number }).port + "/";
+    await start(page, url);
+    await openMenu(page);
+    await barToggle(page).click();
+    const strip = bar(page);
+    const button = (name: string) => strip.getByRole("button", { name, exact: true });
+    const context = async () => {
+      const rect = await strip.boundingBox();
+      if (!rect) throw new Error("Missing bookmarks bar");
+      await strip.click({ button: "right", position: { x: rect.width - 3, y: 10 } });
+      const opened = await native.waitForMenu();
+      expect(opened.items.filter(row => row.type !== "separator").map(row => row.label)).toEqual([
+        "添加网页…", "添加文件夹…", "书签管理器", "✓ 显示书签栏",
+      ]);
+    };
+    await expect(strip).toBeVisible();
+    await expect(strip.getByRole("button")).toHaveCount(0);
+    await context();
+    await native.choose("添加文件夹…");
+    const dialog = page.getByRole("dialog", { name: "新建文件夹" });
+    const field = dialog.getByRole("textbox", { name: "文件夹名称" });
+    await field.fill("Draft");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(strip).toBeFocused();
+    await expect(button("Draft")).toHaveCount(0);
+    await context();
+    await native.choose("添加文件夹…");
+    await field.fill("收藏夹");
+    await dialog.getByRole("button", { name: "保存文件夹" }).click();
+    const folder = button("收藏夹");
+    await expect(folder).toBeVisible();
+    await folder.click();
+    await expect(item(page, "暂无书签")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await context();
+    await native.choose("添加网页…");
+    const editor = page.getByRole("dialog", { name: "编辑书签" });
+    await expect(editor).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(editor).toHaveCount(0);
+    const saved = button("Permission fixture");
+    await expect(saved).toBeVisible();
+    await saved.click({ button: "right" });
+    const actions = await native.waitForMenu();
+    expect(actions.items.map(row => row.label)).toEqual(["打开", "在新标签页中打开", "编辑书签…"]);
+    await native.dismiss();
+
+    const ordered = async () => (await library(page))?.tree[0]?.children?.[0]?.children?.map(node => node.title);
+    await expect.poll(ordered).toEqual(["收藏夹", "Permission fixture"]);
+    const drag = async (offset: number) => {
+      const a = await saved.boundingBox(), b = await folder.boundingBox();
+      if (!a || !b) throw new Error("Missing draggable bookmark");
+      await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(b.x + offset, b.y + b.height / 2, { steps: 14 });
+      await expect(strip.locator(".bookmark-drag-row").filter({ hasText: "收藏夹" }))
+        .toHaveAttribute("data-drop-placement", offset === 15 ? "before" : "inside");
+      await page.mouse.up();
+    };
+    // Keep the drop inside the folder's first quarter but beyond the resize handle.
+    await drag(15);
+    await expect.poll(ordered).toEqual(["Permission fixture", "收藏夹"]);
+    await drag(40);
+    await expect.poll(ordered).toEqual(["收藏夹"]);
+    await expect(saved).toHaveCount(0);
+    await folder.press("ArrowDown");
+    await expect(item(page, "Permission fixture")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(folder).toBeFocused();
+
+    await page.evaluate(async url => {
+      const api = window.__MINICODE_RUNTIME__!.desktop!.browser!;
+      for (let i = 1; i <= 16; i++) {
+        const result = await api.bookmarkAction!({ type: "save", title: "Saved page " + i, url: url + i });
+        if (!result.ok) throw new Error(result.reason);
+      }
+    }, url);
+    const overflow = button("更多书签");
+    await expect(overflow).toBeVisible();
+    await expect(button("Saved page 16")).toHaveCount(0);
+    await expect(strip.locator("[data-bookmark-pill][aria-hidden=true]").last()).toHaveAttribute("inert", "");
+    await overflow.click();
+    await expect(item(page, "Saved page 1")).toHaveCount(0);
+    await item(page, "Saved page 16").click({ modifiers: ["Shift"] });
+    await expect(page.getByRole("tab", { name: /Destination/ })).toHaveCount(1);
+    await button("Saved page 1").click({ button: "middle" });
+    await expect(page.getByRole("tab", { name: /Destination/ })).toHaveCount(2);
+    await context();
+    await native.choose("✓ 显示书签栏");
+    await expect(strip).toHaveCount(0);
+    await openMenu(page);
+    await expect(barToggle(page)).not.toBeChecked();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await native.dispose();
+    disposed = true;
+    const next = await desktop.restart();
+    await start(next, url);
+    await expect(bar(next)).toHaveCount(0);
+    await openMenu(next);
+    await barToggle(next).click();
+    await bar(next).getByRole("button", { name: "收藏夹" }).click();
+    await expect(item(next, "Permission fixture")).toBeVisible();
+  } finally {
+    try { if (!disposed) await native.dispose(); }
+    finally {
+      server.closeAllConnections();
+      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
+});

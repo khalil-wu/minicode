@@ -29,6 +29,43 @@ function rootEntries(nodes: BrowserBookmarkTreeNode[]): BrowserBookmarkTreeNode[
   });
 }
 
+export function bookmarkRows(
+  library: BrowserBookmarkLibrary,
+  { onOpen, onContextMenu }: Pick<BrowserBookmarkMenuActions, "onOpen" | "onContextMenu">,
+  formatMessage: FormatMessage,
+) {
+  const entries = new Map([...library.bookmarks, ...library.folders].map(item => [item.id, item]));
+  const rows = (nodes: BrowserBookmarkTreeNode[]): ContextMenuItem[] => {
+    const result: ContextMenuItem[] = [];
+    for (const node of nodes) {
+      const entry = entries.get(node.id);
+      if (!entry) continue;
+      if (entry.kind === "folder") {
+        result.push({ id: entry.id, label: entry.title, icon: <SourceFolderIcon />,
+          submenuClassName: "mc-bookmark-folder-menu", submenu: rows(node.children ?? []) });
+      } else {
+        const supported = !!normalizeBookmarkUrl(entry.url);
+        result.push({
+          id: entry.id, label: entry.title || entry.url, icon: <Globe size={16} aria-hidden="true" />,
+          disabled: !supported,
+          ariaDescription: supported ? entry.url : formatMessage({ id: "browser.bookmarks.unsupportedUrl" }),
+          hoverTooltip: <><span className="truncate">{entry.url}</span>{!supported && formatMessage({ id: "browser.bookmarks.unsupportedUrl" })}</>,
+          onContextMenu: event => onContextMenu?.(event, entry),
+          onClick: event => onOpen(entry, !!(event?.metaKey || event?.ctrlKey || event?.shiftKey)),
+        });
+      }
+    }
+    return result.length ? result : [{ label: formatMessage({ id: "browser.bookmarks.empty" }), disabled: true }];
+  };
+  return rows;
+}
+
+export function canBookmarkPage(library: BrowserBookmarkLibrary | null, url: string) {
+  const page = normalizeBookmarkUrl(url);
+  return !!page && !!library && (library.defaultFolderChildrenEditable
+    || library.bookmarks.some(bookmark => bookmark.url === page));
+}
+
 export function browserBookmarksMenu({
   library, loading, onOpen, onContextMenu, onBookmarkPage, onOpenManager, visibility, onVisibilityChange, url, formatMessage,
 }: BrowserBookmarkMenuActions & {
@@ -40,13 +77,10 @@ export function browserBookmarksMenu({
 }): ContextMenuItem {
   const label = formatMessage({ id: "browser.bookmarks.menu" });
   const disabled = (id: string): ContextMenuItem => ({ label: formatMessage({ id }), disabled: true });
-  const page = normalizeBookmarkUrl(url);
-  const canBookmark = !!page && !!library && (library.defaultFolderChildrenEditable
-    || library.bookmarks.some(bookmark => bookmark.url === page));
   const visible = visibility === "always";
   const items: ContextMenuItem[] = [
     { label: formatMessage({ id: "browser.bookmarks.bookmarkTab" }), icon: <BookmarkStar aria-hidden="true" />,
-      disabled: !canBookmark, onClick: onBookmarkPage },
+      disabled: !canBookmarkPage(library, url), onClick: onBookmarkPage },
     { label: "", separator: true },
     { label: formatMessage({ id: "browser.bookmarks.showBar" }), icon: <BookmarkBarIcon aria-hidden="true" />,
       checked: visible, checkType: "checkbox", closeOnSelect: true, onClick: () => onVisibilityChange(visible ? "never" : "always") },
@@ -58,29 +92,7 @@ export function browserBookmarksMenu({
   ];
   if (!library) items.push(disabled(loading ? "browser.bookmarks.loading" : "browser.bookmarks.libraryUnavailable"));
   else {
-    const entries = new Map([...library.bookmarks, ...library.folders].map(item => [item.id, item]));
-    const rows = (nodes: BrowserBookmarkTreeNode[]): ContextMenuItem[] => {
-      const result: ContextMenuItem[] = [];
-      for (const node of nodes) {
-        const entry = entries.get(node.id);
-        if (!entry) continue;
-        if (entry.kind === "folder") {
-          result.push({ id: entry.id, label: entry.title, icon: <SourceFolderIcon />,
-            submenuClassName: "mc-bookmark-folder-menu", submenu: rows(node.children ?? []) });
-        } else {
-          const supported = !!normalizeBookmarkUrl(entry.url);
-          result.push({
-            id: entry.id, label: entry.title || entry.url, icon: <Globe size={16} aria-hidden="true" />,
-            disabled: !supported,
-            ariaDescription: supported ? entry.url : formatMessage({ id: "browser.bookmarks.unsupportedUrl" }),
-            hoverTooltip: <><span className="truncate">{entry.url}</span>{!supported && formatMessage({ id: "browser.bookmarks.unsupportedUrl" })}</>,
-            onContextMenu: event => onContextMenu?.(event, entry),
-            onClick: event => onOpen(entry, !!(event?.metaKey || event?.ctrlKey || event?.shiftKey)),
-          });
-        }
-      }
-      return result.length ? result : [disabled("browser.bookmarks.empty")];
-    };
+    const rows = bookmarkRows(library, { onOpen, onContextMenu }, formatMessage);
     const tree = rootEntries(library.tree);
     const primary = tree.filter(node => node.folderType !== "other");
     const other = tree.filter(node => node.folderType === "other");
