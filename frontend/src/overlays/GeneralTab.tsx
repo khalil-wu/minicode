@@ -29,7 +29,7 @@ import { useAvailableReasoningEfforts } from "./useAvailableReasoningEfforts";
 import "./GeneralTab.css";
 import { setPluginsFeatureEnabled, usePluginsFeature } from "../hooks/usePluginsFeature";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
-import { AUTO_ARCHIVE_SETTING_ID, AVAILABLE_REASONING_SETTING_ID, PERSISTENT_MODE_SETTING, SPEED_SETTING, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settings-search";
+import { AUTO_ARCHIVE_SETTING_ID, AVAILABLE_REASONING_SETTING_ID, PERSISTENT_MODE_SETTING, ROLLOUT_COMPRESSION_SETTING, SPEED_SETTING, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settings-search";
 
 // These source permission descriptions name the current app literally. Keep
 // their original catalogs and rich links; adapt only this consumer's app name.
@@ -356,8 +356,11 @@ const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
 };
 
 const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean; onOpenLicenses?: () => void }) => {
-  const { t, locale, formatMessage, formatRichMessage } = useI18n();
+  const language = useI18n();
+  const { t, locale, formatMessage, formatRichMessage } = language;
   const { preferences, error, loading, update, pendingKeys, retry } = useDesktopPreferences();
+  const compressionTitle = translateSettingsOptionTitle(ROLLOUT_COMPRESSION_SETTING, language);
+  const [compressionFailed, setCompressionFailed] = useState(false);
   const confirmClosePending = Boolean(pendingKeys?.has("confirmBeforeClose"));
   const [confirmCloseFailed, setConfirmCloseFailed] = useState(false);
   const languagePicker = useMemo(() => {
@@ -502,12 +505,19 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
           {[0, 1, 7, 14, 30, 90].map(days => <option key={days} value={days}>{days === 0 ? formatMessage({ id: "settings.general.autoArchive.never" }) : formatMessage({ id: "settings.general.autoArchive.days" }, { days })}</option>)}
         </SelectMenu>
       </SettingsRow>
-      <SettingsRow title={t("压缩本地保存的聊天历史记录")} description={t("压缩较早的本地聊天历史以节省磁盘空间。重启 MiniCode 后生效。") }>
-        <button type="button" className="settings-toggle" role="switch" aria-label={t("压缩本地保存的聊天历史记录")}
+      {typeof preferences.localHistoryCompression === "boolean" && <SettingsRow title={compressionTitle}
+        searchAnchor={ROLLOUT_COMPRESSION_SETTING.settingId} description={compressionFailed
+          ? <span role="alert">{formatMessage({ id: "settings.general.rolloutCompression.saveError" })}</span>
+          : translateSettingsOptionDescription(ROLLOUT_COMPRESSION_SETTING, language)}>
+        <button type="button" className="settings-toggle" role="switch" aria-label={compressionTitle}
           aria-checked={preferences.localHistoryCompression} data-active={preferences.localHistoryCompression}
           disabled={!active || Boolean(preferences.localHistoryCompressionLocked) || Boolean(pendingKeys?.has("localHistoryCompression"))}
-          onClick={() => void update({ localHistoryCompression: !preferences.localHistoryCompression })}><span /></button>
-      </SettingsRow>
+          onClick={async () => {
+            setCompressionFailed(false);
+            const saved = await update({ localHistoryCompression: !preferences.localHistoryCompression }, { optimistic: true, silent: true });
+            if (saved === false) setCompressionFailed(true);
+          }}><span /></button>
+      </SettingsRow>}
       <SpeedPreference active={active} />
       <ReasoningEffortVisibility active={active} />
       <SettingsRow title={formatMessage({ id: "settings.openSourceLicenses.rowLabel" })} description={formatMessage({ id: "settings.openSourceLicenses.rowDescription" }) }>

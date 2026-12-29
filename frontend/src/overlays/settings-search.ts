@@ -16,6 +16,7 @@ export type SettingsOptionMeta = {
   titleId?: string;
   titleValues?: Record<string, string>;
   descriptionId?: string;
+  descriptionValues?: Record<string, string>;
   keywordsId?: TranslationKey;
   choices?: (platform?: string) => readonly { value: string; labelId: string }[];
 };
@@ -89,6 +90,15 @@ export const PET_SETTINGS = {
 
 export const AVAILABLE_REASONING_SETTING_ID = "general-available-reasoning-efforts";
 export const AUTO_ARCHIVE_SETTING_ID = "general-auto-archive";
+// 49173 webview.asar 950469.Cp5G supplies the same description values to search and se.
+export const ROLLOUT_COMPRESSION_SETTING = {
+  tab: "general", settingId: "general-rollout-compression", titleId: "settings.general.rolloutCompression.label",
+  title: "压缩本地保存的聊天历史记录", enTitle: "Compress local chat history",
+  descriptionId: "settings.general.rolloutCompression.description", descriptionValues: { appName: "MiniCode" },
+  description: "压缩较早的本地聊天历史记录，以节省磁盘空间。重启 {appName} 后更改生效。",
+  enDescription: "Save disk space by compressing older local chat history. Restart {appName} to apply changes.",
+  keywords: "compress local history storage 压缩 历史 记录",
+} as const satisfies SettingsOption;
 // 49173, 950469.eu0d.H / 509236.EFBB.P. The product name stays untranslated.
 export const PERSISTENT_MODE_SETTING = {
   tab: "general", settingId: "general-persistent-mode",
@@ -273,7 +283,7 @@ export function translateSettingsOptionTitle(option: SettingsOption, { t, locale
 
 export function translateSettingsOptionDescription(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
   if (option.descriptionId) {
-    const text = formatMessage({ id: option.descriptionId, defaultMessage: locale === "zh-CN" ? option.description : option.enDescription });
+    const text = formatMessage({ id: option.descriptionId, defaultMessage: locale === "zh-CN" ? option.description : option.enDescription }, option.descriptionValues);
     if (option.settingId === SPEED_SETTING.settingId) return text.replaceAll("ChatGPT", "MiniCode");
     if (option.descriptionId === "settings.general.composer.plainTextMode.messageFormattingDescription") return text.replaceAll("Codex", "MiniCode");
     return text;
@@ -308,7 +318,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
       titleId: "settings.general.autoArchive.label", descriptionId: "settings.general.autoArchive.description",
       enTitle: "Automatically archive inactive chats", enDescription: "Archive local chats after a period of inactivity",
     }],
-    ["压缩本地保存的聊天历史记录", "压缩较早的本地聊天历史以节省磁盘空间。重启 MiniCode 后生效。", "compress local history storage 压缩 历史 记录"],
+    [ROLLOUT_COMPRESSION_SETTING.title, ROLLOUT_COMPRESSION_SETTING.description, ROLLOUT_COMPRESSION_SETTING.keywords, ROLLOUT_COMPRESSION_SETTING],
     ["可用推理级别", "选择要在模型选择器中显示的推理级别。可用级别因模型而异。", "reasoning effort levels low medium high xhigh 可用推理强度 推理 强度 级别", {
       settingId: AVAILABLE_REASONING_SETTING_ID,
       titleId: "settings.agent.modelFeatures.reasoningEfforts.label",
