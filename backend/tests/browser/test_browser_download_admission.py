@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import aclosing
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -27,8 +28,16 @@ def context_for(tmp_path, owner):
 
 
 def bridge_transport(monkeypatch, receive):
-    client = httpx.AsyncClient
-    monkeypatch.setattr("backend.tools.browser_control_tool.httpx.AsyncClient", lambda **kwargs: client(**kwargs, transport=httpx.MockTransport(receive)))
+    # Keep the transport local to the bridge. Lazy MCP imports evaluate type
+    # annotations against the real httpx.AsyncClient while the cell is running.
+    bridge_http = SimpleNamespace(
+        AsyncClient=lambda **kwargs: httpx.AsyncClient(**kwargs, transport=httpx.MockTransport(receive)),
+        TimeoutException=httpx.TimeoutException,
+        HTTPError=httpx.HTTPError,
+    )
+    monkeypatch.setattr("backend.tools.browser_control_tool.httpx", bridge_http)
+    monkeypatch.setattr("backend.tools.embedded_browser_service.httpx", bridge_http)
+    monkeypatch.setattr("backend.tools.browser_execution.httpx", bridge_http)
     monkeypatch.setenv("MINICODE_EMBEDDED_BROWSER_ENDPOINT", "http://127.0.0.1:43123")
     monkeypatch.setenv("MINICODE_EMBEDDED_BROWSER_TOKEN", "captured-backend-token")
 
