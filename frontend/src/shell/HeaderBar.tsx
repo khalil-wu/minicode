@@ -176,7 +176,7 @@ export const HeaderBar = ({
     window.addEventListener("navigate-forward", forward);
     return () => { window.removeEventListener("navigate-back", back); window.removeEventListener("navigate-forward", forward); };
   }, []);
-  const [menu, setMenu] = useState<{ key: DesktopMenuKey; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ key: DesktopMenuKey; anchor: HTMLButtonElement; x: number; y: number } | null>(null);
   useEffect(() => {
     onSourceWorkbenchOverlayChange?.(Boolean(menu || codeModeMenu || customizeLayoutMenu));
     return () => onSourceWorkbenchOverlayChange?.(false);
@@ -365,7 +365,7 @@ export const HeaderBar = ({
             } else {
               browserEditTarget.current = document.activeElement as HTMLElement;
               const bounds = event.currentTarget.getBoundingClientRect();
-              setMenu(menu?.key === key ? null : { key, x: bounds.left, y: bounds.bottom + 4 });
+              setMenu(menu?.key === key ? null : { key, anchor: event.currentTarget, x: bounds.left, y: bounds.bottom + 4 });
             }
           }}>{label}</button>)}
         </nav>}
@@ -539,7 +539,7 @@ export const HeaderBar = ({
           </div>
         )}
       </div>
-      {menu && <ContextMenu items={browserMenuItems(menu.key)} position={{ x: menu.x, y: menu.y }} onClose={() => setMenu(null)} />}
+      {menu && <ContextMenu key={menu.key} anchor={menu.anchor} align="start" items={browserMenuItems(menu.key)} position={{ x: menu.x, y: menu.y }} onClose={() => setMenu(null)} />}
       {isCodeChrome && codeModeMenu && (
         <SidebarModeMenu
           menu={codeModeMenu}

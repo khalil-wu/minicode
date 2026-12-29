@@ -497,7 +497,7 @@ test.describe("Workbench workspace and chat continuity", () => {
       .getByRole("button", { name: "New chat", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe("conv-new-project");
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().appMode)).toBe("cowork");
-    await page.getByRole("button", { name: "首页", exact: true }).click();
+    await page.getByRole("button", { name: "新聊天", exact: true }).click();
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore.getState().activeConversationDraftId))).toBe(true);
     const composer = page.locator(".composer-input-region").getByRole("textbox", { name: "消息输入", exact: true });
     await composer.fill("Update the README for private beta.");
@@ -533,7 +533,7 @@ test.describe("Workbench workspace and chat continuity", () => {
   });
 
   test("keeps an opened project visible after its last conversation disappears", async ({ page }) => {
-    await page.getByRole("button", { name: "首页", exact: true }).click();
+    await page.getByRole("button", { name: "新聊天", exact: true }).click();
     await page.evaluate((workspacePath) => {
       (window as any).__mockWs._receive({ type: "workspace.recent.list", projects: [{
         path: workspacePath, name: "MiniCode", project_type: "typescript", last_opened: 1,
@@ -555,7 +555,7 @@ test.describe("Workbench workspace and chat continuity", () => {
 
   test("Cowork home keeps the composer readable across desktop and mobile", async ({ page }) => {
     await page.setViewportSize({ width: 2048, height: 1100 });
-    await page.getByRole("button", { name: "首页", exact: true }).click();
+    await page.getByRole("button", { name: "新聊天", exact: true }).click();
 
     const home = page.locator(".chat-pane-main");
     const composer = page.locator(".composer-container");
