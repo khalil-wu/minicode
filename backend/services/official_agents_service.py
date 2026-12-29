@@ -17,13 +17,17 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import sys
+import threading
 import time
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
-from backend.atomic_io import atomic_write_text, file_mutation_locks
+from backend.atomic_io import atomic_write_text, await_task_despite_cancellation, file_mutation_locks
+from backend.security.credential_backend import load_credential_backend, resolve_credential_store_mode
+from backend.vault.store import EnvVault, VaultRollbackError
 from backend.network.credential_broker import (
     AWS_CA_BUNDLE_ENV_KEY,
     CODEX_PROXY_GIT_SSH_COMMAND_MARKER,
@@ -164,6 +168,12 @@ def _is_stripped_host_env_key(key: str, provider: str, provider_removed: set[str
         or upper in provider_removed
         or upper.startswith(_ALWAYS_STRIPPED_HOST_ENV_PREFIXES)
     )
+
+
+def _valid_secret_name(name: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", name)
+                and name.upper() not in _BLOCKED_SECRET_ENV_NAMES
+                and not name.upper().startswith(_BLOCKED_SECRET_ENV_PREFIXES))
 
 
 def _is_native_acp(provider: str) -> bool:
@@ -373,46 +383,144 @@ class OfficialAgentsService:
             raise OfficialAgentError("官方智能体连接标识无效。")
         return self.state_dir / "official-agents" / "secrets" / f"{connection_id}.json"
 
-    def _read_env_secrets(self, connection_id: str) -> dict[str, str]:
-        try:
-            path = self._secret_file(connection_id)
-        except OfficialAgentError:
-            return {}
-        if not path.is_file():
-            return {}
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        if not isinstance(payload, dict):
-            return {}
-        secrets: dict[str, str] = {}
-        for key, value in payload.items():
-            if (
-                isinstance(key, str)
-                and isinstance(value, str)
-                and value
-                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", key)
-                and key.upper() not in _BLOCKED_SECRET_ENV_NAMES
-                and not key.upper().startswith(_BLOCKED_SECRET_ENV_PREFIXES)
-            ):
-                secrets[key] = value
-        return secrets
+    @staticmethod
+    def _secret_scope(row: dict) -> str:
+        return f"official-agent:{row['provider']}:{row['id']}"
 
-    def _write_env_secrets(self, connection_id: str, secrets: dict[str, str]) -> None:
+    def _secret_index(self, row: dict) -> tuple[set[str], dict[str, str] | None]:
+        """Read names without asking the OS for a value. Flat JSON is legacy input only."""
+        path = self._secret_file(row["id"])
+        try:
+            if path.parent.is_symlink() or path.parent.parent.is_symlink():
+                raise ValueError
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                return set(), None
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError
+            if hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o022):
+                raise ValueError
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError
+            legacy = None
+            if payload.get("version") == 2:
+                entries = payload.get("entries")
+                if payload.get("backend") != "os-keyring" or not isinstance(entries, dict):
+                    raise ValueError
+                if any(not isinstance(entry, dict) or entry.get("scope") != self._secret_scope(row)
+                       or set(entry) != {"scope", "description"} for entry in entries.values()):
+                    raise ValueError
+            else:
+                if any(not isinstance(value, str) or not value or any(ord(c) < 32 for c in value)
+                       for value in payload.values()):
+                    raise ValueError
+                legacy = entries = payload
+            if any(not _valid_secret_name(key) for key in entries):
+                raise ValueError
+            return set(entries), legacy
+        except (ValueError, OSError):
+            raise OfficialAgentError("此连接的凭据索引不可用，请检查原文件和访问权限。", 503) from None
+
+    def _connection_vault(self, row: dict) -> EnvVault:
+        # Resolve once per explicit read or mutation. Never let an unavailable
+        # keychain turn an automatic save into a new plaintext file.
+        mode = resolve_credential_store_mode()
+        backend = load_credential_backend(
+            store_mode="keyring" if mode == "auto" else mode,
+            file_path=self.state_dir / "credentials.json",
+        )
+        return EnvVault(self._secret_file(row["id"]), backend_factory=lambda: backend)
+
+    def _read_env_secrets(self, row: dict) -> dict[str, str]:
+        path = self._secret_file(row["id"])
+        try:
+            with file_mutation_locks([path]):
+                names, legacy = self._secret_index(row)
+                if not names:
+                    return {}
+                if legacy is not None:
+                    return legacy
+                vault = self._connection_vault(row)
+                values = {}
+                for name in sorted(names):
+                    value = vault.get(name)
+                    if not value:
+                        raise OfficialAgentError("无法读取此连接的凭据，请重新授权或保存。", 503)
+                    values[name] = value
+                return values
+        except OfficialAgentError:
+            raise
+        except Exception:
+            raise OfficialAgentError("无法读取此连接的凭据，请检查安全存储访问权限。", 503) from None
+
+    def _commit_env_secrets(self, row: dict, updates: dict[str, str], remove: bool, cancelled: threading.Event) -> None:
+        connection_id = row["id"]
         path = self._secret_file(connection_id)
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with contextlib.suppress(OSError):
-            os.chmod(path.parent, 0o700)
-        with file_mutation_locks([path]):
-            if not secrets:
-                path.unlink(missing_ok=True)
-                return
-            atomic_write_text(
-                path,
-                json.dumps(secrets, ensure_ascii=False, indent=2) + "\n",
-                mode=0o600,
-            )
+
+        def check_owner():
+            if cancelled.is_set() or self._closed or self.get_connection_config(connection_id) != row:
+                raise OfficialAgentError("连接状态已变更，请刷新后重试。", 409)
+
+        try:
+            with file_mutation_locks([self.config_path, path]):
+                check_owner()
+                names, legacy = self._secret_index(row)
+                changes = {name: value for name, value in updates.items() if value or name in names}
+                if remove:
+                    changes = {name: "" for name in names} if legacy is None else {}
+                elif not changes:
+                    return
+                elif legacy is not None:
+                    # Migrate the entire legacy file on the first explicit edit.
+                    changes = {**legacy, **changes}
+                remaining = (names - changes.keys()) | {key for key, value in changes.items() if value}
+
+                def verify_owner():
+                    check_owner()
+                    if self._secret_index(row) != (names, legacy):
+                        raise OfficialAgentError("连接的凭据索引已变更，请刷新后重试。", 409)
+
+                def publish():
+                    rows = self._read() if remove else []
+                    if remove:
+                        self._write([item for item in rows if item["id"] != connection_id])
+                    if remove or not remaining:
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError:
+                            if remove:
+                                self._write(rows)
+                            raise
+
+                if not changes:
+                    publish()
+                    return
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                if os.name != "nt":
+                    path.parent.chmod(0o700)
+                self._connection_vault(row).set_many(
+                    {name: (value or None, "", self._secret_scope(row)) for name, value in changes.items()},
+                    verify=True, before_publish=verify_owner, publish=publish,
+                )
+        except OfficialAgentError:
+            raise
+        except VaultRollbackError:
+            raise OfficialAgentError("凭据更改未完成，部分安全存储操作无法恢复，请检查此连接。", 503) from None
+        except Exception:
+            raise OfficialAgentError("无法更改此连接的凭据，请检查安全存储访问权限。", 503) from None
+
+    async def _change_env_secrets(self, row: dict, updates: dict[str, str], *, remove: bool = False) -> None:
+        cancelled = threading.Event()
+        task = asyncio.create_task(asyncio.to_thread(self._commit_env_secrets, row, updates, remove, cancelled))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled.set()
+            with contextlib.suppress(Exception):
+                await await_task_despite_cancellation(task)
+            raise
 
     def _allowed_secret_env_names(self, connection_id: str, row: dict) -> set[str]:
         methods = self._snapshots.get(connection_id, {}).get("auth_methods") or []
@@ -424,13 +532,7 @@ class OfficialAgentsService:
             if isinstance(name, str)
         }
         allowed.update(PROVIDERS[row["provider"]].get("default_env_vars") or ())
-        return {
-            name
-            for name in allowed
-            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", name)
-            and name.upper() not in _BLOCKED_SECRET_ENV_NAMES
-            and not name.upper().startswith(_BLOCKED_SECRET_ENV_PREFIXES)
-        }
+        return {name for name in allowed if _valid_secret_name(name)}
 
     def _managed_runtime_info(self, row: dict) -> dict | None:
         provider = row["provider"]
@@ -513,7 +615,10 @@ class OfficialAgentsService:
             "managed_installed": bool(managed_info is not None),
             **({"managed_size_bytes": managed_info["size_bytes"]} if managed_info is not None else {}),
         }
-        configured_env_vars = sorted(self._read_env_secrets(row["id"]).keys())
+        try:
+            configured_env_vars = sorted(self._secret_index(row)[0])
+        except OfficialAgentError:
+            configured_env_vars = []
         default_env_vars = list(meta.get("default_env_vars") or ())
         methods = list(cached.get("auth_methods") or [])
         if default_env_vars and not any(isinstance(method, dict) and method.get("type") == "env_var" for method in methods):
@@ -746,11 +851,8 @@ class OfficialAgentsService:
             await self._stop_sessions(connection_id)
             if row["provider"] == "codex":
                 await self._invalidate_codex_pool(connection_id)
-            with file_mutation_locks([self.config_path]):
-                self._write([row for row in self._read() if row["id"] != connection_id])
+            await self._change_env_secrets(row, {}, remove=True)
             await self._clear_quota_cache(connection_id)
-            with contextlib.suppress(OfficialAgentError, OSError):
-                self._secret_file(connection_id).unlink(missing_ok=True)
             self._snapshots.pop(connection_id, None)
             self._tasks.pop(connection_id, None)
         # Retain native profile and conversation history; removing a connection
@@ -766,8 +868,7 @@ class OfficialAgentsService:
             if self._closed or not row["enabled"]:
                 raise OfficialAgentError("官方智能体连接已停用。", 409)
             allowed = self._allowed_secret_env_names(connection_id, row)
-            existing = self._read_env_secrets(connection_id)
-            updated = dict(existing)
+            updates = {}
             for raw_key, raw_value in values.items():
                 if not isinstance(raw_key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", raw_key):
                     raise OfficialAgentError("环境变量名称无效。")
@@ -775,12 +876,8 @@ class OfficialAgentsService:
                     raise OfficialAgentError(f"此智能体不支持配置环境变量 {raw_key}。")
                 if not isinstance(raw_value, str) or len(raw_value) > 8192 or any(ord(c) < 32 for c in raw_value):
                     raise OfficialAgentError("环境变量值无效。")
-                cleaned = raw_value.strip()
-                if cleaned:
-                    updated[raw_key] = cleaned
-                else:
-                    updated.pop(raw_key, None)
-            self._write_env_secrets(connection_id, updated)
+                updates[raw_key] = raw_value.strip()
+            await self._change_env_secrets(row, updates)
             await self._cancel_current(connection_id)
             await self._stop_sessions(connection_id)
             if row["provider"] == "codex":
@@ -1065,7 +1162,7 @@ class OfficialAgentsService:
             for key, value in os.environ.items()
             if not _is_stripped_host_env_key(key, row["provider"], removed)
         }
-        for secret_key, secret_value in self._read_env_secrets(connection_id).items():
+        for secret_key, secret_value in self._read_env_secrets(row).items():
             upper_secret = secret_key.upper()
             if upper_secret not in removed and upper_secret not in _NON_INHERITABLE_ENV_NAMES:
                 environment[secret_key] = secret_value
