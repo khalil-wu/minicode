@@ -742,6 +742,7 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
   let capturePageCalls = 0;
   let pendingCapturePage = null;
   let pendingExecuteJs = null;
+  let timers = null;
 
   class View {
     constructor() {
@@ -813,8 +814,15 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
     Buffer,
     AbortController,
     Date,
-    setTimeout,
-    clearTimeout,
+    setTimeout(callback, delay, ...args) {
+      if (!timers) return setTimeout(callback, delay, ...args);
+      const timer = { callback, delay };
+      timers.add(timer);
+      return timer;
+    },
+    clearTimeout(timer) {
+      if (!timers?.delete(timer)) clearTimeout(timer);
+    },
     require(name) {
       if (name === "electron") {
         return {
@@ -1023,6 +1031,110 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
   await assert.rejects(() => annPromise, /浏览器页面已经变化，请重新选择批注位置。/);
   resolveRaf();
   await Promise.resolve();
+
+  // A cold GPU can deliver the first copy after we must hide the native
+  // surface. No second read or extra time over the menu is permitted.
+  pendingExecuteJs = null;
+  const coldTarget = { ...target, id: "cold" };
+  await manager.create({ ...coldTarget, url: "about:blank" });
+  const coldView = capturedView;
+  const coldUrl = "https://cold.example/";
+  coldView.webContents.url = coldUrl;
+  manager.activate("cold", "owner-a", "win-occ");
+  const place = visible => manager.setBounds({
+    ...coldTarget, x: 0, y: 0, width: visible ? 600 : 0, height: visible ? 400 : 0,
+  });
+  let resolveCold;
+  let copied = 0;
+  pendingCapturePage = () => new Promise(resolve => { resolveCold = resolve; });
+  const finish = () => resolveCold({
+    isEmpty: () => false,
+    getSize: () => ({ width: 600, height: 400 }),
+    toPNG: () => { copied++; return Buffer.from("cold-frame"); },
+  });
+  const startCold = () => {
+    place(true);
+    const previousCalls = capturePageCalls;
+    const capture = manager.capture({ ...coldTarget, expectedUrl: coldUrl, purpose: "occlusion" });
+    place(false);
+    assert.equal(coldView.visible, true);
+    const deadline = [...timers].find(timer => timer.delay === 250);
+    assert.ok(deadline, "native presentation is bounded at 250ms");
+    timers.delete(deadline);
+    deadline.callback();
+    assert.equal(coldView.visible, false);
+    assert.deepEqual(coldView.bounds, { x: 0, y: 0, width: 0, height: 0 });
+    assert.equal(coldView.webContents.bgThrottling, true);
+    assert.equal(capturePageCalls, previousCalls + 1);
+    return capture;
+  };
+  timers = new Set();
+  const dismissed = startCold();
+  place(true);
+  await assert.rejects(dismissed, err => err.code === "ERR_BROWSER_OCCLUSION_SUPERSEDED");
+  finish();
+  await Promise.resolve();
+  assert.equal(copied, 0);
+  assert.equal(coldView.visible, true);
+
+  const navigated = startCold();
+  coldView.webContents.emit("did-start-navigation", { isMainFrame: true });
+  finish();
+  await assert.rejects(navigated, err => err.code === "ERR_BROWSER_OCCLUSION_SUPERSEDED");
+  assert.equal(copied, 0);
+
+  const stalled = startCold();
+  const limit = [...timers].find(timer => timer.delay === 1000);
+  assert.ok(limit, "first readback must also have a finite deadline");
+  timers.delete(limit);
+  limit.callback();
+  await assert.rejects(stalled, /暂不可截取遮挡快照/);
+  finish();
+  await Promise.resolve();
+  assert.equal(copied, 0);
+  assert.equal(coldView.visible, false);
+
+  // A compositor that has not yet produced its first surface can reject
+  // immediately. Retry only this error, once, while that same page is visible.
+  const coldFailure = new Error("UnknownVizError");
+  const startUnpainted = async () => {
+    place(true);
+    pendingCapturePage = () => Promise.reject(coldFailure);
+    const pending = manager.capture({ ...coldTarget, expectedUrl: coldUrl, purpose: "occlusion" });
+    const observed = pending.then(() => null, error => error);
+    place(false);
+    await new Promise(resolve => setImmediate(resolve));
+    const retry = [...timers].find(timer => timer.delay > 0 && timer.delay < 250);
+    assert.ok(retry, "the first frame can be retried while still presented");
+    assert.equal(coldView.visible, true);
+    timers.delete(retry);
+    return { retry, observed };
+  };
+  const stale = await startUnpainted();
+  const retriesBefore = capturePageCalls;
+  coldView.webContents.emit("did-start-navigation", { isMainFrame: true });
+  stale.retry.callback();
+  assert.equal((await stale.observed).code, "ERR_BROWSER_OCCLUSION_SUPERSEDED");
+  assert.equal(capturePageCalls, retriesBefore);
+  const unavailable = await startUnpainted();
+  unavailable.retry.callback();
+  assert.equal(await unavailable.observed, coldFailure);
+  assert.equal(capturePageCalls, retriesBefore + 2);
+  assert.equal(coldView.visible, false);
+  assert.equal(coldView.webContents.bgThrottling, true);
+  pendingCapturePage = () => new Promise(resolve => { resolveCold = resolve; });
+  const accepted = startCold();
+  place(false);
+  finish();
+  assert.equal((await accepted).data, Buffer.from("cold-frame").toString("base64"));
+  assert.equal(copied, 1);
+  assert.equal(coldView.visible, false);
+  const warmHung = startCold();
+  await assert.rejects(warmHung, /暂不可截取遮挡快照/);
+  finish();
+  await Promise.resolve();
+  assert.equal(copied, 1);
+  timers = null;
 
   manager.disposeAll();
 });
