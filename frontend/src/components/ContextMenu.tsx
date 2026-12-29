@@ -21,6 +21,8 @@ export interface ContextMenuItem {
   rightIcon?: React.ReactNode;
   rightIconTooltip?: string;
   shortcut?: string;
+  /** Unmodified menu-local letter. Different from a global key binding. */
+  menuShortcut?: string;
   disabled?: boolean;
   /** Keep an unavailable item in the roving focus order without enabling selection. */
   focusableWhenDisabled?: boolean;
@@ -588,6 +590,20 @@ function MenuSurface({ items, submenuIcon, position, anchor, trigger, compactDro
     if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey
       && !(loopTab && event.key === " ")
       && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target as HTMLElement).isContentEditable)) {
+      // Codex 49173 zuK9.A. Nested menus own their own letters. Do not
+      // activate a command on repeat or while the IME is composing.
+      if (!event.defaultPrevented && !event.shiftKey && !event.repeat && !isImeComposingEvent(event)
+        && /^[a-z]$/i.test(event.key) && event.target instanceof HTMLElement
+        && event.target.closest('[role="menu"]') === event.currentTarget) {
+        const key = event.key.toUpperCase();
+        const entry = items.find(item => item.menuShortcut === key && !item.disabled && item.onClick);
+        if (entry) {
+          event.preventDefault();
+          event.stopPropagation();
+          onSelect(entry);
+          return;
+        }
+      }
       const now = Date.now();
       const previous = now - typeahead.current.time < 1000 ? typeahead.current.value : "";
       if (event.key === " " && !previous) return;
