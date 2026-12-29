@@ -640,14 +640,20 @@ def _validate_plugin_manifest(manifest_path: Path) -> dict[str, Any]:
         "errors": errors,
     }
 
-def _manifest_component_counts(manifest_path: Path, *, plugin_id: str | None = None,
-                               loaded: Any = _UNSET, servers: Any = _UNSET) -> dict[str, int]:
+def _manifest_component_counts(
+    manifest_path: Path,
+    *,
+    plugin_id: str | None = None,
+    loaded: Any = _UNSET,
+    servers: Any = _UNSET,
+    apps: list[dict[str, Any]] | None = None,
+) -> dict[str, int]:
     if loaded is _UNSET:
         loaded = _load_plugin_manifest(manifest_path)
     raw = loaded.payload if loaded is not None else {}
     plugin_dir = plugin_directory_for_manifest(Path(manifest_path))
     mcp_servers = _manifest_mcp_servers(manifest_path, loaded, plugin_id=plugin_id) if servers is _UNSET else servers
-    app_declarations = _manifest_app_declarations(manifest_path, loaded=loaded)
+    app_declarations = _manifest_app_declarations(manifest_path, loaded=loaded) if apps is None else apps
     hooks = [] if loaded is not None and loaded.format == "agent_plugin" else _declared_component_payload(
         plugin_dir, raw.get("hooks"), "hooks/hooks.json", "hooks",
     )

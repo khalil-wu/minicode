@@ -205,6 +205,61 @@ def test_apps_runtime_uses_only_the_requested_workspace_manager(catalog_home, mo
     assert missing.status_code == 409
 
 
+def test_apps_snapshot_uses_one_manifest_read_and_refreshes_between_requests(catalog_home, monkeypatch):
+    env = catalog_home
+    plugin = env.state / "extensions/plugins/installed/review"
+    manifest = plugin / ".minicode-plugin/plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"name": "review", "version": "1.0.0"}), encoding="utf8")
+    settings = json.loads(env.settings.read_text())
+    settings["plugins"] = {"review@local": {"enabled": True}}
+    env.settings.write_text(json.dumps(settings), encoding="utf8")
+    declaration = plugin / ".app.json"
+
+    def publish(connector):
+        declaration.write_text(json.dumps({"apps": {"Review": {"id": connector}}}), encoding="utf8")
+
+    publish("original")
+    read_text = Path.read_text
+    reads = []
+
+    def replace_after_read(path, *args, **kwargs):
+        text = read_text(path, *args, **kwargs)
+        if path == declaration:
+            reads.append(text)
+            if len(reads) == 1:
+                publish("updated")
+        return text
+
+    monkeypatch.setattr(Path, "read_text", replace_after_read)
+
+    def snapshot():
+        response = env.client.get("/api/apps", params={"workspace_root": ""})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = snapshot()
+    assert [app["id"] for app in first["apps"]] == first["installed_ids"] == ["original"]
+    assert first["apps"][0]["plugin_names"] == ["review"]
+    assert len(reads) == 1
+    second = snapshot()
+    assert [app["id"] for app in second["apps"]] == second["installed_ids"] == ["updated"]
+    assert len(reads) == 2
+
+    settings["plugins"]["review@local"]["enabled"] = False
+    env.settings.write_text(json.dumps(settings), encoding="utf8")
+    disabled = snapshot()
+    assert disabled["installed_ids"] == []
+    assert disabled["disabled_ids"] == ["updated"]
+    assert len(reads) == 3
+
+    declaration.write_text("{", encoding="utf8")
+    invalid = snapshot()
+    assert invalid["apps"] == invalid["installed_ids"] == invalid["disabled_ids"] == []
+    assert len(reads) == 4
+    assert plugins.build_connector_snapshot().connector_ids == ()
+
+
 def test_bundled_catalog_install_runtime_and_feature_switch(catalog_home):
     env = catalog_home
     client = env.client
