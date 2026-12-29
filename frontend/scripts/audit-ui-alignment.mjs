@@ -998,7 +998,7 @@ async function exercise(audit) {
           projectAction: projectActionStyle ? { width: projectActionStyle.width, height: projectActionStyle.height, border: projectActionStyle.borderTopWidth, background: projectActionStyle.backgroundColor } : null };
       });
       assert.deepEqual(archiveGeometry, { tag: "SPAN", titleSize: "13px", titleWeight: "500", dateSize: "13px", gap: "4px",
-        padding: ["12px", "16px", "12px", "16px"], leftDifference: 0,
+        padding: ["12px", "0px", "12px", "0px"], leftDifference: 0,
         deleteButton: { height: "28px", border: "1px", danger: "true" },
         projectAction: { width: "28px", height: "28px", border: "0px", background: "rgba(0, 0, 0, 0)" } });
       await capture("settings-archive-populated", { archiveGeometry });
