@@ -20,25 +20,35 @@ export interface StreamBuffer {
   destroy: () => void;
 }
 
+// Desktop 49173 webview/assets/async/509236.6d399853fc.js, nN and u2.
+// Reasoning summaries arrive as whole display units. Other visible text
+// advances by one 60 Hz budget, or more when a frame took longer.
+const CHARS_PER_FRAME = 24;
+const canAnimate = () => typeof requestAnimationFrame === "function"
+  && (typeof document === "undefined" || document.visibilityState === "visible");
+
 export function createStreamBuffer(onFlush: FlushFn): StreamBuffer {
-  // Desktop 49173 nN keeps concurrent conversations in separate frame queues.
-  // In MiniCode an item/source change within one conversation is an ordered
-  // boundary. The first delta of that item still reaches the store immediately.
   const streams = new Map<string | undefined, {
     source?: string;
     messageId?: string;
     metadataKey: string;
+    firstShown: number;
     pending?: Parameters<FlushFn>;
   }>();
   let rafId: number | null = null;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
   let generation = 0;
 
-  const drain = (reset: boolean) => {
+  const onVisibilityChange = () => {
+    if (!canAnimate()) drain(false);
+  };
+
+  const drain = (reset: boolean, budget = Infinity) => {
     generation += 1;
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityChange);
     }
     if (timeoutId !== null) {
       clearTimeout(timeoutId);
@@ -47,23 +57,47 @@ export function createStreamBuffer(onFlush: FlushFn): StreamBuffer {
 
     // Detach every batch before a consumer can push into another owner's queue.
     const batches: Parameters<FlushFn>[] = [];
+    let hasTail = false;
     for (const [owner, stream] of streams) {
-      if (stream.pending) batches.push(stream.pending);
-      if (reset || !stream.pending) streams.delete(owner);
-      else stream.pending = undefined;
+      const pending = stream.pending;
+      if (reset || !pending) streams.delete(owner);
+      if (!pending) continue;
+      const [text, id, source, metadata, messageId] = pending;
+      const count = metadata?.providerReasoningType === "reasoning_summary_text"
+        ? text.length : Math.max(0, budget - stream.firstShown);
+      stream.firstShown = 0;
+      if (count < text.length) {
+        if (count > 0) batches.push([text.slice(0, count), id, source, metadata, messageId]);
+        pending[0] = text.slice(count);
+        hasTail = true;
+      } else {
+        batches.push(pending);
+        stream.pending = undefined;
+      }
     }
+    if (hasTail) scheduleFlush();
     for (const batch of batches) onFlush(...batch);
   };
 
   const flush = () => drain(true);
   const scheduleFlush = () => {
-    if (rafId !== null) return;
+    if (timeoutId !== null) return;
     const scheduledGeneration = generation;
-    const flushFrame = () => {
+    const visible = canAnimate();
+    if (visible) {
+      const startedAt = performance.now();
+      if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibilityChange);
+      rafId = requestAnimationFrame(() => {
+        if (scheduledGeneration !== generation) return;
+        const elapsed = Math.min(performance.now() - startedAt, 500);
+        drain(false, Math.round(CHARS_PER_FRAME * Math.max(1, elapsed / (1000 / 60))));
+      });
+    }
+    // Hidden windows have no reliable rAF. Preserve the existing fail-safe
+    // when a visible window stops delivering frames without a visibility event.
+    timeoutId = setTimeout(() => {
       if (scheduledGeneration === generation) drain(false);
-    };
-    rafId = requestAnimationFrame(flushFrame);
-    timeoutId = setTimeout(flushFrame, 50);
+    }, visible ? 50 : 16);
   };
 
   return {
@@ -74,9 +108,16 @@ export function createStreamBuffer(onFlush: FlushFn): StreamBuffer {
       if (!stream || stream.source !== source || stream.messageId !== messageId || stream.metadataKey !== metadataKey) {
         // A legacy unscoped delta may resolve to the foreground conversation.
         if (stream || (conversationId ? streams.has(undefined) : streams.size > 0)) flush();
-        streams.set(conversationId, { source, messageId, metadataKey });
+        // Keep the first prefix synchronous and count it towards this frame.
+        const firstShown = canAnimate() && metadata?.providerReasoningType !== "reasoning_summary_text"
+          ? Math.min(chunk.length, CHARS_PER_FRAME) : chunk.length;
+        streams.set(conversationId, {
+          source, messageId, metadataKey, firstShown,
+          pending: firstShown < chunk.length
+            ? [chunk.slice(firstShown), conversationId, source, metadata, messageId] : undefined,
+        });
         scheduleFlush();
-        onFlush(chunk, conversationId, source, metadata, messageId);
+        onFlush(chunk.slice(0, firstShown), conversationId, source, metadata, messageId);
         return;
       }
 
