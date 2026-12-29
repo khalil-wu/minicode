@@ -30,12 +30,14 @@ function marker(id: string): HTMLButtonElement | null {
 
 describe("MessageList navigation reveal and follow chain", () => {
   const geometry = { height: 11800 };
+  const placements: ScrollToOptions[] = [];
   const jumps: { id: string | undefined; options: boolean | ScrollIntoViewOptions | undefined }[] = [];
   const controllers: AbortController[] = [];
   let scrollToDescriptor: PropertyDescriptor | undefined;
 
   beforeEach(() => {
     geometry.height = 11800;
+    placements.length = 0;
     jumps.length = 0;
     controllers.length = 0;
     releaseConversationReadingState(owner);
@@ -77,6 +79,7 @@ describe("MessageList navigation reveal and follow chain", () => {
     });
     scrollToDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollTo");
     Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: function (this: HTMLElement, options: ScrollToOptions) {
+      if (this.matches(scrollSelector)) placements.push(options);
       if (options.top !== undefined) this.scrollTop = options.top;
       this.dispatchEvent(new Event("scroll"));
     } });
@@ -137,6 +140,7 @@ describe("MessageList navigation reveal and follow chain", () => {
   });
 
   it("reveals an earlier loaded user through the full-history virtualizer before jumping", async () => {
+    const errors = vi.spyOn(console, "error");
     const view = render(<MessageList />);
     await screen.findByRole("navigation");
     expect(view.container.querySelector('[data-message-id="history-a-user-0"]')).toBeNull();
@@ -147,6 +151,54 @@ describe("MessageList navigation reveal and follow chain", () => {
     expect(view.container.querySelectorAll(".chat-turn").length).toBeLessThan(50);
     expect(screen.getByText("history-a answer 49")).toBeTruthy();
     expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(0);
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("flushSync was called from inside a lifecycle method");
+  });
+
+  it("places only the newest virtual destination and waits for measured rows through live deltas", async () => {
+    render(<MessageList />);
+    await screen.findByRole("navigation");
+    const scroll = screen.getByTestId("message-list-scroll");
+    placements.length = 0;
+    fireEvent.click(marker("history-a-user-0")!);
+    const first = controllers.at(-1)!;
+    fireEvent.click(marker("history-a-user-20")!);
+    expect(first.signal.aborted).toBe(true);
+    expect(placements).toEqual([]);
+    await act(async () => { await Promise.resolve(); });
+    expect(placements).toEqual([{ top: 20 * 228 - 10, behavior: "instant" }]);
+    expect(jumps).toEqual([]);
+    appendReplyDelta(" while revealing", 12000);
+    // Late row measurements can move the viewport before the final alignment.
+    scroll.scrollTop += 144;
+    fireEvent.scroll(scroll);
+    await waitFor(() => expect(jumps).toEqual([{ id: "history-a-user-20", options: { block: "start", behavior: "instant" } }]));
+    await nextFrame();
+    expect(placements).toHaveLength(1);
+    expect(scroll.scrollTop).toBe(20 * 228);
+    expect(scroll.textContent).toContain("while revealing");
+  });
+
+  it.each(["wheel", "pointer", "End"])("cancels a queued virtual jump on %s instead of overriding the user", async input => {
+    render(<MessageList />);
+    await screen.findByRole("navigation");
+    const scroll = screen.getByTestId("message-list-scroll");
+    fireEvent.click(marker("history-a-user-0")!);
+    const request = controllers.at(-1)!;
+    await act(async () => { await Promise.resolve(); });
+    if (input === "End") {
+      scroll.focus();
+      fireEvent.keyDown(scroll, { key: "End" });
+    } else {
+      if (input === "wheel") fireEvent.wheel(scroll, { deltaY: 120 });
+      else fireEvent.pointerDown(scroll);
+      scroll.scrollTop = 320;
+      fireEvent.scroll(scroll);
+    }
+    expect(request.signal.aborted).toBe(true);
+    await nextFrame();
+    await nextFrame();
+    expect(jumps).toEqual([]);
+    expect(scroll.scrollTop).toBe(input === "End" ? geometry.height : 320);
   });
 
   it("reveals the preceding history gap through Alt navigation before the virtualizer mounts it", async () => {

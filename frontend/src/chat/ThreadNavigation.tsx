@@ -11,7 +11,7 @@ import {
   shortcutEventWithin,
 } from "../lib/shortcut-context";
 import { useAppStore } from "../stores";
-import { adjacentNavigationItem, groupNavigationItems, hasNavigationGutter, findNavigationMessage, keyboardNavigationTarget, keepNavigationMarkerVisible, navigationScrollBehavior, type NavigationGroup, type ThreadNavigationItem } from "./thread-navigation";
+import { adjacentNavigationItem, groupNavigationItems, hasNavigationGutter, findNavigationMessage, keyboardNavigationTarget, keepNavigationMarkerVisible, navigationScrollBehavior, waitForNavigationMessage, type NavigationGroup, type ThreadNavigationItem } from "./thread-navigation";
 import { isPlanImplementationMessage } from "./PlanImplementationPrompt";
 import "./thread-navigation.css";
 
@@ -31,55 +31,12 @@ function hasOpenOverlayMenuOrDialog(): boolean {
   return false;
 }
 
-async function waitForNavigationMessage(
-  scroll: HTMLElement,
-  itemId: string,
-  signal: AbortSignal,
-  timeoutMs = 1500,
-): Promise<HTMLElement | null> {
-  const immediate = findNavigationMessage(scroll, itemId);
-  if (immediate) return immediate;
-  if (signal.aborted || !scroll.isConnected || typeof requestAnimationFrame !== "function") return null;
-  const deadline = performance.now() + timeoutMs;
-  return new Promise<HTMLElement | null>(resolve => {
-    let frameId: number | null = null;
-    const finish = (node: HTMLElement | null) => {
-      if (frameId !== null) {
-        cancelAnimationFrame(frameId);
-        frameId = null;
-      }
-      signal.removeEventListener("abort", onAbort);
-      resolve(node);
-    };
-    const onAbort = () => finish(null);
-    signal.addEventListener("abort", onAbort, { once: true });
-    const tick = () => {
-      frameId = null;
-      if (signal.aborted || !scroll.isConnected) {
-        finish(null);
-        return;
-      }
-      const found = findNavigationMessage(scroll, itemId);
-      if (found) {
-        finish(found);
-        return;
-      }
-      if (performance.now() >= deadline) {
-        finish(null);
-        return;
-      }
-      frameId = requestAnimationFrame(tick);
-    };
-    frameId = requestAnimationFrame(tick);
-  });
-}
-
 interface Props {
   getScrollElement: () => HTMLElement | null;
   items: ThreadNavigationItem[];
   reducedMotion: boolean;
-  onBeforeScroll: () => void;
-  onRevealItem: (item: ThreadNavigationItem, signal: AbortSignal) => Promise<void>;
+  onBeforeScroll: (transaction: AbortController) => void;
+  onRevealItem: (item: ThreadNavigationItem, signal: AbortSignal) => Promise<HTMLElement | null | void>;
   onBookmarkChange?: (item: ThreadNavigationItem, bookmarked: boolean) => void;
   hasPartialCoverage?: boolean;
 }
@@ -140,18 +97,17 @@ export const ThreadNavigation = memo(function ThreadNavigation(props: Props) {
     transactionRef.current = transaction;
     const scroll = getScrollElement();
     if (!scroll) return;
-    onBeforeScroll();
+    onBeforeScroll(transaction);
     let target = findNavigationMessage(scroll, item.id);
     if (!target) {
       if (behavior === "instant" && !item.isLoaded) return;
-      await onRevealItem(item, transaction.signal);
-      if (transaction.signal.aborted) return;
-      target = await waitForNavigationMessage(scroll, item.id, transaction.signal);
+      const revealed = await onRevealItem(item, transaction.signal);
+      if (transaction.signal.aborted || revealed === null) return;
+      target = revealed ?? await waitForNavigationMessage(scroll, item.id, transaction.signal);
       if (transaction.signal.aborted) return;
       if (!keyboard) behavior = "instant";
     }
-    if (!target) return;
-    onBeforeScroll();
+    if (!target || !scroll.contains(target)) return;
     const location = keyboard ? keyboardNavigationTarget(target) : { measureElement: target, scrollElement: target };
     const scrollIntoView = () => location.scrollElement.scrollIntoView({ block: "start", behavior: navigationScrollBehavior(scroll, location.scrollElement, behavior, reducedMotion) });
     scrollIntoView();

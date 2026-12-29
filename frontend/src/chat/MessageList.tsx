@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
 import { forwardRef, lazy, Suspense, useCallback, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { defaultRangeExtractor, observeElementOffset, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, elementScroll, observeElementOffset, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { useAppStore } from "../stores";
 import { programmaticScrollBehavior } from "../stores/shared-helpers";
 import {
@@ -37,7 +37,7 @@ import { visibleRetainedComposerInputs } from "../composer/retained-composer-inp
 import { conversationWorkspacePath } from "../stores/shared-helpers";
 import { workspacePathWithin } from "../lib/workspace-path";
 import type { ChatMessage } from "../stores/types";
-import { createNavigationUserSelector, findNavigationMessage, threadNavigationItems, type ThreadNavigationItem } from "./thread-navigation";
+import { createNavigationUserSelector, findNavigationMessage, threadNavigationItems, waitForNavigationMessage, type ThreadNavigationItem } from "./thread-navigation";
 import { toggleThreadBookmark, useThreadBookmarkStore } from "./thread-bookmark-store";
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
@@ -62,6 +62,10 @@ const ESTIMATED_TURN_HEIGHT = 220;
 const ESTIMATED_TURN_GAP = 8;
 const INITIAL_VIRTUAL_VIEWPORT_HEIGHT = 800;
 const EMPTY_TURN_INDEXES: number[] = [];
+
+function containsNavigationMessage(turn: ChatTurnState, id: string) {
+  return turn.userCell?.id === id || turn.workItems?.some(item => item.kind === "user" && item.cell.id === id);
+}
 
 export interface MessageListHandle {
   captureSearchCloseAnchor: () => void;
@@ -398,7 +402,13 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   const lastRenderedMessageCountRef = useRef(messages.length);
   const userScrollIntentRef = useRef(0);
   const navigationHoldRef = useRef(false);
-  const [navigationReveal, setNavigationReveal] = useState<{ id: string; signal: AbortSignal; resolve: () => void } | null>(null);
+  const navigationTransactionRef = useRef<AbortController | null>(null);
+  const releaseNavigation = useCallback(() => {
+    navigationTransactionRef.current?.abort();
+    navigationTransactionRef.current = null;
+    navigationHoldRef.current = false;
+  }, []);
+  const [navigationReveal, setNavigationReveal] = useState<{ id: string; signal: AbortSignal; viewport: number } | null>(null);
   const followPausedRef = useRef(false);
   followPausedRef.current = Boolean(previewConversationId) || searchActive || Boolean(ownedSourceMessage);
   const [showAllHistory, setShowAllHistory] = useState(readingState?.viewport?.showAllHistory ?? false);
@@ -506,8 +516,9 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   const changeBookmark = useCallback((item: ThreadNavigationItem, bookmarked: boolean) => {
     if (conversationId) toggleThreadBookmark(conversationId, item.id, bookmarked, temporaryChat);
   }, [conversationId, temporaryChat]);
-  const beforeNavigationScroll = useCallback(() => {
+  const beforeNavigationScroll = useCallback((transaction: AbortController) => {
     cancelBottomScroll();
+    navigationTransactionRef.current = transaction;
     navigationHoldRef.current = true;
     isNearBottom.current = false;
     setIsFollowing(false);
@@ -688,21 +699,34 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
     return indexes.size > 0 ? Array.from(indexes).sort((a, b) => a - b) : EMPTY_TURN_INDEXES;
   }, [conversationId, historicalTurns, pendingSearchAnchor, retainedSelection, shouldVirtualize]);
 
-  const historicalRangeExtractor = useMemo(
-    () => (
-      retainedHistoricalIndexes.length === 0
-        ? defaultRangeExtractor
-        : (range: Parameters<typeof defaultRangeExtractor>[0]) =>
-            mergeVirtualIndexes(defaultRangeExtractor(range), retainedHistoricalIndexes, range.count)
-    ),
-    [retainedHistoricalIndexes],
-  );
+  const navigationIndex = useMemo(() => navigationReveal
+    ? historicalTurns.findIndex(turn => containsNavigationMessage(turn, navigationReveal.id))
+    : -1, [navigationReveal, historicalTurns]);
+  const navigationRows = navigationReveal
+    ? Math.max(1, Math.ceil(navigationReveal.viewport / (ESTIMATED_TURN_HEIGHT + ESTIMATED_TURN_GAP))) : 0;
+  const historicalRangeExtractor = useMemo(() => {
+    if (navigationIndex < 0 && !retainedHistoricalIndexes.length) return defaultRangeExtractor;
+    return (range: Parameters<typeof defaultRangeExtractor>[0]) => {
+      // The 10px inset exposes the preceding row. Mount it and the destination
+      // viewport together so the prompt formats can settle in one batch.
+      const destination = navigationIndex < 0 ? range : {
+        ...range,
+        startIndex: Math.max(0, navigationIndex - 1),
+        endIndex: Math.min(range.count - 1, navigationIndex + navigationRows - 1),
+      };
+      return mergeVirtualIndexes(defaultRangeExtractor(destination), retainedHistoricalIndexes, range.count);
+    };
+  }, [navigationIndex, navigationRows, retainedHistoricalIndexes]);
 
   const turnVirtualizer = useVirtualizer({
     enabled: shouldVirtualize,
     count: shouldVirtualize ? historicalTurns.length : 0,
     getScrollElement,
     observeElementOffset: observeMessageListOffset,
+    // The reveal owns positioning until the newly mounted rows have been measured.
+    scrollToFn: (offset, options, instance) => {
+      if (navigationIndex < 0 || options.adjustments === undefined) elementScroll(offset, options, instance);
+    },
     estimateSize: estimateHistoricalTurnHeight,
     getItemKey: getHistoricalTurnKey,
     rangeExtractor: historicalRangeExtractor,
@@ -857,35 +881,49 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   }, [conversationId, readSearchAnchor, searchActive]);
   const renderedMeasurementsRef = useRef(turnVirtualizer.measurementsCache);
   useLayoutEffect(() => { renderedMeasurementsRef.current = turnVirtualizer.measurementsCache; });
-  const revealNavigationItem = useCallback((item: ThreadNavigationItem, signal: AbortSignal) => new Promise<void>(resolve => {
-    const request = { id: item.id, signal, resolve: () => {
-      signal.removeEventListener("abort", request.resolve);
-      resolve();
-      setNavigationReveal(current => current === request ? null : current);
-    } };
-    signal.addEventListener("abort", request.resolve, { once: true });
-    setNavigationReveal(request);
-  }), []);
-  useLayoutEffect(() => {
-    if (!navigationReveal) return;
+  const revealNavigationItem = useCallback(async (item: ThreadNavigationItem, signal: AbortSignal) => {
     const scroll = ref.current;
-    if (!scroll) return;
-    const finish = navigationReveal.resolve;
-    if (navigationReveal.signal.aborted || findNavigationMessage(scroll, navigationReveal.id)) { finish(); return; }
-    const containsMessage = (turn: ChatTurnState) => turn.userCell?.id === navigationReveal.id
-      || turn.workItems?.some(item => item.kind === "user" && item.cell.id === navigationReveal.id);
-    if (hiddenTurnCount > 0 && !turns.some(containsMessage)) { setShowAllHistory(true); return; }
-    const index = historicalTurns.findIndex(containsMessage);
-    if (index >= 0) turnVirtualizer.scrollToIndex(index, { align: "start", behavior: "auto" });
-    const mounted = () => { if (findNavigationMessage(scroll, navigationReveal.id)) finish(); };
-    const observer = new MutationObserver(mounted);
-    observer.observe(scroll, { childList: true, subtree: true });
-    const frame = requestAnimationFrame(mounted);
-    return () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-    };
-  }, [navigationReveal, hiddenTurnCount, turns, historicalTurns, turnVirtualizer]);
+    if (!scroll || signal.aborted) return null;
+    const request = { id: item.id, signal, viewport: scroll.clientHeight };
+    if (!visibleHistoryRef.current && !turnsRef.current.some(turn => containsNavigationMessage(turn, item.id))) {
+      setShowAllHistory(true);
+    }
+    setNavigationReveal(request);
+    try {
+      // A measured turn can still be missing its prompt during an IndexedDB
+      // format read. Wait for the prompt, then allow two frames for row sizes.
+      return await waitForNavigationMessage(scroll, item.id, signal, 2);
+    } finally {
+      setNavigationReveal(current => current === request ? null : current);
+    }
+  }, []);
+  const navigationTop = navigationIndex < 0 ? undefined : turnVirtualizer.measurementsCache[navigationIndex]?.start;
+  useLayoutEffect(() => {
+    const scroll = ref.current;
+    if (!navigationReveal || !scroll || navigationTop === undefined) return;
+    const { signal } = navigationReveal;
+    let cancelled = false;
+    // scrollToIndex schedules uncancellable retries. Follow only changes to the
+    // destination's measured position, outside React's commit, until alignment.
+    queueMicrotask(() => {
+      if (cancelled || signal.aborted) return;
+      const target = findNavigationMessage(scroll, navigationReveal.id);
+      let top = navigationTop;
+      if (target) {
+        const bounds = scroll.getBoundingClientRect();
+        const scale = scroll.offsetHeight > 0 && bounds.height > 0 ? bounds.height / scroll.offsetHeight : 1;
+        top = scroll.scrollTop + (target.getBoundingClientRect().top - bounds.top) / scale;
+      }
+      const offset = Math.max(0, top - 10);
+      if (Math.abs(scroll.scrollTop - offset) >= 0.5) {
+        scroll.scrollTo({ top: offset, behavior: "instant" });
+      } else if (Math.abs((turnVirtualizer.scrollOffset ?? 0) - scroll.scrollTop) > 1) {
+        // A clamped first row can already be at zero without a scroll event.
+        scroll.dispatchEvent(new Event("scroll"));
+      }
+    });
+    return () => { cancelled = true; };
+  }, [navigationReveal, navigationTop, turnVirtualizer]);
   // Measurements are keyed by turn id and stay valid across conversation
   // switches; discarding them here left the saved scroll offset mapping onto
   // estimated sizes when the user returned to a long conversation.
@@ -968,10 +1006,10 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
     });
   }, [cancelBottomScroll, setScrollTop]);
   const startLatestTurn = useCallback(() => {
-    navigationHoldRef.current = false;
+    releaseNavigation();
     cancelSearchAnchorAlignment();
     followBottom(true, true);
-  }, [cancelSearchAnchorAlignment, followBottom]);
+  }, [cancelSearchAnchorAlignment, followBottom, releaseNavigation]);
   const replyViewportHeight = useReplyViewport(ref);
   const reserveLatestReplyRef = useRef(reserveLatestReply);
   reserveLatestReplyRef.current = reserveLatestReply;
@@ -1157,7 +1195,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
     const viewport = readingState?.viewport;
     setShowAllHistory(viewport?.showAllHistory ?? false);
     isNearBottom.current = viewport?.isFollowing ?? true;
-    navigationHoldRef.current = false;
+    releaseNavigation();
     setIsFollowing(isNearBottom.current);
     setShowScrollBtn(!isNearBottom.current);
     const state = useAppStore.getState();
@@ -1185,7 +1223,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
         measurements: renderedMeasurementsRef.current,
       };
     };
-  }, [cancelBottomScroll, readingState, followBottom, setScrollTop, previewConversationId]);
+  }, [cancelBottomScroll, readingState, followBottom, releaseNavigation, setScrollTop, previewConversationId]);
 
   const captureHistoryScroll = useCallback(() => {
     const el = ref.current;
@@ -1236,7 +1274,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   const scrollToBottom = useCallback(() => {
     const el = ref.current;
     if (!el) return;
-    navigationHoldRef.current = false;
+    releaseNavigation();
     cancelSearchAnchorAlignment();
     cancelBottomScroll();
     setSourceMessage(null);
@@ -1273,7 +1311,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       finish();
     };
     bottomAnimationRafRef.current = requestAnimationFrame(step);
-  }, [cancelBottomScroll, cancelSearchAnchorAlignment, setScrollTop, shouldShowScrollButton]);
+  }, [cancelBottomScroll, cancelSearchAnchorAlignment, releaseNavigation, setScrollTop, shouldShowScrollButton]);
 
   useEffect(() => {
     const el = ref.current;
@@ -1330,7 +1368,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       return false;
     };
     const takeUserScrollControl = () => {
-      navigationHoldRef.current = false;
+      releaseNavigation();
       cancelSearchAnchorAlignment();
       const pending = bottomAnimationRafRef.current !== null || scrollRafRef.current !== null;
       cancelBottomScroll();
@@ -1363,14 +1401,14 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
     el.addEventListener("scroll", onScroll);
     el.addEventListener("wheel", onWheel, { passive: true });
     const onPointerDown = (event: PointerEvent) => {
-      navigationHoldRef.current = false;
+      releaseNavigation();
       if (event.pointerType === "mouse" && event.target === el) {
         takeUserScrollControl();
         markUserSearchScroll();
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      navigationHoldRef.current = false;
+      releaseNavigation();
       if (event.defaultPrevented || event.repeat) return;
       const target = event.target;
       const space = event.key === " " || event.key === "Spacebar";
@@ -1397,7 +1435,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       el.removeEventListener("keydown", onKeyDown);
       if (scrollbarFadeTimerRef.current !== null) window.clearTimeout(scrollbarFadeTimerRef.current);
     };
-  }, [cancelBottomScroll, cancelSearchAnchorAlignment, readSearchAnchor, revealEarlierHistory, scrollToBottom, shouldShowScrollButton]);
+  }, [cancelBottomScroll, cancelSearchAnchorAlignment, readSearchAnchor, releaseNavigation, revealEarlierHistory, scrollToBottom, shouldShowScrollButton]);
 
   useLayoutEffect(() => {
     followBottom();
