@@ -169,6 +169,40 @@ export const STORAGE_SETTINGS = {
 
 type SettingsLanguage = ReturnType<typeof useI18n>;
 
+// 49173 gKLv.a / gKLv.z. Both web entries navigate to qAOP.l, while
+// the local development URL row stays on the parent browser page.
+export const BROWSER_LINK_SETTINGS = {
+  openLinks: {
+    tab: "browser", settingId: "browser-default-link-target",
+    titleId: "settings.general.openLinkInTargetPreference.label", title: "网页 URL 和链接打开位置",
+    enTitle: "Web URL and link open destination",
+    descriptionId: "settings.browserUse.linkDestinations.description",
+    description: "Choose where web links, pull requests, and extension links open.",
+    enDescription: "Choose where web links, pull requests, and extension links open.",
+    keywords: "Link open destinations url link external browser 网页 链接 打开位置",
+  },
+  webDefault: {
+    tab: "browser", settingId: "browser-web-default",
+    titleId: "settings.browserUse.linkDestinations.default", title: "Default", enTitle: "Default",
+    descriptionId: "settings.browserUse.linkDestinations.defaultDescription",
+    description: "Where web links open by default", enDescription: "Where web links open by default",
+    keywords: "web URL MiniCode external 网页链接 默认浏览器",
+    choices: () => [{ value: "external-browser", labelId: "settings.general.openLinkInTargetPreference.externalBrowser.label" }],
+  },
+  localUrls: {
+    tab: "browser", settingId: "browser-local-url-target",
+    titleId: "settings.browserUse.localUrlOpenTarget.label", title: "本地 URL 打开位置", enTitle: "Local URL open destination",
+    descriptionId: "settings.browserUse.localUrlOpenTarget.description", description: "本地开发站点默认打开位置",
+    enDescription: "Where local development sites open by default",
+    keywords: "MiniCode local url localhost dev server open 站点 打开位置",
+    choices: () => [{ value: "external-browser", labelId: "settings.browserUse.localUrlOpenTarget.externalBrowser.label" }],
+  },
+} as const satisfies Record<string, SettingsOption>;
+
+export function isBrowserLinkDestination(settingId?: string) {
+  return settingId === BROWSER_LINK_SETTINGS.openLinks.settingId || settingId === BROWSER_LINK_SETTINGS.webDefault.settingId;
+}
+
 export function translateSettingsOptionTitle(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
   if (option.titleId) return formatMessage({ id: option.titleId, defaultMessage: locale === "zh-CN" ? option.title : option.enTitle });
   return option.enTitle !== undefined ? (locale === "en-US" ? option.enTitle : option.title) : t(option.title as TranslationKey);
@@ -307,8 +341,9 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
   ]),
   ...options("browser", [
     ["浏览器", "允许 MiniCode 控制内置浏览器", "网页 预览 控制"],
-    ["网页 URL 和链接打开位置", "网页链接默认打开的位置。", "url link external browser open destination 网页 链接 打开位置"],
-    ["本地 URL 打开位置", "本地开发站点默认打开位置", "local url localhost dev server open 站点 打开位置"],
+  ]),
+  ...Object.values(BROWSER_LINK_SETTINGS),
+  ...options("browser", [
     ["显示完整 URL", "在地址栏中显示路径、查询参数和片段", "full url address bar query fragment 完整 网址"],
     ["浏览数据", "清除应用内浏览器中的浏览历史记录、网站数据、缓存和下载历史记录", "下载 文件 网站 cookie 清理"],
     ["浏览历史记录", "查看和管理在内置浏览器中访问过的页面", "history 历史 网站"],

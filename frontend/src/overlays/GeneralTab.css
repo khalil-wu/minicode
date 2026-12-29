@@ -11,26 +11,26 @@
 
 /* 49173 R60d.v → mIrB.$ → CcBj.C, outline toolbar. Bordered feedback
    applies on press in Electron and on hover in the browser. */
-.settings-general-groups .settings-select .mc-select-trigger,
-:root[data-minicode-window-type="electron"] .settings-general-groups .settings-select:not([data-open="true"]) .mc-select-trigger:hover:not(:active) {
+:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select .mc-select-trigger,
+:root[data-minicode-window-type="electron"] :is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select:not([data-open="true"]) .mc-select-trigger:hover:not(:active) {
   font-weight: var(--font-ui-weight);
   border-color: var(--codex-border-default);
   background: var(--codex-background-neutral-soft-alpha);
   transition: none;
 }
 
-.settings-general-groups .settings-select .mc-select-trigger > svg {
+:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select .mc-select-trigger > svg {
   color: var(--codex-text-foreground-tertiary);
 }
 
-.settings-general-groups .settings-select .mc-select-trigger:hover:not(:disabled),
-.settings-general-groups .settings-select .mc-select-trigger:active:not(:disabled),
-.settings-general-groups .settings-select[data-open="true"] .mc-select-trigger {
+:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select .mc-select-trigger:hover:not(:disabled),
+:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select .mc-select-trigger:active:not(:disabled),
+:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select[data-open="true"] .mc-select-trigger {
   border-color: var(--codex-border-default);
   background: var(--codex-background-secondary-ghost-hover);
 }
 
-#root .settings-general-groups .settings-select .mc-select-trigger:focus-visible {
+#root :is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select .mc-select-trigger:focus-visible {
   outline: 2px solid transparent;
   outline-offset: 2px;
   box-shadow: 0 0 0 2px var(--codex-ring-secondary);
@@ -38,7 +38,7 @@
 
 /* 49173 G6yb.m.Content → p2IL uses surface-elevated-secondary/90,
    a single .5px ring (inset in dark mode) and --shadow-xl. */
-.mc-select-popover:is(.settings-send-shortcut-menu, .settings-speed-menu, .settings-shortcut-external-menu, .settings-notification-menu)[data-settings-select="true"] {
+.mc-select-popover:is(.settings-send-shortcut-menu, .settings-speed-menu, .settings-shortcut-external-menu, .settings-notification-menu, .settings-browser-destination-menu)[data-settings-select="true"] {
   --menu-surface: var(--codex-surface-elevated-secondary);
   --settings-menu-ring: 0 0 0 .5px var(--codex-border-default);
   --settings-menu-shadow: var(--settings-menu-ring), 0 8px 16px -4px rgb(0 0 0 / 12%);
@@ -47,7 +47,7 @@
   outline: none;
 }
 
-:where([data-theme="dark"]) .mc-select-popover:is(.settings-send-shortcut-menu, .settings-speed-menu, .settings-shortcut-external-menu, .settings-notification-menu)[data-settings-select="true"] {
+:where([data-theme="dark"]) .mc-select-popover:is(.settings-send-shortcut-menu, .settings-speed-menu, .settings-shortcut-external-menu, .settings-notification-menu, .settings-browser-destination-menu)[data-settings-select="true"] {
   --settings-menu-shadow: inset var(--settings-menu-ring), 0 8px 16px -4px rgb(0 0 0 / 12%);
 }
 

@@ -175,6 +175,10 @@ describe("Native Settings search destinations", () => {
 
     const browser = catalog.filter(entry => entry.tab === "browser");
     expect(browser.find(entry => entry.title === "浏览器")?.description).toBe("允许 MiniCode 控制内置浏览器");
+    expect(browser.find(entry => entry.title === "网页 URL 和链接打开位置")?.settingId).toBe("browser-default-link-target");
+    expect(browser.find(entry => entry.title === "Default")).toMatchObject({
+      settingId: "browser-web-default", description: "Where web links open by default",
+    });
     expect(browser.find(entry => entry.title === "本地 URL 打开位置")?.description).toBe("本地开发站点默认打开位置");
     expect(browser.find(entry => entry.title === "显示完整 URL")?.description).toBe("在地址栏中显示路径、查询参数和片段");
     expect(browser.find(entry => entry.title === "浏览数据")?.description).toBe("清除应用内浏览器中的浏览历史记录、网站数据、缓存和下载历史记录");
