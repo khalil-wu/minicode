@@ -25,6 +25,17 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(lead=lead):
                 self.assertIsNotNone(backup.REVIEW.search(lead + b"sk-" + b"a" * 40))
 
+    def test_only_exact_quoted_samples_in_blobs_are_exempt(self):
+        sample = b"sk-" + b"SYNTHETIC_STANDARD_KEY_123456789"
+        quoted = b'"' + sample + b'"'
+        self.assertFalse(backup.needs_review(b"blob", quoted))
+        self.assertTrue(backup.needs_review(b"blob", sample))
+        for kind in (b"tag", b"commit"):
+            self.assertTrue(backup.needs_review(kind, quoted))
+        for other in (sample[:-1] + b"0", sample + b"a", b"ghp_" + b"a" * 36):
+            with self.subTest(length=len(other)):
+                self.assertTrue(backup.needs_review(b"blob", quoted + b', "' + other + b'"'))
+
     def test_only_expected_namespaces(self):
         refs = {
             HEAD: "a",
@@ -151,6 +162,14 @@ class TransferTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "replace"):
             self.sync()
         self.assertEqual(self.remote_head(), self.base)
+
+    def test_moved_redaction_fixtures_can_be_backed_up(self):
+        fixture = SCRIPT.parents[1] / "backend/tests/runtime/test_secret_redaction.py"
+        (self.root / "redaction.py").write_bytes(fixture.read_bytes())
+        self.git("add", "redaction.py")
+        self.git("commit", "-qm", "move test samples")
+        self.sync()
+        self.assertEqual(self.remote_head(), self.git("rev-parse", "HEAD").strip())
 
     def test_flagged_blob_never_reaches_the_backup(self):
         (self.root / "sample").write_text("ghp_" + "a" * 36, encoding="utf-8")

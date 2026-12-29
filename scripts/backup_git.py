@@ -29,6 +29,27 @@ REVIEW = re.compile(
 )
 
 
+# Only the two quoted synthetic samples in test_secret_redaction.py were reviewed.
+# Match the complete value so a new key in the same file still stops the backup.
+REVIEWED_SAMPLES = {
+    b"sk-" + b"proj-SYNTHETIC_OPENAI_PROJECT_KEY_123456789",
+    b"sk-" + b"SYNTHETIC_STANDARD_KEY_123456789",
+}
+
+
+def needs_review(kind, data):
+    for match in REVIEW.finditer(data):
+        start, end = match.span()
+        if (
+            kind == b"blob"
+            and match.group() in REVIEWED_SAMPLES
+            and data[start - 1 : start] == data[end : end + 1] == b'"'
+        ):
+            continue
+        return True
+    return False
+
+
 def select(refs):
     selected = {}
     for name, oid in refs.items():
@@ -85,11 +106,11 @@ def check_delta(git, refs, selected, remote, updates):
         offset = 0
         for expected in batch:
             end = stream.index(b"\n", offset)
-            oid, _, size = stream[offset:end].split()
+            oid, kind, size = stream[offset:end].split()
             offset = end + 1 + int(size)
             if oid != expected or stream[offset : offset + 1] != b"\n":
                 raise ValueError("Unexpected git cat-file response")
-            if REVIEW.search(stream[end + 1 : offset]):
+            if needs_review(kind, stream[end + 1 : offset]):
                 raise ValueError(f"Review object {oid.decode()} before backup")
             offset += 1
 
