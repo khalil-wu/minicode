@@ -15,3 +15,8 @@ getHistoryTab and goToHistoryEntry. MiniCode maps its existing IPC
 owner and window identity to the live WebContents. The standard
 Electron build also invalidates selections on navigation and transfer
 and uses the globe fallback when its session lacks faviconService.
+
+Modified navigation follows oh from webview/assets/async/853387.958d54e856.js
+and cloneTab in early-bootstrap-601-25fd1694ab86a9a9.js (build 49173).
+The stock Electron host uses navigationHistory.restore in a fresh view
+instead of Owl's native clone API. History state stays in the main process.

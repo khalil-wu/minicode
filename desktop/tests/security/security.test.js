@@ -166,7 +166,7 @@ test("manual browser authority is supplied by the authenticated main IPC rather 
   const mainFrame = { url: "file:///minicode/index.html" };
   const webContents = { mainFrame, getURL: () => mainFrame.url };
   const win = { webContents, isDestroyed: () => false };
-  const embeddedBrowserManager = Object.fromEntries(["create", "navigate", "runNavigationAction", "goToHistoryEntry", "getNavigationHistory"].map(name => [name,
+  const embeddedBrowserManager = Object.fromEntries(["create", "navigate", "runNavigationAction", "goToHistoryEntry", "getNavigationHistory", "cloneTab"].map(name => [name,
     (payload, control) => { calls.push({ name, payload: structuredClone(payload), control: structuredClone(control) }); return true; }]));
   moduleBox.exports.init({ getWindowForSender: sender => sender === webContents ? win : null,
     getWindowRecord: () => ({ windowInstanceId: "actual-window" }), embeddedBrowserManager });
@@ -176,13 +176,13 @@ test("manual browser authority is supplied by the authenticated main IPC rather 
   const filePath = "/Volumes/D/AI测试/战场#附录%20.html";
   assert.throws(() => fileUrl({ ...event, senderFrame: {} }, filePath), { code: "ERR_UNTRUSTED_IPC_SENDER" });
   assert.equal(await fileUrl(event, filePath), pathToFileURL(filePath).href);
-  for (const channel of ["create", "navigate", "runAction", "goToHistoryEntry", "getNavigationHistory"]) {
+  for (const channel of ["create", "navigate", "runAction", "goToHistoryEntry", "getNavigationHistory", "cloneTab"]) {
     const invoke = handlers.get(`minicode:embeddedBrowser:${channel}`);
     assert.throws(() => invoke({ ...event, senderFrame: {} }, {}), { code: "ERR_UNTRUSTED_IPC_SENDER" });
     await invoke(event, { id: "page", conversation_id: "actual-owner", window_instance_id: "forged-window",
       manualNavigation: false, control: { agentControl: { id: "forged-agent" } } });
   }
-  assert.deepEqual(calls.map(call => call.name), ["create", "navigate", "runNavigationAction", "goToHistoryEntry", "getNavigationHistory"]);
+  assert.deepEqual(calls.map(call => call.name), ["create", "navigate", "runNavigationAction", "goToHistoryEntry", "getNavigationHistory", "cloneTab"]);
   for (const call of calls) {
     assert.deepEqual(call.control, call.name === "getNavigationHistory" ? undefined : { manualNavigation: true });
     assert.equal(call.payload.window_instance_id, "actual-window");

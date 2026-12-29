@@ -2178,6 +2178,7 @@ export interface MiniCodeDesktop {
     activate(payload: { id: string; conversationId: string }): Promise<boolean>;
     setBounds(payload: EmbeddedBrowserBounds): Promise<boolean>;
     navigate(payload: { id: string; url: string; conversationId: string; transferToken?: string }): Promise<EmbeddedBrowserState>;
+    cloneTab(payload: { id: string; conversationId: string; navigation: "back" | "forward"; active: boolean }): Promise<boolean>;
     getNavigationHistory(payload: { id: string; conversationId: string; direction: "back" | "forward" }): Promise<BrowserNavigationItem[]>;
     goToHistoryEntry(payload: { id: string; conversationId: string; entryId: string }): Promise<boolean>;
     runAction(payload: { id: string; conversationId: string; action: "back" | "forward" | "reload" | "stop" | "focus"; ignoreCache?: boolean }): Promise<boolean>;
@@ -2918,6 +2919,8 @@ export const embeddedBrowserSetBounds = (bounds: EmbeddedBrowserBounds) =>
   desktop()?.embeddedBrowser.setBounds(bounds);
 export const embeddedBrowserNavigate = (conversationId: string, id: string, url: string) =>
   desktop()?.embeddedBrowser.navigate({ id, url, conversationId });
+export const embeddedBrowserCloneTab = (conversationId: string, id: string, navigation: "back" | "forward", active: boolean) =>
+  desktop()?.embeddedBrowser.cloneTab({ id, conversationId, navigation, active }) ?? Promise.resolve(false);
 export const embeddedBrowserGetNavigationHistory = (conversationId: string, id: string, direction: "back" | "forward") =>
   desktop()?.embeddedBrowser.getNavigationHistory({ id, conversationId, direction }) ?? Promise.resolve([]);
 export const embeddedBrowserGoToHistoryEntry = (conversationId: string, id: string, entryId: string) =>

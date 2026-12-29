@@ -44,16 +44,19 @@ function sanitizeNavigationEntries(entries, currentIndex, { errorUrlPrefix = "da
   if (!Array.isArray(entries) || entries.length === 0) {
     return { currentIndex: null, entries: [] };
   }
-  const limited = entries.slice(0, MAX_SNAPSHOT_NAVIGATION_ENTRIES);
-  let nextIndex = Number.isInteger(currentIndex) ? Math.min(Math.max(0, currentIndex), limited.length - 1) : limited.length - 1;
+  // Keep the selected document, even beyond the snapshot limit. Count valid
+  // predecessors against the original index, never an already shifted one.
+  const selected = Number.isInteger(currentIndex) ? Math.min(Math.max(0, currentIndex), entries.length - 1) : entries.length - 1;
+  const start = Math.max(0, Math.min(entries.length - MAX_SNAPSHOT_NAVIGATION_ENTRIES,
+    selected - Math.floor(MAX_SNAPSHOT_NAVIGATION_ENTRIES / 2)));
+  const end = Math.min(start + MAX_SNAPSHOT_NAVIGATION_ENTRIES, entries.length);
+  let nextIndex = 0;
   const filtered = [];
-  for (let i = 0; i < limited.length; i += 1) {
-    const raw = limited[i];
+  for (let i = start; i < end; i += 1) {
+    const raw = entries[i];
     const url = typeof raw?.url === "string" ? raw.url.trim() : "";
-    if (!url || (errorUrlPrefix && url.startsWith(errorUrlPrefix))) {
-      if (i < nextIndex) nextIndex -= 1;
-      continue;
-    }
+    if (!url || (errorUrlPrefix && url.startsWith(errorUrlPrefix))) continue;
+    if (i < selected) nextIndex += 1;
     const item = {
       url,
       title: typeof raw?.title === "string" ? raw.title : "",

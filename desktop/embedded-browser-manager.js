@@ -40,6 +40,7 @@ const {
 const {
   DEFAULT_DETACHED_LIVE_TAB_BUDGET,
   WORKING_SET_SELECTED_PROTECTION_MS,
+  sanitizeNavigationEntries,
   capturePageSnapshot,
   buildRestoredSnapshotSummary,
   restoreNavigationHistoryToWebContents,
@@ -5082,10 +5083,17 @@ async function create(payload = {}, control = {}) {
     claimAgentControl(entry, control);
     control.signal?.throwIfAborted();
     control.onSubmitted?.();
-    entry.visitSource = control.onSubmitted ? "agent" : "other";
+    entry.visitSource = control.onSubmitted && !control.clonedNavigation ? "agent" : "other";
     request.submitted = true;
     try {
-      await entry.view.webContents.loadURL(requestedUrl);
+      if (control.clonedNavigation) {
+        // Only cloneTab supplies this main-process snapshot. The renderer
+        // cannot provide Chromium page state or select an arbitrary index.
+        const restored = await restoreEntryHistory(entry, { navigation: control.clonedNavigation });
+        if (!restored.restored) throw restored.error ?? new Error("Browser history restoration was cancelled.");
+      } else {
+        await entry.view.webContents.loadURL(requestedUrl);
+      }
     } catch (error) {
       // Preserve the original operation's cancellation reason when Chromium
       // reports the resulting navigation abort at the same time. Otherwise,
@@ -6458,6 +6466,64 @@ function historyTab(payload) {
   return entry;
 }
 
+// 49173 cloneTab uses Owl's WebContents.clone(). Electron exposes the
+// equivalent history records through navigationHistory.getAllEntries/restore.
+// Route them through the existing tab admission, proxy and ownership checks.
+async function cloneTab(payload = {}, control = {}) {
+  const source = historyTab(payload);
+  if (!source || control.manualNavigation !== true || !isManualNavigation(source, control)
+    || pendingNavigations.has(source.key)) return false;
+  const offset = payload.navigation === "back" ? -1 : payload.navigation === "forward" ? 1 : null;
+  if (offset === null) return false;
+  const contents = source.view.webContents;
+  const history = contents.navigationHistory;
+  const originalIndex = history.getActiveIndex();
+  const targetIndex = originalIndex + offset;
+  const entries = history.getAllEntries();
+  const url = entries[targetIndex]?.url;
+  if (!Number.isInteger(originalIndex) || originalIndex < 0 || originalIndex >= entries.length
+    || !url || !assessNavigationTarget(url, source.conversationId, source, control).allowed) return false;
+  const navigation = sanitizeNavigationEntries(entries, targetIndex);
+  if (navigation.entries[navigation.currentIndex]?.url !== url) return false;
+  const loopback = loopbackOrigin(url);
+  if (loopback && loopback !== manualLoopbackOrigin(source) && !approvedPrivateOrigin(source, url)
+    && !ownedPreviewTarget(url, source.conversationId)) return false;
+
+  const { key, conversationId, windowInstanceId, navigationVersion } = source;
+  const assertCurrent = () => {
+    if (views.get(key) !== source || source.key !== key || source.conversationId !== conversationId
+      || source.pendingTeardown || source.awaitingHandoff || source.deepLinkHandoff || source.agentControls.size
+      || source.view?.webContents !== contents || contents.isDestroyed() || pendingNavigations.has(key)
+      || source.navigationVersion !== navigationVersion || history.getActiveIndex() !== originalIndex) {
+      throw new Error("Browser history source has changed.");
+    }
+  };
+  let child;
+  try {
+    await create({ id: randomUUID(), conversation_id: conversationId, window_instance_id: windowInstanceId, url }, {
+      manualNavigation: true,
+      clonedNavigation: navigation,
+      assertOriginalDocument: assertCurrent,
+      onTargetCreated: entry => { child = entry; },
+      onSubmitted() {
+        assertCurrent();
+        child.title = navigation.entries[navigation.currentIndex].title || url;
+        emit(child, "page", { active: payload.active === true, insertToRightOfTabId: source.id });
+      },
+    });
+    // The early page event preserves placement while native loading finishes.
+    if (views.get(child.key) === child) emit(child, "updated");
+    return true;
+  } catch (error) {
+    // Keep Chromium's visible error page for retry. Drop only an uncommitted
+    // clone that was never adopted by a subsequent request or another owner.
+    if (child && views.get(child.key) === child && !pendingNavigations.has(child.key)
+      && child.windowInstanceId === windowInstanceId && child.conversationId === conversationId
+      && !child.awaitingHandoff && !child.navigationVersion && !child.loadError) closeEntry(child);
+    throw error;
+  }
+}
+
 function currentNavigationMenu(entry, contents, menu) {
   if (!menu || navigationMenus.get(contents) !== menu || views.get(entry.key) !== entry
     || entry.view?.webContents !== contents || contents.isDestroyed() || entry.pendingTeardown
@@ -7639,6 +7705,7 @@ module.exports = {
   navigate,
   runNavigationAction,
   getNavigationHistory,
+  cloneTab,
   goToHistoryEntry,
   canReloadVisiblePage,
   runMenuCommand,

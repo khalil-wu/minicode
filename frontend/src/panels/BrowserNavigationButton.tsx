@@ -2,11 +2,13 @@ import { useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent }
 import { ContextMenu } from "../components/ContextMenu";
 import { Tip } from "../components/Tooltip";
 import {
+  embeddedBrowserCloneTab,
   embeddedBrowserGetNavigationHistory,
   embeddedBrowserGoToHistoryEntry,
   type BrowserNavigationItem,
 } from "../desktop/runtime";
 import { ArrowLeft, ArrowRight, Globe } from "../lib/codex-source-icons";
+import { isMacShortcutPlatform } from "../lib/shortcut-context";
 
 type Direction = "back" | "forward";
 type Props = {
@@ -60,6 +62,18 @@ export function BrowserNavigationButton({ conversationId, tabId, url, direction,
     }
   };
 
+  // 49173 sidebar oh. A modified click navigates the copy, never the
+  // source tab. Shift selects that copy instead of leaving it in the background.
+  const navigate = (event: MouseEvent<HTMLButtonElement>) => {
+    if (disabled) return;
+    if (event.button === 1 || (isMacShortcutPlatform() ? event.metaKey : event.ctrlKey)) {
+      event.preventDefault();
+      void embeddedBrowserCloneTab(conversationId, tabId, direction, event.shiftKey).catch(() => {});
+    } else {
+      onNavigate(event);
+    }
+  };
+
   const onPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
     suppressClick.current = !!menu;
     if (menu) { setMenu(null); return; }
@@ -92,8 +106,9 @@ export function BrowserNavigationButton({ conversationId, tabId, url, direction,
             event.preventDefault();
             return;
           }
-          onNavigate(event);
+          navigate(event);
         }}
+        onAuxClick={event => { if (event.button === 1) navigate(event); }}
         onContextMenu={event => { event.preventDefault(); void openMenu("pointer"); }}
         onKeyDown={event => {
           if (event.key === "ArrowDown" || event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {

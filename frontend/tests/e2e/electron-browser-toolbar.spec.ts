@@ -591,3 +591,40 @@ test("address edits, history, reload, stop and retry preserve the same native ta
     await fixture.close();
   }
 });
+
+test("modified navigation copies the native history next to its opener and Shift selects the copy", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  const { origin, navigate } = fixture;
+  try {
+    const guest = await fixture.start();
+    for (const path of ["/first", "/second"]) {
+      await navigate(path);
+      await expect(guest).toHaveURL(origin + path);
+      await expect(page.getByRole("tab", { name: "Document " + path })).toBeVisible();
+    }
+    const tabs = page.getByRole("tab").filter({ hasText: /Document \/|Permission fixture/ });
+    const inspect = () => app.evaluate(({ webContents }, prefix) => webContents.getAllWebContents()
+      .filter(w => w.getURL().startsWith(prefix + "/")).sort((a, b) => a.id - b.id)
+      .map(w => [new URL(w.getURL()).pathname, w.navigationHistory.getActiveIndex(), w.navigationHistory.length()]), origin);
+    const steps: unknown[] = [];
+    const state = async (titles: string[], selected: number, expected: (string | number)[][]) => {
+      await expect(tabs).toHaveText(titles);
+      await expect(tabs.nth(selected)).toHaveAttribute("aria-selected", "true");
+      await expect.poll(inspect).toEqual(expected);
+      await expect(guest).toHaveURL(origin + "/second");
+      steps.push({ titles, selected, history: await inspect() });
+    };
+    const first = "Document /first", second = "Document /second", root = "Permission fixture";
+    const a = ["/", 0, 3], b = ["/first", 1, 3], c = ["/second", 2, 3];
+    await button(page, "返回").click({ modifiers: ["ControlOrMeta"] });
+    await state([second, first], 0, [c, b]);
+    await tabs.nth(1).click();
+    await expect(button(page, "前进")).toBeEnabled();
+    await button(page, "返回").click({ button: "middle" });
+    await state([second, first, root], 1, [c, b, a]);
+    await button(page, "前进").click({ modifiers: ["ControlOrMeta", "Shift"] });
+    await state([second, first, second, root], 2, [c, b, a, c]);
+    await screenshot(page, info, "cloned-history");
+    await writeFile(info.outputPath("cloned-history.json"), JSON.stringify(steps, null, 2));
+  } finally { await fixture.close(); }
+});
