@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from backend.llm.model_runtime import ModelRuntime
 
 from backend.agent.message import MESSAGE_PHASES
+from backend.tools.toolsets import SOURCE_V1_COORDINATION_TOOLS
 from backend.agent.provider_protocol import update_responses_client_metadata
 from backend.llm.responses_metadata import responses_review_metadata, routes_approval_policy_to_guardian
 from backend.mcp.codex_json_schema import ToolInputSchemaError, parse_tool_input_schema
@@ -64,6 +65,8 @@ _MCP_BRIDGE_TOOLS = frozenset({
     "mcptoolcall",
 })
 _COLLAB_AGENT_TOOL_MAP: dict[str, str] = {
+    "multi_agent_v1__spawn_agent": "spawnAgent",
+    "multi_agent_v1__wait_agent": "wait",
     "spawn_agent": "spawnAgent",
     "spawnagent": "spawnAgent",
     "send_input": "sendInput",
@@ -1262,6 +1265,82 @@ def _dynamic_native_output_to_code_mode_json(
     return "\n".join(values)
 
 
+def _collab_state(value: Any) -> dict[str, Any] | None:
+    """AgentStatus in a collaboration receipt → CollabAgentState on the app-server wire."""
+    if isinstance(value, str) and value in {"running", "pending_init", "interrupted", "shutdown"}:
+        return {"status": "pendingInit" if value == "pending_init" else value, "message": None}
+    if isinstance(value, Mapping):
+        for status in ("completed", "errored"):
+            if status in value and (value[status] is None or isinstance(value[status], str)):
+                return {"status": status, "message": value[status]}
+    return None
+
+
+def _v1_collaboration_item(
+    item_id: str, name: str, args: Mapping[str, Any], status: str, output: str, sender: str,
+    metadata: Mapping[str, Any],
+) -> dict[str, Any]:
+    # Codex 49173: a wait starts with resolved targets and ends with responding
+    # thread ids only. A timed-out wait is complete with no receivers.
+    tool = _COLLAB_AGENT_TOOL_MAP[name]
+    receivers = metadata.get("recipientIds")
+    if not isinstance(receivers, list):
+        receivers = args.get("targets") or args.get("ids") or [args.get("target") or args.get("id")]
+    receivers = [v.strip() for v in receivers if isinstance(v, str) and v.strip()] if isinstance(receivers, list) else []
+    states: dict[str, Any] = {}
+    prompt = None
+    if tool in {"spawnAgent", "sendInput"}:
+        from backend.tools.collaboration_tools import _parse_collab_input
+        try:
+            prompt, _ = _parse_collab_input(args.get("message"), args.get("items"))
+        except ValueError:
+            pass
+    model, effort = None, None
+    if tool == "spawnAgent":
+        model = metadata.get("agentModel") or args.get("model") or ""
+        effort = args.get("reasoning_effort") or metadata.get("reasoningEffort")
+        receivers = []
+    if status != "inProgress":
+        try:
+            raw = json.loads(output)
+        except (TypeError, ValueError, RecursionError):
+            raw = None
+        result = raw if isinstance(raw, dict) else {}
+        if tool == "spawnAgent":
+            child = result.get("agent_id")
+            if isinstance(child, str) and child.strip():
+                receivers = [child]
+                states[child] = _collab_state("pending_init")
+        elif tool == "wait":
+            replies = result.get("status")
+            if isinstance(replies, dict):
+                for target, value in replies.items():
+                    if value == "not_found":
+                        status = "failed"
+                    elif target in receivers and (state := _collab_state(value)):
+                        states[target] = state
+            receivers = list(states)
+        elif len(receivers) == 1:
+            if tool == "sendInput":
+                previous = metadata.get("agentsStates")
+                snapshot = previous.get(receivers[0]) if isinstance(previous, Mapping) else None
+                if isinstance(snapshot, Mapping) and isinstance(snapshot.get("status"), str):
+                    states[receivers[0]] = {"status": snapshot["status"], "message": snapshot.get("message")}
+            else:
+                value = result.get("previous_status" if tool == "closeAgent" else "status")
+                if state := _collab_state(value):
+                    states[receivers[0]] = state
+        if any(state["status"] == "errored" for state in states.values()):
+            status = "failed"
+    return {
+        "id": item_id, "type": "collabAgentToolCall", "tool": tool, "status": status,
+        "senderThreadId": sender, "receiverThreadIds": receivers, "prompt": prompt,
+        "model": model if isinstance(model, str) else None,
+        "reasoningEffort": effort if isinstance(effort, str) and effort else None,
+        "agentsStates": states,
+    }
+
+
 def build_v2_tool_item(
     call_id: str,
     tool_name: str,
@@ -1277,6 +1356,7 @@ def build_v2_tool_item(
     cwd: str | None = None,
     duration_ms: int | None = None,
     sender_thread_id: str = "",
+    collaboration: Mapping[str, Any] | None = None,
     web_search_results: list[Any] | None = None,
     web_search: Mapping[str, Any] | None = None,
     mcp_result: Mapping[str, Any] | None = None,
@@ -1444,6 +1524,11 @@ def build_v2_tool_item(
         return item
 
     if item_type == "collabAgentToolCall":
+        if name in SOURCE_V1_COORDINATION_TOOLS:
+            return _v1_collaboration_item(
+                item_id, name, arg_map, "failed" if is_error else status, output,
+                sender_thread_id, collaboration or {},
+            )
         collab_tool = _COLLAB_AGENT_TOOL_MAP.get(name.lower(), "spawnAgent")
         raw_receivers = (
             arg_map.get("receiverThreadIds")
@@ -6418,6 +6503,34 @@ async def run_thread_turn(
                 "environmentId": clean_env,
             })
 
+        async def _start_v1_item(
+            call_id: str, receivers: list[str], *, previous: Any = None, child: Mapping[str, Any] | None = None,
+        ) -> None:
+            entry = active_tool_items.get(call_id)
+            if (not entry or entry.get("hidden") or entry.get("name") not in SOURCE_V1_COORDINATION_TOOLS
+                    or entry.get("collaboration") is not None):
+                return
+            name, args = entry["name"], entry["args"]
+            metadata: dict[str, Any] = {"senderThreadId": thread_id, "recipientIds": receivers}
+            if name == "multi_agent_v1__spawn_agent":
+                effort = args.get("reasoning_effort") or (child or {}).get("reasoning_effort")
+                if effort and effort != "off":
+                    metadata["reasoningEffort"] = effort
+            prepared = _prepare_item_started(build_v2_tool_item(
+                call_id, name, args, sender_thread_id=thread_id, collaboration=metadata,
+            ))
+            _record_turn_tool_call({
+                "id": call_id, "name": name, "args": copy.deepcopy(args), "status": "in_progress",
+                **metadata, "startedAtMs": prepared["startedAtMs"],
+            })
+            if child and child.get("model"):
+                metadata["agentModel"] = child["model"]
+            if name == "send_input" and len(receivers) == 1 and (state := _collab_state(previous)):
+                metadata["agentsStates"] = {receivers[0]: state}
+            entry["collaboration"] = metadata
+            await _persist_turn_progress("in_progress")
+            await _emit_item_started(prepared, prepared_timing=True)
+
         async def _handle_runtime_item_event(phase_event: str, event_data: Mapping[str, Any]) -> None:
             nonlocal entered_review_label, exited_review_emitted
             raw_item = dict(event_data.get("item") or {})
@@ -6442,6 +6555,11 @@ async def run_thread_turn(
                 else raw_type
             )
 
+            if norm_type == "collabAgentToolCall":
+                targets = raw_item.get("receiverThreadIds")
+                if phase_event == "item.started" and isinstance(targets, list):
+                    await _start_v1_item(msg_id, targets, previous=event_data.get("previous_status"))
+                return
             if norm_type == "sleep":
                 await _emit_structured_extra_item({
                     "id": msg_id,
@@ -6999,6 +7117,11 @@ async def run_thread_turn(
                     safe=True,
                 )
                 return
+            if event_type == "subagent.start":
+                call_id = event_data.get("parent_tool_call_id")
+                if active_tool_items.get(call_id, {}).get("name") == "multi_agent_v1__spawn_agent":
+                    await _start_v1_item(call_id, [], child=event_data)
+                return
             if event_type in {"subagent_activity", "subagent.activity"}:
                 sa_id = str(event_data.get("id") or event_data.get("event_id") or f"subagent_act_{uuid.uuid4().hex[:10]}")
                 await _emit_structured_extra_item(
@@ -7054,6 +7177,7 @@ async def run_thread_turn(
                         "subagent_activity",
                         "sub_agent_activity",
                         "subAgentActivity",
+                        "collabAgentToolCall",
                         "entered_review_mode",
                         "enteredReviewMode",
                         "exited_review_mode",
@@ -7415,6 +7539,8 @@ async def run_thread_turn(
                     # Streamed changes have their own item/fileChange/patchUpdated channel.
                     if tname == "apply_patch" and data.get("status") == "pending":
                         continue
+                    if tname in SOURCE_V1_COORDINATION_TOOLS:
+                        continue
                     native_web_begin = tname.lower() not in {"web__run", "web.run"} or (
                         data.get("status") != "pending" and call_id not in item_started_at_ms)
                     dynamic_item_begin = (
@@ -7583,6 +7709,10 @@ async def run_thread_turn(
                     public_process_id = service.command_execution_process_id(command_id, thread_id=thread_id) if command_id else None
                     tool_visibility, tool_private_only, tool_hidden = _resolve_tool_result_visibility(prior, data)
                     v2_item_type = map_tool_name_to_v2_item_type(tname)
+                    if tname in SOURCE_V1_COORDINATION_TOOLS and not prior.get("collaboration"):
+                        # Validation and lookup failures do not create a child activity.
+                        if is_error or tool_hidden:
+                            continue
                     if v2_item_type == "commandExecution":
                         bg_mgr = getattr(service, "_background_manager", None)
                         live_cmd = (
@@ -7781,7 +7911,20 @@ async def run_thread_turn(
                         call_record["exitCode"] = exit_code
                     if data.get("external_context") is True or data.get("externalContext") is True:
                         call_record["external_context"] = True
-                    prepared_dynamic_completion = None
+                    prepared_tool_completion = None
+                    if tname in SOURCE_V1_COORDINATION_TOOLS and not tool_hidden:
+                        metadata = prior.get("collaboration") or {"senderThreadId": thread_id}
+                        if call_id not in item_started_at_ms:
+                            await _emit_item_started(build_v2_tool_item(
+                                call_id, tname, targs, sender_thread_id=thread_id, collaboration=metadata,
+                            ))
+                        call_record.update(metadata)
+                        prepared_tool_completion = _prepare_item_completed(build_v2_tool_item(
+                            call_id, tname, targs, status=item_status, output=output_text, is_error=is_error,
+                            sender_thread_id=thread_id, collaboration=metadata,
+                        ))
+                        for timing_key in ("startedAtMs", "completedAtMs"):
+                            call_record[timing_key] = prepared_tool_completion[timing_key]
                     if v2_item_type == "dynamicToolCall" and not tool_hidden:
                         tool_started_ms = prior.get("started_at_ms")
                         if tool_started_ms is None:
@@ -7793,7 +7936,7 @@ async def run_thread_turn(
                             if isinstance(tool_started_ms, (int, float))
                             else None
                         )
-                        prepared_dynamic_completion = _prepare_item_completed(
+                        prepared_tool_completion = _prepare_item_completed(
                             build_v2_tool_item(
                                 call_id, tname, targs, status=item_status, output=output_text,
                                 is_error=is_error, duration_ms=tool_duration_ms,
@@ -7803,15 +7946,15 @@ async def run_thread_turn(
                             )
                         )
                         for timing_key in ("startedAtMs", "completedAtMs", "durationMs"):
-                            call_record[timing_key] = prepared_dynamic_completion[timing_key]
+                            call_record[timing_key] = prepared_tool_completion[timing_key]
                         _retain_tool_history_times(call_record)
                     _record_turn_tool_call(call_record)
                     immediate_pollution = pollution_sources_from_tool_calls([call_record])
                     if immediate_pollution:
                         await _persist_memory_pollution(immediate_pollution)
                     await _persist_turn_progress("in_progress")
-                    if prepared_dynamic_completion is not None:
-                        await _emit_item_completed(prepared_dynamic_completion, prepared_timing=True)
+                    if prepared_tool_completion is not None:
+                        await _emit_item_completed(prepared_tool_completion, prepared_timing=True)
                     elif not tool_hidden:
                         tool_started_ms = prior.get("started_at_ms") or item_started_at_ms.get(call_id)
                         tool_duration_ms = (
@@ -8598,6 +8741,8 @@ async def run_thread_turn(
                         and not pending_entry.get("dynamic_item_started")
                     ):
                         continue
+                    if pending_name in SOURCE_V1_COORDINATION_TOOLS and not pending_entry.get("collaboration"):
+                        continue
                     interrupted_record: dict[str, Any] = {
                         "id": pending_call_id,
                         "name": pending_name,
@@ -8625,13 +8770,22 @@ async def run_thread_turn(
                         interrupted_record["visibility"] = pending_visibility
                     if pending_private_only:
                         interrupted_record["private_model_only"] = True
-                    prepared_pending_dynamic = None
+                    prepared_pending_item = None
+                    if pending_name in SOURCE_V1_COORDINATION_TOOLS and not pending_hidden:
+                        metadata = pending_entry["collaboration"]
+                        interrupted_record.update(metadata)
+                        prepared_pending_item = _prepare_item_completed(build_v2_tool_item(
+                            pending_call_id, pending_name, pending_args, status="failed", output=pending_output,
+                            is_error=True, sender_thread_id=thread_id, collaboration=metadata,
+                        ))
+                        for timing_key in ("startedAtMs", "completedAtMs"):
+                            interrupted_record[timing_key] = prepared_pending_item[timing_key]
                     if (
                         pending_is_dyn and not pending_hidden
                         and map_tool_name_to_v2_item_type(pending_name) == "dynamicToolCall"
                     ):
                         # Pending cancellation keeps its existing first-start wall fallback.
-                        prepared_pending_dynamic = _prepare_item_completed(
+                        prepared_pending_item = _prepare_item_completed(
                             build_v2_tool_item(
                                 pending_call_id, pending_name, pending_args, status="failed",
                                 output=pending_output, is_error=True, dynamic_content_items=[],
@@ -8640,15 +8794,15 @@ async def run_thread_turn(
                             )
                         )
                         for timing_key in ("startedAtMs", "completedAtMs", "durationMs"):
-                            interrupted_record[timing_key] = prepared_pending_dynamic[timing_key]
+                            interrupted_record[timing_key] = prepared_pending_item[timing_key]
                         _retain_tool_history_times(interrupted_record)
-                        interrupted_record["contentItems"] = prepared_pending_dynamic["contentItems"]
+                        interrupted_record["contentItems"] = prepared_pending_item["contentItems"]
                     _record_turn_tool_call(interrupted_record)
                     recorded_ids.add(pending_call_id)
-                    if prepared_pending_dynamic is not None:
+                    if prepared_pending_item is not None:
                         await _persist_turn_progress("in_progress")
                         await _emit_item_completed(
-                            prepared_pending_dynamic, safe=True, prepared_timing=True,
+                            prepared_pending_item, safe=True, prepared_timing=True,
                         )
                     elif not pending_hidden:
                         await _emit_item_completed(

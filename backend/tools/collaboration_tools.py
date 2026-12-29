@@ -156,6 +156,16 @@ def source_agent_status(record, control):
         terminal_reason=result.get("terminal_reason") or record.get("terminal_reason") or "")
 
 
+def _awaiting_resumed_input(control, agent_id):
+    # The next send_input starts a fresh mailbox turn. Until it starts, the
+    # completed task and result still belong to the incarnation before close.
+    record = control.runtime.get_subagent(agent_id)
+    return bool(
+        record and record.is_idle and record.resume_config.get("closed") is False
+        and control.runtime.is_subagent_session_closed(agent_id)
+    )
+
+
 async def wait_for_coordination(context, *, timeout_seconds: float, agent_ids=()):
     control = AgentControlPlane(context, source_v2=True)
     cursor = control.activity_cursor()
@@ -171,7 +181,9 @@ async def wait_for_coordination(context, *, timeout_seconds: float, agent_ids=()
         if await to_thread_cancel_safe(control.runtime.has_pending_agent_input,
             agent_id=control.actor_id, conversation_id=control.conversation_id):
             return {"kind": "message"}
-    if agent_ids and any((control.subagent_snapshot(agent_id, include_result=False) or {}).get("status") not in {"pending", "running"} for agent_id in agent_ids):
+    current = [sid for sid in agent_ids if not _awaiting_resumed_input(control, sid)]
+    if any((control.subagent_snapshot(sid, include_result=False) or {}).get("status") not in {"pending", "running"}
+           for sid in current):
         return {"kind": "completed"}
     async def incoming_activity():
         after_seq = cursor
@@ -196,8 +208,8 @@ async def wait_for_coordination(context, *, timeout_seconds: float, agent_ids=()
                 return event
         return None
     waiters = {asyncio.create_task(incoming_activity()): "agent"}
-    if agent_ids:
-        waiters[asyncio.create_task(control.wait_for_any(list(agent_ids), timeout_seconds=timeout_seconds))] = "completion"
+    if current:
+        waiters[asyncio.create_task(control.wait_for_any(current, timeout_seconds=timeout_seconds))] = "completion"
     if queue is not None and not agent_ids:
         waiters[asyncio.create_task(queue.wait_for_activity(after_seq=queue_cursor, timeout=timeout_seconds))] = "input"
     if context.cancel_event is not None:
@@ -218,6 +230,18 @@ async def wait_for_coordination(context, *, timeout_seconds: float, agent_ids=()
             if not waiter.done():
                 waiter.cancel()
         await asyncio.gather(*waiters, return_exceptions=True)
+
+
+async def _begin_v1_item(context, receivers, *, previous=None):
+    # A streaming call is not an admitted agent operation. Notify the desktop
+    # only after argument validation and resolution in the current task tree.
+    if not getattr(getattr(context, "run_context", None), "app_server_message_phases", False):
+        return
+    if context.emit_event and context.tool_call_id:
+        await context.emit_event("item.started", {
+            "item": {"type": "collabAgentToolCall", "id": context.tool_call_id, "receiverThreadIds": receivers},
+            "previous_status": previous,
+        })
 
 
 class CollaborationTool(BaseTool):
@@ -542,6 +566,7 @@ class CloseAgentTool(CollaborationTool):
         if target.subagent_id == control.actor_id:
             return self._error_result("An agent cannot close itself")
         previous_status = source_agent_status(target.record, control)
+        await _begin_v1_item(context, [target.subagent_id])
         subtree_ids = self._collect_subtree_ids(control, target.subagent_id)
         closed_ids: list[str] = []
         runtime = control.runtime
@@ -567,7 +592,7 @@ class CloseAgentTool(CollaborationTool):
                     sub.completed_at = int(time.time() * 1000)
                 sub.resume_config["closed"] = True
             closed_ids.append(sid)
-        payload = {"previous_status": previous_status, "closed_ids": closed_ids}
+        payload = {"previous_status": previous_status}
         body = json.dumps(payload)
         return ToolResult(
             content=body,
@@ -637,13 +662,16 @@ class ResumeAgentTool(CollaborationTool):
         conv_id = str((sub.resume_config or {}).get("conversation_id") or "").strip()
         if control.conversation_id and conv_id and conv_id != control.conversation_id:
             return self._error_result(f"Agent does not belong to this conversation: {raw_id}")
+        await _begin_v1_item(context, [raw_id])
         # Re-open the closed agent in runtime registry so subsequent send_input / followup_task reuse its context.
         if runtime.get_subagent(raw_id) is None and hasattr(runtime, "_subagents"):
             runtime._subagents[raw_id] = sub
-        sub.resume_config["closed"] = False
-        sub.status = "completed"
-        sub.is_idle = True
-        status = source_agent_status(sub.to_dict() if hasattr(sub, "to_dict") else {"status": sub.status}, control)
+        if sub.resume_config.get("closed") or runtime.is_subagent_session_closed(raw_id):
+            sub.resume_config["closed"] = False
+            sub.is_idle = True
+            status = "pending_init"
+        else:
+            status = source_agent_status(sub.to_dict(), control)
         payload = {"status": status}
         body = json.dumps(payload)
         return ToolResult(
@@ -876,6 +904,12 @@ class SendInputTool(CollaborationTool):
             if sub.resume_config.get("closed"):
                 sub.resume_config["closed"] = False
 
+        if getattr(getattr(context, "run_context", None), "app_server_message_phases", False):
+            snap = control.subagent_snapshot(recipient_id, include_result=True)
+            previous = source_agent_status(snap, control) if snap else None
+            if _awaiting_resumed_input(control, recipient_id):
+                previous = "pending_init"
+            await _begin_v1_item(context, [recipient_id], previous=previous)
         interrupted = False
         if bool(args.get("interrupt", False)):
             if resolved_target is not None:
@@ -1052,9 +1086,12 @@ class WaitAgentV1Tool(CollaborationTool):
         ):
             return self._error_result("targets must be a non-empty list of agent ids")
         resolved_ids: list[str] = []
+        visible_ids: list[str] = []
         for raw_target in raw_targets:
             target = control.resolve_target(raw_target.strip(), scope="tree")
             resolved_ids.append(target.subagent_id if target is not None else raw_target.strip())
+            if target is not None:
+                visible_ids.append(target.subagent_id)
 
         options = self.options
         raw_timeout = args.get("timeout_ms")
@@ -1065,9 +1102,20 @@ class WaitAgentV1Tool(CollaborationTool):
             return self._error_result(f"timeout_ms must be at most {options['max_wait_timeout_ms']}")
         timeout = max(requested, options["min_wait_timeout_ms"])
 
-        outcome = await wait_for_coordination(context, timeout_seconds=timeout / 1000, agent_ids=resolved_ids)
+        await _begin_v1_item(context, visible_ids)
+        # An unresolved id is already a terminal not_found response. Never use
+        # it for a snapshot lookup outside the caller's authorized tree.
+        outcome = None
+        if len(visible_ids) == len(resolved_ids):
+            outcome = await wait_for_coordination(context, timeout_seconds=timeout / 1000, agent_ids=visible_ids)
+        visible = set(visible_ids)
         statuses: dict[str, Any] = {}
         for agent_id in resolved_ids:
+            if agent_id not in visible:
+                statuses[agent_id] = "not_found"
+                continue
+            if _awaiting_resumed_input(control, agent_id):
+                continue
             snap = control.subagent_snapshot(agent_id, include_result=True)
             if snap is None:
                 statuses[agent_id] = "not_found"
