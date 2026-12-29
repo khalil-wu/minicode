@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { isolatedElectronArgs, electronFrontendEnv, frontendFile, pythonExecutable } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, frontendFile, hostShellCommand, pythonExecutable } from "./fixtures/electron";
 
 type Fact = Record<string, any>;
 type WireMessage = { role: string; content: string | Array<{ text?: string }> };
@@ -38,7 +38,7 @@ const html = [
   "<body>",
   "<main>",
   `<h1 id="real-html-marker">${documentMarker}</h1>`,
-  "<p>这份 HTML 来自生产 VM 的真实 write_file 与 read_file。</p>",
+  "<p>这份 HTML 来自生产 VM 的真实 apply_patch 与 exec_command。</p>",
   '<button id="real-cua-button" onclick="document.querySelector(\'#real-cua-result\').textContent=\'CUA_BROWSER_CLICKED\'">点按验证</button>',
   '<input id="real-cua-input" aria-label="浏览器输入验证">',
   '<p id="real-cua-result">等待真实点按</p>',
@@ -62,31 +62,39 @@ class HtmlLinkProvider {
   readonly requests: Fact[] = [];
   readonly failures: Fact[] = [];
   readonly code: string;
+  readonly patch: string;
+  readonly readCommand: string;
   readonly markdown: string;
   readonly cuaCode: string;
   readonly syntaxCode = "var broken = '\n';";
   stage = 0;
   cuaStage = 0;
   constructor(readonly filename: string) {
+    const local = path.basename(filename);
+    this.patch = ["*** Begin Patch", `*** Add File: ${local}`,
+      ...html.trimEnd().split("\n").map(line => "+" + line), "*** End Patch"].join("\n");
+    this.readCommand = hostShellCommand(`[Console]::Write((Get-Content -Raw -Encoding UTF8 -LiteralPath ${local}))`, `cat ${local}`);
     this.code = [
-      `text(await tools.write_file(${JSON.stringify({ file_path: filename, content: html })}));`,
-      `text(await tools.read_file(${JSON.stringify({ file_path: filename })}));`,
+      `text(await tools.apply_patch(${JSON.stringify(this.patch)}));`,
+      `text(await tools.exec_command(${JSON.stringify({ cmd: this.readCommand, login: false })}));`,
     ].join("\n");
     this.markdown = `Verified deliverable: [${linkLabel}](<${filename}>)\n\n`
       + `定位查看：[${locatedLabel}](<${filename}:6:1>)\n\n`
       + `页内位置：[${anchorLabel}](<${filename}#real-html-marker>)\n\n`
       + `范围查看：[${rangeLabel}](<${filename}#L6C5-L6C22>)\n\n${finalMarker}`;
     this.cuaCode = [
-      "var browser = await cua.getBrowser({id:'iab'});",
       "var tabs = await browser.listTabs();",
       `var actual = tabs.targets.find(item => item.url.split('#')[0] === ${JSON.stringify(pathToFileURL(filename).href)});`,
       "if (!actual) throw new Error('The real HTML browser target is missing');",
-      "var tab = await cua.getTab(actual.id, {browser:'iab'});",
+      // getTab observes the page immediately. File URLs are private until the
+      // original tab navigates through the workspace preview service.
+      "var tab = await browser.tabs.get(actual.id);",
       `var navigation = await tab.navigate({url:${JSON.stringify(path.basename(filename))}});`,
-      "if (!navigation.ok) throw new Error('The original workspace HTML navigation failed: ' + JSON.stringify(navigation));",
+      "if (!navigation.ok) throw new Error('The original workspace HTML navigation failed');",
       "var ownedTarget = await tab.getUrl();",
       "if (!ownedTarget.ok || ownedTarget.target.id !== actual.id || !/^http:\\/\\/(?:127\\.0\\.0\\.1|localhost):\\d+\\//.test(ownedTarget.target.url)) throw new Error('The original tab did not reach its real owned workspace preview');",
-      "await tab.getState();",
+      "var pageState = await tab.getState({emit:false});",
+      "if (!pageState.ok) throw new Error('No original workspace page state');",
       "var pageImage = await tab.screenshot();",
       "if (!pageImage.ok || pageImage.mimeType !== 'image/png' || pageImage.width <= 1 || pageImage.height <= 1) throw new Error('No actual page screenshot');",
       "var clickResult = await tab.click({selector:'#real-cua-button'});",
@@ -97,7 +105,7 @@ class HtmlLinkProvider {
       "if (!inputState.ok || inputState.value !== 'CUA_BROWSER_TYPED') throw new Error('The actual browser input value was not retained');",
       "var pageText = await tab.getText({max_chars:20000});",
       "if (!JSON.stringify(pageText).includes('CUA_BROWSER_CLICKED')) throw new Error('The real page click did not complete');",
-      `nodeRepl.write(${JSON.stringify(cuaScreenshotMarker)} + ' ' + JSON.stringify({targetId:actual.id,ownedUrl:ownedTarget.target.url,width:pageImage.width,height:pageImage.height}));`,
+      `nodeRepl.write(${JSON.stringify(cuaScreenshotMarker)} + ' ' + JSON.stringify({targetId:actual.id,ownedOrigin:ownedTarget.target.url.split('/').slice(0,3).join('/'),width:pageImage.width,height:pageImage.height}));`,
     ].join("\n");
   }
   readonly server = createServer(async (request, response) => {
@@ -127,15 +135,17 @@ class HtmlLinkProvider {
       calls = [{ id: `html-link-${index}`, type: "function", function: { name, arguments: JSON.stringify(args) } }];
     };
     if (!main) content = "HTML 文件链接验收";
-    else if (tools.includes("write_file") || tools.includes("read_file")) {
+    else if (["write_file", "read_file", "apply_patch", "exec_command"].some(name => tools.includes(name))) {
       failure = "code_mode_only exposed direct nested IO tools";
     } else if (report?.status === "running") {
-      call("tool_wait", { cell_id: report.cellId, yield_time_ms: 10000, max_tokens: 8000 });
+      call("wait", { cell_id: report.cellId, yield_time_ms: 10000, max_tokens: 8000 });
     } else if (cua) {
       if (tools.includes("browser_control")) failure = "Default production catalog still exposed duplicate browser_control";
       else if (this.cuaStage === 0) {
         this.cuaStage = 1;
-        call("mcp__cua_repl__js", { code: "var inventory = await cua.getState();", title: cuaTitles[0] });
+        // Keep the handle in the real REPL. Repeating its API documentation
+        // alongside the page screenshot can truncate the final action receipt.
+        call("mcp__cua_repl__js", { code: "var browser = await cua.getBrowser({id:'iab'});", title: cuaTitles[0] });
       } else if (this.cuaStage === 1) {
         if (!toolText.includes("MiniCode Embedded Browser API")) failure = "The real CUA inventory did not return its browser documentation";
         else {
@@ -152,7 +162,7 @@ class HtmlLinkProvider {
       else content = cuaFinalMarker;
     } else if (this.stage === 0) {
       this.stage = 1;
-      call("tool_exec", { code: this.code, yield_time_ms: 10000, max_output_tokens: 8000 });
+      call("exec", { code: this.code, yield_time_ms: 10000, max_output_tokens: 8000 });
     } else if (report?.status !== "completed" || !report.output.includes(documentMarker)) {
       failure = "The real completed VM report did not contain the written/read HTML bytes";
     } else content = this.markdown;
@@ -190,11 +200,13 @@ async function availablePort() {
 
 async function launch(profile: string, providerUrl: string) {
   const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
-  return electron.launch({ executablePath: electronExecutable, args: isolatedElectronArgs(path.join(desktopRoot, "main.js"), profile), cwd: desktopRoot,
+  const entry = nativeHold ? path.join(desktopRoot, "main.js") : path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs");
+  return electron.launch({ executablePath: electronExecutable, args: isolatedElectronArgs(entry, profile), cwd: desktopRoot,
     env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_STATE_ROOT: profile,
       MINICODE_PYTHON: pythonExecutable(), MINICODE_BACKEND_PORT: String(await availablePort()),
       ...electronFrontendEnv(), MINICODE_DISABLE_HARDWARE_ACCELERATION: "1",
-      MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent-system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "absent-requirements.toml"),
+      MINICODE_CONFIG_DIR: path.join(profile, "config"), MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "system.toml"),
+      MINICODE_REQUIREMENTS_FILE: path.join(profile, "absent-requirements.toml"),
       MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_API_KEY: "controlled-loopback-key",
       CUSTOM_BASE_URL: providerUrl, CUSTOM_MODEL: fixtureModel, CUSTOM_WIRE_API: "chat", CUSTOM_REASONING_EFFORT: "", CUSTOM_SMALL_FAST_MODEL: "",
       CUSTOM_RESPONSES_REASONING_SUMMARY: "off", OPENAI_API_KEY: "", OPENAI_BASE_URL: "", OPENAI_MODEL: "",
@@ -209,14 +221,23 @@ async function presentQaWindow(app: ElectronApplication) {
   });
 }
 
+async function waitForCallDetails(call: Locator) {
+  // The disclosure animates its height. Wait for this call's own transition
+  // before clicking inside it, independently of unrelated background motion.
+  const details = call.locator(".mc-mcp-call-details");
+  await expect(details).toBeVisible();
+  await expect.poll(() => details.evaluate(element => element.getAnimations().some(animation =>
+    animation.pending || animation.playState === "running"))).toBe(false);
+}
+
 async function capture(app: ElectronApplication, page: Page, name: string) {
   await presentQaWindow(app);
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  await page.evaluate(async () => {
-    const finite = document.getAnimations().filter(animation => animation.playState === "running"
-      && animation.effect?.getComputedTiming().iterations !== Infinity);
-    await Promise.allSettled(finite.map(animation => animation.finished));
-  });
+  // Scroll-linked edge fades never finish when the user stops scrolling.
+  // Only wait for finite, time-driven motion before taking a screenshot.
+  await expect.poll(() => page.evaluate(() => document.getAnimations().filter(animation =>
+    animation.timeline === document.timeline && animation.playState === "running"
+    && animation.effect?.getComputedTiming().iterations !== Infinity).length)).toBe(0);
   const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].capturePage()).toPNG().toString("base64"));
   await writeFile(path.join(evidenceRoot, `${name}.png`), Buffer.from(png, "base64"));
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
@@ -356,6 +377,10 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
   await writeFile(path.join(data, "active_workspace.json"), JSON.stringify({ root: workspace }));
   await writeFile(path.join(data, "trusted_workspaces.json"), JSON.stringify({ version: 1, roots: [workspace] }));
   await writeFile(path.join(profile, "settings.json"), JSON.stringify({ agent: { code_mode_only: true, max_iterations: 8 }, memory: { enabled: false } }));
+  if (process.platform === "darwin" && process.env.MINICODE_E2E_ISOLATION_ROOT
+    && process.env.MINICODE_CONTROL_E2E_EXTERNAL_SANDBOX === "1") {
+    await writeFile(path.join(profile, "system.toml"), 'sandbox_mode = "external-sandbox"\n');
+  }
   const provider = new HtmlLinkProvider(filename), incoming: Fact[] = [], outgoing: Fact[] = [], observations: Fact[] = [];
   const providerUrl = await provider.start();
   let app: ElectronApplication | undefined, page: Page | undefined;
@@ -393,25 +418,36 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     await expect(answer).toHaveCount(1, { timeout: 45_000 });
     await expect.poll(() => page!.evaluate(() => (window as any).__zustandStore.getState().isStreaming)).toBe(false);
     expect(provider.failures).toEqual([]);
-    const vmCalls = incoming.filter(event => event.type === "tool_call" && event.name === "tool_exec" && event.args?.code === provider.code);
+    const vmCalls = incoming.filter(event => event.type === "tool_call" && event.name === "exec" && event.args?.code === provider.code);
     expect(vmCalls).toHaveLength(1);
-    const writes = incoming.filter(event => event.type === "tool_call" && event.name === "write_file");
-    const reads = incoming.filter(event => event.type === "tool_call" && event.name === "read_file");
+    const writes = incoming.filter(event => event.type === "tool_call" && event.name === "apply_patch");
+    const reads = incoming.filter(event => event.type === "tool_call" && event.name === "exec_command");
     expect(writes).toHaveLength(1);
     expect(reads).toHaveLength(1);
-    expect(writes[0]).toMatchObject({ args: { file_path: filename, content: html }, call_source: { kind: "code_mode" } });
-    expect(reads[0]).toMatchObject({ args: { file_path: filename }, call_source: { kind: "code_mode" } });
-    for (const call of [writes[0], reads[0]]) {
+    expect(writes[0]).toMatchObject({ args: { patch: provider.patch }, call_source: { kind: "code_mode" } });
+    expect(reads[0]).toMatchObject({ args: { cmd: provider.readCommand, login: false }, call_source: { kind: "code_mode" } });
+    const nested = [writes[0], reads[0]];
+    expect(new Set(nested.map(call => call.id)).size).toBe(2);
+    for (const call of nested) {
       const results = incoming.filter(event => event.type === "tool_result" && event.id === call.id);
       expect(results).toHaveLength(1);
-      expect(results[0]).toMatchObject({ status: "success", is_error: false });
+      expect(results[0]).toMatchObject({ status: "success", is_error: false, call_source: call.call_source });
     }
-    const vmIds = new Set(incoming.filter(event => event.type === "tool_call" && ["tool_exec", "tool_wait"].includes(event.name)).map(event => event.id));
+    const vmIds = new Set(incoming.filter(event => event.type === "tool_call" && ["exec", "wait"].includes(event.name)).map(event => event.id));
     const completed = incoming.filter(event => event.type === "tool_result" && vmIds.has(event.id)).map(event => JSON.parse(event.summary) as Fact)
       .filter(report => report.status === "completed");
     expect(completed).toHaveLength(1);
     expect(completed[0].output.join("\n")).toContain(documentMarker);
-    expect(completed[0].output_tool_call_ids).toEqual([writes[0].id, reads[0].id]);
+    // The native V1 host returns plain text items. The delegate's call_source
+    // carries the actual identities, even when the text omits a forwarding ID.
+    expect(nested.map(call => call.call_source)).toEqual(["tool-1", "tool-2"].map(runtime_call_id => ({
+      kind: "code_mode", parent_call_id: vmCalls[0].id, cell_id: completed[0].cell_id, runtime_call_id,
+    })));
+    expect(completed[0].output_tool_call_ids).toEqual(["", ""]);
+    expect(completed[0].output.map((line: string) => JSON.parse(line))).toMatchObject([
+      { content: incoming.find(event => event.type === "tool_result" && event.id === writes[0].id)?.summary, is_error: false },
+      { output: html, exit_code: 0 },
+    ]);
     expect(provider.requests.some(request => request.main && request.report?.status === "completed"
       && request.report.output.includes(documentMarker))).toBe(true);
     expect(await readFile(filename, "utf8")).toBe(html);
@@ -474,11 +510,13 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     await capture(app, page, "01-plain-click-real-native-html-browser");
 
     await presentQaWindow(app);
-    const previewResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/workspace/browser-preview"
-      && new URL(response.url()).searchParams.get("path") === "genghis-xiongnu.html");
+    const previewRequest = page.waitForEvent("requestfinished", request => request.method() === "GET"
+      && new URL(request.url()).pathname === "/api/workspace/browser-preview"
+      && new URL(request.url()).searchParams.get("path") === "genghis-xiongnu.html");
     const modifier = await page.evaluate(() => /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? "Meta" : "Control");
     await plain.click({ modifiers: [modifier as "Meta" | "Control"] });
-    const response = await previewResponse;
+    const response = await (await previewRequest).response();
+    if (!response) throw new Error("The completed HTML preview request has no response");
     expect(response.status()).toBe(200);
     const previewUrl = new URL(response.url()), previewBody = await response.json();
     expect(Object.fromEntries(previewUrl.searchParams)).toMatchObject({ conversation_id: conversationId, execution_cwd: workspace,
@@ -487,6 +525,11 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     expect(previewBody.content).toBe(html);
     const viewer = page.getByRole("region", { name: `文件查看器：${linkLabel}`, exact: true });
     await expect(viewer).toBeVisible();
+    const htmlPreview = viewer.getByTestId("file-viewer-html-preview");
+    await expect(htmlPreview).toBeVisible();
+    await expect(htmlPreview.contentFrame().getByRole("heading", { name: documentMarker })).toBeVisible();
+    await viewer.getByRole("button", { name: "查看源代码", exact: true }).click();
+    await expect(htmlPreview).toHaveCount(0);
     await expect(viewer.locator(".mc-file-viewer-code")).toContainText(documentMarker);
     const fileTab = await page.evaluate(() => (window as any).__zustandStore.getState().workspaceFileTabs[0]);
     expect(fileTab).toMatchObject({ title: linkLabel, path: "genghis-xiongnu.html", open: true, isPreview: false,
@@ -501,7 +544,7 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     await located.click();
     await expect.poll(() => page!.evaluate(id => (window as any).__zustandStore.getState().workspaceFileTabs.find((tab: Fact) => tab.id === id)?.line, fileTab.id)).toBe(6);
     const locatedTab = await page.evaluate(id => (window as any).__zustandStore.getState().workspaceFileTabs.find((tab: Fact) => tab.id === id), fileTab.id);
-    expect(locatedTab).toMatchObject({ ...fileTab, line: 6, column: 1, isPreview: false });
+    expect(locatedTab).toMatchObject({ ...fileTab, line: 6, column: 1, isPreview: false, showChanges: false });
     expect(locatedTab.locationRequestId).toBeTruthy();
     const row = viewer.locator('.mc-file-viewer-line[data-file-row="5"]');
     await expect(row).toBeVisible();
@@ -580,7 +623,9 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     await composer.fill("CUA_BROWSER_TASK: 读取真实浏览器库存，在现有 HTML 页截图、点按和输入，再保留一次真实脚本错误。");
     await composer.press("Enter");
     const cuaAnswer = page.locator('.assistant-cell-wrap[data-streaming="false"]').filter({hasText:cuaFinalMarker});
-    await expect(cuaAnswer).toHaveCount(1,{timeout:90_000});
+    await expect.poll(async () => provider.failures.length > 0 || await cuaAnswer.count() === 1, {timeout:90_000}).toBe(true);
+    expect(provider.failures).toEqual([]);
+    await expect(cuaAnswer).toHaveCount(1);
     await expect.poll(() => page!.evaluate(() => (window as any).__zustandStore.getState().isStreaming)).toBe(false);
     expect(provider.failures).toEqual([]);
     const cuaFrames = incoming.filter(event => event.type === "tool_call" && event.name === "mcp__cua_repl__js");
@@ -625,6 +670,7 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     await expect(syntaxCall).not.toContainText("SyntaxError");
     await syntaxCall.getByRole("button",{name:cuaTitles[2],exact:true}).click();
     await expect(syntaxCall).toContainText("SyntaxError");
+    await waitForCallDetails(syntaxCall);
     const rawTrigger = syntaxCall.getByRole("button",{name:"显示原始工具调用输出",exact:true});
     await rawTrigger.click();
     const rawDialog = page.getByRole("dialog",{name:"原始 cua_repl.js 工具调用输出",exact:true});
@@ -658,6 +704,7 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     await isolateQaWindow(app);
     await expect.poll(() => page!.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)),{timeout:60_000}).toBe(true);
     await expect.poll(() => page!.evaluate(() => (window as any).__zustandStore.getState().conversationId),{timeout:30_000}).toBe(conversationId);
+    await presentQaWindow(app);
     const restoredProcess = page.locator(".chat-turn-process").last();
     await expect(restoredProcess).toHaveAttribute("data-collapsed","true");
     await expect(restoredProcess).not.toContainText("SyntaxError");
@@ -670,6 +717,7 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     const restoredSyntax = restoredProcess.locator(`[data-mcp-call-id="${cuaCalls[2].id}"]`);
     await restoredSyntax.getByRole("button",{name:cuaTitles[2],exact:true}).click();
     await expect(restoredSyntax).toContainText("SyntaxError");
+    await waitForCallDetails(restoredSyntax);
     const restoredRawTrigger = restoredSyntax.getByRole("button",{name:"显示原始工具调用输出",exact:true});
     await restoredRawTrigger.click();
     const restoredRawDialog = page.getByRole("dialog",{name:"原始 cua_repl.js 工具调用输出",exact:true});
