@@ -347,7 +347,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:embeddedBrowser:activate", "minicode:embeddedBrowser:clearSiteData", "minicode:embeddedBrowser:close",
   "minicode:embeddedBrowser:closeConversation",
   "minicode:embeddedBrowser:create", "minicode:embeddedBrowser:list", "minicode:embeddedBrowser:navigate", "minicode:embeddedBrowser:fileUrl",
-  "minicode:embeddedBrowser:transferOwner",
+  "minicode:embeddedBrowser:transferOwner", "minicode:embeddedBrowser:openLocalHtml",
   "minicode:embeddedBrowser:getSettings", "minicode:embeddedBrowser:inspect",
   "minicode:embeddedBrowser:validateBrowserUseOrigin",
   "minicode:chromiumBrowser:getInstalledBrowserFamilies", "minicode:chromiumBrowser:getExtensionStatus",

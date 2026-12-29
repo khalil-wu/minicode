@@ -8,6 +8,8 @@ const path = require("node:path");
 const { randomUUID, createHash } = require("node:crypto");
 const { platform } = require("node:process");
 const { atomicWriteTextSync } = require("./utils");
+const { fileURLToPath, pathToFileURL } = require("node:url");
+const { isWithinTrustedWorkspace } = require("./security");
 const { attachGuestAutofill } = require("./browser-autofill");
 const { permissionDocument, browserUseDecision, browserUseState, updateBrowserUsePermissions, readBrowserUseRequirements } = require("./browser-use-permissions");
 const { rawCdpSubjectUrls } = require("./browser-cdp-policy");
@@ -6554,6 +6556,44 @@ async function cloneTab(payload = {}, control = {}) {
   }
 }
 
+// Codex 49173 webview 446058.9c86ee8e7d.js, HHDb.I: local file: and
+// .htm/.html only. Keep this separate from the general web URL opener.
+async function openLocalHtml(payload = {}, control = {}) {
+  if (control.manualNavigation !== true || control.agentControl || typeof payload?.url !== "string") return false;
+  try {
+    const entry = historyTab(payload);
+    if (!entry) return false;
+    const { key, conversationId, navigationVersion, navigationGeneration } = entry;
+    const contents = entry.view.webContents;
+    const url = new URL(payload.url);
+    if (url.protocol !== "file:" || url.hostname || !/\.html?$/i.test(url.pathname)
+      || url.pathname.startsWith("//") || /%2f|%5c/i.test(url.pathname)) return false;
+    const current = () => views.get(key) === entry && entry.key === key && entry.conversationId === conversationId
+      && entry.view?.webContents === contents && !contents.isDestroyed() && !entry.window.isDestroyed()
+      && entry.presented && activeViewIds.get(entry.windowInstanceId) === entry.id && isManualNavigation(entry)
+      && !entry.pendingTeardown && !entry.awaitingHandoff && !entry.deepLinkHandoff && !entry.isRestoring
+      && !entry.loadError && !entry.crashed && !pendingNavigations.has(key) && !contents.isLoadingMainFrame?.()
+      && entry.navigationVersion === navigationVersion && entry.navigationGeneration === navigationGeneration
+      && contents.getURL() === url.href;
+    if (!current()) return false;
+    const filename = fileURLToPath(url);
+    if (platform === "win32" && filename.slice(path.parse(filename).root.length).includes(":")) return false;
+    const real = await fs.promises.realpath(filename);
+    // The displayed name can be a symlink. Admit the final document itself
+    // only within a workspace already trusted by the main process.
+    const destination = pathToFileURL(real);
+    if (destination.hostname || !/\.html?$/i.test(real) || !(await fs.promises.stat(real)).isFile()
+      || !isWithinTrustedWorkspace(real) || !current()) return false;
+    destination.search = url.search;
+    destination.hash = url.hash;
+    await shell.openExternal(destination.href);
+    return true;
+  } catch {
+    // The file or its owning page may disappear while the action is pending.
+    return false;
+  }
+}
+
 function currentNavigationMenu(entry, contents, menu) {
   if (!menu || navigationMenus.get(contents) !== menu || views.get(entry.key) !== entry
     || entry.view?.webContents !== contents || contents.isDestroyed() || entry.pendingTeardown
@@ -7815,6 +7855,7 @@ module.exports = {
   getNavigationHistory,
   cloneTab,
   goToHistoryEntry,
+  openLocalHtml,
   canReloadVisiblePage,
   runMenuCommand,
   runPageCommand,
