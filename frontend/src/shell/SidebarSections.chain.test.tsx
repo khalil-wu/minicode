@@ -347,6 +347,28 @@ it("ignores disabled, superseded and unmounted desktop section menu results", as
   expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
 });
 
+it("exposes localized level-two headings and stable desktop section names", async () => {
+  mocks.sections = [section([])];
+  useAppStore.setState(state => ({ conversations: state.conversations.map(chat => chat.id === "direct" ? { ...chat, pinned: true } : chat) }));
+  render(<ConversationsTab conversationId="project-0" onSetConfirmDialog={vi.fn()} />);
+  await screen.findByRole("region", { name: "Source section" });
+  for (const [label, heading] of [["项目", "Projects"], ["最近", "Recents"], ["已固定", "Pinned"], ["Source section", "Source section"]]) {
+    const region = screen.getByRole("region", { name: label });
+    const title = within(region).getByRole("heading", { level: 2, name: label });
+    const toggle = within(title).getByRole("button", { name: label, expanded: true });
+    expect(region.hasAttribute("data-app-action-sidebar-section")).toBe(true);
+    expect(region.getAttribute("data-app-action-sidebar-section-heading")).toBe(heading);
+    expect(region.getAttribute("data-app-action-sidebar-section-collapsed")).toBe("false");
+    fireEvent.click(toggle);
+    expect(region.getAttribute("data-app-action-sidebar-section-collapsed")).toBe("true");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(region.getAttribute("data-app-action-sidebar-section-collapsed")).toBe("false");
+  }
+  expect(mocks.command).not.toHaveBeenCalled();
+  expect(useAppStore.getState().draft).toBe("Keep the active draft");
+});
+
 it("keeps focus on the custom section toggle and restores its chats on the next click", async () => {
   render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
   const group = within(await screen.findByRole("region", { name: "Source section" }));

@@ -131,12 +131,26 @@ test("host width survives legacy migration, independent windows, settings and co
       }
     });
     expect(insets).toEqual({ ltr: [8, 6], rtl: [8, 6] });
+    const projects = first.locator('[data-app-action-sidebar-section-heading="Projects"]');
+    const toggle = projects.getByRole("heading", { name: "项目", level: 2 }).getByRole("button");
+    await toggle.press("Enter");
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(projects).toHaveAttribute("data-app-action-sidebar-section-collapsed", "true");
+    await expect.poll(() => first.evaluate(() =>
+      JSON.parse(localStorage.getItem("minicode.sidebar.conversations.state") ?? "{}")?.collapsedGroups,
+    )).toContain("builtin:projects");
     // Seed an existing pre-migration profile; subsequent writes use actual pointer/IPC paths.
     await first.evaluate(() => {
       localStorage.setItem("minicode.layout.left-width", "0");
       localStorage.setItem("minicode.layout.left-expanded-width", "373.75");
     });
     await reload(first);
+    await expect(projects).toHaveAttribute("data-app-action-sidebar-section-collapsed", "true");
+    await toggle.press("Space");
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(projects).toHaveAttribute("data-app-action-sidebar-section-collapsed", "false");
     expect((await snapshot(first)).width).toBe(373.75);
     expect((await preferences()).sidebarWidth).toBe(373.75);
     await first.evaluate(workspace => (window as any).__zustandStore.getState().createConversation({

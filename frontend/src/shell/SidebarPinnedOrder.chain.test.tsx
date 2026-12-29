@@ -118,7 +118,11 @@ it("collapsing pins in activity frees their page slots and shares the disclosure
   expect(visibleRows("置顶")).toHaveLength(3);
   expect(visibleRows("今天")).toHaveLength(6);
   expect(container.querySelector(".mc-sidebar-activity-next")).toBeTruthy();
+  const pinned = screen.getByRole("region", { name: "置顶" });
+  expect(pinned.getAttribute("data-app-action-sidebar-section-heading")).toBe("Pinned");
+  expect(screen.getByRole("region", { name: "今天" }).hasAttribute("data-app-action-sidebar-section")).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "置顶", expanded: true }));
+  expect(pinned.getAttribute("data-app-action-sidebar-section-collapsed")).toBe("true");
   expect(visibleRows("置顶")).toHaveLength(0);
   expect(visibleRows("今天")).toHaveLength(9);
   expect(container.querySelector(".mc-sidebar-activity-next")).toBeNull();

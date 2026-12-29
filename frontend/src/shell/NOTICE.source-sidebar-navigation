@@ -251,3 +251,14 @@ transform, translate, scale and rotate over 150ms with the default easing.
 hover, visible keyboard focus or an open menu. The local menu exposes its
 open state via aria-expanded. No separate declaration appears in these
 factories. The original application resources remain unchanged.
+
+Desktop section semantics, ChatGPT 26.1218.102019 (49173).
+946952.edf0b1fbea.js SEkh.s wraps beOM.v in a level-two heading.
+The heading contains the toggle alone. The adjacent menu and creation
+buttons remain outside its accessible name. RSO8 passes Projects,
+Connections, Recents, Archived, Pinned or the custom section name to
+509236.6d399853fc.js vIaS.r.sidebarSection. In activity view RSO8.mq
+uses the Pinned attributes on the group without adding a heading role.
+Expanded state on the button and collapsed state on the group are
+opposites. MiniCode derives both from its existing collapsedGroups
+state. The drag preview does not register a second section.
