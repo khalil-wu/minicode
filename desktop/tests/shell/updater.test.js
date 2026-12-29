@@ -2,6 +2,7 @@
 const { desktopRoot, requireDesktop } = require("../support/desktop");
 
 const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -33,30 +34,105 @@ function updaterTempRoot(t, prefix) {
   return root;
 }
 
-function updaterConfigurationFixture(t, { packaged = true, bundledFeed = false, runtimeFeed = "", unsigned = false, unsignedTest = false } = {}) {
+function updaterConfigurationFixture(t, { packaged = true, bundledFeed = false, runtimeFeed = "", unsigned = false, unsignedTest = false,
+  platform = "win32", driver } = {}) {
   const root = updaterTempRoot(t, "minicode-update-configuration-");
   if (bundledFeed) fs.writeFileSync(path.join(root, "app-update.yml"), "provider: generic\nurl: https://updates.example.com/minicode\n");
   if (unsigned) fs.writeFileSync(path.join(root, "UNSIGNED_BUILD"), "unsigned test build\n");
   if (unsignedTest) fs.writeFileSync(path.join(root, "UNSIGNED_TEST_BUILD"), "manual installation only\n");
   const calls = { imports: 0, timers: 0, feeds: [], checks: 0 };
-  const fakeUpdater = {
+  const fakeUpdater = driver || Object.assign(new EventEmitter(), {
     autoDownload: null,
     setFeedURL: (feed) => calls.feeds.push(feed),
-    on: () => {},
     checkForUpdates: async () => { calls.checks += 1; },
-  };
+  });
   const module = { exports: {} };
   const load = (name) => {
     if (name === "electron-updater") { calls.imports += 1; return { autoUpdater: fakeUpdater }; }
     return requireDesktop(name);
   };
   vm.runInNewContext(fs.readFileSync(path.join(desktopRoot, "updater.js"), "utf8"), {
-    module, require: load, URL, process: { env: { MINICODE_UPDATE_FEED_URL: runtimeFeed }, resourcesPath: root },
+    module, require: load, URL, process: { env: { MINICODE_UPDATE_FEED_URL: runtimeFeed }, resourcesPath: root, platform, pid: process.pid },
     setTimeout: () => { calls.timers += 1; },
+    clearTimeout: () => {},
   }, { filename: "updater.js" });
   const app = { isPackaged: packaged, getVersion: () => "0.2.0", getPath: () => root };
   return { updater: module.exports, app, calls, fakeUpdater };
 }
+
+for (const platform of ["win32", "darwin"]) {
+  test(`${platform} rechecks a download from the previous process before offering installation`, async t => {
+    const { updater, app, calls, fakeUpdater } = updaterConfigurationFixture(t, { bundledFeed: true, platform });
+    const healthFile = path.join(app.getPath("userData"), "update-health.json");
+    writeHealthState(healthFile, { status: "downloaded", previous_version: app.getVersion(), pending_version: "0.3.0" });
+    await updater.init({ app });
+    assert.ok((await updater.preflight()).checks.some(check => check.code === "update.not_ready"));
+    assert.equal(await updater.check(), true);
+    assert.equal(calls.checks, 1);
+    fakeUpdater.emit("update-available", { version: "0.3.0" });
+    assert.equal(updater.getStatus().status, "available");
+    fakeUpdater.emit("update-downloaded", { version: "0.3.0" });
+    assert.equal((await updater.preflight()).version, "0.3.0");
+    assert.equal(await updater.check(), true);
+    assert.equal(calls.checks, 1);
+    assert.equal(updater.getStatus().status, "ready");
+  });
+}
+
+async function beginUpdateInstallation(t, platform, driver) {
+  const { updater, app, fakeUpdater } = updaterConfigurationFixture(t, { bundledFeed: true, platform, driver });
+  const root = updaterTempRoot(t, "minicode-update-install-");
+  const exe = platform === "darwin" ? path.join(root, "MiniCode.app/Contents/MacOS/MiniCode") : path.join(root, "MiniCode.exe");
+  fs.mkdirSync(path.dirname(exe), { recursive: true });
+  fs.writeFileSync(exe, "test installation");
+  const profile = app.getPath("userData");
+  app.getPath = name => name === "exe" ? exe : profile;
+  let revision = 0;
+  const window = { webContents: { send(channel, payload) {
+    if (channel === "minicode:update:activity:request") {
+      updater.updateActivity("primary", { ...emptyActivity(++revision), requestIds: [payload.requestId] });
+    }
+  } } };
+  updater.registerWindow("primary");
+  await updater.init({ app, getMainWindows: () => [window], getWindowRecord: () => ({ windowInstanceId: "primary" }) });
+  fakeUpdater.emit("update-downloaded", { version: "0.3.0" });
+  const preflight = await updater.preflight();
+  assert.equal(preflight.allowed, true);
+  const result = await updater.install({ fingerprint: preflight.fingerprint });
+  return { updater, result, healthFile: path.join(profile, "update-health.json") };
+}
+
+test("electron-updater's synchronous install error cannot report success or leave the install locked", async t => {
+  const { BaseUpdater } = require("electron-updater/out/BaseUpdater");
+  const driver = new BaseUpdater(null, { version: "0.2.0" });
+  driver.logger = null;
+  assert.equal(driver.installerPath, null);
+  const { updater, result, healthFile } = await beginUpdateInstallation(t, "win32", driver);
+  assert.equal(result.installed, false);
+  assert.equal(result.reason, "install_failed");
+  assert.match(result.message, /No update filepath provided/);
+  assert.equal(readHealthState(healthFile).status, "install_failed");
+  assert.equal(updater.getStatus().status, "error");
+  driver.emit("update-downloaded", { version: "0.3.0" });
+  assert.equal((await updater.preflight()).allowed, true);
+});
+
+test("a delayed Squirrel error releases the install lock and requires a fresh download event", async t => {
+  const driver = new EventEmitter();
+  driver.quitAndInstall = () => {};
+  const { updater, result, healthFile } = await beginUpdateInstallation(t, "darwin", driver);
+  assert.equal(result.installed, true);
+  assert.equal(readHealthState(healthFile).status, "installing");
+  assert.equal(await updater.check(), false);
+  assert.equal(await updater.download(), false);
+  driver.emit("error", new Error("native update rejected"));
+  assert.equal(readHealthState(healthFile).status, "install_failed");
+  const checks = (await updater.preflight()).checks;
+  assert.ok(checks.some(check => check.code === "install.unlocked"));
+  assert.ok(checks.some(check => check.code === "update.not_ready"));
+  driver.emit("update-downloaded", { version: "0.3.1" });
+  assert.equal((await updater.preflight()).allowed, true);
+});
 
 test("a local package without an update feed never schedules a missing-config request", async (t) => {
   const { updater, app, calls } = updaterConfigurationFixture(t);

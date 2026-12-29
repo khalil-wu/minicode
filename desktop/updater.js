@@ -16,6 +16,9 @@ let initialized = false;
 let healthFile = "";
 let currentVersion = "";
 let updateHealth = {};
+// The installer path and Squirrel's local update server belong to this
+// process. A persisted download still needs electron-updater's cache check.
+let downloadConfirmed = false;
 let lastStatus = { status: "idle", sequence: 0 };
 let getActivePtySessions = () => [];
 let getActiveDownloadIds = () => [];
@@ -277,7 +280,7 @@ function getStatus() {
 }
 
 function downloadedUpdateVersion() {
-  return updateHealth.status === "downloaded"
+  return downloadConfirmed && updateHealth.status === "downloaded"
     ? String(updateHealth.pending_version || "").trim()
     : "";
 }
@@ -512,6 +515,7 @@ async function attemptAutomaticRollback(app, state, prepare = prepareRollback) {
 }
 
 function beginBootHealthCheck(app) {
+  downloadConfirmed = false;
   healthFile = path.join(app.getPath("userData"), "update-health.json");
   currentVersion = String(app.getVersion() || "");
   updateHealth = readHealthState(healthFile);
@@ -856,10 +860,12 @@ async function init({ app, powerMonitor = null, getMainWindows: nextGetMainWindo
         downloaded_at: new Date().toISOString(),
       };
       writeHealthState(healthFile, updateHealth);
+      downloadConfirmed = true;
       emit("ready", { version: info.version });
     });
     autoUpdater.on("error", (error) => {
       appendDesktopLog(`[updater] ${error.message}`);
+      if (installInFlight && updateHealth.status === "installing") recordInstallFailure(error);
       const readyVersion = downloadedUpdateVersion();
       emit(readyVersion ? "ready" : "error", {
         ...(readyVersion ? { version: readyVersion } : {}),
@@ -931,7 +937,7 @@ function getIdleUpdateState() {
 }
 
 async function check() {
-  if (!autoUpdater) return false;
+  if (!autoUpdater || installInFlight) return false;
   const readyVersion = downloadedUpdateVersion();
   if (readyVersion) {
     emit("ready", { version: readyVersion });
@@ -952,7 +958,7 @@ async function check() {
 }
 
 async function download() {
-  if (!autoUpdater) return false;
+  if (!autoUpdater || installInFlight) return false;
   if (downloadedUpdateVersion()) return true;
   if (downloadInFlight) return downloadInFlight;
   downloadInFlight = (async () => {
@@ -1162,6 +1168,18 @@ async function executeInstallTransaction({ fingerprint, readPreflight, createBac
   return { installed: true };
 }
 
+function recordInstallFailure(error) {
+  downloadConfirmed = false;
+  installInFlight = false;
+  updateHealth = {
+    ...updateHealth,
+    status: "install_failed",
+    install_failed_at: new Date().toISOString(),
+    install_error: error.message,
+  };
+  writeHealthState(healthFile, updateHealth);
+}
+
 async function install({ fingerprint, reason = "idle" } = {}) {
   if (!autoUpdater || !appRef) {
     return { installed: false, reason: "unavailable", preflight: preflightForCurrentState({ reason }) };
@@ -1190,21 +1208,18 @@ async function install({ fingerprint, reason = "idle" } = {}) {
         };
         writeHealthState(healthFile, updateHealth);
         autoUpdater.quitAndInstall(false, true);
-        installRequested = true;
       },
     });
+    // BaseUpdater can emit "error" synchronously and still return void.
+    // Squirrel can reject the request later through the same listener.
+    installRequested = result.installed && updateHealth.status === "installing";
+    if (result.installed && !installRequested) {
+      return { installed: false, reason: "install_failed", message: updateHealth.install_error };
+    }
     return result;
   } catch (error) {
     appendDesktopLog(`[updater] update installation failed: ${error.message}`);
-    if (updateHealth.status === "installing") {
-      updateHealth = {
-        ...updateHealth,
-        status: "downloaded",
-        install_failed_at: new Date().toISOString(),
-        install_error: error.message,
-      };
-      writeHealthState(healthFile, updateHealth);
-    }
+    if (updateHealth.status === "installing") recordInstallFailure(error);
     const readyVersion = downloadedUpdateVersion();
     emit(readyVersion ? "ready" : "error", {
       ...(readyVersion ? { version: readyVersion } : {}),
