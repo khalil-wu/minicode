@@ -51,6 +51,7 @@ import type { NewTabAction, NewTabArtifact } from "./NewTabPage";
 import { openArtifactPreview } from "../chat/open-attachment-preview";
 import { previewRequestGeneration, releasePreviewScope } from "../chat/preview-request-scope";
 import { BrowserTab } from "../panels/BrowserTab";
+import type { BrowserTabDrag, TabDropTarget } from "../panels/BrowserTabDragPreview";
 import { newSectionPath } from "./SessionRowActionIcons";
 import { HeaderShortcutTip } from "./HeaderShortcutTip";
 import { TerminalTab } from "../panels/TerminalTab";
@@ -241,7 +242,7 @@ const MAX_SCOPED_TAB_ORDERS = 64;
 
 // Codex 49173 lVuL.eS/eO/tg. A tab can leave the window or land in
 // unoccupied space. Nearby rows and sidebar destinations own their drops.
-function panelTabDropTarget(x: number, y: number): "strip" | "window" | "sidebar" {
+function panelTabDropTarget(x: number, y: number): TabDropTarget {
   if (x < 0 || x >= window.innerWidth || y < 0 || y >= window.innerHeight) return "window";
   for (const row of document.querySelectorAll<HTMLElement>("[data-app-shell-tab-row]")) {
     const rect = row.getBoundingClientRect();
@@ -440,6 +441,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     });
   }, []);
   const [draggingTab, setDraggingTab] = useState(false);
+  const [browserDrag, setBrowserDrag] = useState<BrowserTabDrag | null>(null);
   const reducedMotion = useAppStore(s => s.reducedMotion);
   const [viewport, setViewport] = useState({ width: window.innerWidth, height: window.innerHeight });
   const [measuredMainContentWidth, setMeasuredMainContentWidth] = useState<number | null>(null);
@@ -594,7 +596,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   const tabPointerDrag = useRef<{
     key: string; pointerId: number; x: number; y: number; active: boolean;
     element: HTMLDivElement; scope: string; previousOrder: string[];
-    browserTabId?: string; controller: AbortController;
+    browserTabId?: string; controller: AbortController; preview?: BrowserTabDrag;
   } | null>(null);
   const suppressTabClick = useRef(false);
   const tabById = useMemo(() => new Map(tabs.map((tab) => [tab.id, tab])), [tabs]);
@@ -687,6 +689,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     if (!drag) return;
     tabPointerDrag.current = null;
     drag.controller.abort();
+    if (drag.preview) setBrowserDrag(null);
     setDraggingTab(false);
     if (cancel && drag.active) {
       setTabOrderByScope(previous => setScopedTabOrder(previous, drag.scope, drag.previousOrder));
@@ -724,8 +727,28 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       }
       event.preventDefault(); event.stopPropagation();
       const frames = Array.from(drag.element.querySelectorAll<HTMLElement>('[data-panel-tab-present="true"] [data-workspace-tab-key]'));
-      if (!frames.some(frame => frame.dataset.workspaceTabKey === drag.key)) { finishTabDrag(); return; }
-      if (drag.browserTabId && panelTabDropTarget(event.clientX, event.clientY) !== "strip") return;
+      const source = frames.find(frame => frame.dataset.workspaceTabKey === drag.key);
+      if (!source) { finishTabDrag(); return; }
+      if (drag.browserTabId) {
+        const target = panelTabDropTarget(event.clientX, event.clientY);
+        if (!drag.preview) {
+          const tab = browserPanelRef.current?.getTab?.(drag.browserTabId);
+          if (tab?.canDetach) {
+            const bounds = (source.closest("[data-panel-tab-present]") ?? source).getBoundingClientRect();
+            drag.preview = {
+              id: tab.id, title: source.querySelector('[role="tab"]')?.getAttribute("aria-label") || tab.title,
+              url: tab.url, source, width: bounds.width, height: bounds.height,
+              grabX: drag.x - bounds.left, grabY: drag.y - bounds.top,
+              pointer: { x: event.clientX, y: event.clientY, target },
+            };
+            setBrowserDrag(drag.preview);
+          }
+        } else {
+          Object.assign(drag.preview.pointer, { x: event.clientX, y: event.clientY, target });
+          drag.preview.move?.();
+        }
+        if (target !== "strip") return;
+      }
       const others = frames.filter(frame => frame.dataset.workspaceTabKey !== drag.key);
       const rtl = getComputedStyle(drag.element).direction === "rtl";
       const position = others.findIndex(frame => {
@@ -744,9 +767,9 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       const id = drag.active && drag.browserTabId;
       const target = id ? panelTabDropTarget(event.clientX, event.clientY) : "strip";
       finishTabDrag(target !== "strip");
-      if (id && target === "window" && drag.scope === tabScopeKeyRef.current
-        && tabFocusOwnerVisibleRef.current && browserPanelRef.current?.getTab?.(id)?.canDetach) {
-        void browserPanelRef.current.detach?.(id);
+      if (id && target === "window" && drag.scope === tabScopeKeyRef.current && tabFocusOwnerVisibleRef.current) {
+        const tab = browserPanelRef.current?.getTab?.(id);
+        if (tab?.canDetach && tab.url === drag.preview?.url) void browserPanelRef.current?.detach?.(id);
       }
     }, options);
     const cancel = (event: PointerEvent) => {
@@ -2116,7 +2139,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
             <ChunkErrorBoundary>
               <Suspense fallback={<PanelSkeleton kind="browser" />}>
                 <SafeBoundary fallback={<PanelErrorFallback panelName={tr("浏览器")} />}>
-                  <LazyBrowserPanel ref={browserPanelRef} externalTabs onTabsChanged={setBrowserTabs} onTabClosed={(id, active) => nativeTabClosed("browser", id, active)} onLastTabClosed={() => closeOpenTab("browser")} />
+                  <LazyBrowserPanel ref={browserPanelRef} externalTabs tabDrag={browserDrag} onTabsChanged={setBrowserTabs} onTabClosed={(id, active) => nativeTabClosed("browser", id, active)} onLastTabClosed={() => closeOpenTab("browser")} />
                 </SafeBoundary>
               </Suspense>
             </ChunkErrorBoundary>

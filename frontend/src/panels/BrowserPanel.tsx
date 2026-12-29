@@ -1,4 +1,5 @@
 import { BrowserTab as BrowserTabFace, type BrowserTabSummary } from "./BrowserTab";
+import { BrowserTabDragPreview, type BrowserTabDrag } from "./BrowserTabDragPreview";
 import { DetachedBrowserTitlebar } from "../shell/DetachedBrowserTitlebar";
 export type { BrowserTabSummary } from "./BrowserTab";
 import { translateApp, useI18n } from "../i18n";
@@ -237,7 +238,8 @@ const COMPOSER_REGION = ".chat-pane-composer-region";
 const FLOATING_COMPOSER = `.workbench-primary[data-floating="true"] ${COMPOSER_REGION}`;
 const SIDEBAR_RESIZE_TARGET = ".mc-sidebar-right-resize-target";
 const FLOATING_LEFT_PANEL = "[data-app-shell-floating-left-panel]";
-const RENDERER_BOUNDS_ELEMENTS = `${RENDERER_OVERLAYS}, ${COMPOSER_REGION}, ${SIDEBAR_RESIZE_TARGET}, ${FLOATING_LEFT_PANEL}`;
+const TAB_DRAG_PREVIEW = "[data-app-shell-tab-drag-preview]";
+const RENDERER_BOUNDS_ELEMENTS = `${RENDERER_OVERLAYS}, ${COMPOSER_REGION}, ${SIDEBAR_RESIZE_TARGET}, ${FLOATING_LEFT_PANEL}, ${TAB_DRAG_PREVIEW}`;
 const DISMISSED_SITES_STORAGE_KEY = "minicode.browserDismissedSites";
 
 interface SuggestedBrowserSite {
@@ -536,12 +538,13 @@ export interface BrowserPanelHandle {
 
 export interface BrowserPanelProps {
   externalTabs?: boolean;
+  tabDrag?: BrowserTabDrag | null;
   onTabsChanged?: (tabs: BrowserTabSummary[]) => void;
   onTabClosed?: (id: string, active: boolean) => void;
   onLastTabClosed?: () => void;
 }
 
-export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function BrowserPanel({ externalTabs = false, onTabsChanged, onTabClosed, onLastTabClosed }, ref) {
+export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function BrowserPanel({ externalTabs = false, tabDrag, onTabsChanged, onTabClosed, onLastTabClosed }, ref) {
   const { t, locale, formatMessage } = useI18n();
   const { preferences } = useDesktopPreferences();
   const [addressFocused, setAddressFocused] = useState(false);
@@ -1162,6 +1165,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     // Yield its surface to overlapping menus and modal backdrops; retain the
     // same tab and navigation state when the renderer overlay closes.
     const obscured = deviceResizeActive.current || sidebarResizing || trackedElements.some((overlay) => {
+      // Keep a moving preview above the native view for the whole drag.
+      // Reuse one occlusion frame, even across repeated strip crossings.
+      if (overlay.matches(TAB_DRAG_PREVIEW)) return true;
       if (overlay.matches(COMPOSER_REGION) || overlay.matches(SIDEBAR_RESIZE_TARGET) || overlay.contains(element)) return false;
       const bounds = overlay.getBoundingClientRect();
       return bounds.width > 0 && bounds.height > 0 && getComputedStyle(overlay).visibility !== "hidden"
@@ -2600,6 +2606,12 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         if (matchesShortcut(event.nativeEvent, useAppStore.getState().shortcutBindings.find)) { event.preventDefault(); event.stopPropagation(); window.dispatchEvent(new CustomEvent("browser:find", { detail: activeTab.id })); }
     }}>
       {titlebar}
+      {tabDrag && tabDrag.id === activeTab.id && tabDrag.url === activeTab.url &&
+        <BrowserTabDragPreview drag={tabDrag} subtitle={formatUnfocusedBrowserAddress(activeTab.url)}
+          loading={activeTab.loading} faviconUrl={activeTab.faviconUrl}
+          src={occludedSnapshot?.id === activeTab.id && occludedSnapshot.owner === conversationId
+            && occludedSnapshot.url === activeTab.url && occludedSnapshot.token === occlusion.current
+            ? occludedSnapshot.src : undefined} />}
       {!externalTabs && <div className="mc-browser-tabs" role="tablist" aria-label={t("浏览器标签页")} onKeyDown={navigateTabList}>
         <div className="mc-browser-tabs-scroll">
           {tabs.map(tab => {

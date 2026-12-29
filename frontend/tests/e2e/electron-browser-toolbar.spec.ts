@@ -640,6 +640,8 @@ test("dragging a browser page off the tab row can be cancelled or moved and retu
     const draft = guest.getByRole("textbox", { name: "Draft" });
     await draft.fill("survives dragging");
     const tab = page.getByRole("tab", { name: /Document \/drag/ });
+    const preview = page.locator("[data-app-shell-tab-drag-preview]");
+    const thumbnail = preview.locator("[data-app-shell-tab-drag-thumbnail]");
     const begin = async () => {
       await tab.hover();
       const box = (await tab.boundingBox())!;
@@ -650,16 +652,36 @@ test("dragging a browser page off the tab row can be cancelled or moved and retu
     };
     const windows = app.windows().length;
     await begin();
+    await expect(preview).toHaveAttribute("inert", "");
+    await expect(preview).toHaveAttribute("aria-hidden", "true");
+    await expect(thumbnail).toBeVisible();
+    await expect(thumbnail).toContainText("松开，然后在新窗口中打开");
+    await expect(thumbnail).toHaveCSS("width", "320px");
+    await expect(thumbnail).toHaveCSS("height", "240px");
+    await expect.poll(() => thumbnail.evaluate(node => {
+      const src = node.querySelector("img")?.src;
+      return Boolean(src?.startsWith("data:image/") &&
+        src === document.querySelector<HTMLImageElement>(".mc-browser-occluded-snapshot")?.src);
+    })).toBe(true);
+    await expect(preview.locator("button, [role=tab]")).toHaveCount(0);
+    const box = (await tab.boundingBox())!;
+    await page.mouse.move(box.x + 60, box.y + 12);
+    await expect(thumbnail).toBeHidden();
+    await expect(preview).toHaveAttribute("data-target", "strip");
     await page.keyboard.press("Escape");
     await page.mouse.up();
     await settle(page);
+    await expect(preview).toHaveCount(0);
+    await expect(page.locator("[data-dragging-browser-tab]")).toHaveCount(0);
     await expect(tab).toHaveAttribute("aria-selected", "true");
     expect(app.windows()).toHaveLength(windows);
     await begin();
+    await expect(thumbnail.locator("img")).toHaveCount(1);
     await screenshot(page, info, "drag-before-drop");
     const [detached] = await Promise.all([app.waitForEvent("window"), page.mouse.up()]);
     const restore = detached.getByRole("button", { name: "还原到主窗口", exact: true });
     await expect(restore).toBeEnabled({ timeout: 15_000 });
+    await expect(preview).toHaveCount(0);
     await expect(tab).toHaveCount(0);
     await expect(draft).toHaveValue("survives dragging");
     await screenshot(detached, info, "drag-detached");

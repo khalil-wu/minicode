@@ -27,6 +27,11 @@ export function PanelTabContent({ icon, title, trailingContent }: {
   </span>;
 }
 
+export function PanelTabCloseIcon() {
+  return <span aria-hidden="true" data-panel-tab-close-icon
+    style={{ mask: `url(${import.meta.env.BASE_URL}apps/thread-project-remove.svg) center / contain no-repeat` }} />;
+}
+
 /** Codex _B leaves focus on the current editor and keeps presses out of tab dragging. */
 export function PanelTabCloseButton({ onClose, ...props }: Pick<ButtonHTMLAttributes<HTMLButtonElement>,
   "aria-label" | "title" | "disabled" | "aria-busy"> & { onClose: () => void }) {
@@ -35,8 +40,7 @@ export function PanelTabCloseButton({ onClose, ...props }: Pick<ButtonHTMLAttrib
     onPointerDown={event => event.stopPropagation()}
     onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }}
     onClick={event => { event.stopPropagation(); onClose(); }}>
-    <span aria-hidden="true" data-panel-tab-close-icon
-      style={{ mask: `url(${import.meta.env.BASE_URL}apps/thread-project-remove.svg) center / contain no-repeat` }} />
+    <PanelTabCloseIcon />
   </button>;
 }
 
