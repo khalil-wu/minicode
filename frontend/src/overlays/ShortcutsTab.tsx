@@ -103,7 +103,7 @@ function NumberShortcutRow({ group, title, description, primary, custom, unavail
         </div>
         <div className="settings-row-control">
           <SelectMenu triggerChevron="regular" ariaLabel={title} ariaDescribedBy={id} itemRole="menuitemradio" disabled={disabled}
-            className="settings-select settings-select-regular" align="end" sideOffset={5}
+            className="settings-select settings-select-regular" align="end" sideOffset={4} popoverMargin={1} menuMaxHeight="viewport"
             popoverClassName="settings-shortcut-external-menu settings-shortcut-number-menu"
             value={custom ? "custom" : group.target === null ? "recent" : primary} selectedLabel={label}
             optionActions={{ customize: () => setExpanded(!expanded) }}
@@ -598,7 +598,7 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
     <div className="settings-shortcut-bindings settings-shortcut-external-control">
       <SelectMenu ariaLabel={externalTitle} ariaDescribedBy={externalDescriptionId} itemRole="menuitemradio"
         className="settings-select settings-select-regular settings-shortcut-external-select" align="end"
-        sideOffset={5} popoverClassName="settings-shortcut-external-menu"
+        sideOffset={4} popoverMargin={1} menuMaxHeight="viewport" popoverClassName="settings-shortcut-external-menu"
         disabled={!active || !preferences || savingPreferences || pendingKeys?.has("externalBrowserLinkShortcut")}
         value={preferences?.externalBrowserLinkShortcut ?? "primary"}
         onValueChange={value => void saveExternal(value as ExternalBrowserLinkShortcut)}>
@@ -640,7 +640,7 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
     </div>
     <div className="settings-row-control">
       <SelectMenu ariaLabel={sendTitle} className="settings-select settings-select-regular"
-        itemRole="menuitem" align="end" menuWidth={232} sideOffset={5} popoverClassName="settings-send-shortcut-menu"
+        itemRole="menuitem" align="end" menuWidth={232} sideOffset={4} popoverMargin={1} menuMaxHeight="viewport" popoverClassName="settings-send-shortcut-menu"
         value={sendDisabled ? "off" : sendShortcut}
         selectedLabel={sendDisabled ? formatMessage({ id: "settings.keyboardShortcuts.send.disabled" }) : undefined}
         disabled={sendPending} onValueChange={value => void selectSendShortcut(value as SendShortcut)}>
