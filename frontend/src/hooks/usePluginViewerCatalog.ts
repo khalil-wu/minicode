@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   emptyPluginViewerCatalog,
+  pluginLinkGroups,
   savedUrlOrigins,
   savedViewerExtensionsForHost,
   visibleViewerExtensionsForHost,
@@ -72,9 +73,9 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
   }, [draft, enabled, hostId, refetch, workspaceRoot]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (!enabled || typeof window === "undefined") return;
     return subscribeExtensionSettingsChanges("plugins", requestIdRef, refetch);
-  }, [refetch]);
+  }, [enabled, refetch]);
 
   useEffect(() => {
     if (!enabled) {
@@ -140,16 +141,24 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
  * saved file viewer preferences, installed file viewer plugins, or saved URL origin
  * preferences.
  */
-export function useFileTypeHandlersVisible(
-  active: boolean,
-  probeCatalog = true,
-  hostId = currentSettingsHost().id,
-): boolean {
+export function useViewerSettingsAvailability({ active, hostId, probeFiles, probeLinks }: {
+  active: boolean;
+  hostId: string;
+  probeFiles: boolean;
+  probeLinks: boolean;
+}) {
   const { preferredViewers, preferredUrlViewers } = usePluginViewerPreferences();
-  const hasSaved =
-    savedViewerExtensionsForHost(hostId, preferredViewers).length > 0 ||
-    savedUrlOrigins(preferredUrlViewers).length > 0;
-  const { catalog } = usePluginViewerCatalog(hostId, active && probeCatalog && !hasSaved);
-  if (hasSaved) return true;
-  return visibleViewerExtensionsForHost(hostId, preferredViewers, catalog.fileViewers).length > 0;
+  const hasOrigins = savedUrlOrigins(preferredUrlViewers).length > 0;
+  const hasSaved = hasOrigins || savedViewerExtensionsForHost(hostId, preferredViewers).length > 0;
+  // 49173 gKLv.g resolves the same host catalog for search and the nested
+  // destination page. Keep one request alive across that navigation.
+  const needsLinks = active && probeLinks && hasOrigins;
+  const { catalog, isError } = usePluginViewerCatalog(hostId, needsLinks || (active && probeFiles && !hasSaved));
+  const pluginLinks = useMemo(() => needsLinks && !isError && catalog.hostId === hostId
+    ? pluginLinkGroups(catalog, preferredUrlViewers)
+    : [], [needsLinks, isError, catalog, hostId, preferredUrlViewers]);
+  return {
+    fileTypeHandlersVisible: hasSaved || visibleViewerExtensionsForHost(hostId, preferredViewers, catalog.fileViewers).length > 0,
+    pluginLinks,
+  };
 }

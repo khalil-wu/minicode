@@ -3,9 +3,10 @@ import { SelectMenu } from "../components/SelectMenu";
 import type { DesktopPreferences, DesktopPreferencesPatch } from "../desktop/runtime";
 import { useI18n } from "../i18n";
 import { BrowserSettingsToolbar } from "./BrowserHistorySettings";
+import type { BrowserPluginLinkGroups } from "./BrowserPluginLinks";
 import { BROWSER_LINK_SETTINGS } from "./settings-search";
 
-type LinkPreferences = Pick<DesktopPreferences, "urlOpenTarget" | "localUrlOpenTarget" | "preferredUrlViewers">;
+type LinkPreferences = Pick<DesktopPreferences, "urlOpenTarget" | "localUrlOpenTarget">;
 type UpdatePreference = (patch: DesktopPreferencesPatch) => void;
 
 const BrowserPluginLinks = lazy(() =>
@@ -77,12 +78,13 @@ export function BrowserLinkRows({ preferences, update, onManage }: {
   </>;
 }
 
-export function BrowserLinkDestinations({ active, preferences, error, update, panelToolbar, onBack }: {
+export function BrowserLinkDestinations({ active, preferences, error, update, panelToolbar, pluginLinks, onBack }: {
   active: boolean;
   preferences: LinkPreferences | null;
   error: string;
   update: UpdatePreference;
   panelToolbar?: HTMLDivElement | null;
+  pluginLinks?: BrowserPluginLinkGroups;
   onBack: () => void;
 }) {
   const { formatMessage } = useI18n();
@@ -96,7 +98,7 @@ export function BrowserLinkDestinations({ active, preferences, error, update, pa
     </header>
     {error && <p role="alert">{error}</p>}
     {preferences && <div className="settings-card"><DestinationRow preferences={preferences} update={update} /></div>}
-    {active && preferences?.preferredUrlViewers && Object.keys(preferences.preferredUrlViewers).length > 0 &&
-      <Suspense fallback={null}><BrowserPluginLinks /></Suspense>}
+    {active && pluginLinks && pluginLinks.length > 0 &&
+      <Suspense fallback={null}><BrowserPluginLinks groups={pluginLinks} /></Suspense>}
   </section>;
 }
