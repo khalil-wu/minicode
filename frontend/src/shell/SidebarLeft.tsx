@@ -21,6 +21,7 @@ import { useComposerPlugins } from "../composer/useComposerPlugins";
 import { BrandIcon } from "../components/BrandIcon";
 import { pluginAssetResourceUrlWithToken } from "../protocol/api";
 import { currentNewConversationOptions } from "../lib/new-conversation";
+import { selectedWorkspaceProject } from "../lib/project-registry";
 import { visitNavigationRoot } from "../lib/page-navigation";
 import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { useStandaloneRouteStore } from "../lib/standalone-routes";
@@ -95,8 +96,14 @@ export const SidebarLeft = ({
   const pinnedMcpApps = useAppStore((state) => state.workbenchPreferences.pinnedMcpApps);
   const setWorkbenchPreferences = useAppStore((state) => state.setWorkbenchPreferences);
   const activeStandaloneRoute = useStandaloneRouteStore((state) => state.activeRoute);
+  // 49173 tj → JFmp.n: the work home belongs to an explicitly selected
+  // project, while an unregistered directory can still use ordinary New chat.
+  const recentWorkspaces = useAppStore((state) => state.recentWorkspaces);
+  const activeProject = useMemo(() => appMode === "cowork" && workingDirectory
+    ? selectedWorkspaceProject(recentWorkspaces, workingDirectory, workingDirectory)
+    : undefined, [appMode, recentWorkspaces, workingDirectory]);
   const newChatActive = useAppStore((state) =>
-    !state.conversationId && !state.pendingConversationSwitchId
+    !activeProject && !state.conversationId && !state.pendingConversationSwitchId
     && !state.skillsMarketplaceOpen && !state.projectsOpen && !automationsOpen
     && (!state.activeConversationDraftId || state.conversationDrafts[state.activeConversationDraftId]?.sidebarSectionId == null),
   );

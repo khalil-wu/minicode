@@ -84,7 +84,7 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     await page.mouse.move(460, 250);
     await settle(page);
     const collapsed = await measure();
-    await capture("left-v2-collapsed");
+    await capture("left-collapsed");
     await page.mouse.move(2, 220);
     await expect(panel).toBeVisible();
     await expect(panel).toHaveCSS("opacity", "1");
@@ -101,7 +101,10 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     expect(hovering.mark).toEqual(collapsed.mark);
     expect(hovering.input).toEqual(collapsed.input);
     expect(hovering.stage).toEqual(collapsed.stage);
-    await capture("left-v2-floating");
+    const activeProject = panel.locator(".mc-workspace-group-header[data-active='true']");
+    await expect(activeProject).toContainText("MiniCode");
+    await expect(panel.getByRole("button", { name: "新聊天", exact: true })).not.toHaveAttribute("aria-current", "page");
+    await capture("left-project");
     await panel.getByRole("button", { name: "切换工作模式" }).click();
     await expect(page.getByRole("menu", { name: "工作模式" })).toBeVisible();
     await page.mouse.move(660, 300);
@@ -140,7 +143,7 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     expect(dark.sidebar!.width).toBeCloseTo(resized.leftSidebarExpandedWidth, 0);
     expect(dark.bg).not.toEqual(hovering.bg);
     expect(dark.mark).toEqual(collapsed.mark);
-    await capture("left-v2-floating-dark");
+    await capture("left-floating-dark");
     await panel.getByRole("button", { name: "打开左侧栏", exact: true }).click();
     await expect(panel).toHaveCount(0);
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
