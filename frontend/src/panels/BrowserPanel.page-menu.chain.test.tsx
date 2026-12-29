@@ -163,6 +163,53 @@ describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () 
     expect(menu()).toBeNull(); expect(trigger().getAttribute("aria-expanded")).toBe("false");
   });
 
+  function requestPermission(requestId: string) {
+    act(() => native.listeners.forEach(listener => listener({
+      ...page("owner-a", "first", true),
+      type: "permission-requested",
+      requestId,
+      origin: "https://frame.example.com",
+      embeddingOrigin: "https://example.com",
+      permission: "notifications",
+      categories: ["notifications"],
+    } as unknown as EmbeddedBrowserState)));
+  }
+
+  it("keeps the exact embedded site on failed delivery, then dismisses with Escape", async () => {
+    render(<BrowserPanel />); await ready();
+    requestPermission("embedded");
+    const card = await screen.findByTestId("browser-permission-prompt");
+    expect(card.textContent).toContain("frame.example.com 想要");
+    expect(card.textContent).toContain("嵌入在 example.com 中");
+    expect(card.textContent).toContain("显示通知");
+    native.respondPermission.mockResolvedValueOnce({ ok: false, handled: false });
+    fireEvent.click(screen.getByRole("button", { name: "关闭权限请求" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("未能发送你的选择，请重试");
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("browser-permission-prompt")).toBeNull());
+    expect(native.respondPermission).toHaveBeenCalledTimes(2);
+    expect(native.respondPermission).toHaveBeenLastCalledWith({ requestId: "embedded", decision: "dismiss" });
+  });
+
+  it("ignores repeated keyboard activation and never closes a replacement prompt on a stale response", async () => {
+    render(<BrowserPanel />); await ready();
+    requestPermission("retired");
+    const card = await screen.findByTestId("browser-permission-prompt");
+    expect(fireEvent.keyDown(card, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(card, { key: " ", repeat: true })).toBe(false);
+    let resolve!: (response: { ok: boolean; handled: boolean }) => void;
+    native.respondPermission.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    fireEvent.click(screen.getByRole("button", { name: "来自 https://frame.example.com 的网站权限请求" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(native.respondPermission).toHaveBeenCalledTimes(1);
+    requestPermission("replacement");
+    await act(async () => resolve({ ok: true, handled: true }));
+    expect(screen.getByTestId("browser-permission-prompt").getAttribute("data-permission-request")).toBe("replacement");
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("browser-permission-prompt")).toBeNull());
+    expect(native.respondPermission).toHaveBeenLastCalledWith({ requestId: "replacement", decision: "dismiss" });
+  });
+
   it("W4FE2-06/07/16/18: exposes reversible bookmarks bar menu, inspector toggle, address-bar permission prompt, and safe empty tablist navigation", async () => {
     render(<BrowserPanel />); await ready();
 
@@ -175,7 +222,7 @@ describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () 
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "页面诊断" }));
     expect(screen.queryByRole("region", { name: "页面诊断" })).toBeNull();
 
-    // W4FE2-07: Non-blocking address-bar site permission prompt bar uses real embeddedBrowser events & respondPermission IPC
+    // The address-bar permission card uses the native events and response IPC.
     await waitFor(() => expect(native.setPermissionPromptMode).toHaveBeenCalledWith("inline"));
     act(() => {
       native.listeners.forEach(listener =>
@@ -185,12 +232,21 @@ describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () 
           requestId: "perm-1",
           origin: "https://example.com",
           permission: "camera",
-          categories: ["camera"],
+          categories: ["camera", "microphone"],
         } as unknown as EmbeddedBrowserState),
       );
     });
-    expect(await screen.findByTestId("browser-permission-prompt")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("browser-permission-allow-once"));
+    const prompt = await screen.findByTestId("browser-permission-prompt");
+    expect(prompt.getAttribute("role")).toBe("dialog");
+    expect(prompt.textContent).toContain("example.com 想要");
+    expect(prompt.textContent).toContain("使用你的摄像头");
+    expect(prompt.textContent).toContain("使用你的麦克风");
+    expect(screen.getByRole("button", { name: "来自 https://example.com 的网站权限请求" })).toBeTruthy();
+    const once = screen.getByTestId("browser-permission-allow-once");
+    fireEvent.click(once);
+    expect(native.respondPermission).not.toHaveBeenCalled();
+    await waitFor(() => expect(once.getAttribute("aria-disabled")).toBe("false"));
+    fireEvent.click(once);
     await waitFor(() =>
       expect(native.respondPermission).toHaveBeenCalledWith({ requestId: "perm-1", decision: "allow-once" }),
     );

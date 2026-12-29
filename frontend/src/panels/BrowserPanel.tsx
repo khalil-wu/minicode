@@ -24,7 +24,6 @@ import {
   Scan,
   Search,
   Settings2,
-  ShieldCheck,
   Star,
   TerminalSquare,
   Volume2,
@@ -34,6 +33,7 @@ import {
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { ContextMenu } from "../components/ContextMenu";
+import { BrowserPermissionPrompt, type PendingSitePermissionPrompt, type PermissionDecision } from "./BrowserPermissionPrompt";
 import { usePanelVisible } from "../shell/panel-visibility";
 import {
   browserHistorySearch,
@@ -304,14 +304,6 @@ const omitTabIdKey = <T,>(record: Record<string, T>, tabId: string): Record<stri
   delete next[tabId];
   return next;
 };
-
-interface PendingSitePermissionPrompt {
-  id: string;
-  tabId: string;
-  origin: string;
-  permission: string;
-  category?: import("../desktop/runtime").BrowserSiteCategory;
-}
 
 interface BrowserDiagnosticItem {
   durationMs?: number;
@@ -642,6 +634,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     input.blur();
     if (alreadyUnfocused) document.dispatchEvent(new FocusEvent("focusout"));
   }, []);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const siteInfoButtonRef = useRef<HTMLButtonElement>(null);
   const moreMenuButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -894,28 +887,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       void desktop()?.embeddedBrowser?.setPermissionPromptMode?.("dialog").catch(() => {});
     };
   }, []);
-  const resolveSitePermissionPrompt = async (decision: "allow-once" | "allow" | "block") => {
+  const resolveSitePermissionPrompt = async (decision: PermissionDecision) => {
     const prompt = sitePermissionPrompt;
-    if (!prompt) return;
-    setSitePermissionPrompt(null);
-    const api = desktop()?.embeddedBrowser;
-    if (typeof api?.respondPermission === "function") {
-      try {
-        await api.respondPermission({ requestId: prompt.id, decision });
-        return;
-      } catch (error) {
-        pushToast(error instanceof Error ? error.message : String(error), "error");
-        return;
-      }
-    }
-    const category = (prompt.category ?? prompt.permission) as import("../desktop/runtime").BrowserSiteCategory;
-    if ((decision === "allow" || decision === "block") && api?.setSitePolicy) {
-      try {
-        await api.setSitePolicy({ origin: prompt.origin, category, setting: decision });
-      } catch (error) {
-        pushToast(error instanceof Error ? error.message : String(error), "error");
-      }
-    }
+    if (!prompt) return false;
+    const result = await desktop()?.embeddedBrowser?.respondPermission?.({ requestId: prompt.id, decision });
+    if (!result?.handled) return false;
+    setSitePermissionPrompt(current => current?.id === prompt.id ? null : current);
+    return true;
   };
   const dismissSuggestedSite = (origin: string) => {
     setDismissedSites((current) => {
@@ -1173,6 +1151,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         && (overlay.getAttribute("aria-modal") === "true"
           || (bounds.left < frame.x + frame.width && bounds.right > frame.x && bounds.top < frame.y + frame.height && bounds.bottom > frame.y));
     });
+    const permissionPromptId = obscured && frame.width > 0 && frame.height > 0
+      ? trackedElements.find(overlay => overlay.dataset.permissionRequest)?.dataset.permissionRequest
+      : undefined;
     const activeTab = tabsRef.current.find(tab => tab.id === id);
     const url = activeTab?.url ?? "";
     const loading = Boolean(activeTab?.loading);
@@ -1256,6 +1237,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       y: frame.y,
       width: obscured ? 0 : frame.width,
       height: obscured ? 0 : frame.height,
+      ...(permissionPromptId ? { permissionPromptId } : {}),
       viewport: viewportRef.current && device ? { ...viewportRef.current, scale: device.scale } : null,
     })?.catch(() => {});
   }, []);
@@ -1671,15 +1653,17 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         permission?: string;
         categories?: import("../desktop/runtime").BrowserSiteCategory[];
         origin?: string;
+        embeddingOrigin?: string;
         requestId?: string;
       };
-      if ((event.type as string) === "permission-requested" && permissionEvent.permission && permissionEvent.origin) {
+      if ((event.type as string) === "permission-requested" && permissionEvent.requestId && permissionEvent.permission && permissionEvent.origin) {
+        setSettingsPage(null);
         setSitePermissionPrompt({
-          id: permissionEvent.requestId || `${event.id}:${permissionEvent.origin}:${permissionEvent.permission}`,
+          id: permissionEvent.requestId,
           tabId: event.id,
           origin: permissionEvent.origin,
-          permission: permissionEvent.permission,
-          category: permissionEvent.categories?.[0],
+          embeddingOrigin: permissionEvent.embeddingOrigin,
+          categories: permissionEvent.categories?.length ? [...new Set(permissionEvent.categories)] : [permissionEvent.permission],
         });
         return;
       }
@@ -2651,7 +2635,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         );
       })()}
 
-      <div className="mc-browser-toolbar">
+      <div ref={toolbarRef} className="mc-browser-toolbar">
         <div className="mc-browser-navigation">
         <button
           type="button"
@@ -2703,7 +2687,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             void navigate(activeTab.id, activeTab.draftUrl);
           }}
         >
-          {activeTab.url
+          {browserVisible && sitePermissionPrompt?.tabId === activeTab.id
+            ? <BrowserPermissionPrompt key={sitePermissionPrompt.id} prompt={sitePermissionPrompt}
+                anchorRef={toolbarRef} english={locale === "en-US"} onRespond={resolveSitePermissionPrompt} />
+            : activeTab.url
             ? <button ref={siteInfoButtonRef} type="button" aria-label={t("站点信息")} onClick={() => setSettingsPage(settingsOpen ? null : pageKey)}><Settings2 size={15} /></button>
             : <Search size={15} className="mc-browser-address-search" aria-hidden="true" />}
           <input
@@ -2827,56 +2814,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         }}><MoreHorizontal size={16} /></button>
         <PreviewServerManager commandAnchor={moreMenuButtonRef} onOpenChange={schedulePopoverBounds} />
       </div>
-
-      {sitePermissionPrompt && sitePermissionPrompt.tabId === activeTab.id && (
-        <div
-          className="mc-browser-permission-prompt"
-          data-testid="browser-permission-prompt"
-          role="region"
-          aria-label={locale === "en-US" ? "Site permission request" : "网站权限请求"}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            padding: "6px 10px",
-            borderBottom: "1px solid var(--border-subtle)",
-            background: "var(--surface-soft)",
-            fontSize: "var(--text-xs, 12px)",
-          }}
-        >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            <ShieldCheck size={14} aria-hidden="true" />
-            <span>
-              {locale === "en-US"
-                ? `${sitePermissionPrompt.origin} requests ${sitePermissionPrompt.permission} permission`
-                : `${sitePermissionPrompt.origin} 请求「${sitePermissionPrompt.permission}」权限`}
-            </span>
-          </span>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-            <button type="button" className="btn-ghost" data-testid="browser-permission-allow-once" onClick={() => void resolveSitePermissionPrompt("allow-once")}>
-              {locale === "en-US" ? "Allow" : "允许"}
-            </button>
-            <button type="button" className="btn-ghost" data-testid="browser-permission-allow-always" onClick={() => void resolveSitePermissionPrompt("allow")}>
-              {locale === "en-US" ? "Always allow" : "始终允许"}
-            </button>
-            <button type="button" className="btn-ghost" data-testid="browser-permission-block" onClick={() => void resolveSitePermissionPrompt("block")}>
-              {locale === "en-US" ? "Block" : "阻止"}
-            </button>
-            <button
-              type="button"
-              className="btn-ghost"
-              aria-label={t("网站设置")}
-              onClick={() => {
-                setSitePermissionPrompt(null);
-                setSettingsPage(pageKey);
-              }}
-            >
-              <Settings2 size={13} />
-            </button>
-          </div>
-        </div>
-      )}
 
       {showBookmarksBar && (
         <div className="mc-browser-bookmarks-bar" role="toolbar" aria-label={t("书签栏")}>
