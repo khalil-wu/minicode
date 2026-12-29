@@ -1,13 +1,11 @@
-"""Wave 44 Batch 164 parity regressions:
-- H-CANCEL-REENTRANT-01: repeated turn/interrupt during finally must not abort persistence or turn/completed
-- H-CANCEL-TOOL-TRANSCRIPT-02: cancelling during active tools or item/completed notify preserves full tool trail
-"""
+"""Verify that interrupts preserve the transcript, tool results, and terminal snapshot."""
 
 from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import pytest
@@ -29,20 +27,15 @@ async def test_h_cancel_reentrant_01_repeated_interrupt_preserves_transcript_sna
     workspace.mkdir()
     repository = ConversationRepository(base_dir=tmp_path / "repository")
 
+    loop = asyncio.get_running_loop()
     persist_entered = asyncio.Event()
-    release_persist = asyncio.Event()
+    release_persist = Event()
     original_upsert = repository.upsert_transcript_message
-    upsert_calls: list[dict[str, Any]] = []
 
     def slow_upsert(tid: str, message: dict[str, Any]):
-        upsert_calls.append(deepcopy(message))
         if message.get("terminal_status") == "interrupted":
-            persist_entered.set()
-            # Block briefly inside the worker thread so repeated interrupts hit during finally!
-            import time
-            deadline = time.monotonic() + 2.0
-            while not release_persist.is_set() and time.monotonic() < deadline:
-                time.sleep(0.01)
+            loop.call_soon_threadsafe(persist_entered.set)
+            release_persist.wait(timeout=5)
         return original_upsert(tid, message)
 
     monkeypatch.setattr(repository, "upsert_transcript_message", slow_upsert)
@@ -103,19 +96,24 @@ async def test_h_cancel_reentrant_01_repeated_interrupt_preserves_transcript_sna
 
     await asyncio.wait_for(tool_started.wait(), timeout=2.0)
 
-    # First interrupt cancels the running turn
-    await service.handle_turn_interrupt({"threadId": tid, "turnId": turn_id}, rpc)
-    await asyncio.wait_for(persist_entered.wait(), timeout=2.0)
-
-    # Second & third interrupts arrive WHILE finally is awaiting upsert_transcript_message!
-    await service.handle_turn_interrupt({"threadId": tid, "turnId": turn_id}, rpc)
-    await service.handle_turn_interrupt({"threadId": tid, "turnId": turn_id}, rpc)
-    # Even a raw task.cancel() injected directly into finally must not abort persistence!
-    task.cancel()
-    await asyncio.sleep(0.02)
-    release_persist.set()
-
-    await asyncio.wait_for(task, timeout=3.0)
+    # Each interrupt waits for turn/completed. Keep the requests concurrent
+    # so the retries reach the same turn while its transcript is being written.
+    params = {"threadId": tid, "turnId": turn_id}
+    async with asyncio.TaskGroup() as group:
+        requests = [group.create_task(service.handle_turn_interrupt(params, rpc))]
+        try:
+            await asyncio.wait_for(persist_entered.wait(), timeout=2.0)
+            requests.extend(group.create_task(service.handle_turn_interrupt(params, rpc)) for _ in range(2))
+            await asyncio.sleep(0)
+            assert len(service._pending_interrupts[tid]) == 3
+            assert active.finalizing and not active.completed_event.is_set()
+            task.cancel()
+            await asyncio.sleep(0)
+        finally:
+            release_persist.set()
+        await asyncio.wait_for(task, timeout=3.0)
+    assert [request.result() for request in requests] == [{}, {}, {}]
+    assert tid not in service._pending_interrupts
     service._active_turns.pop((tid, turn_id), None)
 
     assert sdk.closed is True
