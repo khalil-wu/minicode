@@ -31,6 +31,29 @@ function releaseInventory(root, extraResources) {
   return box.exports;
 }
 
+test("release receipts bind the full ordered build environment without disclosing its keys or paths", () => {
+  const { buildEnvironment, equal } = require("../../scripts/release-identity");
+  const env = {
+    VITE_CACHE_DIR: path.join(os.tmpdir(), "build-cache"), VITE_UNUSED_SENTINEL: "build-only",
+    NODE_ENV: "production", VITEST: "", MINICODE_API_BASE_URL: "https://api.example.test",
+    MINICODE_WS_BASE_URL: "wss://events.example.test",
+  };
+  const receipt = buildEnvironment(env);
+  assert.deepEqual(Object.keys(receipt), ["sha256"]);
+  assert.match(receipt.sha256, /^[0-9a-f]{64}$/);
+  const reordered = Object.fromEntries(Object.entries(env).reverse());
+  assert.deepEqual(buildEnvironment({ ...reordered, UNRELATED: "anything" }), receipt);
+  const rejects = next => assert.throws(() => equal(buildEnvironment(next), receipt, "Frontend build environment"),
+    /Frontend build environment differs/);
+  for (const name of Object.keys(env)) {
+    rejects({ ...env, [name]: env[name] + "changed" });
+    const { [name]: value, ...rest } = env;
+    rejects(rest);
+    rejects({ ...rest, VITE_RENAMED: value });
+  }
+  rejects({ ...env, VITE_ADDED: "" });
+});
+
 test("each package inventory rechecks changed bytes beyond the first read buffer", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "identity-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

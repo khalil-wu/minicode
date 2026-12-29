@@ -47,7 +47,15 @@ const frontendInputs = () => hashes([
   ...["package.json", "package-lock.json", "index.html", "vite.config.ts", "postcss.config.js", "tailwind.config.js", "tsconfig.json"].map(name => path.join(project, "frontend", name)),
   ...[".env", ".env.local", ".env.desktop-release", ".env.desktop-release.local"].map(name => path.join(project, "frontend", name)).filter(file => fs.existsSync(file)),
 ]);
-const buildEnvironment = () => Object.fromEntries(Object.keys(process.env).filter(key => key.startsWith("VITE_") || ["NODE_ENV", "VITEST", "MINICODE_API_BASE_URL", "MINICODE_WS_BASE_URL"].includes(key)).sort().map(key => [key, sha(Buffer.from(process.env[key]))]));
+function buildEnvironment(env = process.env) {
+  // The local receipt is also included in release-identity.json. Bind every
+  // name and value without shipping the builder's variable names or paths.
+  const entries = Object.keys(env)
+    .filter(key => key.startsWith("VITE_") || ["NODE_ENV", "VITEST", "MINICODE_API_BASE_URL", "MINICODE_WS_BASE_URL"].includes(key))
+    .sort()
+    .map(key => [key, env[key]]);
+  return { sha256: sha(JSON.stringify(entries)) };
+}
 function selectedFiles(directory, patterns) {
   const compile = pattern => new Minimatch(pattern, { dot: true });
   const include = patterns.filter(pattern => !pattern.startsWith("!")).map(compile);
@@ -212,6 +220,7 @@ function verifyPackagedWorkbench(resources, context, manifest = JSON.parse(fs.re
 async function afterPack(context) {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   equal(frontendInputs(), manifest.frontend.source, "Frontend source during packaging");
+  equal(buildEnvironment(), manifest.frontend.environment, "Frontend build environment during packaging");
   equal(frontendOutput(), manifest.frontend.output, "Frontend output during packaging");
   const current = packageInputs(context.electronPlatformName, context.packager.config);
   equal(current.inputs, manifest.inputs, "Complete source inventory during packaging");
@@ -242,5 +251,5 @@ async function afterPack(context) {
   }
   console.log(`Release source and payload identity verified: ${manifest.source_sha256}`);
 }
-module.exports = { beforePack, afterPack, equal, hashes, files, packageInputs, excludeLocalResources, windowsUpdateMarker, verifyWindowsUpdateMarker, verifyPackagedWorkbench };
+module.exports = { beforePack, afterPack, buildEnvironment, equal, hashes, files, packageInputs, excludeLocalResources, windowsUpdateMarker, verifyWindowsUpdateMarker, verifyPackagedWorkbench };
 if (require.main === module) recordFrontend(process.argv[2]);
