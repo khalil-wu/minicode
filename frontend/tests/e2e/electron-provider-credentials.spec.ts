@@ -272,13 +272,28 @@ test.describe("macOS provider storage", () => {
       expect(sent.secretAccessKey).toBeUndefined();
       expect(sent.sessionToken).toBeUndefined();
       const saved = body.provider_profiles[body.saved_profile_id];
-      expect(saved.aws.region).toBe("us-west-2");
+      expect(saved.aws).toEqual({ endpoint: "mantle", region: "us-west-2" });
       expect(saved.api_key).toBe("");
+      expect(JSON.stringify(body)).not.toContain("credential_id");
       expect(submissions).toBe(1);
       await expect(form).not.toBeVisible();
       await button("编辑 Amazon Bedrock").click();
       await expect(field).not.toBeVisible();
       await expect(button("提供商类型，当前：Amazon Bedrock")).toBeVisible();
+      const reference = async () => {
+        const profile = JSON.parse(await readFile(path.join(desktop.profile, "settings.json"), "utf8"));
+        return profile.llm.provider_profiles[body.saved_profile_id].aws.credential_id;
+      };
+      const original = await reference();
+      expect(Boolean(original)).toBe(true);
+      await page.getByLabel("提供商显示名称", { exact: true }).fill("Fixture Bedrock");
+      const edited = await receive(page, "PUT", settings, () => button("保存").click());
+      expect(edited.request.postDataJSON().custom).not.toHaveProperty("aws");
+      expect(JSON.stringify(edited.body)).not.toContain("credential_id");
+      expect(edited.body.provider_profiles[body.saved_profile_id].aws).toEqual(saved.aws);
+      expect((await reference()) === original).toBe(true);
+      await expect(button("编辑 Fixture Bedrock")).toBeVisible();
+      expect(submissions).toBe(1);
       for (const file of ["settings.json", ".minicode/vault.json"]) {
         expect(containsKey(await readFile(path.join(desktop.profile, file), "utf8"))).toBe(false);
       }

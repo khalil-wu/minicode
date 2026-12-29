@@ -984,7 +984,7 @@ def normalize_custom_wire_api(base_url: str, value: str, default: str = "chat") 
 def _is_api_key_replacement(value: Any) -> bool:
     """Only a newly entered secret may replace the key stored in the vault."""
     text = str(value or "").strip()
-    if not text or text == "••••":
+    if not text or text in {"••••", "••••••••"}:
         return False
     # Compatibility with older settings payloads that returned shortened keys.
     if len(text) == 8 and text[3] == "…":
@@ -2823,7 +2823,18 @@ def get_llm_settings_payload(
     keys: dict[str, str] = {}
     token = _public_settings_keys.set(None if include_api_keys else keys)
     try:
-        return _build_llm_settings_payload(settings_data, include_api_keys=include_api_keys)
+        payload = _build_llm_settings_payload(settings_data, include_api_keys=include_api_keys)
+        if not include_api_keys:
+            # Keep host-side authentication configuration out of both views
+            # of a Bedrock profile, including its credential reference.
+            for section in (*payload["provider_profiles"].values(), *payload["provider_history"]):
+                aws = section.get("aws")
+                if isinstance(aws, Mapping):
+                    section["aws"] = {
+                        key: aws[key] for key in ("endpoint", "region", "profile")
+                        if isinstance(aws.get(key), str)
+                    }
+        return payload
     finally:
         keys.clear()
         _public_settings_keys.reset(token)

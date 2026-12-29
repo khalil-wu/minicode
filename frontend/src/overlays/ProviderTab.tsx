@@ -1125,7 +1125,9 @@ export const ProviderTab = ({
     const section = {
       ...(normalizedProfileId ? { profile_id: normalizedProfileId } : {}),
       display_name: draft.displayName.trim(),
-      aws: draft.aws && draft.awsEndpoint === credentialEndpointIdentity(draft.baseUrl) ? draft.aws : null,
+      // Only the dedicated Bedrock setup flow replaces login details.
+      // Omission keeps the original host configuration on an ordinary edit.
+      ...(draft.aws && draft.awsEndpoint === credentialEndpointIdentity(draft.baseUrl) ? {} : { aws: null }),
       // This form edits the key only. The backend resolves stored credentials
       // and headers against the selected profile and its exact endpoint.
       ...(draft.apiKey.trim() ? { api_key: draft.apiKey.trim() } : {}),
