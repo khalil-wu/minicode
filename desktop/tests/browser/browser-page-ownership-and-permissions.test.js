@@ -201,6 +201,53 @@ test("authenticated manual navigation and its native redirects, children and his
   h.manager.disposeAll();
 });
 
+test("manual loopback reaches the native proxy before loading and never grants a peer tab or agent access", async () => {
+  const h = browserHarness({ async showMessageBox() { return { response: 0 }; } });
+  const targets = [];
+  h.manager.init({ nativeBrowserProxy: {
+    async attachSession() {},
+    async setApprovedOrigins(origins) {
+      targets.push({ origins: Array.from(origins), loaded: h.views[0]?.webContents.loadCalls.length });
+    },
+  } });
+  const owner = { id: "typed", conversation_id: "owner", window_instance_id: "fixture-window" };
+  const origin = "http://127.0.0.1:54398";
+  const typed = { manualNavigation: true };
+  try {
+    await h.manager.create({ ...owner, url: origin + "/page" }, typed);
+    assert.deepEqual(targets[0], { origins: [origin], loaded: 0 });
+    await h.manager.create({ ...owner, id: "peer", url: "https://example.com/" }, typed);
+    const [tab, peer] = h.views;
+    const cancelled = (view, url, resourceType = "script", top) => new Promise(resolve => {
+      h.beforeRequest({ id: 609, webContentsId: view.webContents.id, resourceType, url, frame: { top: { url: top } } },
+        decision => resolve(decision.cancel));
+    });
+    assert.equal(await cancelled(tab, origin + "/bundle.js"), false);
+    assert.equal(await cancelled(tab, origin + "/bundle.js", "script", "https://example.com/"), true);
+    assert.equal(await cancelled(tab, "http://127.0.0.1:54399/"), true);
+    assert.equal(await cancelled(peer, origin + "/bundle.js"), true);
+    assert.equal(await cancelled(peer, origin + "/", "mainFrame"), true);
+    assert.equal(await cancelled(tab, origin + "/next", "mainFrame"), false);
+    const agentControl = { id: "actual-control", turnId: "actual-turn" };
+    await h.executeCaptured({ ...owner, target_id: owner.id, action: "get_url" }, { agentControl });
+    assert.deepEqual(targets.at(-1).origins, []);
+    assert.equal(await cancelled(tab, origin + "/bundle.js"), true);
+    await assert.rejects(h.manager.navigate({ ...owner, url: origin + "/", manualNavigation: true }, typed), /cancelled/);
+    assert.equal(h.manager.releaseAgentControl({ ...owner, control: agentControl }), 1);
+    assert.equal(await cancelled(tab, origin + "/bundle.js"), true);
+    await h.manager.navigate({ ...owner, url: origin + "/again" }, typed);
+    assert.deepEqual(targets.at(-1).origins, [origin]);
+    for (const url of ["https://example.com/", "http://0.0.0.0:54398/", "http://[::]:54398/", "http://192.168.1.20/"]) {
+      await h.manager.navigate({ ...owner, url }, typed);
+      assert.deepEqual(targets.at(-1).origins, []);
+    }
+    const failing = h.views[0].webContents;
+    failing.loadURL = async () => { throw new Error("cancelled"); };
+    await assert.rejects(h.manager.navigate({ ...owner, url: origin + "/" }, typed), /cancelled/);
+    assert.deepEqual(targets.at(-1).origins, []);
+  } finally { h.manager.disposeAll(); }
+});
+
 test("manual mode preserves URL, owner and window admission instead of trusting payload authority", async () => {
   let prompts = 0;
   const h = browserHarness({ async showMessageBox() { prompts++; return { response: 0 }; } });

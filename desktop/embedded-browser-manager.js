@@ -28,6 +28,7 @@ const { isConnectorOAuthCallbackUrl } = require("./deep-link");
 const {
   normalizeHostnameForPolicy: normalizeNetworkHost,
   isLocalOrUnspecifiedLoopbackHost: isLoopbackHost,
+  isLoopbackHost: isExplicitLoopbackHost,
   isAlwaysBlockedNonLoopbackHost,
   isAlwaysBlockedHost,
   isPrivateNetworkHost,
@@ -327,6 +328,10 @@ function claimAgentControl(entry, control) {
   if (control.agentControl) {
     entry.agentControls.set(control.agentControl.id, control.agentControl);
     entry.manualNavigation = false;
+    if (entry.manualLoopbackOrigin) {
+      entry.manualLoopbackOrigin = "";
+      syncNativeBrowserTargets();
+    }
   }
 }
 
@@ -2386,6 +2391,24 @@ function approvedPrivateOrigin(entry, value) {
   return Boolean(origin && entry?.approvedPrivateOrigins instanceof Set && entry.approvedPrivateOrigins.has(origin));
 }
 
+// The guest session shares one native proxy. A URL entered in the main
+// renderer is a manual destination, not a private-network grant for an agent
+// or a grant to every page sharing that session.
+function loopbackOrigin(value) {
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && isExplicitLoopbackHost(parsed.hostname)
+      ? parsed.origin : "";
+  } catch { return ""; }
+}
+
+function manualLoopbackOrigin(entry) {
+  if (!entry || entry.agentControls.size || entry.isSuspended || entry.pendingTeardown) return "";
+  const pending = pendingNavigations.get(entry.key);
+  if (pending) return pending.manualLoopbackOrigin || "";
+  return entry.manualNavigation ? entry.manualLoopbackOrigin || "" : "";
+}
+
 function collectApprovedBrowserOrigins() {
   const origins = new Set();
   for (const entry of views.values()) {
@@ -2394,6 +2417,8 @@ function collectApprovedBrowserOrigins() {
         if (origin) origins.add(origin);
       }
     }
+    const manual = manualLoopbackOrigin(entry);
+    if (manual) origins.add(manual);
     if (entry?.url && ownedPreviewTarget(entry.url, entry.conversationId)) {
       const origin = normalizeOrigin(entry.url);
       if (origin) origins.add(origin);
@@ -2929,8 +2954,16 @@ function configureGuestSession(session) {
         owner.networkStarted ??= new Map();
         owner.networkStarted.set(details.id, Date.now());
       }
+      // Enforce tab ownership before Chromium can consume a different
+      // tab's proxy target, including redirects, iframes and subresources.
+      const localOrigin = nativeBrowserProxy && loopbackOrigin(details.url);
       if (details.resourceType !== "mainFrame") {
         const pageOrigin = owner ? (outermostFrameOrigin(details, owner) || contentPolicyOrigin(details, owner)) : "";
+        if (localOrigin && !(pageOrigin === localOrigin && manualLoopbackOrigin(owner) === localOrigin)
+          && !approvedPrivateOrigin(owner, details.url) && !(owner && ownedPreviewTarget(details.url, owner.conversationId))) {
+          callback({ cancel: true });
+          return;
+        }
         let isMixedContent = false;
         if (pageOrigin.startsWith("https://")) {
           try {
@@ -2961,6 +2994,10 @@ function configureGuestSession(session) {
           if (!isRegisteredEntry(entry) || entry.view.webContents.isDestroyed()
             || (request && pendingNavigations.get(entry.key) !== request)) {
             throw new Error("Browser navigation was cancelled.");
+          }
+          if (localOrigin && !navigation.privateNetworkApproved && manualLoopbackOrigin(entry) !== localOrigin
+            && !approvedPrivateOrigin(entry, navigation.url) && !ownedPreviewTarget(navigation.url, entry.conversationId)) {
+            throw new Error("Open the local address directly to navigate to it.");
           }
           if (navigation.privateNetworkApproved) {
             entry.approvedPrivateOrigins.add(normalizeOrigin(navigation.url));
@@ -4541,6 +4578,10 @@ function attachViewEvents(entry) {
     dismissGuestPermissions(entry);
     if (entry.blobDownload && normalizeOrigin(url) !== entry.blobDownload.origin) entry.blobDownload = null;
     entry.navigationVersion++;
+    if (entry.manualLoopbackOrigin && entry.manualLoopbackOrigin !== normalizeOrigin(url)) {
+      entry.manualLoopbackOrigin = "";
+      syncNativeBrowserTargets();
+    }
     entry.documentGrants.clear();
     entry.loadError = null;
     entry.unresponsive = false;
@@ -5002,6 +5043,9 @@ async function create(payload = {}, control = {}) {
     if (navigation.privateNetworkApproved) {
       entry.approvedPrivateOrigins.add(normalizeOrigin(requestedUrl));
     }
+    if (control.manualNavigation === true && !control.agentControl && !entry.agentControls.size) {
+      request.manualLoopbackOrigin = loopbackOrigin(requestedUrl);
+    }
     const targetsSyncPromise = syncNativeBrowserTargets();
     await awaitNativeBrowserProxyReady(entry.view.webContents.session, targetsSyncPromise);
     assertCurrent();
@@ -5025,9 +5069,14 @@ async function create(payload = {}, control = {}) {
       throw error;
     }
     assertCurrent();
+    entry.manualLoopbackOrigin = request.manualLoopbackOrigin && isManualNavigation(entry)
+      && normalizeOrigin(entry.view.webContents.getURL()) === request.manualLoopbackOrigin ? request.manualLoopbackOrigin : "";
     return navigationState(entry, "updated");
   } finally {
-    if (pendingNavigations.get(key) === request) pendingNavigations.delete(key);
+    if (pendingNavigations.get(key) === request) {
+      pendingNavigations.delete(key);
+      if (request.manualLoopbackOrigin || entry?.manualLoopbackOrigin) syncNativeBrowserTargets();
+    }
   }
 }
 
@@ -5153,6 +5202,7 @@ async function clearSiteData(payload = {}) {
   removeSitePermissions({ origin });
   if (entry.approvedPrivateOrigins instanceof Set) {
     entry.approvedPrivateOrigins.delete(origin);
+    if (entry.manualLoopbackOrigin === origin) entry.manualLoopbackOrigin = "";
     syncNativeBrowserTargets();
   }
   return true;
@@ -6401,6 +6451,7 @@ function runNavigationAction(payload = {}, control = {}) {
   else if (action === "stop") {
     if (pendingNavigations.get(entry.key)?.conversationId === entry.conversationId) {
       pendingNavigations.delete(entry.key);
+      syncNativeBrowserTargets();
     }
     webContents.stop();
     if (!webContents.isLoading?.()) emit(entry, "updated");
