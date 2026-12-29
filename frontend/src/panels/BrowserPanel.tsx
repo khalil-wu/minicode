@@ -144,6 +144,7 @@ interface BrowserTab {
   url: string;
   draftUrl: string;
   pendingNavigationUrl?: string;
+  navigationGeneration?: number;
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -221,9 +222,9 @@ interface BrowserOcclusionState {
   ownerGeneration: number;
   pageGeneration: number;
   navigationRequest: number | undefined;
+  navigationGeneration: number | undefined;
   url: string;
   loading: boolean;
-  ready: boolean;
 }
 
 const IPC_ERROR_PREFIX_RE = /^(?:(?:[A-Za-z]*Error:\s*)?Error invoking remote method '[^']+':\s*)+(?:[A-Za-z]*Error:\s*)?/i;
@@ -517,6 +518,7 @@ const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): Brows
     url: nextUrl,
     draftUrl: urlChanged || settledPendingNavigation ? nextUrl : tab.draftUrl,
     pendingNavigationUrl: urlChanged || settledPendingNavigation ? undefined : tab.pendingNavigationUrl,
+    navigationGeneration: event.navigationGeneration ?? tab.navigationGeneration,
     loading: isSuspended ? false : event.loading,
     canGoBack: typeof event.snapshot?.canGoBack === "boolean" ? event.snapshot.canGoBack : event.canGoBack,
     canGoForward: typeof event.snapshot?.canGoForward === "boolean" ? event.snapshot.canGoForward : event.canGoForward,
@@ -671,10 +673,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [deviceFrame, setDeviceFrame] = useState<{ id: string; owner: string; layout: BrowserDeviceLayout } | null>(null);
   const activeDeviceLayout = deviceFrame?.id === activeId && deviceFrame.owner === conversationId ? deviceFrame.layout : null;
   const occlusion = useRef<BrowserOcclusionState | null>(null);
-  const [occludedSnapshot, setOccludedSnapshot] = useState<{
-    id: string;
-    owner: string;
-    url: string;
+  const [capturedFrame, setCapturedFrame] = useState<{
     src: string;
     height: number;
     token: BrowserOcclusionState;
@@ -791,6 +790,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const { summary: turnChanges, openReview } = useTurnChanges({
     conversationId: serverConversationId, tab: "browser", url: activeTab.url, targetId: activeTab.id,
   });
+  // A reload can replace the document without changing the tab or URL.
+  // Gate both the native occlusion surface and the floating tab preview.
+  const occludedSnapshot = capturedFrame?.token === occlusion.current
+    && capturedFrame.token.id === activeTab.id && capturedFrame.token.owner === conversationId
+    && capturedFrame.token.url === activeTab.url
+    && capturedFrame.token.navigationGeneration === activeTab.navigationGeneration
+    ? capturedFrame : null;
   const pageKey = JSON.stringify([conversationId, activeId, activeTab.url]);
   const annotationDraft = annotationDrafts[pageKey] ?? EMPTY_ANNOTATION_DRAFT;
   const { open: annotationOpen, note: annotationNote, selector: annotationSelector, pickedElement } = annotationDraft;
@@ -1029,7 +1035,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
 
   useLayoutEffect(() => {
     occlusion.current = null;
-    setOccludedSnapshot(null);
+    setCapturedFrame(null);
     pageGenerationRef.current += 1;
     inspectorRequestRef.current += 1;
     setPickerMode(null);
@@ -1200,7 +1206,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     if (!owner || !element || !id || !createdIdsRef.current.has(id) || !visibleIdsRef.current.has(id)) return;
     if (!browserVisibleRef.current) {
       occlusion.current = null;
-      setOccludedSnapshot(null);
+      setCapturedFrame(null);
       void embeddedBrowserSetBounds({ id, conversationId: owner, x: 0, y: 0, width: 0, height: 0 })?.catch(() => {});
       return;
     }
@@ -1274,27 +1280,32 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       const ownerGeneration = ownerGenerationRef.current;
       const pageGeneration = pageGenerationRef.current;
       const navigationRequest = navigationRequestsRef.current.get(id);
+      const navigationGeneration = activeTab?.navigationGeneration;
       const needsCapture = !occlusion.current
         || occlusion.current.id !== id
         || occlusion.current.owner !== owner
         || occlusion.current.ownerGeneration !== ownerGeneration
         || occlusion.current.pageGeneration !== pageGeneration
         || occlusion.current.navigationRequest !== navigationRequest
+        || occlusion.current.navigationGeneration !== navigationGeneration
         || occlusion.current.url !== url
         || (occlusion.current.loading && !loading);
       if (needsCapture) {
-        setOccludedSnapshot(current => (
-          current && current.id === id && current.owner === owner && current.url === url ? current : null
-        ));
+        // A document reloaded under an open overlay may already have yielded
+        // its native surface. Its frame is invalid, but there is no visible
+        // view to capture until the overlay closes and bounds are restored.
+        const alreadyHidden = occlusion.current?.id === id && occlusion.current.owner === owner
+          && activeTab?.sessionState === "live-detached";
+        setCapturedFrame(null);
         const pending: BrowserOcclusionState = {
           id,
           owner,
           ownerGeneration,
           pageGeneration,
           navigationRequest,
+          navigationGeneration,
           url,
           loading,
-          ready: false,
         };
         occlusion.current = pending;
         const isStillCurrentOcclusion = () => occlusion.current === pending
@@ -1304,44 +1315,27 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           && pageGenerationRef.current === pageGeneration
           && activeIdRef.current === id
           && navigationRequestsRef.current.get(id) === navigationRequest
-          && tabsRef.current.find(tab => tab.id === id)?.url === url;
+          && tabsRef.current.some(tab => tab.id === id && tab.url === url && tab.navigationGeneration === navigationGeneration);
         // Capture the same visible native owner while immediately yielding the
         // native view below renderer overlays so live Chromium never leaks over
         // menus, dialogs, or toasts while PNG capture completes.
-        void embeddedBrowserCapture({ id, conversationId: owner, expectedUrl: url, purpose: "occlusion" }).then(capture => {
+        if (!alreadyHidden) void embeddedBrowserCapture({ id, conversationId: owner, expectedUrl: url, purpose: "occlusion" }).then(capture => {
           if (!isStillCurrentOcclusion()) return;
           if (capture.url && capture.url !== url) return;
-          if (!capture.data || capture.width <= 0 || capture.height <= 0) {
-            setOccludedSnapshot(current => (
-              current?.token === pending || (current && (current.id !== id || current.owner !== owner || current.url !== url))
-                ? null
-                : current
-            ));
-            pending.ready = true;
-            return;
-          }
-          setOccludedSnapshot({
-            id,
-            owner,
-            url,
+          if (!capture.data || capture.width <= 0 || capture.height <= 0) return;
+          setCapturedFrame({
             src: `data:${capture.mimeType};base64,${capture.data}`,
             height: stage.height,
             token: pending,
           });
         }).catch(() => {
-          // Transient occlusion captures fail closed without surfacing annotation errors or raw IPC details.
-          if (occlusion.current !== pending) return;
-          setOccludedSnapshot(current => (
-            current?.token === pending || (current && (current.id !== id || current.owner !== owner || current.url !== url))
-              ? null
-              : current
-          ));
-          pending.ready = true;
+          // The previous frame has already been cleared. Native capture errors
+          // must not clear a newer result or be displayed as annotation failures.
         });
       }
     } else if (occlusion.current) {
       occlusion.current = null;
-      setOccludedSnapshot(null);
+      setCapturedFrame(null);
     }
     void embeddedBrowserSetBounds({
       id,
@@ -2675,9 +2669,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       {tabDrag && tabDrag.id === activeTab.id && tabDrag.url === activeTab.url &&
         <BrowserTabDragPreview drag={tabDrag} subtitle={formatUnfocusedBrowserAddress(activeTab.url)}
           loading={activeTab.loading} faviconUrl={activeTab.faviconUrl}
-          src={occludedSnapshot?.id === activeTab.id && occludedSnapshot.owner === conversationId
-            && occludedSnapshot.url === activeTab.url && occludedSnapshot.token === occlusion.current
-            ? occludedSnapshot.src : undefined} />}
+          src={occludedSnapshot?.src} />}
       {!externalTabs && <div className="mc-browser-tabs" role="tablist" aria-label={t("浏览器标签页")} onKeyDown={navigateTabList}>
         <div className="mc-browser-tabs-scroll">
           {tabs.map(tab => {
@@ -3263,15 +3255,12 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         <div ref={nativeStageRef} className="mc-browser-native-stage" style={{ position: "absolute", top: 0, bottom: 0, right: 0, pointerEvents: "none" }}>
         {viewport && activeTab.url && activeDeviceLayout && (viewport.presetId || "responsive") === "responsive" && <BrowserDeviceResizeHandles key={pageKey}
           viewport={viewport} layout={activeDeviceLayout} onChange={setViewport} onResizeActiveChange={setDeviceResizeActive} />}
-        {occludedSnapshot?.id === activeTab.id && occludedSnapshot.owner === conversationId && occludedSnapshot.url === activeTab.url && <img
+        {occludedSnapshot && <img
           className="mc-browser-occluded-snapshot" src={occludedSnapshot.src} alt="" aria-hidden="true" style={activeDeviceLayout && viewport
             ? { left: activeDeviceLayout.visualBounds.x - activeDeviceLayout.stageBounds.x, top: activeDeviceLayout.visualBounds.y - activeDeviceLayout.stageBounds.y, width: activeDeviceLayout.visualBounds.width, height: activeDeviceLayout.visualBounds.height }
             : { left: 0, top: 0, width: "100%", height: occludedSnapshot.height }}
           onLoad={() => {
-            if (occlusion.current === occludedSnapshot.token) {
-              occlusion.current.ready = true;
-              syncBounds();
-            }
+            if (occlusion.current === occludedSnapshot.token) syncBounds();
           }} />}
         </div>
         {!activeTab.url && (

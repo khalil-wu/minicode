@@ -114,6 +114,67 @@ test("bookmarks use the same menu, star, visibility setting, manager and saved t
   }
 });
 
+test("reloading the same URL behind the bookmark dialog never leaves the previous document on screen", async ({ desktop }, info) => {
+  let revision = 0;
+  const server = createServer((req, res) => {
+    if (req.url !== "/") { res.writeHead(404).end(); return; }
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(`<!doctype html><title>Permission fixture</title><style>body{margin:40px;background:${revision ? "#fdf4e5" : "#e8f5fe"}}h1{padding-top:46vh}</style><h1>Revision ${++revision}</h1>`);
+  });
+  try {
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const url = "http://127.0.0.1:" + (server.address() as { port: number }).port + "/";
+    const { page, app } = desktop;
+    await start(page, url);
+    const guest = app.context().pages().find(candidate => candidate.url() === url);
+    if (!guest) throw new Error("Missing browser document");
+    const heading = guest.getByRole("heading");
+    await expect(heading).toHaveText("Revision 1");
+    const target = () => page.evaluate(async url => {
+      const { conversationId } = (window as any).__zustandStore.getState();
+      const targets = await window.__MINICODE_RUNTIME__!.desktop!.embeddedBrowser!.list({ conversationId });
+      return targets.find(tab => tab.url === url);
+    }, url);
+    const star = page.getByRole("button", { name: "将此页面加入书签", exact: true });
+    await star.hover();
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    await page.mouse.move(350, 300);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await expect.poll(async () => (await target())?.sessionState).toBe("live-attached");
+    const before = await target();
+    expect(before?.navigationGeneration).toEqual(expect.any(Number));
+    await page.keyboard.press("ControlOrMeta+d");
+    const editor = page.getByRole("dialog", { name: "编辑书签" });
+    await expect(editor).toBeVisible();
+    const frame = page.locator(".mc-browser-occluded-snapshot");
+    await expect(frame).toBeVisible();
+    await frame.evaluate(image => (image as HTMLImageElement).decode());
+    await page.screenshot({ path: info.outputPath("bookmark-original-frame.png") });
+    const previous = await frame.getAttribute("src");
+    expect(previous).toMatch(/^data:image\/png;base64,.+/);
+    await guest.reload({ waitUntil: "domcontentloaded" });
+    await expect(heading).toHaveText("Revision 2");
+    await expect.poll(async () => (await target())?.navigationGeneration).toBeGreaterThan(before!.navigationGeneration!);
+    await expect.poll(() => frame.evaluateAll(images => images.map(image => image.getAttribute("src")))).not.toContain(previous);
+    await expect(editor).toBeVisible();
+    await page.screenshot({ path: info.outputPath("bookmark-invalidated-frame.png") });
+    await page.keyboard.press("Escape");
+    await expect(editor).toBeHidden();
+    // RoXY.G restores keyboard focus to the star. Its hint independently
+    // overlaps the native surface and Escape dismisses just that hint.
+    await expect(page.getByRole("button", { name: "编辑书签", exact: true })).toBeFocused();
+    await expect(page.getByRole("tooltip")).toHaveText("编辑书签");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await expect.poll(async () => (await target())?.sessionState).toBe("live-attached");
+    await expect(heading).toBeVisible();
+    await guest.screenshot({ path: info.outputPath("bookmark-restored-document.png") });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
 test("native bookmark actions show the URL, edit safely, restore focus and open in the intended tab", async ({ desktop }) => {
   test.setTimeout(100_000);
   const server = createServer((req, res) => {
