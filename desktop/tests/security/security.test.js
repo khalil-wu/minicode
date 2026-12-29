@@ -1604,9 +1604,11 @@ test("B36-W7: mixed-content WS/fetch and managed-policy WS/WSS interception acro
   const mainSource = fs.readFileSync(path.join(desktopRoot, "main.js"), "utf8");
 
   // 1. Global managed session policy (desktop/main.js) registers WITHOUT a URL filter so HTTP/HTTPS/WS/WSS are all intercepted
-  const policyStart = mainSource.indexOf("const managedSessionRequestHandlers = new WeakMap();");
-  const policyEnd = mainSource.indexOf("function hideTabDragPreview()");
-  const policySrc = mainSource.slice(policyStart, policyEnd);
+  // Keep the VM scoped to the policy itself, independent of the next startup hook.
+  const policySrc = mainSource.match(
+    /^const managedSessionRequestHandlers = new WeakMap\(\);\s*function applyGlobalManagedSessionPolicy\([\s\S]*?^\}/m,
+  )?.[0];
+  assert.ok(policySrc, "expected the managed session map and policy function in main.js");
   const blocked = new Set(["denied.example", "*.blocked.corp"]);
   const policyCtx = {
     WeakMap,
