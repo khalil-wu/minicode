@@ -1804,6 +1804,42 @@ describe("FooterRow permission picker", () => {
     }
   });
 
+  it.each(["none", "separate", "same-model"] as const)(
+    "keeps a restored ACP draft out of the API catalog and preserves %s configured API models", async configured => {
+      const connection = {
+        id: "local-glm", provider: "glm", name: "Local account A", enabled: true, can_run: false, state: "unverified",
+        verify_on_use: true, runtime: { available: true }, auth: { status: "unknown" }, models: [{ id: "model-A", name: "Local model A" }],
+      };
+      vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => String(url).includes("/api/official-agents")
+        ? Response.json({ providers: [], connections: [connection] }) : new Response("{}", { status: 404 })));
+      const apiModels = configured === "none" ? [] : [configured === "same-model" ? "model-A" : "gateway"];
+      const apiModel = apiModels[0] ?? "";
+      useAppStore.setState({
+        conversationId: null, composerDraftsReady: true, activeConversationDraftId: "restored-acp",
+        currentModel: "model-A", currentProvider: "glm", currentProviderId: "", availableModels: apiModels, modelsSource: "configured",
+        conversationDrafts: {
+          "restored-acp": {
+            id: "restored-acp", workspaceRoot: "", bindWorkspace: false, appMode: "cowork", permissionMode: "confirm",
+            permissionEdited: false, modelSelection: { mode: "default" }, selectionLoading: false, selectionError: null,
+            officialAccount: { connectionId: connection.id, provider: connection.provider, label: connection.name, model: "model-A" },
+            ...(apiModel ? { modelProjection: {
+              current_model: apiModel, model: apiModel, provider: "custom", available_models: apiModels, models_source: "configured",
+              available_permission_modes: ["confirm"], config_version: "1", config_cwd: "", feature_flags: {}, composer_commands: [],
+            } } : {}),
+          },
+        },
+      });
+      render(<FooterRow sendState="idle" onSend={() => {}} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Local model A" }));
+      const selected = screen.getByRole("menuitemradio", { name: "Local model A" });
+      expect(selected.getAttribute("aria-checked")).toBe("true");
+      expect(screen.getByText("尚未验证").closest(".composer-model-group-status")?.getAttribute("data-tone")).toBe("warning");
+      if (!apiModel) expect(screen.queryByText("API 服务模型")).toBeNull();
+      else expect(screen.getByRole("menuitemradio", { name: apiModel }).getAttribute("aria-checked")).toBe("false");
+      if (apiModel !== "model-A") expect(screen.queryByRole("menuitemradio", { name: "model-A" })).toBeNull();
+    },
+  );
+
   it("restores a Gemini draft, changes tiers without losing slider focus or leaking a raw ID into API models", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).includes("/api/official-agents")
       ? Response.json({ providers: [], connections: [antigravity] }) : new Response("{}", { status: 404 })));
