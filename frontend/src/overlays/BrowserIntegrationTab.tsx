@@ -141,7 +141,11 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
   };
   const chooseDownloadDirectory = async () => {
     setSaving(true); setBrowserError("");
-    try { const directory = await desktop()!.pickDirectory(); if (directory !== null) await saveBrowserSettings({ downloadDirectory: directory }); }
+    try {
+      const directory = await desktop()!.pickDirectory();
+      // The desktop directory picker returns an empty string on cancel.
+      if (directory) await saveBrowserSettings({ downloadDirectory: directory });
+    }
     catch (error) {
       console.error("[browser-settings] choose_download_directory_failed", error);
       const message = t("无法更改下载文件夹");
