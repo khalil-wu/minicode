@@ -55,6 +55,11 @@ describe("readableToolLabel", () => {
 
   it("W6FE1-13: localizes multi-agent/async user tools and composite websearch identifiers", () => {
     expect(readableToolLabel("spawn_agent")).toBe("启动子智能体");
+    expect(readableToolLabel("multi_agent_v1__spawn_agent")).toBe("启动子智能体");
+    expect(readableToolLabel("multi_agent_v1__wait_agent", true)).toBe("正在等待子智能体");
+    expect(readableToolLabel("send_input")).toBe("发送消息");
+    expect(readableToolLabel("resume_agent")).toBe("恢复子智能体");
+    expect(readableToolLabel("close_agent")).toBe("关闭子智能体");
     expect(readableToolLabel("wait_agent", true)).toBe("正在等待子智能体");
     expect(readableToolLabel("interrupt_agent")).toBe("中断子智能体");
     expect(readableToolLabel("send_message_to_user_async")).toBe("向你发送消息");

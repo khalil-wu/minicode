@@ -12,7 +12,7 @@ import {
 import { codeModeToolKind, isImageViewToolRecord, isTerminalToolCallStatus, isToolCallExecuting, type ToolCallRecord } from "./tool-call-reducer";
 import { isBrowserScreenshotRecord } from "./artifact-projection";
 import { isProviderRequestProgress, isProviderStreamError, providerProgressLabel, providerRetryCounter } from "./provider-progress";
-import { commandActionKind, isAgentWaitRecord, isHiddenAgentWaitRecord, readableRecordLabel, taskResultAgentIds } from "../chat/cells/activity-cell-helpers";
+import { commandActionKind, isAgentSpawnTool, isAgentWaitRecord, isAgentWaitTool, isHiddenAgentWaitRecord, readableRecordLabel, taskResultAgentIds } from "../chat/cells/activity-cell-helpers";
 import {
   isProviderReasoning,
   isProviderReasoningSummary,
@@ -431,7 +431,7 @@ export function projectTurn(
   const delegatedAgentIds = new Set<string>();
   for (const block of blocks) {
     if (block.type === "progress" && block.subagentId) delegatedAgentIds.add(block.subagentId);
-    if (block.type === "tool_call" && ["task", "spawn_agent"].includes(block.record.name) && block.record.status === "success") {
+    if (block.type === "tool_call" && (block.record.name === "task" || isAgentSpawnTool(block.record.name)) && block.record.status === "success") {
       taskResultAgentIds(block.record).forEach((id) => delegatedAgentIds.add(id));
     }
   }
@@ -575,7 +575,7 @@ export function projectTurn(
       return;
     }
     if (block.type === "progress") {
-      if (!options.includeHiddenActivity && block.toolName === "wait_agent") {
+      if (!options.includeHiddenActivity && isAgentWaitTool(block.toolName)) {
         if (block.status === "failed" || block.status === "partial" && (block.errorMessage?.trim() || block.detail?.trim())) {
           markPostFinalActivity();
           activityItems.push(progressItem(block, segment));

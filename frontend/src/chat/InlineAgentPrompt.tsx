@@ -404,7 +404,7 @@ const ToolApprovalCard = ({ request, queue, queueNav }: { request: PendingApprov
   const [localResponding, setResponding] = useState(false);
   const responding = localResponding || request.status === "submitted";
   const subagents = useAppStore((s) => s.subagents);
-  const collaborationTool = ["task", "spawn_agent", "task_status", "task_stop", "interrupt_agent", "send_message", "followup_task"].includes(request.toolName);
+  const collaborationTool = ["task", "spawn_agent", "multi_agent_v1__spawn_agent", "task_status", "task_stop", "interrupt_agent", "close_agent", "resume_agent", "send_input", "send_message", "followup_task"].includes(request.toolName);
   const collaborationArgs = request.toolName === "task" && Array.isArray(request.args.parallel_tasks)
     ? request.args.parallel_tasks as Record<string, unknown>[]
     : [request.args];
@@ -566,7 +566,7 @@ const ToolApprovalCard = ({ request, queue, queueNav }: { request: PendingApprov
         {collaborationTool && collaborationArgs.map((args, index) => {
           const targets = Array.isArray(args.subagent_ids)
             ? args.subagent_ids
-            : [args.target || args.recipient || args.subagent_id].filter(Boolean);
+            : [args.target || args.recipient || args.subagent_id || (request.toolName === "resume_agent" && args.id)].filter(Boolean);
           const targetLabel = targets.map((target) => approvalSourceLabel(tr, {
             ...request, sourceAgent: String(target), sourceThread: undefined,
           }, subagents)).join("、");
