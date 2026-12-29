@@ -1072,7 +1072,10 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     if (!threadAvailability.allowed) {
       pushToast(
         threadAvailability.reason
-          || (locale === "en-US" ? "Cross-thread references are unavailable right now." : "当前无法发送跨对话引用"),
+          || formatMessage({
+            id: "composer.threadReferences.toolUnavailable",
+            defaultMessage: "Chat references aren't available here. Remove them or start a new chat",
+          }),
         "warning",
       );
       return false;
