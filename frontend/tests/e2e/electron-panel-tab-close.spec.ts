@@ -146,8 +146,8 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     const nativeMute = () => app!.evaluate(({ webContents }) => webContents.getAllWebContents()
       .filter(view => view.getTitle() === "Panel audio").map(view => view.isAudioMuted()));
     await expect.poll(nativeMute).toEqual([false]);
-    await page.getByRole("button", { name: "浏览器选项", exact: true }).click();
-    await page.getByText("静音标签页", { exact: true }).click();
+    await audioTab.getByRole("tab").click({ button: "right" });
+    await tabMenu.getByRole("menuitem", { name: "将标签页静音", exact: true }).click();
     await expect(audioTab.locator('[data-muted="true"]')).toBeVisible();
     await expect.poll(nativeMute).toEqual([true]);
     await page.screenshot({ path: info.outputPath("browser-muted.png") });

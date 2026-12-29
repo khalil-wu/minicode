@@ -3,7 +3,7 @@ export type { BrowserTabSummary } from "./BrowserTab";
 import { translateApp, useI18n } from "../i18n";
 import { BrowserNavigationButton } from "./BrowserNavigationButton";
 import { Tip } from "../components/Tooltip";
-import { RefreshCw as ReloadIcon, X as StopIcon } from "../lib/codex-source-icons";
+import { MoreHorizontal, RefreshCw as ReloadIcon, X as StopIcon } from "../lib/codex-source-icons";
 import {
   ArrowUp,
   Bug,
@@ -15,7 +15,6 @@ import {
   LoaderCircle,
   MessageSquarePlus,
   Minus,
-  MoreHorizontal,
   Network,
   PanelRight,
   Pin,
@@ -36,6 +35,7 @@ import type { KeyboardEvent } from "react";
 import { ContextMenu } from "../components/ContextMenu";
 import { BrowserPermissionPrompt, type PendingSitePermissionPrompt, type PermissionDecision } from "./BrowserPermissionPrompt";
 import { usePanelVisible } from "../shell/panel-visibility";
+import { useSidebarModeMenu as useBrowserOptionsTrigger } from "../shell/SidebarModeMenu";
 import {
   browserHistorySearch,
   desktop,
@@ -572,7 +572,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [historyVisits, setHistoryVisits] = useState<BrowserHistoryVisit[]>([]);
   const [feedbackBusyBehavior, setFeedbackBusyBehavior] = useState<"queue" | "steer">("queue");
   const [pickerMode, setPickerMode] = useState<"element" | "region" | null>(null);
-  const [moreMenuPosition, setMoreMenuPosition] = useState<{ x: number; y: number } | null>(null);
+  // 49173 LTJV.l uses G6yb → Bi9M for both sidebar and detached browsers.
+  const { menu: moreMenu, triggerProps: moreTrigger, close: closeMoreMenu } = useBrowserOptionsTrigger();
+  const moreMenuPosition = useMemo(() => {
+    if (!moreMenu) return null;
+    const bounds = moreMenu.anchor.getBoundingClientRect();
+    return { x: bounds.right - 240, y: bounds.bottom + 4 };
+  }, [moreMenu]);
   const [inspectorPage, setInspectorPage] = useState<string | null>(null);
   const [inspectorKind, setInspectorKind] = useState<InspectorKind>("console");
   const [diagnostics, setDiagnostics] = useState<BrowserDiagnosticItem[]>([]);
@@ -941,7 +947,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     pageGenerationRef.current += 1;
     inspectorRequestRef.current += 1;
     setPickerMode(null);
-    setMoreMenuPosition(null);
+    closeMoreMenu();
     setInspectorPage(null);
     setDesignModePage(null);
     setCommentBubblePage(null);
@@ -1703,7 +1709,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       }
       if (event.type === "pointer-down") {
         if (event.id === activeIdRef.current) {
-          setMoreMenuPosition(null);
+          closeMoreMenu();
           setSettingsPage(null);
           releaseAddressToGuest();
           document.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
@@ -2812,10 +2818,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         )}
         <BrowserDownloadsControl onPopoverChange={schedulePopoverBounds} />
         <BrowserCuaPipControl conversationId={conversationId} onPopoverChange={schedulePopoverBounds} />
-        <button ref={moreMenuButtonRef} type="button" aria-label={t("浏览器选项")} title={t("浏览器选项")} aria-haspopup="menu" aria-expanded={moreMenuPosition != null} onClick={(event) => {
-          const bounds = event.currentTarget.getBoundingClientRect();
-          setMoreMenuPosition(moreMenuPosition ? null : { x: bounds.right - 190, y: bounds.bottom + 4 });
-        }}><MoreHorizontal size={16} /></button>
+        <Tip content={moreMenu ? null : t("浏览器选项")} side="bottom">
+          <button {...moreTrigger} ref={moreMenuButtonRef} type="button" className="mc-browser-options-button"
+            aria-label={t("浏览器选项")} data-browser-sidebar-skip-address-commit="true"
+            onClick={event => { event.stopPropagation(); moreTrigger.onClick?.(event); }}>
+            <MoreHorizontal size={16} aria-hidden="true" />
+          </button>
+        </Tip>
         <PreviewServerManager commandAnchor={moreMenuButtonRef} onOpenChange={schedulePopoverBounds} />
       </div>
 
@@ -2856,12 +2865,14 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         </div>
       )}
 
-      {moreMenuPosition && (
+      {moreMenu && moreMenuPosition && (
         <BrowserPageActions
           zoom={zoom}
           position={moreMenuPosition}
-          anchor={moreMenuButtonRef.current ?? undefined}
-          onClose={() => setMoreMenuPosition(null)}
+          anchor={moreMenu.anchor}
+          menuId={moreMenu.id}
+          trigger={moreMenu.keyboard ? "keyboard" : "pointer"}
+          onClose={closeMoreMenu}
           conversationId={conversationId}
           tabId={activeTab.id}
           url={activeTab.url}
@@ -2872,8 +2883,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             setSettingsPage(null);
             setInspectorPage(inspectorOpen ? null : pageKey);
           }}
-          audioMuted={isTabAudioMuted(activeTab)}
-          onToggleAudioMute={activeTab.isSuspended ? undefined : () => void toggleTabAudioMute(activeTab.id)}
           annotationOpen={annotationOpen}
           onToggleAnnotation={() => updateAnnotationDraft({ open: !annotationOpen })}
           commentBubbleOpen={commentBubbleOpen}

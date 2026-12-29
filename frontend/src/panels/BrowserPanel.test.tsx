@@ -3813,7 +3813,8 @@ describe("BrowserPanel", () => {
     try {
       render(<BrowserPanel />);
       await screen.findByRole("tab", { name: "Index", selected: true });
-      openBrowserAction("静音标签页");
+      fireEvent.contextMenu(screen.getByRole("tab", { selected: true }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "静音标签页" }));
       await screen.findByRole("button", { name: "取消静音 Index" });
       expect(setAudioMuted).toHaveBeenCalledWith({ browserTabId: "index", conversationId: "conv-browser", muted: true });
       expect(screen.queryByRole("button", { name: "取消静音 Guide" })).toBeNull();
@@ -3878,7 +3879,8 @@ describe("BrowserPanel", () => {
     runtimeMocks.list.mockResolvedValueOnce([page("index", "Index", "http://127.0.0.1:8100/index", true)]);
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "Index" });
-    openBrowserAction("静音标签页");
+    fireEvent.contextMenu(screen.getByRole("tab", { selected: true }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "静音标签页" }));
     expect(runtimeMocks.setSitePolicy).not.toHaveBeenCalled();
     expect(document.querySelector(".mc-browser-tab-audio")).toBeNull();
   });
@@ -3919,8 +3921,9 @@ describe("BrowserPanel", () => {
       const first = render(<BrowserPanel />);
       const tabButton = await screen.findByRole("tab", { name: "Audio Site" });
 
-      // Mute through the current page menu and verify the native view and tab badge.
-      openBrowserAction("静音标签页");
+      // Mute through the active tab menu and verify the native view and tab badge.
+      fireEvent.contextMenu(screen.getByRole("tab", { selected: true }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "静音标签页" }));
       await waitFor(() => expect(setAudioMuted).toHaveBeenCalledWith({ browserTabId: "tab-live-1", conversationId: "conv-browser", muted: true }));
       expect(document.querySelector(".mc-browser-tab-audio")?.getAttribute("data-muted")).toBe("true");
 

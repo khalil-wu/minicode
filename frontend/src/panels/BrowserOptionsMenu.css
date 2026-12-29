@@ -1,0 +1,51 @@
+/* Codex Desktop 49173 LTJV.l → lwCJ.y. The menu itself supplies the zoom group role. */
+.mc-browser-options-menu .mc-menu-item { border-radius: var(--radius-lg); }
+.mc-browser-zoom-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-lg);
+  padding: 2px var(--padding-row-x, 8px);
+  font-size: var(--text-sm);
+}
+.mc-browser-zoom-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-browser-zoom-row > div {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  font-size: var(--text-xs);
+}
+.mc-browser-zoom-value {
+  box-sizing: border-box;
+  width: 44px;
+  border-inline: 1px solid var(--border-default);
+  padding-block: 2px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+.mc-browser-zoom-row button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  outline-offset: -2px;
+}
+.mc-browser-zoom-row .mc-browser-zoom-reset { border-radius: var(--radius-sm); }
+.mc-browser-zoom-row button:disabled { opacity: 0.5; }
+.mc-browser-zoom-row button:hover:not(:disabled) { background: var(--surface-hover); }
