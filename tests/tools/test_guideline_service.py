@@ -3,8 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import asyncio
 from pathlib import Path
-import shutil
-from uuid import uuid4
+from tempfile import TemporaryDirectory
 
 import backend.agent.instruction_discovery as instruction_discovery
 from backend.agent.instruction_discovery import (
@@ -15,16 +14,12 @@ from backend.agent.instruction_discovery import (
 
 
 @contextmanager
-def _workspace_tmp_dir():
-    root = Path.cwd() / f".guideline-test-{uuid4().hex}"
-    root.mkdir(parents=True, exist_ok=False)
-    # Tests exercise one isolated workspace. A local project marker prevents
-    # the real repository's instructions from being inherited.
-    (root / ".git").mkdir()
-    try:
+def _workspace_tmp_dir(tmp_path: Path):
+    with TemporaryDirectory(prefix=".guideline-test-", dir=tmp_path) as directory:
+        root = Path(directory)
+        # Stop discovery before reaching instructions belonging to the test host.
+        (root / ".git").mkdir()
         yield root
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
 
 
 def _project_blocks(bundle):
@@ -32,8 +27,8 @@ def _project_blocks(bundle):
     return [block for block in bundle.blocks if block.source_kind != "user_instruction"]
 
 
-def test_guideline_bundle_preserves_native_instruction_priority_and_provenance() -> None:
-    with _workspace_tmp_dir() as workspace_dir:
+def test_guideline_bundle_preserves_native_instruction_priority_and_provenance(tmp_path) -> None:
+    with _workspace_tmp_dir(tmp_path) as workspace_dir:
         nested = workspace_dir / "package"
         nested.mkdir()
         (workspace_dir / "AGENTS.md").write_text("root guidance", encoding="utf-8")
@@ -52,8 +47,8 @@ def test_guideline_bundle_preserves_native_instruction_priority_and_provenance()
         assert "legacy style rule" not in bundle.rendered_markdown
 
 
-def test_guideline_bundle_loads_explicit_fallback_without_legacy_rules() -> None:
-    with _workspace_tmp_dir() as workspace_dir:
+def test_guideline_bundle_loads_explicit_fallback_without_legacy_rules(tmp_path) -> None:
+    with _workspace_tmp_dir(tmp_path) as workspace_dir:
         legacy = workspace_dir / ".minicode"
         (legacy / "rules").mkdir(parents=True)
         (legacy / "INSTRUCTIONS.md").write_text("legacy instructions", encoding="utf-8")
@@ -67,8 +62,8 @@ def test_guideline_bundle_loads_explicit_fallback_without_legacy_rules() -> None
         assert bundle.rendered_markdown == "project instructions"
 
 
-def test_guideline_bundle_loads_nested_instructions_root_to_cwd() -> None:
-    with _workspace_tmp_dir() as temp_dir:
+def test_guideline_bundle_loads_nested_instructions_root_to_cwd(tmp_path) -> None:
+    with _workspace_tmp_dir(tmp_path) as temp_dir:
         project_root = Path(temp_dir)
         (project_root / ".git").mkdir(exist_ok=True)
         nested = project_root / "packages" / "feature"
@@ -88,8 +83,8 @@ def test_guideline_bundle_loads_nested_instructions_root_to_cwd() -> None:
         ]
 
 
-def test_instruction_walk_stops_at_project_root() -> None:
-    with _workspace_tmp_dir() as temp_dir:
+def test_instruction_walk_stops_at_project_root(tmp_path) -> None:
+    with _workspace_tmp_dir(tmp_path) as temp_dir:
         parent = Path(temp_dir)
         project_root = parent / "repo"
         nested = project_root / "packages" / "feature"
@@ -109,8 +104,8 @@ def test_instruction_walk_stops_at_project_root() -> None:
         assert project_root / "AGENTS.md" in paths
 
 
-def test_native_user_and_project_instructions_exclude_managed_and_recursive_legacy_rules(monkeypatch) -> None:
-    with _workspace_tmp_dir() as root:
+def test_native_user_and_project_instructions_exclude_managed_and_recursive_legacy_rules(monkeypatch, tmp_path) -> None:
+    with _workspace_tmp_dir(tmp_path) as root:
         managed, user, workspace = root / "managed", root / "user", root / "workspace"
         for base in (managed, user, workspace / ".minicode"):
             (base / "rules" / "nested").mkdir(parents=True)
@@ -128,8 +123,8 @@ def test_native_user_and_project_instructions_exclude_managed_and_recursive_lega
         assert bundle.rendered_markdown == "user instructions\n\n--- project-doc ---\n\n project instructions "
 
 
-def test_guideline_bundle_prefers_local_instruction_override() -> None:
-    with _workspace_tmp_dir() as temp_dir:
+def test_guideline_bundle_prefers_local_instruction_override(tmp_path) -> None:
+    with _workspace_tmp_dir(tmp_path) as temp_dir:
         workspace_dir = Path(temp_dir)
         minicode_dir = workspace_dir / ".minicode"
         minicode_dir.mkdir()
@@ -146,8 +141,8 @@ def test_guideline_bundle_prefers_local_instruction_override() -> None:
         assert "base instructions" not in bundle.rendered_markdown
 
 
-def test_guideline_bundle_supports_additional_directories() -> None:
-    with _workspace_tmp_dir() as temp_dir:
+def test_guideline_bundle_supports_additional_directories(tmp_path) -> None:
+    with _workspace_tmp_dir(tmp_path) as temp_dir:
         workspace_dir = Path(temp_dir)
         extra_dir = workspace_dir / "packages" / "feature-a"
         extra_dir.mkdir(parents=True)
@@ -165,8 +160,8 @@ def test_guideline_bundle_supports_additional_directories() -> None:
         assert project_blocks[0].scope == str(extra_dir)
 
 
-def test_guideline_bundle_cache_invalidates_when_files_change() -> None:
-    with _workspace_tmp_dir() as temp_dir:
+def test_guideline_bundle_cache_invalidates_when_files_change(tmp_path) -> None:
+    with _workspace_tmp_dir(tmp_path) as temp_dir:
         workspace_dir = Path(temp_dir)
         (workspace_dir / ".minicode").mkdir()
         guideline_path = workspace_dir / "AGENTS.md"
@@ -181,8 +176,8 @@ def test_guideline_bundle_cache_invalidates_when_files_change() -> None:
         assert first.rendered_markdown != second.rendered_markdown
 
 
-def test_guideline_include_skips_non_text_files() -> None:
-    with _workspace_tmp_dir() as workspace_dir:
+def test_guideline_include_skips_non_text_files(tmp_path) -> None:
+    with _workspace_tmp_dir(tmp_path) as workspace_dir:
         (workspace_dir / ".minicode").mkdir()
         (workspace_dir / "AGENTS.md").write_text(
             "root guidance\n@../payload.pdf",
@@ -197,8 +192,8 @@ def test_guideline_include_skips_non_text_files() -> None:
         assert all(block.path.name != "payload.pdf" for block in bundle.blocks)
 
 
-def test_raw_at_references_and_compact_load_do_not_create_hooks() -> None:
-    with _workspace_tmp_dir() as workspace_dir:
+def test_raw_at_references_and_compact_load_do_not_create_hooks(tmp_path) -> None:
+    with _workspace_tmp_dir(tmp_path) as workspace_dir:
         root, child = workspace_dir / "AGENTS.md", workspace_dir / "child.md"
         root.write_text("root\n@child.md", encoding="utf-8")
         child.write_text("child content must not be loaded", encoding="utf-8")
@@ -213,8 +208,8 @@ def test_raw_at_references_and_compact_load_do_not_create_hooks() -> None:
         assert [block.path for block in bundle.blocks] == [root]
 
 
-def test_legacy_rules_remain_excluded_even_when_a_touched_path_matches() -> None:
-    with _workspace_tmp_dir() as workspace_dir:
+def test_legacy_rules_remain_excluded_even_when_a_touched_path_matches(tmp_path) -> None:
+    with _workspace_tmp_dir(tmp_path) as workspace_dir:
         rules_dir = workspace_dir / ".minicode" / "rules"
         rules_dir.mkdir(parents=True)
         (rules_dir / "python.md").write_text(
