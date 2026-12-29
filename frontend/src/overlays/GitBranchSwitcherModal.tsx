@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Check, GitBranch, GitCommitHorizontal, Plus, Search, X } from "../lib/icons";
 import { useI18n } from "../i18n";
@@ -16,6 +16,14 @@ import {
 } from "../protocol/workspace";
 import { sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { activateWorkspaceFolder } from "../workspace/open-workspace-folder";
+import "./GitBranchSwitcherModal.css";
+
+const isImeComposing = (event: ReactKeyboardEvent<HTMLElement>): boolean =>
+  event.nativeEvent.isComposing
+  || Boolean((event as unknown as { isComposing?: boolean }).isComposing)
+  || event.keyCode === 229
+  || event.nativeEvent.keyCode === 229
+  || event.key === "Process";
 
 export type GitBranchSwitcherMode = "switch" | "create" | "work-here";
 
@@ -110,6 +118,7 @@ export function GitBranchSwitcherModal({
   const [deliveryMeta, setDeliveryMeta] = useState<DeliveryMeta | null>(null);
   const [worktreeByBranch, setWorktreeByBranch] = useState<Record<string, string>>({});
   const [query, setQuery] = useState("");
+  const [activeBranchIdx, setActiveBranchIdx] = useState(0);
   const [newBranchName, setNewBranchName] = useState("");
 
   // Dirty worktree conflict state
@@ -189,6 +198,8 @@ export function GitBranchSwitcherModal({
     if (!q) return branches;
     return branches.filter((item) => item.toLowerCase().includes(q));
   }, [branches, query]);
+
+  const clampedBranchIdx = filteredBranches.length > 0 ? Math.min(activeBranchIdx, filteredBranches.length - 1) : 0;
 
   const createValidationError = useMemo(
     () => (newBranchName ? validateGitBranchName(newBranchName, branches, isEn) : ""),
@@ -439,8 +450,7 @@ export function GitBranchSwitcherModal({
 
   return createPortal(
     <div
-      className="settings-full-access-backdrop"
-      style={{ zIndex: 1200 }}
+      className="mc-git-branch-backdrop"
       onClick={() => {
         if (!busy) dismiss();
       }}
@@ -453,59 +463,49 @@ export function GitBranchSwitcherModal({
         data-git-branch-switcher="true"
         data-git-branch-switcher-mode={mode}
         tabIndex={-1}
-        className="settings-full-access-dialog"
-        style={{ width: "min(460px, calc(100vw - 32px))", padding: 16 }}
+        className="mc-git-branch-dialog"
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-          if (event.key === "Escape") {
-            event.preventDefault();
+          if (event.key !== "Escape") return;
+          if (isImeComposing(event)) {
             event.stopPropagation();
-            if (!busy) dismiss();
+            return;
           }
+          if (event.defaultPrevented) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!busy) dismiss();
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
-          <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 6, fontSize: 15 }}>
+        <div className="mc-git-branch-header">
+          <h3>
             {mode === "dirty-conflict" ? <AlertTriangle size={16} aria-hidden="true" /> : <GitBranch size={16} aria-hidden="true" />}
             <span>{modalTitle}</span>
           </h3>
-          <button type="button" className="btn-ghost" aria-label={isEn ? "Close" : "关闭"} onClick={dismiss}>
+          <button type="button" className="mc-git-branch-close" aria-label={isEn ? "Close" : "关闭"} onClick={dismiss}>
             <X size={15} />
           </button>
         </div>
 
         {error && (
-          <div role="alert" style={{ color: "var(--state-danger, #f87171)", fontSize: 12, marginBottom: 10 }}>
+          <div role="alert" className="mc-git-branch-error">
             {error}
           </div>
         )}
 
         {mode === "switch" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="mc-git-branch-body">
             {detached && (
-              <div
-                data-git-detached-work-here="true"
-                style={{
-                  padding: "10px 12px",
-                  borderRadius: 8,
-                  border: "1px solid var(--accent-primary)",
-                  background: "var(--surface-soft)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                }}
-              >
-                <div style={{ fontSize: 12 }}>
+              <div className="mc-git-detached-card" data-git-detached-work-here="true">
+                <div>
                   <strong>{isEn ? "Detached HEAD" : "游离 HEAD 状态"}</strong>
-                  <div style={{ color: "var(--text-secondary)" }}>
+                  <div>
                     {isEn ? "Create a local branch here to unlock Commit, Push, and Pull Requests." : "在此创建本地分支以解锁提交、推送和创建 PR。"}
                   </div>
                 </div>
                 <button
                   type="button"
-                  className="settings-action-button"
+                  className="mc-git-btn"
                   onClick={() => {
                     setError("");
                     setMode("work-here");
@@ -516,67 +516,72 @@ export function GitBranchSwitcherModal({
               </div>
             )}
 
-            <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
-              <Search size={14} aria-hidden="true" style={{ position: "absolute", left: 10, color: "var(--text-muted)" }} />
+            <div className="mc-git-search-wrap">
+              <Search size={14} aria-hidden="true" className="mc-git-search-icon" />
               <input
                 type="text"
+                className="mc-git-input"
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setActiveBranchIdx(0);
+                }}
+                onKeyDown={(event) => {
+                  if (event.defaultPrevented || isImeComposing(event) || filteredBranches.length === 0) return;
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    setActiveBranchIdx((idx) => (Math.min(idx, filteredBranches.length - 1) + 1) % filteredBranches.length);
+                  } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    setActiveBranchIdx((idx) => (Math.min(idx, filteredBranches.length - 1) - 1 + filteredBranches.length) % filteredBranches.length);
+                  } else if (event.key === "Enter") {
+                    event.preventDefault();
+                    const picked = filteredBranches[clampedBranchIdx];
+                    if (picked && picked !== currentBranch) void handleSelectBranch(picked);
+                  }
+                }}
                 placeholder={isEn ? "Search branches…" : "搜索本地或远端分支…"}
                 aria-label={isEn ? "Search branches" : "搜索分支"}
+                aria-activedescendant={filteredBranches[clampedBranchIdx] ? `mc-git-branch-opt-${clampedBranchIdx}` : undefined}
                 autoFocus
-                style={{ width: "100%", padding: "7px 10px 7px 30px", borderRadius: 8, border: "1px solid var(--border-subtle)", background: "var(--surface-base)", color: "var(--text-primary)", fontSize: 13 }}
               />
             </div>
 
             <div
               role="listbox"
               aria-label={isEn ? "Git branches" : "Git 分支列表"}
-              style={{ maxHeight: 240, overflowY: "auto", display: "flex", flexDirection: "column", gap: 3 }}
+              className="mc-git-branch-list"
             >
               {loading ? (
-                <div style={{ padding: 12, fontSize: 12, color: "var(--text-muted)" }}>
+                <div className="mc-git-branch-empty">
                   {isEn ? "Loading branches…" : "正在读取分支列表…"}
                 </div>
               ) : filteredBranches.length === 0 ? (
-                <div style={{ padding: 12, fontSize: 12, color: "var(--text-muted)" }}>
+                <div className="mc-git-branch-empty">
                   {isEn ? "No matching branches." : "未找到匹配的分支。"}
                 </div>
               ) : (
-                filteredBranches.map((item) => {
+                filteredBranches.map((item, idx) => {
                   const isCurrent = item === currentBranch;
                   const isWorktree = Boolean(worktreeByBranch[item]);
                   return (
                     <button
                       key={item}
+                      id={`mc-git-branch-opt-${idx}`}
                       type="button"
                       role="option"
                       aria-selected={isCurrent}
+                      data-highlighted={idx === clampedBranchIdx && !isCurrent ? "true" : undefined}
                       disabled={busy || isCurrent}
+                      className="mc-git-branch-option"
+                      onPointerMove={() => setActiveBranchIdx(idx)}
                       onClick={() => void handleSelectBranch(item)}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        width: "100%",
-                        padding: "7px 10px",
-                        borderRadius: 7,
-                        border: "1px solid transparent",
-                        background: isCurrent ? "var(--surface-selected)" : "transparent",
-                        color: "var(--text-primary)",
-                        cursor: isCurrent ? "default" : "pointer",
-                        fontSize: 13,
-                        textAlign: "left",
-                      }}
                     >
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <span className="mc-git-branch-option-main">
                         <GitBranch size={13} aria-hidden="true" />
                         <span>{item}</span>
                         {isWorktree && (
-                          <small style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                            {isEn ? "(worktree)" : "（工作树）"}
-                          </small>
+                          <small>{isEn ? "(worktree)" : "（工作树）"}</small>
                         )}
                       </span>
                       {isCurrent && <Check size={14} aria-hidden="true" />}
@@ -586,10 +591,10 @@ export function GitBranchSwitcherModal({
               )}
             </div>
 
-            <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 10, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div className="mc-git-branch-footer" data-split="true">
               <button
                 type="button"
-                className="settings-action-button"
+                className="mc-git-btn"
                 data-git-open-create-branch="true"
                 disabled={busy}
                 onClick={() => {
@@ -601,7 +606,7 @@ export function GitBranchSwitcherModal({
                 <Plus size={14} aria-hidden="true" />
                 <span>{isEn ? "Create and checkout new branch…" : "创建并检出新分支…"}</span>
               </button>
-              <button type="button" className="settings-action-button" onClick={dismiss}>
+              <button type="button" className="mc-git-btn" data-ghost="true" onClick={dismiss}>
                 {isEn ? "Cancel" : "取消"}
               </button>
             </div>
@@ -611,13 +616,13 @@ export function GitBranchSwitcherModal({
         {(mode === "create" || mode === "work-here") && (
           <form
             data-git-create-branch-dialog="true"
-            style={{ display: "flex", flexDirection: "column", gap: 10 }}
+            className="mc-git-branch-body"
             onSubmit={(event) => {
               event.preventDefault();
               void handleCreateBranch();
             }}
           >
-            <p style={{ margin: 0, fontSize: 12, color: "var(--text-secondary)" }}>
+            <p className="mc-git-branch-subtitle">
               {mode === "work-here"
                 ? (isEn
                     ? "Create a new local branch at the current detached HEAD commit so you can commit, push, and open a Pull Request."
@@ -628,26 +633,32 @@ export function GitBranchSwitcherModal({
             </p>
             <input
               type="text"
+              className="mc-git-input"
               value={newBranchName}
               onChange={(event) => {
                 setNewBranchName(event.target.value);
                 setError("");
               }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && isImeComposing(event)) {
+                  event.preventDefault();
+                }
+              }}
               placeholder="codex/my-feature"
               aria-label={isEn ? "New branch name" : "新分支名称"}
               autoFocus
               disabled={busy}
-              style={{ width: "100%", padding: "8px 10px", borderRadius: 8, border: "1px solid var(--border-subtle)", background: "var(--surface-base)", color: "var(--text-primary)", fontSize: 13 }}
             />
             {createValidationError && (
-              <div role="alert" data-branch-validation-error="true" style={{ color: "var(--state-danger, #f87171)", fontSize: 12 }}>
+              <div role="alert" data-branch-validation-error="true" className="mc-git-branch-error">
                 {createValidationError}
               </div>
             )}
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+            <div className="mc-git-branch-footer">
               <button
                 type="button"
-                className="settings-action-button"
+                className="mc-git-btn"
+                data-ghost="true"
                 disabled={busy}
                 onClick={() => {
                   setError("");
@@ -658,7 +669,8 @@ export function GitBranchSwitcherModal({
               </button>
               <button
                 type="submit"
-                className="settings-action-button"
+                className="mc-git-btn"
+                data-primary="true"
                 disabled={busy || !newBranchName.trim() || Boolean(createValidationError)}
               >
                 <GitBranch size={14} aria-hidden="true" />
@@ -669,54 +681,64 @@ export function GitBranchSwitcherModal({
         )}
 
         {mode === "dirty-conflict" && (
-          <div data-git-dirty-switch-dialog="true" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <p style={{ margin: 0, fontSize: 12, color: "var(--text-secondary)" }}>
+          <form
+            data-git-dirty-switch-dialog="true"
+            className="mc-git-branch-body"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleCommitAndSwitch();
+            }}
+          >
+            <p className="mc-git-branch-subtitle">
               {isEn
                 ? `You have ${dirtyFiles.length} uncommitted file(s) (+${totalAdditions} / -${totalDeletions}) before switching to "${pendingTargetBranch}". Commit or stash them first.`
                 : `切换到「${pendingTargetBranch}」前检测到 ${dirtyFiles.length} 个未提交文件（+${totalAdditions} / -${totalDeletions}），请先提交或贮藏后再切换。`}
             </p>
-            <div
-              data-git-dirty-file-list="true"
-              style={{ maxHeight: 160, overflowY: "auto", border: "1px solid var(--border-subtle)", borderRadius: 8, padding: "6px 8px", display: "flex", flexDirection: "column", gap: 4 }}
-            >
+            <div data-git-dirty-file-list="true" className="mc-git-dirty-list">
               {dirtyFiles.map((file) => (
-                <div key={file.path} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
-                  <code style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{file.path}</code>
-                  <span style={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
-                    <span style={{ color: "var(--state-success, #4ade80)", marginRight: 6 }}>+{file.additions}</span>
-                    <span style={{ color: "var(--state-danger, #f87171)" }}>-{file.deletions}</span>
+                <div key={file.path} className="mc-git-dirty-row">
+                  <code>{file.path}</code>
+                  <span className="mc-git-dirty-stats">
+                    <span className="mc-git-stat-add">+{file.additions}</span>
+                    <span className="mc-git-stat-del">-{file.deletions}</span>
                   </span>
                 </div>
               ))}
             </div>
             <input
               type="text"
+              className="mc-git-input"
               value={commitMessage}
               onChange={(event) => setCommitMessage(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && isImeComposing(event)) {
+                  event.preventDefault();
+                }
+              }}
               placeholder={isEn ? "Commit message…" : "填写提交说明…"}
               aria-label={isEn ? "Commit message before switching" : "切换前提交说明"}
               disabled={busy}
-              style={{ width: "100%", padding: "7px 10px", borderRadius: 8, border: "1px solid var(--border-subtle)", background: "var(--surface-base)", color: "var(--text-primary)", fontSize: 12 }}
             />
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
-              <button type="button" className="settings-action-button" disabled={busy} onClick={() => setMode("switch")}>
+            <div className="mc-git-branch-footer">
+              <button type="button" className="mc-git-btn" data-ghost="true" disabled={busy} onClick={() => setMode("switch")}>
                 {isEn ? "Cancel" : "取消"}
               </button>
-              <button type="button" className="settings-action-button" disabled={busy} onClick={() => void handleStashAndSwitch()}>
+              <button type="button" className="mc-git-btn" disabled={busy} onClick={() => void handleStashAndSwitch()}>
                 {isEn ? "Stash & switch" : "贮藏并切换"}
               </button>
               <button
-                type="button"
-                className="settings-action-button"
+                type="submit"
+                autoFocus
+                className="mc-git-btn"
+                data-primary="true"
                 data-git-commit-and-switch="true"
                 disabled={busy || !commitMessage.trim()}
-                onClick={() => void handleCommitAndSwitch()}
               >
                 <GitCommitHorizontal size={14} aria-hidden="true" />
                 <span>{isEn ? "Commit and switch branch" : "提交并切换分支"}</span>
               </button>
             </div>
-          </div>
+          </form>
         )}
       </div>
     </div>,

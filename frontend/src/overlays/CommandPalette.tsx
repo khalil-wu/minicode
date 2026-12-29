@@ -1533,10 +1533,11 @@ const CommandPaletteActions = ({
     <div
       ref={scopeTabsRef}
       className="command-palette-scopes"
+      data-search-tabs=""
       role="tablist"
       tabIndex={desktopSearch ? -1 : undefined}
       onKeyDown={desktopSearch ? handleScopeKeyDown : undefined}
-      aria-label={locale === "en-US" ? "Command menu scopes" : "命令菜单搜索作用域"}
+      aria-label={locale === "en-US" ? "Search in" : "搜索范围"}
     >
       {COMMAND_PALETTE_SCOPES.map((tab) => {
         const active = paletteScope === tab;
@@ -1578,7 +1579,11 @@ const CommandPaletteActions = ({
             setActiveIdx(0);
           }}
           onKeyDown={(e) => {
-            if (isImeComposing(e)) return;
+            if (e.shiftKey && (e.key === "Home" || e.key === "End")) {
+              e.stopPropagation();
+              return;
+            }
+            if (e.defaultPrevented || isImeComposing(e)) return;
             if (e.key === "ArrowDown") {
               e.preventDefault();
               selectionSourceRef.current = "keyboard";
@@ -1589,7 +1594,7 @@ const CommandPaletteActions = ({
               selectionSourceRef.current = "keyboard";
               keyboardNavigatingRef.current = true;
               setActiveIdx((i) => filtered.length ? (Math.min(i, filtered.length - 1) - 1 + filtered.length) % filtered.length : 0);
-            } else if (e.key === "Enter") {
+            } else if (e.key === "Enter" && filtered.length > 0) {
               e.preventDefault();
               runAction(clampedActiveIdx);
             }
@@ -1598,9 +1603,13 @@ const CommandPaletteActions = ({
         />
         {!desktopSearch && scopes}
         {!themePageActive && recentSearches.length > 0 && !trimmedQuery && (
-          <div className="command-palette-scope-options" data-testid="command-palette-recent-searches">
-            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              {locale === "en-US" ? "Recent searches:" : "最近搜索："}
+          <div
+            className="command-palette-scope-options command-palette-recents-strip"
+            data-desktop-search-recents=""
+            data-testid="command-palette-recent-searches"
+          >
+            <span className="command-palette-recents-label">
+              {locale === "en-US" ? "Recents" : "最近搜索"}
             </span>
             {recentSearches.map((term) => (
               <button
@@ -1630,7 +1639,13 @@ const CommandPaletteActions = ({
           </div>
         )}
         {(paletteScope === "files" || paletteScope === "text" || paletteScope === "code" || paletteScope === "images") && (
-          <div className="command-palette-scope-options">
+          <div
+            className="command-palette-scope-options"
+            data-search-options=""
+            role="toolbar"
+            tabIndex={-1}
+            aria-label={locale === "en-US" ? "Search options" : "搜索选项"}
+          >
             {(paletteScope === "text" || paletteScope === "code") && (
               <input
                 ref={maskInputRef}

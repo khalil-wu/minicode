@@ -215,7 +215,7 @@
   width: auto;
   height: 46px;
   margin-inline: -4px;
-  padding: 0 40px 6px 16px;
+  padding: 0 48px 6px 16px;
   border-bottom: 1px solid var(--search-rule);
   font-size: var(--text-lg, 16px);
   line-height: calc(1.75 / 1.125);
@@ -313,9 +313,23 @@
   text-overflow: ellipsis;
 }
 
+.command-palette-recents-label {
+  font-size: var(--text-xs, 12px);
+  font-weight: var(--fw-medium, 500);
+  color: var(--text-muted);
+}
+
+.command-palette-surface[data-unified-search] .command-palette-recents-strip {
+  border-top: 0;
+  background: transparent;
+  padding: 6px 12px 2px;
+}
+
 .command-palette-surface[data-unified-search] .command-palette-scopes {
   flex: none;
   flex-wrap: nowrap;
+  align-items: center;
+  min-height: 40px;
   overflow-x: auto;
   scrollbar-width: none;
   gap: 1px;

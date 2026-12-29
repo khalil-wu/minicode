@@ -61,6 +61,7 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [untrustedFolder, setUntrustedFolder] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
   const [connections, setConnections] = useState<RemoteDesktopConnection[]>([]);
   const [selectedHostId, setSelectedHostId] = useState<string>(activeRemoteHost?.id ?? "local");
   const [connectingHostId, setConnectingHostId] = useState<string | null>(null);
@@ -167,6 +168,29 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
 
   const makePrimary = (folder: string) => {
     setFolders(current => promotePrimarySourceFolder(current, folder));
+  };
+
+  // Matches Codex 49173 H6pI directory drop handling.
+  const handleSourceDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragOver(false);
+    if (saving || isDifferentRemoteHost) return;
+    const items = Array.from(event.dataTransfer.items ?? []);
+    const files = Array.from(event.dataTransfer.files ?? []);
+    const dropped: string[] = [];
+    for (let i = 0; i < files.length; i += 1) {
+      const entry = items[i]?.webkitGetAsEntry?.();
+      if (entry && !entry.isDirectory) continue;
+      const candidate = (files[i] as File & { path?: string }).path;
+      if (typeof candidate === "string" && candidate.length > 0) {
+        dropped.push(candidate);
+      }
+    }
+    if (dropped.length === 0) return;
+    setCreationMode("existing");
+    setUntrustedFolder(null);
+    setFolders(current => [...new Set([...current, ...dropped])]);
+    setName(current => current || workspaceDisplayName(dropped[0]));
   };
 
   const trimmedName = name.trim();
@@ -335,6 +359,7 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
       event.stopPropagation();
       if (!saving) onClose();
     }} onSubmit={event => { event.preventDefault(); void save(); }}>
+    <fieldset className="mc-project-fieldset" disabled={saving}>
     <h2>{project ? t("编辑项目") : t("创建项目")}</h2>
 
     {!project && (
@@ -444,7 +469,7 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
 
     <div className="mc-project-name-input"><ProjectMarker name={name || t("新项目")} appearance={appearance} onChange={setAppearance} /><input aria-label={t("项目名称")} aria-invalid={nameTooLong || undefined} placeholder={t("项目名称")} value={name} autoFocus required disabled={saving} onChange={event => setName(event.target.value)} /></div>
     {nameTooLong && (
-      <p role="alert" data-testid="project-name-too-long" style={{ margin: "-4px 0 6px", fontSize: 12, color: "var(--state-danger)" }}>
+      <p role="alert" data-testid="project-name-too-long" className="mc-project-name-error">
         {isEn
           ? `Project name cannot be longer than ${PROJECT_NAME_MAX_LENGTH} characters (${trimmedName.length}/${PROJECT_NAME_MAX_LENGTH}).`
           : `项目名称不能超过 ${PROJECT_NAME_MAX_LENGTH} 个字符（当前 ${trimmedName.length}/${PROJECT_NAME_MAX_LENGTH}）。`}
@@ -493,66 +518,76 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
             {t("MiniCode 会在主文件夹中查找 AGENTS.md、config.toml 和技能文件，并将其用作新聊天的默认工作目录。")}
           </p>
         )}
-        {folders.map((folder, index) => {
-          const isPrimary = index === 0 && folders.length > 1;
-          const folderLabel = workspaceDisplayName(folder) || folder;
-          return (
-            <div className="mc-project-source-folder" data-primary={isPrimary ? "true" : undefined} key={folder}>
-              <Folder size={17} aria-hidden="true" />
-              <span className="mc-project-source-folder-path" title={folder}>{folder}</span>
-              {isPrimary && (
-                <span
-                  className="mc-project-source-primary-badge"
-                  title={t("MiniCode 会在主文件夹中查找 AGENTS.md、config.toml 和技能文件")}
-                >
-                  {t("主文件夹")}
-                </span>
-              )}
-              {!isPrimary && folders.length > 1 && (
+        <div
+          className="mc-project-source-list"
+          data-drag-over={dragOver ? "true" : undefined}
+          onDragEnter={event => { event.preventDefault(); setDragOver(true); }}
+          onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; setDragOver(true); }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={handleSourceDrop}
+        >
+          {folders.map((folder, index) => {
+            const isPrimary = index === 0 && folders.length > 1;
+            const folderLabel = workspaceDisplayName(folder) || folder;
+            return (
+              <div className="mc-project-source-folder" data-primary={isPrimary ? "true" : undefined} key={folder}>
+                <Folder size={16} aria-hidden="true" />
+                <span className="mc-project-source-folder-path" title={folder}>{folder}</span>
+                {isPrimary && (
+                  <span
+                    className="mc-project-source-primary-badge"
+                    title={t("MiniCode 会在主文件夹中查找 AGENTS.md、config.toml 和技能文件")}
+                  >
+                    {t("主文件夹")}
+                  </span>
+                )}
+                {!isPrimary && folders.length > 1 && (
+                  <button
+                    type="button"
+                    className="settings-action-button mc-project-source-make-primary"
+                    disabled={saving}
+                    aria-label={t("将 {name} 设为主文件夹", { name: folderLabel })}
+                    onClick={() => makePrimary(folder)}
+                  >
+                    {t("设为主要")}
+                  </button>
+                )}
+                <button type="button" className="mc-project-icon" aria-label={t("移除文件夹 {path}", { path: folder })} disabled={saving} onClick={() => setFolders(current => current.filter(path => path !== folder))}><X size={15} /></button>
+              </div>
+            );
+          })}
+          {(() => {
+            const extraMenuItems = menuItems.slice(1);
+            const showMenuToggle = extraMenuItems.length > 0 && (folders.length > 1 || isDesktop() || Boolean(activeRemoteHost) || !project);
+            return (
+              <div className="mc-project-source-actions" data-empty={folders.length === 0 ? "true" : undefined}>
                 <button
                   type="button"
-                  className="settings-action-button mc-project-source-make-primary"
-                  disabled={saving}
-                  aria-label={t("将 {name} 设为主文件夹", { name: folderLabel })}
-                  onClick={() => makePrimary(folder)}
-                >
-                  {t("设为主要")}
-                </button>
-              )}
-              <button type="button" className="mc-project-icon" aria-label={t("移除文件夹 {path}", { path: folder })} disabled={saving} onClick={() => setFolders(current => current.filter(path => path !== folder))}><X size={15} /></button>
-            </div>
-          );
-        })}
-        {(() => {
-          const extraMenuItems = menuItems.slice(1);
-          const showMenuToggle = extraMenuItems.length > 0 && (folders.length > 1 || isDesktop() || Boolean(activeRemoteHost) || !project);
-          return (
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <button
-                type="button"
-                className="settings-action-button"
-                disabled={saving || isDifferentRemoteHost}
-                onClick={() => { void addFolder().catch(reason => setError(String(reason))); }}
-              >
-                <Folder size={14} aria-hidden="true" /> {t("添加此电脑上的文件夹")}
-              </button>
-              {showMenuToggle && (
-                <button
-                  type="button"
-                  className="settings-action-button"
-                  data-testid="project-folder-more-options"
+                  className="mc-project-source-add-btn"
                   disabled={saving || isDifferentRemoteHost}
-                  aria-label={isEn ? "More folder options" : "更多文件夹选项"}
-                  aria-haspopup="menu"
-                  aria-expanded={Boolean(menu)}
-                  onClick={event => { const bounds = event.currentTarget.getBoundingClientRect(); setMenu({ x: bounds.left, y: bounds.bottom + 4 }); }}
+                  onClick={() => { void addFolder().catch(reason => setError(String(reason))); }}
                 >
-                  <ChevronDown size={14} />
+                  <Folder size={15} aria-hidden="true" />
+                  <span>{t("添加此电脑上的文件夹")}</span>
                 </button>
-              )}
-            </div>
-          );
-        })()}
+                {showMenuToggle && (
+                  <button
+                    type="button"
+                    className="settings-action-button mc-project-source-more-btn"
+                    data-testid="project-folder-more-options"
+                    disabled={saving || isDifferentRemoteHost}
+                    aria-label={isEn ? "More folder options" : "更多文件夹选项"}
+                    aria-haspopup="menu"
+                    aria-expanded={Boolean(menu)}
+                    onClick={event => { const bounds = event.currentTarget.getBoundingClientRect(); setMenu({ x: bounds.left, y: bounds.bottom + 4 }); }}
+                  >
+                    <ChevronDown size={14} />
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+        </div>
       </section>
     )}
 
@@ -572,16 +607,16 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
         )}
       </div>
     )}
+    </fieldset>
 
-    <footer style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-      <div>
+    <footer className="mc-project-dialog-footer">
+      <div className="mc-project-footer-left">
         {project && (
           <button
             type="button"
-            className="settings-action-button"
+            className="settings-action-button mc-project-remove-btn"
             data-testid="project-dialog-remove-btn"
             disabled={saving}
-            style={{ color: "var(--state-danger)", display: "inline-flex", alignItems: "center", gap: 6 }}
             onClick={() => { void removeProject(); }}
           >
             <Trash2 size={14} aria-hidden="true" />
@@ -589,7 +624,7 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
           </button>
         )}
       </div>
-      <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+      <div className="mc-project-footer-right">
         <button type="button" className="settings-action-button" disabled={saving} onClick={onClose}>{t("取消")}</button>
         <button type="submit" className="settings-action-button" data-primary="true" disabled={saving || !trimmedName || nameTooLong || isDifferentRemoteHost}>{saving ? t("保存中…") : project ? t("保存") : t("创建")}</button>
       </div>
