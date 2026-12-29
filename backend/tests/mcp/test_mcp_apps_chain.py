@@ -490,7 +490,6 @@ async def test_ws_delete_and_archive_abort_before_persistence_when_mcp_app_reque
     )
     await manager.stop_all()
     monkeypatch.setattr(_state, "bootstrap", SimpleNamespace(mcp_apps=runtime, task_scheduler=None, get_mcp_manager_for_workspace=lambda _ws=None: None))
-    monkeypatch.setattr(conv_handlers, "CANCELLATION_DRAIN_TIMEOUT_SECONDS", 0.05)
 
     app = result.runtime_metadata["mcp_app_receipt"]
     view = await runtime.open(app.invocation_id, conv.id)
@@ -532,22 +531,26 @@ async def test_ws_delete_and_archive_abort_before_persistence_when_mcp_app_reque
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)
 
-        # Archive refuses before mutating repository.
-        await conv_handlers.handle_conversation_archive(session, {"conversation_id": conv.id})
-        await session.event_outbox.drain_delivery()
-        arch_err = next(m for m in socket.messages if m.get("type") == "command.result" and m.get("command") == "conversation.archive")
-        assert arch_err["level"] == "error" and arch_err["data"]["reason"] == "mcp_app_active"
-        assert repo.get_conversation(conv.id).archived is False
+        # Only the stalled request needs a short deadline. The successful retry
+        # also performs disk cleanup and needs the normal timeout for that work.
+        with monkeypatch.context() as stalled:
+            stalled.setattr(conv_handlers, "CANCELLATION_DRAIN_TIMEOUT_SECONDS", 0.05)
+            # Archive refuses before mutating repository.
+            await conv_handlers.handle_conversation_archive(session, {"conversation_id": conv.id})
+            await session.event_outbox.drain_delivery()
+            arch_err = next(m for m in socket.messages if m.get("type") == "command.result" and m.get("command") == "conversation.archive")
+            assert arch_err["level"] == "error" and arch_err["data"]["reason"] == "mcp_app_active"
+            assert repo.get_conversation(conv.id).archived is False
 
-        # Delete refuses before tombstoning repository.
-        socket.messages.clear()
-        await conv_handlers.handle_conversation_delete(session, {"conversation_id": conv.id})
-        while session.command_dispatcher.command_tasks or session.command_dispatcher.execution_command_tasks or ws_manager._conversation_delete_tasks:
-            await asyncio.sleep(0.01)
-        await session.event_outbox.drain_delivery()
-        del_err = next(m for m in socket.messages if m.get("type") == "command.result" and m.get("command") == "conversation.delete")
-        assert del_err["level"] == "error" and del_err["data"]["reason"] == "mcp_app_active"
-        assert repo.get_conversation(conv.id) is not None
+            # Delete refuses before tombstoning repository.
+            socket.messages.clear()
+            await conv_handlers.handle_conversation_delete(session, {"conversation_id": conv.id})
+            while session.command_dispatcher.command_tasks or session.command_dispatcher.execution_command_tasks or ws_manager._conversation_delete_tasks:
+                await asyncio.sleep(0.01)
+            await session.event_outbox.drain_delivery()
+            del_err = next(m for m in socket.messages if m.get("type") == "command.result" and m.get("command") == "conversation.delete")
+            assert del_err["level"] == "error" and del_err["data"]["reason"] == "mcp_app_active"
+            assert repo.get_conversation(conv.id) is not None
 
         # Once settled, deletion converges and succeeds.
         release.set()
