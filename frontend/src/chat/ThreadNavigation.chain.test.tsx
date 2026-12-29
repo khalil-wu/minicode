@@ -241,6 +241,47 @@ describe("ThreadNavigation native behavior chain", () => {
     expect(list.scrollTop).toBe(61);
   });
 
+  it("follows the first visible marker across groups without searching the rail or losing preview focus", () => {
+    const items = navigationItems(132);
+    const fixture = transcript(items);
+    let reportRows: (visible: number[], hidden?: number[]) => void;
+    let tracked: Element | undefined;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: IntersectionObserverCallback, private options: IntersectionObserverInit) {
+        if (options.root === fixture.scroll) reportRows = (visible, hidden = []) => {
+          const entries = [...hidden, ...visible].map(index => ({
+            target: fixture.rows[index], isIntersecting: visible.includes(index),
+          } as IntersectionObserverEntry));
+          callback(entries, this as unknown as IntersectionObserver);
+        };
+      }
+      observe(target: Element) { if (this.options.root !== fixture.scroll) tracked = target; }
+      unobserve() {}
+      disconnect() {}
+    });
+    render(<ThreadNavigation getScrollElement={fixture.getScrollElement} items={items} reducedMotion={false}
+      onBeforeScroll={() => {}} onRevealItem={async () => {}} onBookmarkChange={() => {}} />);
+    flushFrames();
+    const list = document.querySelector<HTMLElement>(".thread-navigation-list")!;
+    const scans = vi.spyOn(list, "querySelector");
+    const preview = marker("user-63");
+    act(() => reportRows([64, 63]));
+    expect(tracked).toBe(preview);
+    expect(marker("user-64").getAttribute("aria-current")).toBe("true");
+
+    act(() => preview.focus());
+    fireEvent.keyDown(preview, { key: "ArrowRight" });
+    const bookmark = screen.getByRole("dialog").querySelector("button")!;
+    expect(document.activeElement).toBe(bookmark);
+    act(() => reportRows([65], [63]));
+    expect(tracked).toBe(marker("user-64"));
+    expect(preview.hasAttribute("aria-current")).toBe(false);
+    fireEvent.keyDown(bookmark, { key: "Escape" });
+    expect(document.activeElement).toBe(preview);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(scans).not.toHaveBeenCalled();
+  });
+
   it("updates hover neighbors on both sides of a 64-item boundary and clears the old group", () => {
     const items = navigationItems(132);
     const fixture = transcript(items);
