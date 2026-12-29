@@ -249,11 +249,28 @@ export function loadBookmarksBarVisibility(): BookmarksBarVisibility {
   }
 }
 
-export function saveBookmarksBarVisibility(mode: BookmarksBarMode): BookmarksBarVisibility {
+export function subscribeBookmarksBarVisibility(listener: (mode: BookmarksBarVisibility) => void): () => void {
+  const sync = () => listener(loadBookmarksBarVisibility());
+  const storage = (event: StorageEvent) => {
+    if (event.key === BOOKMARKS_BAR_MODE_KEY || event.key === null) sync();
+  };
+  window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, sync);
+  window.addEventListener("storage", storage);
+  sync();
+  return () => {
+    window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, sync);
+    window.removeEventListener("storage", storage);
+  };
+}
+
+export function saveBookmarksBarVisibility(mode: BookmarksBarMode): BookmarksBarVisibility | null {
   const normalized = normalizeBookmarksBarVisibility(mode);
   try {
     localStorage.setItem(BOOKMARKS_BAR_MODE_KEY, normalized);
-  } catch {}
+  } catch {
+    // Only notify other surfaces after storage accepted the new mode.
+    return null;
+  }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, { detail: { mode: normalized } }));
   }

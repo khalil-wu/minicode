@@ -7,6 +7,7 @@ import { LanguageProvider } from "../i18n";
 import { BrowserIntegrationTab } from "./BrowserIntegrationTab";
 import { BrowserProfileImportDialog } from "./BrowserProfileImportDialog";
 import { BrowserPageActions } from "../panels/BrowserPageActions";
+import { BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, loadBookmarksBarVisibility, saveBookmarksBarVisibility } from "../panels/browser-bookmarks";
 import { useBrowserPageZoom } from "../panels/browser-zoom";
 import * as toast from "./ToastContainer";
 import type { EmbeddedBrowserSettingsSnapshot } from "../desktop/runtime";
@@ -54,6 +55,69 @@ beforeEach(() => {
   useAppStore.setState({ conversationId: "A", pendingConversationSwitchId: null, browserSettingsSection: "general" });
 });
 afterEach(cleanup);
+
+it("projects the bookmark bar mode as a switch, preserves failed changes, and follows other windows", async () => {
+  const key = "minicode.browser.bookmarksBarMode.v1";
+  const initial = localStorage.getItem(key);
+  localStorage.setItem(key, "new-tab");
+  const notify = vi.spyOn(toast, "pushToast").mockReturnValue(null);
+  const view = render(<LanguageProvider locale="zh-CN"><BrowserIntegrationTab /></LanguageProvider>);
+  const toggle = screen.getByRole("switch", { name: "显示书签栏" });
+  const write = vi.spyOn(Storage.prototype, "setItem");
+  try {
+    expect(toggle.closest("#browser-bookmarks-bar")).toBeTruthy();
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(localStorage.getItem(key)).toBe("new-tab");
+    write.mockImplementationOnce(() => { throw new Error("private storage error"); });
+    fireEvent.click(toggle);
+    expect(notify).toHaveBeenCalledWith("未能保存书签栏显示设置", "error");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(localStorage.getItem(key)).toBe("new-tab");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem(key)).toBe("always");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(localStorage.getItem(key)).toBe("never");
+    localStorage.setItem(key, "always");
+    fireEvent(window, new StorageEvent("storage", { key: "unrelated" }));
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent(window, new StorageEvent("storage", { key }));
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    view.rerender(<LanguageProvider locale="en-US"><BrowserIntegrationTab /></LanguageProvider>);
+    expect(screen.getByRole("switch", { name: "Show bookmarks bar" }).getAttribute("aria-checked")).toBe("true");
+    expect(await screen.findByRole("button", { name: "Manage bookmarks" })).toBeTruthy();
+  } finally {
+    view.unmount();
+    notify.mockRestore();
+    write.mockRestore();
+    if (initial == null) localStorage.removeItem(key);
+    else localStorage.setItem(key, initial);
+  }
+});
+
+it("leaves the saved bookmark bar mode unchanged and broadcasts only after a successful retry", () => {
+  const changed = vi.fn();
+  const initial = loadBookmarksBarVisibility();
+  const next = initial === "always" ? "never" : "always";
+  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+    throw new DOMException("storage unavailable", "QuotaExceededError");
+  });
+  window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, changed);
+  try {
+    expect(saveBookmarksBarVisibility(next)).toBeNull();
+    expect(loadBookmarksBarVisibility()).toBe(initial);
+    expect(changed).not.toHaveBeenCalled();
+    expect(saveBookmarksBarVisibility(next)).toBe(next);
+    expect(loadBookmarksBarVisibility()).toBe(next);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(changed.mock.calls[0][0].detail).toEqual({ mode: next });
+  } finally {
+    window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, changed);
+    write.mockRestore();
+    saveBookmarksBarVisibility(initial);
+  }
+});
 
 const importableProfile = { source: "chrome", appName: "Google Chrome", profileName: "Personal", profileDirectoryName: "Default", profilePath: "C:/Chrome/Default", rootPath: "C:/Chrome", hasHistory: true };
 

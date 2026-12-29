@@ -351,6 +351,11 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
   ...Object.values(BROWSER_LINK_SETTINGS),
   ...options("browser", [
     ["显示完整 URL", "在地址栏中显示路径、查询参数和片段", "full url address bar query fragment 完整 网址"],
+    ["显示书签栏", "在浏览器标签页的地址栏下方显示已保存的书签。", "bookmarks bar", {
+      settingId: "browser-bookmarks-bar",
+      titleId: "browser.bookmarks.showBar", enTitle: "Show bookmarks bar",
+      descriptionId: "browser.bookmarks.showBar.description", enDescription: "Show saved bookmarks below the address bar on browser tabs.",
+    }],
     ["浏览数据", "清除应用内浏览器中的浏览历史记录、网站数据、缓存和下载历史记录", "下载 文件 网站 cookie 清理"],
     ["浏览历史记录", "查看和管理在内置浏览器中访问过的页面", "history 历史 网站"],
     ["批注截图", "截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量", "annotation screenshot browser 批注 截图"],
