@@ -2769,6 +2769,15 @@ function resolveDownloadSavePath(entry, item, grant) {
   return availableDownloadPath(item.getFilename());
 }
 
+function publishLiveDownloadChange() {
+  // Chromium has already started or ended the transfer. A history write
+  // failure must not leave it without controls or a terminal state. The
+  // next successful snapshot persists the in-memory changes as well.
+  try { saveDownloads(); }
+  catch (error) { appendDesktopLog(`[desktop] download history update failed: ${error.code}`); }
+  publishDownloads();
+}
+
 function registerDownloadRecord(entry, item, grant) {
   listDownloads();
   const startedAt = Date.now();
@@ -2794,11 +2803,9 @@ function registerDownloadRecord(entry, item, grant) {
     unacknowledged: false,
   };
   downloadFileExistsCache.set(savePath, { exists: true, checkedAt: startedAt });
+  downloadItems.set(record.id, item);
   downloadRecords.unshift(record);
   downloadRecords = trimDownloadRecords(downloadRecords);
-  downloadItems.set(record.id, item);
-  saveDownloads();
-  publishDownloads();
 
   let lastSampleAt = startedAt;
   let lastSampleBytes = 0;
@@ -2853,11 +2860,11 @@ function registerDownloadRecord(entry, item, grant) {
     });
     downloadItems.delete(record.id);
     downloadFileExistsCache.set(finalPath, { exists: state === "completed", checkedAt: completedAt });
-    saveDownloads();
-    publishDownloads();
+    publishLiveDownloadChange();
     publishDownloadPeek(record);
     void refreshDownloadFileExistsAsync([record]);
   });
+  publishLiveDownloadChange();
 }
 
 // A response can already be fully buffered when Electron fires will-download.

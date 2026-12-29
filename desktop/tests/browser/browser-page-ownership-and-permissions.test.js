@@ -3171,6 +3171,42 @@ function browserDownload(h, contents, name) {
   return { item, get prevented() { return prevented; }, get cancelled() { return cancelled; }, get paused() { return paused; } };
 }
 
+test("live downloads remain cancellable when the history file cannot be updated", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  const directory = makeTestDirectory(path.join(os.tmpdir(), "mc-history-"));
+  h.manager.init({ browserSettingsPath: path.join(directory, "settings.json") });
+  h.manager.setBrowserSettings({ downloadDirectory: directory });
+  await h.manager.create({ ...h.source, url: "https://site.example/app" });
+  h.show(h.source);
+  const contents = h.views[0].webContents;
+  const history = path.join(directory, "browser-downloads.json");
+  const rename = fs.renameSync;
+  let full = true;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (full && to === history) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    return rename(from, to);
+  });
+  const download = browserDownload(h, contents, "first.txt");
+  const { id } = h.manager.listDownloads()[0];
+  assert.equal(h.manager.listDownloads()[0].canCancel, true);
+  await h.manager.runDownloadAction({ action: "cancel", id });
+  assert.equal(download.cancelled, true);
+  download.item.emit("done", {}, "cancelled");
+  assert.equal(h.manager.listDownloads()[0].state, "cancelled");
+  assert.equal(h.manager.listDownloads()[0].canCancel, false);
+  assert.equal(h.manager.getActiveDownloadIds().length, 0);
+  assert.equal(fs.existsSync(history), false);
+  assert.equal(h.logs.filter(line => line.includes("ENOSPC")).length, 2);
+
+  full = false;
+  contents.emit("before-mouse-event", {}, { type: "mouseDown" });
+  browserDownload(h, contents, "next.txt").item.emit("done", {}, "completed");
+  const records = JSON.parse(fs.readFileSync(history, "utf8"));
+  assert.equal(records.find(record => record.id === id).state, "cancelled");
+  assert.equal(records[0].state, "completed");
+});
+
 test("automatic downloads wait on the original POST response and cancel an interrupted or expired request once", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const h = permissionWindows();
