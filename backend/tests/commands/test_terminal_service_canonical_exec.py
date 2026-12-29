@@ -15,13 +15,16 @@ from backend.tools.base import BaseTool, ToolResult, ToolSchema
 async def test_default_factory_terminal_exec_runs_real_shell_only_after_exact_approval(tmp_path, approved):
     from backend.config import AppConfig, LLMSettings, PermissionSettings
     from backend.agent.model_execution import ModelExecutionSnapshot
+    from backend.sandbox import SandboxPolicy
     from backend.services.tool_registry_factory import build_tool_registry
     from backend.terminal.manager import BackgroundCommandManager
+    from backend.tests.commands.test_yielding_commands import python_command
 
     config = AppConfig(llm=LLMSettings(api_key="offline"),
         permissions=PermissionSettings(auto_allow=[], require_confirm=["exec_command"], require_diff_review=[]))
     checker = PermissionChecker(config.permissions, tmp_path)
     context = _context(tmp_path, checker)
+    context.sandbox_policy = SandboxPolicy.bypass()
     context.model_execution = ModelExecutionSnapshot(config=config, llm=None, provider=config.llm.provider, model=config.llm.model)
     context.background_manager = BackgroundCommandManager(session_id="terminal-test")
     registry = build_tool_registry(context.artifact_store, config=config, workspace_root=tmp_path, mcp_manager=None)
@@ -35,7 +38,11 @@ async def test_default_factory_terminal_exec_runs_real_shell_only_after_exact_ap
         approval = next(event.data for event in events if event.type == "approval_request")
         assert approval["tool_name"] == "exec_command" and approval["args"]["workdir"] == str(tmp_path)
         return {"action": "approve"}
-    command = "printf canonical > terminal-marker\nprintf 'terminal native\\n'\nexit 7"
+    command = python_command(
+        "from pathlib import Path; import sys; "
+        "Path('terminal-marker').write_text('canonical', encoding='utf-8'); "
+        "print('terminal native'); sys.exit(7)"
+    )
     try:
         payload = await run_terminal_exec_command(command, str(tmp_path), tool=tool, context=context,
             conversation_id="conversation-test", approval_handler=approve if approved else None, event_handler=events.append)

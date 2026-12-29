@@ -24,10 +24,26 @@ esac
 python_root="$RUNNER_TEMP/minicode-python"
 archive="$RUNNER_TEMP/cpython-3.11.17-${triple}.tar.gz"
 mkdir -p "$python_root"
-curl --fail --location --silent --show-error \
-  "$url" \
-  --output "$archive"
-printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check -
+attempt=1
+max_attempts=5
+while true; do
+  rm -f "$archive"
+  if curl --fail --location --silent --show-error \
+    --connect-timeout 30 --max-time 300 \
+    "$url" \
+    --output "$archive" \
+    && printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check -; then
+    break
+  fi
+  if [ "$attempt" -ge "$max_attempts" ]; then
+    printf 'Failed to download and verify portable CI Python after %d attempts\n' "$max_attempts" >&2
+    exit 1
+  fi
+  sleep_sec=$((attempt * 5))
+  printf 'Download attempt %d/%d failed; retrying in %ds...\n' "$attempt" "$max_attempts" "$sleep_sec" >&2
+  sleep "$sleep_sec"
+  attempt=$((attempt + 1))
+done
 tar -xzf "$archive" -C "$python_root"
 printf '%s\n' "$python_root/python/bin" >> "$GITHUB_PATH"
 "$python_root/python/bin/python3" --version
