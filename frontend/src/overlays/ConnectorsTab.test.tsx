@@ -1075,3 +1075,47 @@ it("suspends idle websocket listeners while hidden and retains the editor draft 
   expect(screen.getByRole("textbox", {name: "服务名称"})).toHaveProperty("value", "unsaved-server");
   expect(nativeSandbox.listeners.size).toBe(1);
 });
+
+it("B39-W4: hydrates, updates, and clears enabled_tools/disabled_tools", async () => {
+  cleanup();
+  awaitCommandResult.mockReset().mockResolvedValueOnce({ type: "command.result", command: "mcp.update", level: "info", message: "", data: {} });
+  act(() => {
+    useAppStore.setState({
+      conversationId: "conv-tools",
+      workingDirectory: "C:/ws-tools",
+      mcpServers: [{
+        name: "fs-server",
+        status: "connected",
+        phase: "connected",
+        transport: "stdio",
+        command: "node",
+        args: ["server.js"],
+        tools: 4,
+        enabled: true,
+        editable: true,
+        enabledTools: ["read_file", "list_dir"],
+        disabledTools: ["delete_file"],
+      }],
+    });
+  });
+  const view = render(<ConnectorsTab />);
+  await act(async () => {});
+  expect(screen.queryByText("4 个工具")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "编辑 fs-server" }));
+  const enabledInput = screen.getByRole("textbox", { name: "启用的工具（白名单）" });
+  const disabledInput = screen.getByRole("textbox", { name: "禁用的工具（黑名单）" });
+  expect(enabledInput).toHaveProperty("value", "read_file, list_dir");
+  expect(disabledInput).toHaveProperty("value", "delete_file");
+
+  fireEvent.change(enabledInput, { target: { value: "" } });
+  fireEvent.change(disabledInput, { target: { value: "delete_file, exec_cmd, delete_file" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(awaitCommandResult).toHaveBeenCalledTimes(1));
+  const [updateCmd] = awaitCommandResult.mock.calls[0];
+  expect(updateCmd.type).toBe("mcp.update");
+  expect(updateCmd.enabled_tools).toBeUndefined();
+  expect(updateCmd.disabled_tools).toEqual(["delete_file", "exec_cmd"]);
+  expect(updateCmd.changed_fields).toEqual(expect.arrayContaining(["enabled_tools", "disabled_tools"]));
+  view.unmount();
+});

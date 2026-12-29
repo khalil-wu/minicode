@@ -94,7 +94,9 @@ it("shows the real project load before its empty state and opens project creatio
   await act(async () => complete(response({ projects: [] })));
   expect(screen.queryByRole("status")).toBeNull();
   expect(screen.getByText("尚无项目。添加项目以配置本地环境。")).toBeTruthy();
-  fireEvent.click(screen.getAllByRole("button", { name: "添加项目" })[1]);
+  const addButtons = screen.getAllByRole("button", { name: "添加项目" });
+  expect(addButtons).toHaveLength(1);
+  fireEvent.click(addButtons[0]);
   expect(useAppStore.getState().projectEditTarget).toBe("create");
   expect(useAppStore.getState().draft).toBe("untouched conversation draft");
 });
