@@ -73,7 +73,6 @@ const OCCLUSION_CAPTURE_TIMEOUT_MS = 250;
 // The first GPU readback can outlive the native window's presentation budget.
 // Keep only the in-flight promise, never a cached page image or a live view.
 const COLD_OCCLUSION_READBACK_GRACE_MS = 1000;
-const FIRST_SURFACE_RETRY_MS = 34;
 const occlusionReadyContents = new WeakSet();
 
 let getWindowByInstanceId = () => null;
@@ -4398,6 +4397,7 @@ function captureOcclusionPage(entry, stillCurrent) {
       timeoutId: null,
     };
     entry.occlusionCapture = state;
+    const startedAt = Date.now();
     const expire = () => settleOcclusionCapture(entry, state, null, occlusionCaptureUnavailableError());
     state.timeoutId = setTimeout(() => {
       if (state.settled) return;
@@ -4425,11 +4425,16 @@ function captureOcclusionPage(entry, stillCurrent) {
         if (state.settled) return;
         if (retryAllowed && error?.message === "UnknownVizError" && !state.hideReleased
           && entry.presented && stillCurrent() && !occlusionReadyContents.has(contents)) {
-          state.retryId = setTimeout(() => {
-            state.retryId = null;
-            void read(false);
-          }, FIRST_SURFACE_RETRY_MS);
-          return;
+          // A first frame can still be missing after two display ticks.
+          // Split the remaining presentation budget between paint and copy.
+          const remaining = OCCLUSION_CAPTURE_TIMEOUT_MS - Math.max(0, Date.now() - startedAt);
+          if (remaining > 0) {
+            state.retryId = setTimeout(() => {
+              state.retryId = null;
+              void read(false);
+            }, remaining / 2);
+            return;
+          }
         }
         settleOcclusionCapture(entry, state, null, error);
       }
@@ -4964,6 +4969,7 @@ function attachViewEvents(entry) {
       entry.webMcpState = createWebMcpPageState();
       entry.navigationGeneration++;
       entry.documentVersion++;
+      if (!details.isSameDocument) occlusionReadyContents.delete(webContents);
       // The guest can discard the old surface before capturePage resolves,
       // even for a reload at the same URL. Release the menu and its timers
       // now. A late Viz error belongs to the superseded document.
