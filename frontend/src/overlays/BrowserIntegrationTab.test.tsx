@@ -7,6 +7,7 @@ import { LanguageProvider } from "../i18n";
 import { BrowserIntegrationTab } from "./BrowserIntegrationTab";
 import { BrowserProfileImportDialog } from "./BrowserProfileImportDialog";
 import { BrowserPageActions } from "../panels/BrowserPageActions";
+import { BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, loadBookmarksBarVisibility, saveBookmarksBarVisibility } from "../panels/browser-bookmarks";
 import { useBrowserPageZoom } from "../panels/browser-zoom";
 import * as toast from "./ToastContainer";
 import type { EmbeddedBrowserSettingsSnapshot } from "../desktop/runtime";
@@ -54,6 +55,29 @@ beforeEach(() => {
   useAppStore.setState({ conversationId: "A", pendingConversationSwitchId: null, browserSettingsSection: "general" });
 });
 afterEach(cleanup);
+
+it("leaves the saved bookmark bar mode unchanged and broadcasts only after a successful retry", () => {
+  const changed = vi.fn();
+  const initial = loadBookmarksBarVisibility();
+  const next = initial === "always" ? "never" : "always";
+  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+    throw new DOMException("storage unavailable", "QuotaExceededError");
+  });
+  window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, changed);
+  try {
+    expect(saveBookmarksBarVisibility(next)).toBeNull();
+    expect(loadBookmarksBarVisibility()).toBe(initial);
+    expect(changed).not.toHaveBeenCalled();
+    expect(saveBookmarksBarVisibility(next)).toBe(next);
+    expect(loadBookmarksBarVisibility()).toBe(next);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(changed.mock.calls[0][0].detail).toEqual({ mode: next });
+  } finally {
+    window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, changed);
+    write.mockRestore();
+    saveBookmarksBarVisibility(initial);
+  }
+});
 
 const importableProfile = { source: "chrome", appName: "Google Chrome", profileName: "Personal", profileDirectoryName: "Default", profilePath: "C:/Chrome/Default", rootPath: "C:/Chrome", hasHistory: true };
 

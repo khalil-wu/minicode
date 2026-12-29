@@ -35,6 +35,7 @@
   "browser.bookmarks.savingNotAllowed": "不允许保存书签",
   "browser.bookmarks.unavailable": "书签不可用",
   "browser.bookmarks.visibilityAlways": "始终显示",
+  "browser.bookmarks.visibilityError": "未能保存书签栏显示设置",
   "browserPluginSettings.searchInstalled": "搜索已安装的插件",
   "browserSidebar.contextMenu.inspect": "检查",
   "browserSidebar.zoomBanner.reset": "重置",

@@ -249,11 +249,14 @@ export function loadBookmarksBarVisibility(): BookmarksBarVisibility {
   }
 }
 
-export function saveBookmarksBarVisibility(mode: BookmarksBarMode): BookmarksBarVisibility {
+export function saveBookmarksBarVisibility(mode: BookmarksBarMode): BookmarksBarVisibility | null {
   const normalized = normalizeBookmarksBarVisibility(mode);
   try {
     localStorage.setItem(BOOKMARKS_BAR_MODE_KEY, normalized);
-  } catch {}
+  } catch {
+    // Only notify other surfaces after storage accepted the new mode.
+    return null;
+  }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, { detail: { mode: normalized } }));
   }

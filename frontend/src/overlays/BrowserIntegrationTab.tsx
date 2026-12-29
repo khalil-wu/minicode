@@ -83,14 +83,8 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
     return () => window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBar);
   }, []);
   const updateBookmarksBarVisibility = (next: BookmarksBarVisibility) => {
-    try {
-      const saved = saveBookmarksBarVisibility(next);
-      setBookmarksBarVisibility(saved);
-    } catch {
-      pushToast(
-        locale === "en-US" ? "Could not save bookmarks bar setting" : "未能保存书签栏显示设置",
-        "error",
-      );
+    if (saveBookmarksBarVisibility(next) === null) {
+      pushToast(formatMessage({ id: "browser.bookmarks.visibilityError" }), "error");
     }
   };
   const tRef = useRef(t);

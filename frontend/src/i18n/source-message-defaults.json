@@ -35,6 +35,7 @@
   "browser.bookmarks.savingNotAllowed": "Saving bookmarks is not allowed",
   "browser.bookmarks.unavailable": "Bookmarks unavailable",
   "browser.bookmarks.visibilityAlways": "Always show",
+  "browser.bookmarks.visibilityError": "Could not save bookmarks bar setting",
   "browserPluginSettings.searchInstalled": "Search installed plugins",
   "browserSidebar.contextMenu.inspect": "Inspect",
   "browserSidebar.zoomBanner.reset": "Reset",
