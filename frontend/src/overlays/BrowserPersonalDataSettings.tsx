@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from "react-dom";
 import { Eye, EyeOff, Globe2, MoreHorizontal, Search, X } from "../lib/icons";
 import { XmarkCircleFill } from "../lib/codex-source-icons";
-import { desktop, type BrowserContact, type BrowserPersonalDataState, type BrowserSavedPassword } from "../desktop/runtime";
+import { desktop, type BrowserContact, type BrowserContactSettings, type BrowserPersonalDataState, type BrowserSavedPassword } from "../desktop/runtime";
 import { useI18n, type Translate } from "../i18n";
 import { isImeComposingEvent, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
@@ -229,8 +229,9 @@ export function BrowserPersonalDataSettings(props: { section: ManagementSection;
 function BrowserPersonalDataManagement({ section, active, breadcrumb }: { section: "passwords" | "contacts"; active: boolean; breadcrumb: (current: string) => ReactNode }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<BrowserPersonalDataState>();
-  const [contacts, setContacts] = useState<BrowserContact[]>([]);
+  const [status, setStatus] = useState<BrowserPersonalDataState | BrowserContactSettings>();
+  const contacts = status?.available && "contacts" in status ? status.contacts : [];
+  const savedPasswords = status?.available && "items" in status ? status.items : [];
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [openingPassword, setOpeningPassword] = useState(false);
@@ -310,21 +311,24 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
     let mounted = true;
     setLoading(true); setError("");
     const load = async () => {
-      const settings = await desktop()!.browserPersonalData.listPasswords();
-      if (!mounted) return;
-      setStatus(settings);
-      if (section === "contacts" && settings.available) {
-        const records = await desktop()!.browserPersonalData.listContacts();
-        if (mounted) setContacts(records);
-      } else if (section === "passwords") {
-        setContacts([]);
+      const api = desktop()!.browserPersonalData;
+      if (section === "contacts" && api.getContactSettings) {
+        const settings = await api.getContactSettings();
+        if (mounted) setStatus(settings);
+        return;
       }
+      const settings = await api.listPasswords();
+      if (!mounted) return;
+      if (section === "passwords") return setStatus(settings);
+      // Older preloads only expose the address toggle with password metadata.
+      const { available, contactAutofillEnabled } = settings;
+      const records = available ? await api.listContacts() : [];
+      if (mounted) setStatus({ available, contactAutofillEnabled, contacts: records });
     };
     void load()
       .catch(reason => {
         if (!mounted) return;
         setStatus(undefined);
-        setContacts([]);
         setError(formatPersonalDataError(reason, t, { scope: "action" }).message);
       })
       .finally(() => { if (mounted) setLoading(false); });
@@ -506,12 +510,13 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
   };
 
   const title = section === "passwords" ? t("密码管理器") : t("联系信息");
+  const autofillEnabled = status && "items" in status ? status.passwordAutofillEnabled : status?.contactAutofillEnabled;
   const toggleAutofill = () => void perform(async () => {
     const field = section === "passwords" ? "passwordAutofillEnabled" : "contactAutofillEnabled";
-    setStatus(await desktop()!.browserPersonalData.setAutofillSettings({ [field]: !status![field] }));
+    await desktop()!.browserPersonalData.setAutofillSettings({ [field]: !autofillEnabled });
   });
   const search = query.trim().toLocaleLowerCase();
-  const passwords = status?.items.filter(item => `${item.origin} ${item.username}`.toLocaleLowerCase().includes(search)) ?? [];
+  const passwords = savedPasswords.filter(item => `${item.origin} ${item.username}`.toLocaleLowerCase().includes(search));
   const matchingContacts = contacts.filter(item => Object.values(item).join(" ").toLocaleLowerCase().includes(search));
   const canObservePasswordCount = active && section === "passwords" && !loading && Boolean(status?.available);
   const renderedPasswordCount = passwords.length;
@@ -575,7 +580,7 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
     <header className="settings-page-heading"><div className="settings-page-heading-copy"><h2>{title}</h2></div></header>
     {error && <p role="alert">{error}</p>}
     {loading ? <p role="status">{t("正在加载…")}</p> : status?.available === false ? <p>{t("操作系统安全存储不可用，无法管理浏览器个人数据。")}</p> : !status ? null : <>
-      <div className="settings-card"><div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{section === "passwords" ? t("自动填充密码") : t("保存并填写地址")}</div></div><button type="button" role="switch" className="settings-toggle" aria-label={section === "passwords" ? t("自动填充密码") : t("保存并填写地址")} aria-checked={section === "passwords" ? status.passwordAutofillEnabled : status.contactAutofillEnabled} data-active={section === "passwords" ? status.passwordAutofillEnabled : status.contactAutofillEnabled} disabled={busy || openingPassword} onClick={toggleAutofill}><span /></button></div></div>
+      <div className="settings-card"><div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{section === "passwords" ? t("自动填充密码") : t("保存并填写地址")}</div></div><button type="button" role="switch" className="settings-toggle" aria-label={section === "passwords" ? t("自动填充密码") : t("保存并填写地址")} aria-checked={autofillEnabled} data-active={autofillEnabled} disabled={busy || openingPassword} onClick={toggleAutofill}><span /></button></div></div>
       <div className="settings-search settings-browser-history-search">
         <Search size={16} aria-hidden="true" />
         <input
@@ -664,7 +669,7 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
       <PasswordEditor
         active={active}
         initial={passwordDraft}
-        existingPasswords={status?.items ?? []}
+        existingPasswords={savedPasswords}
         fallbackFocusRef={editorReturnFocusTargetRef}
         onClose={() => setPasswordDraft(null)}
         onViewExistingPassword={recordId => {

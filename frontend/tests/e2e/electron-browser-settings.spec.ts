@@ -10,6 +10,46 @@ async function openBrowserSettings(page: Page) {
   return page.locator(".settings-browser-settings");
 }
 
+test("an empty contact settings page checks storage once and notices revocation on the next visit", async ({ desktop: { app, page } }) => {
+  const settings = await openBrowserSettings(page);
+  const contacts = settings.getByRole("button", { name: /^管理\s*联系信息$/ });
+  const passwords = settings.getByRole("button", { name: /^管理\s*密码管理器$/ });
+  const back = page.locator(".settings-center-main nav").getByRole("button", { name: "浏览器", exact: true });
+  const unavailable = page.getByText("操作系统安全存储不可用，无法管理浏览器个人数据。");
+  await expect(contacts).toBeVisible();
+  // A fresh isolated profile, with only the OS availability probe replaced.
+  const probe = await app.evaluateHandle(({ safeStorage }) => {
+    const original = safeStorage.isEncryptionAvailable;
+    const state = { calls: 0, allowed: true, restore() { safeStorage.isEncryptionAvailable = original; } };
+    safeStorage.isEncryptionAvailable = () => { state.calls++; return state.allowed; };
+    return state;
+  });
+  try {
+    await contacts.click();
+    await expect(page.getByText("尚未保存地址")).toBeVisible();
+    expect(await probe.evaluate(state => state.calls)).toBe(1);
+    await back.click();
+    await probe.evaluate(state => { state.allowed = false; });
+    await contacts.click();
+    await expect(unavailable).toBeVisible();
+    await expect(page.getByRole("switch", { name: "保存并填写地址" })).toHaveCount(0);
+    expect(await probe.evaluate(state => state.calls)).toBe(2);
+    await back.click();
+    await passwords.click();
+    await expect(unavailable).toBeVisible();
+    expect(await probe.evaluate(state => state.calls)).toBe(3);
+    await back.click();
+    await probe.evaluate(state => { state.allowed = true; });
+    await passwords.click();
+    await expect(page.getByText("暂未保存任何密码")).toBeVisible();
+    await expect(page.getByRole("switch", { name: "自动填充密码" })).toBeChecked();
+    expect(await probe.evaluate(state => state.calls)).toBe(4);
+  } finally {
+    await probe.evaluate(state => state.restore());
+    await probe.dispose();
+  }
+});
+
 test("download folder survives a cancelled picker and restart, then resets independently of the prompt", async ({ desktop }) => {
   test.setTimeout(90_000);
   const folder = path.join(desktop.profile, "Test Downloads");

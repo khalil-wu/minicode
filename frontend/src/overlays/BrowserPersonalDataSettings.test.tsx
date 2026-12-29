@@ -15,7 +15,7 @@ import { LanguageProvider } from "../i18n";
 import { clearBrowserData } from "../lib/browser-data";
 import * as toast from "./ToastContainer";
 import { recordQueuedMessageUndo, resetQueuedMessageHistoryForTests, routeQueuedMessageHistory } from "../composer/queued-message-undo";
-import type { BrowserContact, BrowserDataSummary, BrowserDataTimeRange, BrowserSavedPassword } from "../desktop/runtime";
+import type { BrowserContact, BrowserContactSettings, BrowserDataSummary, BrowserDataTimeRange, BrowserSavedPassword } from "../desktop/runtime";
 
 const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmarksStore, bookmarksApi } = vi.hoisted(() => {
   let undoSeq = 0;
@@ -102,6 +102,7 @@ const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmar
   const listPasswords = vi.fn(async () => ({ available: records.available, passwordAutofillEnabled: records.passwordAutofillEnabled,
     contactAutofillEnabled: records.contactAutofillEnabled, items: records.passwords.map(({ id, origin, username }) => ({ id, origin, username })) }));
   const api = { listPasswords,
+    getContactSettings: undefined as undefined | (() => Promise<BrowserContactSettings>),
     listContacts: vi.fn(async () => records.contacts),
     getPassword: vi.fn(async ({ id }: { id: string }) => {
       const found = records.passwords.find(item => item.id === id)!;
@@ -168,6 +169,7 @@ vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable:
 
 beforeEach(() => {
   vi.clearAllMocks();
+  api.getContactSettings = undefined;
   records.passwords = []; records.removedPasswords = []; records.contacts = [];
   records.available = true; records.passwordAutofillEnabled = true; records.contactAutofillEnabled = true;
 });
@@ -228,6 +230,26 @@ it("contact edits save all actual address fields and the autofill switch uses na
   fireEvent.change(screen.getByLabelText("城市"), { target: { value: "Updated City" } });
   fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
   await waitFor(() => expect(api.saveContact).toHaveBeenCalledWith({ ...records.contacts[0], city: "Updated City" }));
+});
+
+it("opens the contact snapshot once, rechecks on return and drops cached addresses on denial", async () => {
+  const contact = { id: "fixture", fullName: "Recheck Contact", organization: "", addressLine1: "", addressLine2: "", city: "", region: "", postalCode: "", country: "", email: "", phone: "" };
+  api.getContactSettings = vi.fn(async () => ({
+    available: records.available, contactAutofillEnabled: false, contacts: records.available ? [contact] : [],
+  }));
+  const view = render(<BrowserPersonalDataSettings section="contacts" active breadcrumb={breadcrumb} />);
+  await screen.findByRole("button", { name: "Recheck Contact" });
+  expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("false");
+  expect(api.getContactSettings).toHaveBeenCalledOnce();
+  view.rerender(<BrowserPersonalDataSettings section="contacts" active={false} breadcrumb={breadcrumb} />);
+  records.available = false;
+  view.rerender(<BrowserPersonalDataSettings section="contacts" active breadcrumb={breadcrumb} />);
+  await screen.findByText("操作系统安全存储不可用，无法管理浏览器个人数据。");
+  expect(screen.queryByText("Recheck Contact")).toBeNull();
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(api.getContactSettings).toHaveBeenCalledTimes(2);
+  expect(api.listContacts).not.toHaveBeenCalled();
+  expect(api.listPasswords).not.toHaveBeenCalled();
 });
 
 it("unavailable OS encryption exposes an explicit unavailable state and never reads contacts or invents records", async () => {

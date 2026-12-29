@@ -722,6 +722,11 @@ export interface BrowserPersonalDataState {
   contactAutofillEnabled: boolean;
   items: BrowserPasswordSummary[];
 }
+export interface BrowserContactSettings {
+  available: boolean;
+  contactAutofillEnabled: boolean;
+  contacts: BrowserContact[];
+}
 export interface BrowserContact {
   id: string;
   fullName: string;
@@ -1811,6 +1816,7 @@ export interface MiniCodeDesktop {
     removePassword(request: { id: string }): Promise<BrowserPasswordRemovalReceipt | void>;
     undoRemovePassword(request?: { token?: string }): Promise<BrowserPasswordSummary>;
     listContacts(): Promise<BrowserContact[]>;
+    getContactSettings?(): Promise<BrowserContactSettings>;
     saveContact(request: Omit<BrowserContact, "id"> & { id?: string }): Promise<void>;
     removeContact(request: { id: string }): Promise<void>;
     setAutofillSettings(patch: { passwordAutofillEnabled?: boolean; contactAutofillEnabled?: boolean }): Promise<BrowserPersonalDataState>;
