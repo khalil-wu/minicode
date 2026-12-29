@@ -4,7 +4,7 @@ import { desktop, desktopNotificationConversationVisible, isDesktop, onEmbeddedB
 import { uploadComposerFiles } from "../composer/uploads";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/open-web-in-browser";
 import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/open-workspace-folder";
-import { openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishSettingsDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
+import { browserSettingsSectionForPath, openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishSettingsDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
 import { openFeedbackDiagnosticsModal, type FeedbackCategory } from "../lib/feedback-diagnostics-navigation";
 import { openMcpAppPanel, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
 import { getAppLocale } from "../i18n";
@@ -985,13 +985,9 @@ export const useDesktopEvents = () => {
               : (SETTINGS_SECTION_MAP[rawSection]
                 || (subpathFirst ? SETTINGS_SECTION_MAP[subpathFirst] : undefined)
                 || "general");
-          if (mappedTab === "browser" && subpathFirst) {
-            const validBrowserSections = new Set(["general", "history", "downloads", "passwords", "contacts", "sites", "extensions"]);
-            if (validBrowserSections.has(subpathFirst)) {
-              useAppStore.getState().setBrowserSettingsSection(
-                subpathFirst as "general" | "history" | "downloads" | "passwords" | "contacts" | "sites" | "extensions",
-              );
-            }
+          if (mappedTab === "browser") {
+            const section = browserSettingsSectionForPath(subpathFirst || "general");
+            if (section) useAppStore.getState().setBrowserSettingsSection(section);
           }
           const searchQuery = target.params?.search || target.params?.q || target.params?.query || "";
           openSettings(mappedTab, searchQuery ? { integrationSearch: searchQuery } : undefined);

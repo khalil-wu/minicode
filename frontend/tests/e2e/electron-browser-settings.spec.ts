@@ -157,6 +157,17 @@ test("browser deep links switch between the default and local URL rows without d
   await expect(page.locator("#browser-local-url-target")).toBeFocused();
   await page.getByRole("button", { name: "管理浏览历史", exact: true }).click();
   await expect(page.getByRole("region", { name: "浏览历史记录", exact: true })).toHaveCount(1);
+  await open("/bookmarks#browser-bookmarks");
+  await expect(page.locator("#browser-bookmarks")).toBeFocused();
+  await expect(page.getByRole("region", { name: "书签", exact: true })).toHaveCount(1);
+  const query = page.getByRole("textbox", { name: "搜索书签" });
+  await query.fill("guide");
+  await open("#browser-browsing-history");
+  await expect(page.locator("#browser-browsing-history")).toBeFocused();
+  await open("/bookmarks");
+  await expect(query).toHaveValue("");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("browser-open-bookmarks-manager")).toBeVisible();
   await open("/link-destinations");
   await expect(page.locator("#browser-web-default button")).toBeVisible();
   await page.keyboard.press("Escape");

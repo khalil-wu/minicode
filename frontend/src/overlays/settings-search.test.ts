@@ -182,6 +182,8 @@ describe("Native Settings search destinations", () => {
     });
     expect(browser.find(entry => entry.title === "本地 URL 打开位置")?.description).toBe("本地开发站点默认打开位置");
     expect(browser.find(entry => entry.title === "显示完整 URL")?.description).toBe("在地址栏中显示路径、查询参数和片段");
+    expect(browser.find(entry => entry.title === "书签")?.settingId).toBe("browser-bookmarks");
+    expect(browser.find(entry => entry.title === "浏览历史记录")?.settingId).toBe("browser-browsing-history");
     expect(browser.find(entry => entry.title === "显示书签栏")?.settingId).toBe("browser-bookmarks-bar");
     expect(browser.find(entry => entry.title === "浏览数据")?.description).toBe("清除应用内浏览器中的浏览历史记录、网站数据、缓存和下载历史记录");
     expect(browser.find(entry => entry.title === "浏览历史记录")?.description).toBe("查看和管理在内置浏览器中访问过的页面");

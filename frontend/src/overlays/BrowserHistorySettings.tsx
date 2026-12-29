@@ -55,14 +55,14 @@ function toggleDay(days: Set<string> | null, day: string, first?: string) {
 }
 
 // T0yn.I → XYv8.u + fcHg.V. Both enabled controls return to the browser page.
-export function BrowserSettingsToolbar({ active, panelToolbar, onBack, current }: Navigation & { current: string }) {
+export function BrowserSettingsToolbar({ active, panelToolbar, onBack, current, backTestId }: Navigation & { current: string; backTestId?: string }) {
   const { t, formatMessage } = useI18n();
   if (!active) return null;
   const back = formatMessage({ id: "settings.browserUse.browserSettings.navigation.back" });
   const forward = formatMessage({ id: "settings.browserUse.browserSettings.navigation.forward" });
   const toolbar = <div className="settings-history-toolbar">
     <div className="settings-history-arrows">
-      <button type="button" aria-label={back} title={back} onClick={onBack}><SettingsSourceIcon icon="settingsBack" /></button>
+      <button type="button" data-testid={backTestId} aria-label={back} title={back} onClick={onBack}><SettingsSourceIcon icon="settingsBack" /></button>
       <button type="button" aria-label={forward} title={forward} disabled><SettingsSourceIcon icon="settingsBack" /></button>
     </div>
     <nav aria-label={formatMessage({ id: "toolbarBreadcrumb.label" })}>

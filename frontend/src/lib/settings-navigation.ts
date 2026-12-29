@@ -1,6 +1,6 @@
 import { useAppStore } from "../stores";
 import type { Tab } from "../overlays/settings-shared";
-import type { RightStackTab } from "../stores/types";
+import type { RightStackTab, UISlice } from "../stores/types";
 import { isCompactWorkbenchViewport } from "../stores/shared-helpers";
 
 export interface SettingsReturnFocus {
@@ -23,6 +23,16 @@ export interface SettingsDeepLinkIntent {
   app?: string;
   params?: Record<string, string>;
   hash?: string;
+}
+
+// 49173 CBcf.s8. Older desktop links also used the internal contacts/sites names.
+export function browserSettingsSectionForPath(path: string): UISlice["browserSettingsSection"] | undefined {
+  switch (path) {
+    case "contact-info": return "contacts";
+    case "site-settings": return "sites";
+    case "general": case "history": case "downloads": case "bookmarks": case "passwords":
+    case "contacts": case "sites": case "extensions": case "link-destinations": return path;
+  }
 }
 
 export interface PluginDeepLinkIntent {
