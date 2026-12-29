@@ -1,5 +1,6 @@
 import { expect, type ElectronApplication, type Page, type TestInfo } from "@playwright/test";
-import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { test } from "./fixtures/desktop-session";
 
@@ -16,18 +17,39 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
 
 async function browserFixture(app: ElectronApplication, page: Page) {
   app.context().on("dialog", dialog => { expect(dialog.type()).toBe("beforeunload"); });
-  const server = createServer((_request, response) => {
+  const hits: string[] = [];
+  const server = createServer((request, response) => {
+    const route = request.url!;
+    hits.push(route);
+    if (route === "/ongoing") {
+      response.writeHead(200, {
+        "content-disposition": 'attachment; filename="ongoing.txt"',
+        "content-length": 65536,
+        "content-type": "text/plain",
+      });
+      response.write(Buffer.alloc(4096, "x"));
+      return;
+    }
+    if (route === "/file") {
+      response.writeHead(200, { "content-disposition": 'attachment; filename="fixture.txt"', "content-type": "text/plain" });
+      response.end("Local browser fixture\n");
+      return;
+    }
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    response.end("<!doctype html><title>Permission fixture</title><h1>Browser page</h1>");
+    response.end(`<!doctype html><title>${route === "/" ? "Permission fixture" : "Document " + route}</title>
+${route === "/" ? "" : '<p>Test case, test case.</p><a href="/file">Download</a><a href="/ongoing">Save ongoing</a><input aria-label="Draft">'}`);
   });
   await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
   const origin = "http://127.0.0.1:" + (server.address() as { port: number }).port;
+  const navigate = async (to: string) => {
+    await address(page).fill(origin + to);
+    await address(page).press("Enter");
+  };
   const start = async () => {
     await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
     await page.waitForFunction(() => (window as any).__zustandStore.getState().conversationId);
     await page.keyboard.press("ControlOrMeta+t");
-    await address(page).fill(origin + "/");
-    await address(page).press("Enter");
+    await navigate("/");
     await expect(page.getByRole("tab", { name: /Permission fixture/ })).toBeVisible();
     const guest = app.context().pages().find(candidate => candidate.url() === origin + "/");
     if (!guest) throw new Error("Native browser fixture is missing");
@@ -40,7 +62,7 @@ async function browserFixture(app: ElectronApplication, page: Page) {
     server.closeAllConnections();
     if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
   };
-  return { origin, start, close };
+  return { origin, start, navigate, close, hits };
 }
 
 async function options(page: Page, item: string, parent?: string) {
@@ -113,5 +135,337 @@ test("the single screenshot menu item copies the guest and can retry after a cli
     }
   } finally {
     await fixture.close();
+  }
+});
+
+// Stop at native OS boundaries. Everything up to shell/clipboard receives
+// the real active tab or downloaded path through the production IPC handlers.
+async function holdOsActions(app: ElectronApplication) {
+  const state = await app.evaluateHandle(({ app, shell, clipboard }) => {
+    const original = { openExternal: shell.openExternal, openPath: shell.openPath,
+      showItemInFolder: shell.showItemInFolder, writeText: clipboard.writeText };
+    const actions: [string, string][] = [];
+    shell.openExternal = async url => { actions.push(["external", url]); };
+    shell.openPath = async file => { actions.push(["open", file]); return ""; };
+    shell.showItemInFolder = file => { actions.push(["reveal", file]); };
+    clipboard.writeText = value => { actions.push(["copy", value]); };
+    return { original, actions, folder: app.getPath("downloads") };
+  });
+  return {
+    actions: () => state.evaluate(s => s.actions),
+    folder: await state.evaluate(s => s.folder),
+    restore: async () => {
+      await app.evaluate(({ shell, clipboard }, { original }) => {
+        shell.openExternal = original.openExternal;
+        shell.openPath = original.openPath;
+        shell.showItemInFolder = original.showItemInFolder;
+        clipboard.writeText = original.writeText;
+      }, state);
+      await state.dispose();
+    },
+  };
+}
+
+test("downloads expose the saved file, folder and link and remove only the record", async ({ desktop: { app, page, profile } }, info) => {
+  const folder = path.join(profile, "downloads");
+  await mkdir(folder);
+  await app.evaluate(({ app }, folder) => app.setPath("downloads", folder), folder);
+  const fixture = await browserFixture(app, page);
+  const os = await holdOsActions(app);
+  try {
+    const guest = await fixture.start();
+    const downloads = button(page, "下载");
+    const popover = page.getByRole("dialog", { name:"浏览器下载" });
+    await downloads.click();
+    await expect(popover).toContainText("暂无下载记录");
+    await button(page,"打开下载文件夹").click();
+    await expect.poll(os.actions).toContainEqual(["open", os.folder]);
+    await button(page,"关闭下载列表").click();
+    await expect(popover).toBeHidden();
+    await expect(downloads).toBeFocused();
+    await fixture.navigate("/download");
+    await guest.getByRole("link", { name: "Download" }).click();
+    const file = path.join(os.folder, "fixture.txt");
+    await expect.poll(() => readFile(file, "utf8").catch(() => null), {timeout:15_000}).toBe("Local browser fixture\n");
+    await downloads.click();
+    const row = popover.locator('[data-download-state="completed"]');
+    await expect(row).toContainText("fixture.txt");
+    await screenshot(page,info,"browser-downloads");
+    for (const [name, action, value] of [["打开","open",file],["在文件夹中显示 fixture.txt","reveal",file],["复制 fixture.txt 链接","copy",fixture.origin+"/file"]]) {
+      await row.getByRole("button",{name, exact:true}).click();
+      await expect.poll(os.actions).toContainEqual([action,value]);
+    }
+    await row.getByRole("button",{name:"移除 fixture.txt"}).click();
+    await expect(popover).toContainText("暂无下载记录");
+    await page.keyboard.press("Escape");
+    await expect(popover).toBeHidden();
+    expect(await readFile(file,"utf8")).toBe("Local browser fixture\n");
+    await guest.getByRole("link", { name: "Save ongoing" }).click();
+    await downloads.click();
+    const active = popover.locator('[data-downloads-group="active"]');
+    await active.getByRole("button", { name: "暂停 ongoing.txt" }).click({ timeout: 10_000 });
+    await expect(active).toContainText("已暂停");
+    await screenshot(page,info,"browser-download-paused");
+    await active.getByRole("button", { name: "恢复 ongoing.txt" }).click();
+    await expect(active.getByRole("button", { name: "暂停 ongoing.txt" })).toBeVisible();
+    await active.getByRole("button", { name: "取消 ongoing.txt" }).click();
+    await expect(active).toBeHidden();
+    await expect(popover.locator('[data-download-state="cancelled"]')).toContainText("已取消");
+    await popover.getByRole("button", { name: "清空已完成" }).click();
+    await expect(popover).toContainText("暂无下载记录");
+    await expect(readFile(path.join(os.folder, "ongoing.txt"))).rejects.toMatchObject({ code:"ENOENT" });
+    await expect(readFile(file, "utf8")).resolves.toBe("Local browser fixture\n");
+    await writeFile(info.outputPath("downloads.json"), JSON.stringify({ actions: await os.actions(), hits:fixture.hits }));
+  } finally {
+    try { await os.restore(); } finally { await fixture.close(); }
+  }
+});
+
+test("more actions find text, adjust zoom, rotate the device viewport and return to the page", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/options");
+    await guest.getByRole("textbox",{name:"Draft"}).fill("still editing");
+    const more = button(page,"浏览器选项");
+    const menu = page.getByRole("menu", { name: "浏览器选项" });
+    const openMenu = async () => {
+      await more.click();
+      await expect(menu).toBeVisible();
+    };
+    await openMenu();
+    const labels = await menu.locator('[role^=menuitem]').allTextContents();
+    await screenshot(page,info,"browser-more");
+    const zoom = menu.locator(".mc-browser-zoom-row");
+    await expect(zoom).toContainText("100%");
+    await zoom.getByRole("button",{name:"放大"}).click();
+    await expect(zoom).not.toContainText("100%");
+    await zoom.getByRole("button",{name:"缩小"}).click();
+    await expect(zoom).toContainText("100%");
+    await zoom.getByRole("button",{name:"缩小"}).click();
+    await zoom.getByRole("button",{name:"重置"}).click();
+    await expect(zoom).toContainText("100%");
+    await page.keyboard.press("Escape");
+    await expect(more).toBeFocused();
+    await openMenu();
+    await menu.getByRole("menuitem", {name:"在页面中查找"}).click();
+    const search = page.getByRole("textbox", {name:"在页面中查找"});
+    await search.fill("test case");
+    await expect(page.locator(".mc-browser-find")).toContainText(/1\s*\/\s*2/);
+    const findMetrics = await page.locator(".mc-browser-find").evaluate(node => [...node.querySelectorAll("button,input")].map(el => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+      return [el.ariaLabel,r.x,r.y,r.width,r.height,hit?.tagName,hit?.getAttribute("class"),hit?.closest("button")?.ariaLabel,el.contains(hit)];
+    }));
+    expect(findMetrics).toHaveLength(4);
+    expect(findMetrics.every(row => row.at(-1) === true)).toBe(true);
+    const banner = page.locator(".mc-browser-zoom-banner");
+    const findBar = page.locator(".mc-browser-find");
+    await expect(banner).toBeVisible();
+    const bannerBox = (await banner.boundingBox())!;
+    const findBox = (await findBar.boundingBox())!;
+    expect(bannerBox.y).toBeGreaterThanOrEqual(findBox.y + findBox.height);
+    await screenshot(page,info,"browser-find-after");
+    await findBar.getByRole("button", { name: "下一个匹配项" }).click();
+    await expect(findBar).toContainText(/2\s*\/\s*2/);
+    await findBar.getByRole("button", { name: "上一个匹配项" }).click();
+    await expect(findBar).toContainText(/1\s*\/\s*2/);
+    await findBar.getByRole("button", { name: "关闭" }).click();
+    await expect(search).toBeHidden();
+    await openMenu();
+    await menu.getByRole("menuitem", { name: "在页面中查找" }).click();
+    await search.fill("test case");
+    await expect(findBar).toContainText(/1\s*\/\s*2/);
+    await search.press("Enter");
+    await expect(page.locator(".mc-browser-find")).toContainText(/2\s*\/\s*2/);
+    await search.press("Shift+Enter");
+    await search.press("Escape");
+    await expect(search).toBeHidden();
+    await openMenu();
+    await menu.getByRole("menuitem",{name:"设备工具栏"}).hover();
+    await page.getByRole("menuitem",{name:"显示设备工具栏"}).click();
+    const viewport = page.getByRole("group",{name:"设备工具栏"});
+    await expect(viewport).toBeVisible();
+    const width = viewport.getByRole("spinbutton",{name:"视口宽度"});
+    const height = viewport.getByRole("spinbutton",{name:"视口高度"});
+    await width.fill("420");
+    await width.press("Enter");
+    await height.fill("620");
+    await height.press("Enter");
+    await viewport.getByRole("button",{name:"旋转视口"}).click();
+    await expect(width).toHaveValue("620");
+    await expect(height).toHaveValue("420");
+    await screenshot(page,info,"browser-device");
+    await viewport.getByRole("button",{name:"退出设备工具栏模式"}).click();
+    await expect(viewport).toBeHidden();
+    await expect(guest.getByRole("textbox",{name:"Draft"})).toHaveValue("still editing");
+    await writeFile(info.outputPath("panel.json"), JSON.stringify({ labels, hits:fixture.hits, findMetrics, bannerBox, findBox }));
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("device toolbar presets, limits, drag handles and new tab preferences affect only their intended page", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  try {
+    const guest = await fixture.start();
+    const toolbar = page.getByRole("group", { name: "设备工具栏" });
+    await options(page, "显示设备工具栏", "设备工具栏");
+    const width = toolbar.getByRole("spinbutton", { name: "视口宽度" });
+    const height = toolbar.getByRole("spinbutton", { name: "视口高度" });
+    const preset = toolbar.getByRole("combobox", { name: "设备视口" });
+    const zoom = toolbar.getByRole("combobox", { name: "浏览器缩放" });
+    // Codex 49173, webview 182679/H4DP. Check the complete named preset list.
+    const presets = [
+      ["4k", 2560, 1440], ["laptop-l", 1440, 900], ["laptop", 1024, 768],
+      ["surface-pro-7", 912, 1368], ["ipad-air", 820, 1180], ["ipad-mini", 768, 1024],
+      ["surface-duo", 540, 720], ["iphone-15-pro-max", 430, 932], ["pixel-8", 412, 915],
+      ["iphone-15-pro", 393, 852], ["samsung-galaxy-s24-ultra", 384, 824], ["iphone-se", 375, 667],
+    ] as const;
+    await expect(width).toHaveValue("390");
+    await expect(height).toHaveValue("844");
+    await expect(preset.locator("option")).toHaveCount(1 + presets.length);
+    for (const [id, w, h] of presets) {
+      await preset.selectOption(id);
+      await expect(width).toHaveValue(String(w));
+      await expect(height).toHaveValue(String(h));
+      await expect(page.locator(".mc-browser-device-handles")).toBeHidden();
+    }
+    await toolbar.getByRole("button", { name: "旋转视口" }).click();
+    await expect(preset).toHaveValue("iphone-se");
+    await expect(width).toHaveValue("667");
+    await expect(height).toHaveValue("375");
+    await width.fill("1");
+    await width.press("Enter");
+    await expect(width).toHaveValue("240");
+    await expect(preset).toHaveValue("responsive");
+    await height.fill("5000");
+    await height.press("Enter");
+    await expect(height).toHaveValue("4096");
+    await width.fill("320");
+    await width.press("Enter");
+    await height.fill("480");
+    await height.press("Enter");
+    await zoom.selectOption("125");
+    await expect(zoom).toHaveValue("125");
+    await expect(page.locator(".mc-browser-zoom-banner")).toBeHidden();
+    await zoom.selectOption("100");
+    await expect(zoom).toHaveValue("100");
+    const changes = [
+      ["从左边缘调整设备视口大小", -5, 0], ["从右边缘调整设备视口大小", 5, 0], ["从底部边缘调整设备视口大小", 0, 5],
+      ["从左下角调整设备视口大小", -5, 5], ["从右下角调整设备视口大小", 5, 5],
+    ] as const;
+    for (const [name, dx, dy] of changes) {
+      const w = Number(await width.inputValue()), h = Number(await height.inputValue());
+      const handle = button(page, name);
+      await handle.hover({ timeout: 6000 });
+      const rect = (await handle.boundingBox())!;
+      await page.mouse.down();
+      try {
+        await page.mouse.move(rect.x + rect.width / 2 + dx, rect.y + rect.height / 2 + dy);
+      } finally { await page.mouse.up(); }
+      await expect(width).toHaveValue(String(w + 2 * Math.abs(dx)));
+      await expect(height).toHaveValue(String(h + dy));
+    }
+    await screenshot(page, info, "browser-device-resized");
+    await options(page, "隐藏设备工具栏", "设备工具栏");
+    await expect(toolbar).toBeHidden();
+    const preference = () => page.evaluate(async () =>
+      (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSettings({ url: "" })).deviceToolbarAlwaysOnNewTabs);
+    const changePreference = async (enabled: boolean) => {
+      await button(page, "浏览器选项").click();
+      await page.getByRole("menuitem", { name: "设备工具栏", exact: true }).hover();
+      const check = page.getByRole("menuitemcheckbox", { name: "始终在新标签页中显示" });
+      await expect(check).toHaveAttribute("aria-checked", String(!enabled));
+      await check.click();
+      await expect.poll(preference).toBe(enabled);
+    };
+    await changePreference(true);
+    await expect(toolbar).toBeHidden();
+    await page.keyboard.press("ControlOrMeta+t");
+    await fixture.navigate("/device");
+    await expect(toolbar).toBeVisible();
+    await changePreference(false);
+    await expect(toolbar).toBeVisible();
+    await page.getByRole("tab", { name: /Permission fixture/ }).click();
+    await expect(toolbar).toBeHidden();
+    await expect(guest).toHaveURL(fixture.origin + "/");
+    await writeFile(info.outputPath("device.json"), JSON.stringify({ presets, changes, hits: fixture.hits }));
+  } finally { await fixture.close(); }
+});
+
+test("settings destinations return to the active page and clearing only history preserves site data", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  // Exercise the system-vault-unavailable state without querying the host keychain.
+  const vault = await app.evaluateHandle(({ safeStorage }) => {
+    const original = safeStorage.isEncryptionAvailable;
+    safeStorage.isEncryptionAvailable = () => false;
+    return { original };
+  });
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/settings");
+    await expect(guest).toHaveTitle("Document /settings");
+    await guest.evaluate(() => { document.cookie = "fixture=present; Path=/"; });
+    const summary = () => page.evaluate(() =>
+      (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getBrowsingDataSummary("allTime"));
+    await expect.poll(summary).toMatchObject({ history: { siteCount: 1 }, siteData: { siteCount: 1 } });
+    const general = page.locator(".settings-browser-settings");
+    for (const [item, section] of [["历史记录", "浏览历史"], ["下载", "下载记录"], ["密码管理器", "密码管理器"], ["联系信息", "联系信息"]]) {
+      const personal = item === "密码管理器" || item === "联系信息";
+      await options(page, item, personal ? "密码和自动填充" : undefined);
+      const target = page.getByRole("region", { name: section, exact: true });
+      await expect(target).toBeVisible();
+      if (item === "历史记录") await expect(target).toContainText("Document /settings");
+      if (personal) await expect(target).toContainText("操作系统安全存储不可用");
+      await page.keyboard.press("Escape");
+      await expect(general).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(general).toBeHidden();
+      await expect(address(page)).toBeVisible();
+      await expect(guest).toHaveURL(fixture.origin + "/settings");
+    }
+    await options(page, "浏览器设置");
+    await expect(general).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(general).toBeHidden();
+    const dialog = page.getByRole("dialog", { name: "清除浏览数据" });
+    await options(page, "清除浏览数据");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("checkbox")).toHaveCount(6);
+    await expect(dialog.getByRole("checkbox", { name: /自动填充表单数据/ })).toBeDisabled();
+    const remove = dialog.getByRole("button", { name: "删除数据" });
+    for (const range of ["过去 1 小时", "过去 24 小时", "过去 7 天", "过去 4 周", "所有时间"]) {
+      const option = dialog.getByRole("button", { name: range, exact: true });
+      await option.click({ timeout: 7000 });
+      await expect(option).toHaveAttribute("aria-pressed", "true");
+      await expect(dialog.getByRole("group", { name: "数据类型" })).not.toHaveAttribute("aria-busy", "true");
+    }
+    await screenshot(page, info, "browser-clear-data");
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await expect(dialog).toBeHidden();
+    await options(page, "清除浏览数据");
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    const before = await summary();
+    expect(before).toMatchObject({ history: { siteCount: 1 }, siteData: { siteCount: 1 } });
+    await options(page, "清除浏览数据");
+    await dialog.getByRole("button", { name: "所有时间" }).click();
+    for (const label of [/Cookie/, /缓存的图片和文件/, /下载历史记录/, /浏览历史/]) {
+      await dialog.getByRole("checkbox", { name: label }).uncheck();
+    }
+    await expect(remove).toBeDisabled();
+    await dialog.getByRole("checkbox", { name: /浏览历史/ }).check();
+    await remove.click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(summary).toMatchObject({ history: { siteCount: 0 }, siteData: { siteCount: 1 } });
+    expect(await guest.evaluate(() => document.cookie)).toContain("fixture=present");
+    await writeFile(info.outputPath("settings.json"), JSON.stringify({ before, after: await summary(), hits: fixture.hits }));
+  } finally {
+    try {
+      await app.evaluate(({ safeStorage }, state) => { safeStorage.isEncryptionAvailable = state.original; }, vault);
+      await vault.dispose();
+    } finally { await fixture.close(); }
   }
 });
