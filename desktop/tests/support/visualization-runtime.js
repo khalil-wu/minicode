@@ -1,5 +1,6 @@
 "use strict";
 const { desktopRoot } = require("./desktop");
+const { isolatedElectronArgs } = require("./isolated-electron");
 
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
@@ -165,9 +166,9 @@ async function runVisualizationProbe(runtime, probeFile, reportFile) {
   const electronArgs = [
     "--disable-gpu",
     "--no-sandbox",
-    `--user-data-dir=${userDataDir}`,
+    ...(process.platform === "darwin" ? [] : [`--user-data-dir=${userDataDir}`]),
     `--disk-cache-dir=${diskCacheDir}`,
-    probeFile,
+    ...isolatedElectronArgs(probeFile, userDataDir),
   ];
 
   let spawnCmd = electronPath;

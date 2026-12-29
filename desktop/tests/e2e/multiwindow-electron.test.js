@@ -1,5 +1,6 @@
 "use strict";
 const { desktopRoot } = require("../support/desktop");
+const { isolatedElectronArgs } = require("../support/isolated-electron");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -197,7 +198,7 @@ if (process.env.MINICODE_MULTIWINDOW_TEST_CHILD === "1") {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-multiwindow-e2e-"));
     const env = { ...process.env, MINICODE_MULTIWINDOW_TEST_CHILD: "1", MINICODE_MULTIWINDOW_TEST_PROFILE: profile };
     delete env.ELECTRON_RUN_AS_NODE;
-    const child = spawn(require("electron"), [__filename], { env, cwd: desktopRoot, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(require("electron"), isolatedElectronArgs(__filename, profile), { env, cwd: desktopRoot, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     child.stdout.on("data", (value) => { output += value; }); child.stderr.on("data", (value) => { output += value; });
     const timer = setTimeout(() => child.kill(), 50000);
