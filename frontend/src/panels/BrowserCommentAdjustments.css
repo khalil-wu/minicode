@@ -166,7 +166,7 @@
   background: color-mix(in srgb, var(--codex-ring-secondary) 14%, var(--codex-surface-elevated-secondary));
 }
 .mc-tweak-spacing { grid-column: 1 / -1; justify-content: space-between; align-items: flex-start; gap: 6px; }
-#root .mc-tweak-spacing > button { margin: 2.7px 0 0 -4px; padding: 2px 4px; gap: 4px; border-radius: 4px; color: var(--text-secondary); }
+#root .mc-tweak-spacing > button { margin: calc(12px - 0.5lh) 0 0 -4px; padding: 2px 4px; gap: 4px; border-radius: 4px; color: var(--text-secondary); }
 .mc-tweak-frame[data-kind="sides"] { max-width: 204px; padding: 0; }
 .mc-tweak-frame[data-kind="sides"] > span { min-width: 0; flex: 1; display: flex; }
 .mc-tweak-frame[data-kind="sides"] > span + span { box-shadow: inset 1px 0 var(--codex-border-subtle); }

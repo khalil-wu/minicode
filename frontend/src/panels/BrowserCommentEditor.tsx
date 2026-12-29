@@ -1,10 +1,9 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
-import type { BrowserCommentOverlaySession, BrowserDesignEdits, BrowserOverlayAnchor, BrowserSavedComment } from "../desktop/runtime";
-import { useI18n } from "../i18n";
+import type { BrowserCommentOverlaySession, BrowserDesignEdits, BrowserOverlayAnchor } from "../desktop/runtime";
+import type { CommentBaseline, CommentMessage, CommentOffset } from "./browser-comment-view";
 import { ArrowUpMedium } from "../lib/codex-source-icons";
 import { ResourceRawCloseIcon } from "../lib/conversation-resource-icons";
 import { GoalClearIcon } from "../composer/goal-source-icons";
-import { isMacShortcutPlatform } from "../lib/shortcut-context";
 import { browserCommentPlacement, clampBrowserCommentDrag } from "./browser-comment-placement";
 import "./BrowserCommentEditor.css";
 
@@ -25,8 +24,13 @@ interface Props {
   changed?: boolean;
   blocked?: boolean;
   inline?: boolean;
+  clippedViewport?: boolean;
   edits?: BrowserDesignEdits;
-  saved?: BrowserSavedComment;
+  saved?: CommentBaseline;
+  formatMessage: CommentMessage;
+  mac: boolean;
+  initialOffset?: CommentOffset;
+  onMove?: (offset: CommentOffset) => void;
 }
 
 function sameEdits(current?: BrowserDesignEdits, saved?: BrowserDesignEdits) {
@@ -40,9 +44,8 @@ function sameEdits(current?: BrowserDesignEdits, saved?: BrowserDesignEdits) {
 // Browser selection and admission stay with the existing native overlay.
 export function BrowserCommentEditor({
   session, stage, value, busy, canSend, onChange, onSubmit, onCancel, onDelete, onHover, onRemove, onAdjust, adjustments,
-  changed = false, blocked = false, inline = false, edits, saved,
+  changed = false, blocked = false, inline = false, edits, saved, formatMessage, mac, initialOffset, onMove, clippedViewport,
 }: Props) {
-  const { formatMessage } = useI18n();
   const card = useRef<HTMLFormElement>(null);
   const measure = useRef<HTMLSpanElement>(null);
   const reflow = useRef<(() => void) | null>(null);
@@ -85,9 +88,9 @@ export function BrowserCommentEditor({
       if (card.current === node) node.style.animation = "mc-browser-comment-shake 900ms linear both";
     });
   };
-  const modifier = (event: { metaKey: boolean; ctrlKey: boolean }) => isMacShortcutPlatform() ? event.metaKey : event.ctrlKey;
+  const modifier = (event: { metaKey: boolean; ctrlKey: boolean }) => mac ? event.metaKey : event.ctrlKey;
 
-  const offset = useRef({ x: 0, y: 0 });
+  const offset = useRef(initialOffset ?? { x: 0, y: 0 });
   const placement = useRef({ x: 0, y: 0, width: 0, height: 0, cardWidth: 0, cardHeight: 0 });
   const drag = useRef<{ id: number; x: number; y: number; dx: number; dy: number; moved: boolean } | null>(null);
   const move = (x: number, y: number) => {
@@ -111,10 +114,11 @@ export function BrowserCommentEditor({
       if (backdrop.current) {
         // 49173 edc / edh keeps the remaining app controls and each
         // outer window resize edge available to their normal consumers.
-        const left = bounds.left <= 0 ? 8 : 0;
-        const top = bounds.top <= 0 ? 8 : 0;
-        const right = bounds.right >= innerWidth ? 8 : 0;
-        const bottom = bounds.bottom >= innerHeight ? 8 : 0;
+        const inset = clippedViewport ? 0 : 8;
+        const left = bounds.left <= 0 ? inset : 0;
+        const top = bounds.top <= 0 ? inset : 0;
+        const right = bounds.right >= innerWidth ? inset : 0;
+        const bottom = bounds.bottom >= innerHeight ? inset : 0;
         Object.assign(backdrop.current.style, {
           left: bounds.left + left - parent.left + "px",
           top: bounds.top + top - parent.top + "px",
@@ -146,11 +150,12 @@ export function BrowserCommentEditor({
     const children = new MutationObserver(update);
     children.observe(surface, { childList: true });
     return () => { reflow.current = null; observer.disconnect(); children.disconnect(); };
-  }, [stage, focus, editing, multi, adjustable, adjusting, inline]);
+  }, [stage, focus, editing, multi, adjustable, adjusting, inline, clippedViewport]);
   useLayoutEffect(() => { reflow.current?.(); }, [value]);
 
   const release = (e: PointerEvent<HTMLFormElement>) => {
     if (drag.current?.id !== e.pointerId) return;
+    if (drag.current.moved) onMove?.(offset.current);
     drag.current = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
   };

@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserCommentOverlaySession, BrowserDesignEdits, BrowserSavedComment } from "../desktop/runtime";
 import { BrowserCommentEditor } from "./BrowserCommentEditor";
 
-vi.mock("../i18n", () => ({ useI18n: () => ({ formatMessage: ({ id }: { id: string }) => id }) }));
 const anchor = { id: "target", selector: "#target" };
 const session: BrowserCommentOverlaySession = {
   sessionId: "active", text: "", url: "https://example.test/", primaryAnchor: anchor,
@@ -20,6 +19,7 @@ const saved: BrowserSavedComment = {
 };
 const cancel = vi.fn();
 const props = {
+  mac: true, formatMessage: ({ id }: { id: string }) => id,
   inline: true, stage: { current: null }, session, busy: false, value: "", canSend: true, onCancel: cancel,
   onChange: vi.fn(), onSubmit: vi.fn(), onDelete: vi.fn(), onHover: vi.fn(), onRemove: vi.fn(),
 };

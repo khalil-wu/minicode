@@ -2,7 +2,7 @@
 
 // Codex 49173 JbtR.g / s2iK.q. This preload belongs only to the fixed local
 // annotation toolbar. No API, token, or page content is exposed to a guest.
-const { ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer } = require("electron");
 const byId = id => document.getElementById(id);
 let current;
 let modifier = false;
@@ -52,7 +52,34 @@ function paint(state) {
   post("size", { width: byId("bar").getBoundingClientRect().width });
 }
 
-window.addEventListener("DOMContentLoaded", () => {
+// Only the fixed local zaJQ.K editor document receives a presentation
+// bridge. Neither the IPC event nor the token crosses isolated worlds.
+if (location.protocol === "file:" && location.pathname.endsWith("/browser-comment-editor.html")) {
+  let apply, trusted = false;
+  for (const type of ["click", "keydown", "mouseup", "pointerup"]) {
+    window.addEventListener(type, event => {
+      trusted = event.isTrusted;
+      setTimeout(() => { trusted = false; }, 0);
+    }, true);
+  }
+  ipcRenderer.on("minicode:browserAnnotation:command", (_event, state) => {
+    if (state?.type !== "annotation-toolbar" || !state.editor) return;
+    current = state;
+    apply?.(state.editor);
+  });
+  contextBridge.exposeInMainWorld("browserCommentView", {
+    isMac,
+    listen: callback => {
+      if (apply || typeof callback !== "function") return;
+      apply = callback;
+      if (current) apply(current.editor);
+    },
+    notify: control => {
+      if (!trusted && !["mounted", "move", "update-text", "preview-comment"].includes(control?.action)) return;
+      post("editor", { control });
+    },
+  });
+} else window.addEventListener("DOMContentLoaded", () => {
   ipcRenderer.on("minicode:browserAnnotation:command", (_event, state) => {
     if (state.type === "annotation-toolbar") paint(state);
   });

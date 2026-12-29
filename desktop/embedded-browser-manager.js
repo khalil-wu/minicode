@@ -32,7 +32,9 @@ const { createCommentPreviews } = require("./browser-comment-preview");
 const commentPreviews = createCommentPreviews(BrowserWindow);
 const { createCommentAdjustments, rememberTarget } = require("./browser-annotation-adjustments");
 const { createAnnotationToolbars } = require("./browser-annotation-toolbar");
-const annotationToolbars = createAnnotationToolbars(WebContentsView, session);
+const annotationToolbars = createAnnotationToolbars(WebContentsView, session, () => app?.isPackaged
+  ? path.join(process.resourcesPath, "frontend", "dist")
+  : path.dirname(process.env.MINICODE_FRONTEND_DIST_FILE || path.resolve(__dirname, "../frontend/dist/index.html")));
 const { isConnectorOAuthCallbackUrl } = require("./deep-link");
 const {
   normalizeHostnameForPolicy: normalizeNetworkHost,
@@ -4494,7 +4496,7 @@ function syncViewPresentation(entry) {
     entry.usbChooser?.controller.abort();
   }
   entry.view.setVisible(entry.presented);
-  if (entry.commentMarkerContext?.toolbar) syncAnnotationToolbar(entry);
+  if (entry.commentEditor || entry.commentMarkerContext?.toolbar) syncAnnotationToolbar(entry);
   syncPreviewThrottling(entry);
   if (entry.presented) {
     if (entry.pendingTeardown?.reason === "suspended") {
@@ -4979,7 +4981,8 @@ function attachViewEvents(entry) {
       if (entry.occlusionCapture?.contents === webContents) {
         settleOcclusionCapture(entry, entry.occlusionCapture, null, navigationOcclusionError());
       }
-      if (entry.commentMarkerContext) {
+      if (entry.commentEditor || entry.commentMarkerContext) {
+        entry.commentEditor = null;
         entry.commentMarkerContext = null;
         syncGuestCommentMarkers(entry);
       }
@@ -7684,6 +7687,11 @@ function activeMarkerContext(entry) {
 }
 
 function syncAnnotationToolbar(entry) {
+  if (entry.commentEditor?.active()) {
+    annotationToolbars.sync(entry, entry.commentEditor);
+    return;
+  }
+  entry.commentEditor = null;
   const marker = entry.commentMarkerContext;
   const controls = marker?.toolbar;
   const active = () => Boolean(controls && browserSettings.browserEnabled && views.get(entry.key) === entry
@@ -8055,6 +8063,38 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
   const sessionRecord = entry.commentOverlaySessions.get(sessionId);
   if (!sessionRecord) throw new Error(`Comment overlay session not found: ${sessionId || "(empty)"}`);
 
+  if (action === "update-editor") {
+    const { requestId, editor } = payload;
+    if (!requestId || typeof requestId !== "string" || payload.expectedUrl !== sessionRecord.url
+      || payload.navigationGeneration !== navigationGeneration) return staleResult();
+    if (payload.visible === false) {
+      if (entry.commentEditor?.requestId !== requestId || entry.commentEditor.sessionId !== sessionId) return staleResult();
+      entry.commentEditor = null;
+      syncAnnotationToolbar(entry);
+      return { ok: true };
+    }
+    // Only an inspected, currently selected element may acquire a live editor.
+    // No selector or guest-supplied action is resolved in the local surface.
+    const active = () => !stale() && browserSettings.browserEnabled && !entry.isSuspended && !entry.awaitingHandoff
+      && !entry.window.isDestroyed() && !entry.window.webContents.isDestroyed()
+      && getWindowByInstanceId(entry.windowInstanceId) === entry.window
+      && activeViewIds.get(entry.windowInstanceId) === entry.id
+      && entry.commentOverlaySessions.get(sessionId) === sessionRecord
+      && !sessionRecord.additionalAnchors.length && !!commentAdjustments.describe(sessionRecord).adjustments;
+    if (payload.visible !== true || !active() || !Array.isArray(editor?.adjusting?.declarations)
+      || !!editor.editing !== !!sessionRecord.editCommentId) return staleResult();
+    entry.commentEditor = {
+      editor: true, sessionId, requestId, active, state: editor,
+      notify: editorControl => {
+        if (!active() || entry.commentEditor?.requestId !== requestId) return;
+        if (editorControl.action === "unavailable") entry.commentEditor = null;
+        emit(entry, "annotation-toolbar", { sessionId, requestId, editorControl });
+      },
+    };
+    syncAnnotationToolbar(entry);
+    return { ok: !!entry.commentEditor };
+  }
+
   if (sessionRecord.editCommentId && (action === "submit-direct" || payload.submitDirectly
     || action === "add-anchor" || action === "remove-anchor")) return staleResult();
 
@@ -8152,7 +8192,7 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
     entry.commentOverlaySessions.delete(sessionId);
     commentAdjustments.commit(entry, sessionRecord, submitDirectly ? null : comment);
     if (submitDirectly) {
-      if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
+      if (entry.commentEditor || entry.commentMarkerContext) syncGuestCommentMarkers(entry);
       emit(entry, "comment-overlay-direct-submit", { comment });
       return { submittedDirectly: true, comment, ...result, comments: Array.from(entry.savedComments.values()) };
     }
@@ -8169,7 +8209,7 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
     }
     entry.commentOverlaySessions.delete(sessionId);
     commentAdjustments.release(entry, sessionRecord, true);
-    if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
+    if (entry.commentEditor || entry.commentMarkerContext) syncGuestCommentMarkers(entry);
     emit(entry, "comment-overlay-closed", { sessionId });
     return { closed: true, sessionId };
   }
