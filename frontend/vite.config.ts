@@ -3,7 +3,7 @@ import { defineConfig, loadEnv, type Plugin, type UserConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import fs from "fs";
 import path from "path";
-import { resolveMiniCodeDevBackendOrigins } from "./src/lib/dev-backend";
+import { resolveMiniCodeDevBackendOrigins } from "./src/lib/dev-backend.ts";
 
 const EXPECTED_PROXY_DISCONNECT_CODES = new Set(["ECONNRESET", "ECONNABORTED", "EPIPE"]);
 
@@ -289,12 +289,13 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
               {
                 name: "icon-artwork",
                 test: (id) => {
+                  // Group main-window artwork only. Mini and dictation use the
+                  // shared icon factory, so grouping it here would also preload
+                  // shell icons in both windows. File-tree artwork stays lazy.
                   const normalized = id.replace(/\\/g, "/");
                   return (
-                    normalized.endsWith("/src/chat/components/user-attachment-artwork.json")
-                    || normalized.endsWith("/src/lib/file-tree-icons.tsx")
-                    || normalized.endsWith("/src/lib/codex-source-icons.tsx")
-                    || normalized.endsWith("/src/lib/source-icon.tsx")
+                    /\/src\/shell\/(?:PanelTabMenuIcons|SidebarDestinationIcons|DetachedWindowIcons|SessionRowActionIcons)\.tsx$/.test(normalized)
+                    || /\/src\/lib\/(?:customize|thread-summary|output-file)-source-icons\.tsx$/.test(normalized)
                   );
                 },
                 priority: 44,
