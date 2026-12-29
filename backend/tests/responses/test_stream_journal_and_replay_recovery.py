@@ -323,6 +323,14 @@ async def test_fast_approval_paths_clear_replay_state(cached):
         session._resolve_pending_approval("tool1", {"action": "approve", "remember_for_session": True})
     assert (await session.approval_handler("tool1"))["action"] == "approve"
     assert session.turn_wait_state.waiter_ids() == set()
+    if cached:
+        assert len(session.sent) == 1
+        notice = session.sent.pop()
+        assert notice["type"] == "approval.cancelled"
+        assert notice["conversation_id"] == "conv_probe"
+        assert notice["request_ids"] == ["tool1"]
+        assert notice["reason"] == "session_approved"
+    assert session.sent == []
     await session.reemit_pending_state()
     assert session.sent == []
     assert session._is_session_approved("run_command", payload["request"]["input"], payload=payload)

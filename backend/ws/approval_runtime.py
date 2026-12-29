@@ -702,6 +702,7 @@ class SessionApprovalRuntimeMixin:
         request = request if isinstance(request, dict) else {}
         tool_name = str(request.get("tool_name") or "").strip()
         args = self.turn_wait_state.pending_approval_inputs.get(tool_call_id)
+        future: asyncio.Future | None = None
         try:
             # Native MCP approvals are remembered by the thread's issuing
             # execution owner, not this generic request/argument cache.
@@ -717,8 +718,12 @@ class SessionApprovalRuntimeMixin:
                 and "mcp_approval" not in request
                 and "available_decisions" not in request
             )
-            if is_diff_review and self._is_diff_review_session_approved(payload):
-                logger.debug("Session-approved diff_review: %s %s", tool_name, tool_call_id)
+            if (is_diff_review and self._is_diff_review_session_approved(payload)) or (
+                cacheable and tool_name and self._is_session_approved(tool_name, args, payload=payload)
+            ):
+                # The control_request was already published. Retire that exact
+                # prompt in the owner and any observing windows on a cache hit.
+                logger.debug("Session-approved: %s %s", tool_name, tool_call_id)
                 await self.emit_approval_cancelled_once(
                     [tool_call_id],
                     reason="session_approved",
@@ -730,17 +735,10 @@ class SessionApprovalRuntimeMixin:
                     "session_approved": True,
                     "request_digest": self._pending_request_digest(payload),
                 }
-            if cacheable and tool_name and self._is_session_approved(tool_name, args, payload=payload):
-                logger.debug("Session-approved: %s %s", tool_name, tool_call_id)
-                return {
-                    "action": "approve",
-                    "session_approved": True,
-                    "request_digest": self._pending_request_digest(payload),
-                }
 
             queued_response = self.turn_wait_state.pending_approval_responses.pop(tool_call_id, None)
             if queued_response is None:
-                future: asyncio.Future = asyncio.get_running_loop().create_future()
+                future = asyncio.get_running_loop().create_future()
                 self.turn_wait_state.register_waiter(
                     tool_call_id,
                     future,
@@ -792,6 +790,8 @@ class SessionApprovalRuntimeMixin:
                 )
             return result
         except asyncio.TimeoutError:
+            if future is None:
+                raise
             if not future.done():
                 future.cancel()
             conversation_id = str(payload.get("conversation_id") or "").strip()
@@ -806,7 +806,7 @@ class SessionApprovalRuntimeMixin:
                 "guidance": f"approval timed out after {timeout_seconds:g} seconds",
             }
         except asyncio.CancelledError:
-            if not future.done():
+            if future is not None and not future.done():
                 future.cancel()
             await self.emit_approval_cancelled_once(
                 [tool_call_id],

@@ -140,6 +140,80 @@ async def test_retry_dispatch_rewinds_transcript_and_uses_a_new_native_session(t
 
 
 @pytest.mark.asyncio
+async def test_remembered_permission_cannot_follow_an_official_account_rebind(tmp_path, monkeypatch):
+    from backend.api import routes_official_conversations as routes
+
+    async with official_session(tmp_path, monkeypatch) as (host, socket, service, first, conversation_id):
+        responses = []
+        prompts = []
+
+        async def driver(spec, *, approve, emit, **kwargs):
+            responses.append(await approve("sample", {"operation": "read", "target": "fixture"}))
+            await emit(AgentEvent.agent_message_completed("Done", item_id="answer"))
+            return {"status": "completed"}
+
+        async def turn(stage, *, remember=False):
+            before = len(responses)
+            start = len(socket.sent)
+            await host.start_agent_run(f"Request {stage}", conversation_id=conversation_id,
+                metadata={"assistant_message_id": f"answer-{stage}", "user_message_id": f"input-{stage}"})
+            async with asyncio.timeout(5):
+                while not host.turn_wait_state.pending_approvals and len(responses) == before:
+                    await asyncio.sleep(.01)
+            if host.turn_wait_state.pending_approvals:
+                request_id = next(iter(host.turn_wait_state.pending_approvals))
+                pending = host.turn_wait_state.pending_approval_payloads[request_id]
+                prompts.append((stage, host._pending_request_digest(pending)))
+                if len(prompts) > 1:
+                    assert not host._resolve_pending_approval(request_id, {
+                        "action": "approve", "request_digest": prompts[0][1],
+                    })
+                response = UserCommand("control_response", {"client_command_id": f"choice-{stage}",
+                    "request_id": request_id, "conversation_id": conversation_id,
+                    "turn_id": pending["turn_id"], "message_id": f"answer-{stage}",
+                    "response": {"subtype": "success", "response": {
+                        "action": "approve" if remember else "reject",
+                        "remember_for_session": remember, "request_digest": prompts[-1][1],
+                    }}})
+                await host.command_dispatcher._dispatch_client_command(response, host.connection_generation)
+            await finish_run(host, conversation_id)
+            assert len(responses) == before + 1 and not host.turn_wait_state.pending_approvals
+            events = socket.sent[start:]
+            requests = [e["request_id"] for e in events if e["type"] == "control_request"]
+            notices = [e for e in events if e["type"] == "approval.cancelled" and e["reason"] == "session_approved"]
+            assert len(requests) == 1
+            if responses[-1].get("session_approved"):
+                assert [(e["conversation_id"], e["request_ids"]) for e in notices] == [(conversation_id, requests)]
+            else:
+                assert not notices
+
+        monkeypatch.setattr("backend.official_agents.session_runner.run_official_turn", driver)
+        await turn("first", remember=True)
+        await turn("same")
+        assert responses[1].get("session_approved") is True
+        await service.update(first, {"enabled": False})
+        await service.update(first, {"enabled": True})
+        await turn("reenabled", remember=True)
+        assert not responses[-1].get("session_approved")
+        await turn("same-again")
+        assert responses[-1].get("session_approved") is True
+        # Identical tool input, session, project, model and provider. Only the
+        # connection changes, through the production account switch endpoint.
+        other = await service.create({"provider": "codex", "binary_path": service.get_connection_config(first)["binary_path"]})
+        second = other["connection"]["id"]
+        assert second != first
+        await service.start(second, "refresh")
+        await service._tasks[second]
+        rebound = await routes.rebind_official_conversation(conversation_id,
+            routes.OfficialConversationBinding(connection_id=second, model="model-fixture"), session_id=host.session_id)
+        assert rebound["binding"]["connection_id"] == second
+        await turn("other")
+        assert [reply["action"] for reply in responses] == ["approve"] * 4 + ["reject"]
+        assert [stage for stage, _ in prompts] == ["first", "reenabled", "other"]
+        assert len({digest for _, digest in prompts if digest}) == 3
+
+
+@pytest.mark.asyncio
 async def test_follower_approval_resolves_only_the_original_official_run(tmp_path, monkeypatch):
     async with official_session(tmp_path, monkeypatch) as (host, socket, _, _, conversation_id):
         follower, follower_socket = await follower_for(host, tmp_path, conversation_id)
