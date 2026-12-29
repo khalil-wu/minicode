@@ -342,6 +342,35 @@
   padding-left: 18px;
 }
 
+.mc-plugin-editor-tab-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mc-plugin-editor-guard {
+  flex: 1;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.mc-plugin-editor-guard strong {
+  color: var(--text-primary);
+  font-weight: var(--fw-medium);
+}
+
 .mc-plugin-editor-footer {
   display: flex;
   align-items: center;

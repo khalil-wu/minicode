@@ -166,6 +166,7 @@ interface PluginManifestDraft {
 }
 
 const DEFAULT_MANIFEST_PATH = ".minicode-plugin/plugin.json";
+const EDITOR_TEXT_FILE_LIMIT_BYTES = Math.min(PLUGIN_MAX_FILE_BYTES, 1024 * 1024);
 
 function parseManifestDraft(rawJson: string): { draft: PluginManifestDraft | null; parseError: string } {
   try {
@@ -330,6 +331,8 @@ export function PluginEditorPage({
   const [draftBuffers, setDraftBuffers] = useState<Record<string, string>>({});
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState("");
+  const [fileGuard, setFileGuard] = useState<"binary" | "tooLarge" | null>(null);
+  const [fileGuardDetail, setFileGuardDetail] = useState("");
   const [savingFile, setSavingFile] = useState(false);
   const [saveConflict, setSaveConflict] = useState<{ path: string; message: string; actualHash?: string } | null>(null);
 
@@ -515,20 +518,39 @@ export function PluginEditorPage({
   }, [activePluginId, pluginRoot, loadFileTree]);
 
   // 3. Load selected file content via allowlisted /api/plugins/{plugin_id}/files/content
+  const selectedEntry = useMemo(
+    () => treeEntries.find((entry) => entry.path === selectedPath && !entry.isDir),
+    [treeEntries, selectedPath],
+  );
   useEffect(() => {
     if (!activePluginId || !pluginRoot || !selectedPath) return;
+    if (selectedEntry && selectedEntry.sizeBytes > EDITOR_TEXT_FILE_LIMIT_BYTES) {
+      setFileGuard("tooLarge");
+      setFileGuardDetail(
+        isEn
+          ? "File exceeds the 1 MiB text editor limit."
+          : "文件超出 1 MiB 文本编辑上限。",
+      );
+      setFileError("");
+      setFileLoading(false);
+      return;
+    }
     if (useDesktopFsRead && !desktop()?.fs?.readFile) {
+      setFileGuard(null);
       setFileLoading(false);
       setFileError("");
       return;
     }
     if (selectedPath in savedBuffersRef.current) {
+      setFileGuard(null);
       setFileLoading(false);
       return;
     }
     let active = true;
     setFileLoading(true);
     setFileError("");
+    setFileGuard(null);
+    setFileGuardDetail("");
     const loadContent = async (): Promise<{
       content: string;
       etag?: string;
@@ -591,13 +613,24 @@ export function PluginEditorPage({
         setFileLoading(false);
       })
       .catch((error) => {
-        if (active) {
-          setFileError(formatPluginFileError(error, isEn));
-          setFileLoading(false);
+        if (!active) return;
+        if (error instanceof PluginFileApiError && error.status === 415) {
+          setFileGuard("binary");
+          setFileGuardDetail(formatPluginFileError(error, isEn));
+          setFileError("");
+        } else if (error instanceof PluginFileApiError && error.status === 413) {
+          setFileGuard("tooLarge");
+          setFileGuardDetail(formatPluginFileError(error, isEn));
+          setFileError("");
+        } else {
+          setFileGuard(null);
+          setFileGuardDetail("");
+          setFileError(formatMessage({ id: "plugins.editor.readFileFailed" }) || formatPluginFileError(error, isEn));
         }
+        setFileLoading(false);
       });
     return () => { active = false; };
-  }, [activePluginId, pluginRoot, selectedPath, useDesktopFsRead, workingDirectory, isEn]);
+  }, [activePluginId, pluginRoot, selectedPath, selectedEntry, useDesktopFsRead, workingDirectory, isEn, formatMessage]);
 
   const fileEntries = useMemo(() => treeEntries.filter((entry) => !entry.isDir), [treeEntries]);
   const allExistingPaths = useMemo(() => treeEntries.map((entry) => entry.path), [treeEntries]);
@@ -634,10 +667,31 @@ export function PluginEditorPage({
     setDraftBuffers((prev) => ({ ...prev, [selectedPath]: nextContent }));
   };
 
+  const handleDownloadSelectedFile = useCallback(() => {
+    if (!selectedPath || fileGuard || !(selectedPath in savedBuffersRef.current || selectedPath in draftBuffers)) return;
+    const filename = selectedPath.split("/").pop() || "plugin-file.txt";
+    const blob = new Blob([currentContent], { type: "text/plain;charset=utf-8" });
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+  }, [selectedPath, fileGuard, draftBuffers, currentContent]);
+
+  const isSelectedFileDownloadable = Boolean(
+    selectedPath && !fileLoading && !fileError && !fileGuard && (selectedPath in savedBuffers || selectedPath in draftBuffers),
+  );
+
   const reloadCurrentFileFromDisk = async () => {
     if (!activePluginId || !selectedPath) return;
     setFileLoading(true);
     setFileError("");
+    setFileGuard(null);
+    setFileGuardDetail("");
     setSaveConflict(null);
     setActionError("");
     try {
@@ -734,7 +788,11 @@ export function PluginEditorPage({
     if (!activePluginId || !createKind || readOnlyFsFallback) return;
     const validation = validatePluginRelativePath(createPathInput, allExistingPaths);
     if (!validation.ok) {
-      setCreateError(validation.message || (isEn ? "Invalid path." : "路径不合法。"));
+      setCreateError(
+        validation.code === "conflict"
+          ? formatMessage({ id: "plugins.editor.pathConflict" })
+          : formatMessage({ id: "plugins.editor.invalidPath" }),
+      );
       return;
     }
     if (createKind === "file") {
@@ -744,7 +802,7 @@ export function PluginEditorPage({
         isNewFile: true,
       });
       if (!sizeCheck.ok) {
-        setCreateError(sizeCheck.message || (isEn ? "Package file limit reached." : "已达到插件文件上限。"));
+        setCreateError(formatMessage({ id: "plugins.editor.addFileLimit" }));
         return;
       }
     }
@@ -813,7 +871,11 @@ export function PluginEditorPage({
     const otherPaths = allExistingPaths.filter((p) => p !== renamingPath);
     const validation = validatePluginRelativePath(renameInput, otherPaths);
     if (!validation.ok) {
-      setRenameError(validation.message || (isEn ? "Invalid target path." : "目标路径不合法。"));
+      setRenameError(
+        validation.code === "conflict"
+          ? formatMessage({ id: "plugins.editor.pathConflict" })
+          : formatMessage({ id: "plugins.editor.invalidPath" }),
+      );
       return;
     }
     setRenameError("");
@@ -860,7 +922,7 @@ export function PluginEditorPage({
       if (isProtectedPluginError(error)) {
         setReadOnlyFsFallback(true);
       }
-      setRenameError(formatPluginFileError(error, isEn));
+      setRenameError(formatMessage({ id: "plugins.editor.renameFailed" }));
     }
   };
 
@@ -1059,7 +1121,7 @@ export function PluginEditorPage({
     <section
       className="mc-plugin-editor-page"
       role="region"
-      aria-label={isEn ? `Plugin Editor: ${pluginDisplayName}` : `插件编辑器：${pluginDisplayName}`}
+      aria-label={formatMessage({ id: "plugins.editor.editingTitle" }, { pluginName: pluginDisplayName })}
       data-testid="plugin-editor-page"
       onKeyDown={(event) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
@@ -1077,7 +1139,7 @@ export function PluginEditorPage({
           <span>/</span>
           <strong>{pluginDisplayName}</strong>
           <span>/</span>
-          <span>{target.mode === "manage" ? (isEn ? "Manage" : "管理") : (isEn ? "Edit" : "编辑")}</span>
+          <span>{target.mode === "manage" ? (isEn ? "Manage" : "管理") : formatMessage({ id: "plugins.editor.breadcrumb.edit" })}</span>
           {dirtyPaths.length > 0 && (
             <span className="mc-plugin-editor-dirty-pill">
               {isEn ? `${dirtyPaths.length} unsaved` : `${dirtyPaths.length} 处未保存`}
@@ -1089,9 +1151,9 @@ export function PluginEditorPage({
             {validating ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : <Check size={13} aria-hidden="true" />}
             <span>{isEn ? "Validate" : "校验插件"}</span>
           </button>
-          <button type="button" className="mc-plugin-editor-btn" disabled={!pluginRoot || packaging} onClick={() => { void handlePackagePlugin(); }}>
+          <button type="button" className="mc-plugin-editor-btn" disabled={!pluginRoot || packaging} title={formatMessage({ id: "plugins.editor.downloadZip" })} onClick={() => { void handlePackagePlugin(); }}>
             {packaging ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : <Download size={13} aria-hidden="true" />}
-            <span>{isEn ? "Download ZIP" : "导出 ZIP"}</span>
+            <span>{isEn ? formatMessage({ id: "plugins.editor.downloadZip" }) : "导出 ZIP"}</span>
           </button>
           <button type="button" className="mc-plugin-editor-btn" disabled={savingFile} onClick={() => { void leaveEditor(true); }}>
             <Sparkles size={13} aria-hidden="true" />
@@ -1115,26 +1177,26 @@ export function PluginEditorPage({
 
       {loadingPlugin ? (
         <div className="mc-plugin-editor-surface">
-          <p role="status">{isEn ? "Loading plugin metadata…" : "正在加载插件信息…"}</p>
+          <p role="status">{formatMessage({ id: "plugins.editor.loadingTitle" })}</p>
         </div>
       ) : pluginLoadError && !pluginRoot ? (
         <div className="mc-plugin-editor-surface">
           <div className="mc-plugin-editor-banner" data-tone="error" role="alert">
-            <strong>{isEn ? "Failed to open plugin editor" : "无法打开插件编辑器"}</strong>
+            <strong>{formatMessage({ id: "plugins.editor.failed" })}</strong>
             <span>{pluginLoadError}</span>
           </div>
         </div>
       ) : (
         <div className="mc-plugin-editor-body">
-          <aside className="mc-plugin-editor-sidebar" aria-label={isEn ? "Plugin files" : "插件文件树"}>
+          <aside className="mc-plugin-editor-sidebar" aria-label={formatMessage({ id: "plugins.editor.skillFiles" })}>
             <div className="mc-plugin-editor-tree-toolbar">
-              <span>{isEn ? `Files (${fileEntries.length}/${PLUGIN_MAX_ARCHIVE_FILES})` : `文件 (${fileEntries.length}/${PLUGIN_MAX_ARCHIVE_FILES})`}</span>
+              <span>{`${formatMessage({ id: "plugins.editor.skillFiles" })} (${fileEntries.length}/${PLUGIN_MAX_ARCHIVE_FILES})`}</span>
               <div className="mc-plugin-editor-tree-toolbar-actions">
                 <button
                   type="button"
                   className="mc-icon-btn"
-                  aria-label={isEn ? "Add file" : "新建文件"}
-                  title={isEn ? "Add file" : "新建文件"}
+                  aria-label={isEn ? formatMessage({ id: "plugins.editor.addFile" }) : "新建文件"}
+                  title={formatMessage({ id: "plugins.editor.addFile" })}
                   disabled={readOnlyFsFallback}
                   onClick={() => { setCreateKind("file"); setCreatePathInput(""); setCreateError(""); }}
                 >
@@ -1143,8 +1205,8 @@ export function PluginEditorPage({
                 <button
                   type="button"
                   className="mc-icon-btn"
-                  aria-label={isEn ? "New folder" : "新建文件夹"}
-                  title={isEn ? "New folder" : "新建文件夹"}
+                  aria-label={isEn ? formatMessage({ id: "plugins.editor.newFolder" }) : "新建文件夹"}
+                  title={formatMessage({ id: "plugins.editor.newFolder" })}
                   disabled={readOnlyFsFallback}
                   onClick={() => { setCreateKind("folder"); setCreatePathInput(""); setCreateError(""); }}
                 >
@@ -1177,15 +1239,17 @@ export function PluginEditorPage({
                 <input
                   type="text"
                   autoFocus
-                  aria-label={createKind === "file" ? (isEn ? "New file relative path" : "新文件相对路径") : (isEn ? "New folder relative path" : "新文件夹相对路径")}
-                  placeholder={createKind === "file" ? "skills/demo/SKILL.md" : "scripts"}
+                  aria-label={createKind === "file"
+                    ? (isEn ? formatMessage({ id: "plugins.editor.filePath" }) : "新文件相对路径")
+                    : (isEn ? formatMessage({ id: "plugins.editor.folderPath" }) : "新文件夹相对路径")}
+                  placeholder={createKind === "file" ? formatMessage({ id: "plugins.editor.pathPlaceholder" }) : "scripts"}
                   value={createPathInput}
                   onChange={(event) => { setCreatePathInput(event.target.value); setCreateError(""); }}
                 />
                 {createError && <p className="mc-plugin-editor-inline-error" role="alert">{createError}</p>}
                 <div className="mc-plugin-editor-actions">
-                  <button type="submit" className="mc-plugin-editor-btn" data-primary="true">{tr("创建")}</button>
-                  <button type="button" className="mc-plugin-editor-btn" onClick={() => setCreateKind(null)}>{tr("取消")}</button>
+                  <button type="submit" className="mc-plugin-editor-btn" data-primary="true">{formatMessage({ id: "plugins.editor.createFolder" })}</button>
+                  <button type="button" className="mc-plugin-editor-btn" onClick={() => setCreateKind(null)}>{formatMessage({ id: "plugins.editor.cancelFileChange" })}</button>
                 </div>
               </form>
             )}
@@ -1205,23 +1269,23 @@ export function PluginEditorPage({
                 <input
                   type="text"
                   autoFocus
-                  aria-label={isEn ? "Rename path" : "重命名路径"}
+                  aria-label={isEn ? formatMessage({ id: "plugins.editor.fileMenu.rename" }) : "重命名路径"}
                   value={renameInput}
                   onChange={(event) => { setRenameInput(event.target.value); setRenameError(""); }}
                 />
                 {renameError && <p className="mc-plugin-editor-inline-error" role="alert">{renameError}</p>}
                 <div className="mc-plugin-editor-actions">
-                  <button type="submit" className="mc-plugin-editor-btn" data-primary="true">{tr("重命名")}</button>
-                  <button type="button" className="mc-plugin-editor-btn" onClick={() => setRenamingPath(null)}>{tr("取消")}</button>
+                  <button type="submit" className="mc-plugin-editor-btn" data-primary="true">{formatMessage({ id: "plugins.editor.fileMenu.rename" })}</button>
+                  <button type="button" className="mc-plugin-editor-btn" onClick={() => setRenamingPath(null)}>{formatMessage({ id: "plugins.editor.cancelFileChange" })}</button>
                 </div>
               </form>
             )}
 
             <div className="mc-plugin-editor-tree" role="tree">
               {treeLoading && treeEntries.length === 0 ? (
-                <p role="status">{isEn ? "Reading plugin files…" : "正在读取插件文件…"}</p>
+                <p role="status">{formatMessage({ id: "plugins.editor.loading" })}</p>
               ) : treeEntries.length === 0 ? (
-                <p>{isEn ? "No files discovered in plugin directory." : "插件目录暂无文件。"}</p>
+                <p>{formatMessage({ id: "plugins.editor.empty" })}</p>
               ) : (
                 treeEntries.map((entry) => {
                   const dirty = !entry.isDir && dirtyPaths.includes(entry.path);
@@ -1249,14 +1313,14 @@ export function PluginEditorPage({
                           <FileText size={13} aria-hidden="true" />
                         )}
                         <span title={entry.path}>{entry.name}</span>
-                        {dirty && <span className="mc-plugin-tree-dirty-dot" aria-label={isEn ? "Modified" : "已修改"} />}
+                        {dirty && <span className="mc-plugin-tree-dirty-dot" aria-label={formatMessage({ id: "plugins.editor.modified" })} />}
                       </button>
                       {!readOnlyFsFallback && (
                         <span className="mc-plugin-tree-row-actions">
                           <button
                             type="button"
                             className="mc-icon-btn"
-                            aria-label={isEn ? `Rename ${entry.path}` : `重命名 ${entry.path}`}
+                            aria-label={`${formatMessage({ id: "plugins.editor.fileMenu.rename" })} ${entry.path}`}
                             onClick={() => { setRenamingPath(entry.path); setRenameInput(entry.path); setRenameError(""); }}
                           >
                             <Pencil size={12} aria-hidden="true" />
@@ -1264,7 +1328,7 @@ export function PluginEditorPage({
                           <button
                             type="button"
                             className="mc-icon-btn"
-                            aria-label={isEn ? `Delete ${entry.path}` : `删除 ${entry.path}`}
+                            aria-label={`${formatMessage({ id: "plugins.editor.fileMenu.delete" })} ${entry.path}`}
                             onClick={() => { void handleDeleteEntry(entry); }}
                           >
                             <Trash2 size={12} aria-hidden="true" />
@@ -1280,7 +1344,7 @@ export function PluginEditorPage({
 
           <main className="mc-plugin-editor-main">
             <div className="mc-plugin-editor-tabs">
-              <div className="mc-plugin-editor-tab-group" role="tablist" aria-label={isEn ? "Editor view" : "编辑视图"}>
+              <div className="mc-plugin-editor-tab-group" role="tablist" aria-label={formatMessage({ id: "plugins.editor.tabs.label" })}>
                 {isManifestFile && (
                   <button
                     type="button"
@@ -1289,7 +1353,7 @@ export function PluginEditorPage({
                     className="mc-plugin-editor-tab"
                     onClick={() => setViewMode("manifest")}
                   >
-                    {isEn ? "Visual Manifest" : "可视化清单表单"}
+                    {formatMessage({ id: "plugins.editor.tabs.details" })}
                   </button>
                 )}
                 <button
@@ -1299,10 +1363,23 @@ export function PluginEditorPage({
                   className="mc-plugin-editor-tab"
                   onClick={() => setViewMode("code")}
                 >
-                  {isEn ? "Source Code" : "文件源码"}
+                  {formatMessage({ id: "plugins.editor.tabs.files" })}
                 </button>
               </div>
-              <code>{selectedPath || "—"}</code>
+              <div className="mc-plugin-editor-tab-actions">
+                <code>{selectedPath || "—"}</code>
+                {isSelectedFileDownloadable && (
+                  <button
+                    type="button"
+                    className="mc-plugin-editor-btn"
+                    data-testid="plugin-download-file-btn"
+                    onClick={handleDownloadSelectedFile}
+                  >
+                    <Download size={13} aria-hidden="true" />
+                    <span>{formatMessage({ id: "plugins.editor.downloadFile" })}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="mc-plugin-editor-surface">
@@ -1340,6 +1417,16 @@ export function PluginEditorPage({
               {treeError && (
                 <div className="mc-plugin-editor-banner" data-tone="error" role="alert">
                   <span>{treeError}</span>
+                  <div>
+                    <button
+                      type="button"
+                      className="mc-plugin-editor-btn"
+                      onClick={() => { void loadFileTree(activePluginId, pluginRoot); }}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                      <span>{formatMessage({ id: "plugins.editor.retry" })}</span>
+                    </button>
+                  </div>
                 </div>
               )}
               {actionError && (
@@ -1402,10 +1489,52 @@ export function PluginEditorPage({
               )}
 
               {fileLoading ? (
-                <p role="status">{isEn ? "Loading file…" : "正在加载文件…"}</p>
+                <p role="status">{formatMessage({ id: "plugins.editor.loading" })}</p>
+              ) : fileGuard === "binary" ? (
+                <div className="mc-plugin-editor-guard" data-testid="plugin-binary-file-state" role="status">
+                  <strong>{formatMessage({ id: "plugins.editor.binaryFile" })}</strong>
+                  {fileGuardDetail && <span>{fileGuardDetail}</span>}
+                  <code>{selectedPath}</code>
+                  <button
+                    type="button"
+                    className="mc-plugin-editor-btn"
+                    disabled={!pluginRoot || packaging}
+                    title={formatMessage({ id: "plugins.editor.downloadZip" })}
+                    onClick={() => { void handlePackagePlugin(); }}
+                  >
+                    <Download size={13} aria-hidden="true" />
+                    <span>{isEn ? formatMessage({ id: "plugins.editor.downloadZip" }) : "导出 ZIP"}</span>
+                  </button>
+                </div>
+              ) : fileGuard === "tooLarge" ? (
+                <div className="mc-plugin-editor-guard" data-testid="plugin-file-too-large-state" role="status">
+                  <strong>{formatMessage({ id: "plugins.editor.fileTooLarge" }, { limit: formatByteSize(EDITOR_TEXT_FILE_LIMIT_BYTES) })}</strong>
+                  {fileGuardDetail && <span>{fileGuardDetail}</span>}
+                  <code>{selectedPath}{selectedEntry ? ` · ${formatByteSize(selectedEntry.sizeBytes)}` : ""}</code>
+                  <button
+                    type="button"
+                    className="mc-plugin-editor-btn"
+                    disabled={!pluginRoot || packaging}
+                    title={formatMessage({ id: "plugins.editor.downloadZip" })}
+                    onClick={() => { void handlePackagePlugin(); }}
+                  >
+                    <Download size={13} aria-hidden="true" />
+                    <span>{isEn ? formatMessage({ id: "plugins.editor.downloadZip" }) : "导出 ZIP"}</span>
+                  </button>
+                </div>
               ) : fileError ? (
                 <div className="mc-plugin-editor-banner" data-tone="error" role="alert">
                   <span>{fileError}</span>
+                  <div>
+                    <button
+                      type="button"
+                      className="mc-plugin-editor-btn"
+                      onClick={() => { void reloadCurrentFileFromDisk(); }}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                      <span>{formatMessage({ id: "plugins.editor.retry" })}</span>
+                    </button>
+                  </div>
                 </div>
               ) : isManifestFile && viewMode === "manifest" && parsedManifest.draft ? (
                 <div className="mc-plugin-manifest-grid" data-testid="plugin-manifest-form">
