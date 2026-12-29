@@ -13,7 +13,8 @@ from backend.conversations.repository import ConversationRepository
 from backend.ws.command_dispatcher import SessionCommandDispatcher
 from backend.ws.durable_user_queue import DurableUserMessageQueue
 from backend.ws.handler import WebSocketSession
-from backend.ws.handlers.misc import handle_interrupt_command, handle_user_message_queue_start
+from backend.ws.handlers.interrupt import handle_interrupt_command
+from backend.ws.handlers.user_message_queue import handle_user_message_queue_start
 from backend.ws.run_manager import SessionRunManager
 from backend.ws.session_lifecycle import SessionLifecycle
 from backend.ws.approval_runtime import SessionApprovalRuntimeMixin

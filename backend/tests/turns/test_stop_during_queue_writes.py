@@ -10,7 +10,7 @@ from backend.agent.run_context import RunContext
 from backend.tests.support.queued_input import queued_command
 from backend.tests.turns.test_turn_interruption_and_queue_pausing import session as session
 from backend.ws.handler import WebSocketSession
-from backend.ws.handlers.misc import handle_interrupt_command
+from backend.ws.handlers.interrupt import handle_interrupt_command
 
 
 @pytest.mark.asyncio

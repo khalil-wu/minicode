@@ -15,7 +15,7 @@ from backend.llm.anthropic_adapter import AnthropicAdapter
 from backend.llm.base import LLMMessage
 from backend.tools.command_tool import RunCommandTool
 from backend.ws.reasoning_batcher import ReasoningEventBatcher, ReasoningFlushDeadline
-from backend.ws.handlers.misc import handle_inspector_focus
+from backend.ws.handlers.inspector import handle_inspector_focus
 from backend.agent.message import AgentEvent
 from backend.agent.state import AgentState
 from backend.agent.tool_execution import store_result

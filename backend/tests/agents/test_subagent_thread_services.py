@@ -379,7 +379,7 @@ async def test_subagent_cancel_interrupts_previous_turn_code_cells_without_affec
     from backend.tests.code_execution.test_code_cell_thread_lifetime import ProcessTool
     from backend.tests.ws.test_ws_subagent_ownership import Session
     from backend.tools.write_file import WriteFileTool
-    from backend.ws.handlers.misc import handle_subagent_cancel, handle_subagent_transcript
+    from backend.ws.handlers.subagent import handle_subagent_cancel, handle_subagent_transcript
 
     def isolated_runtime(**kwargs):
         return AgentRuntime(

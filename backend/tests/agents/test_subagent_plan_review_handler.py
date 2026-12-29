@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from backend.ws.handlers.misc import handle_subagent_plan_review
+from backend.ws.handlers.subagent import handle_subagent_plan_review
 
 
 def _request_message(request_id: str) -> Any:

@@ -12,7 +12,7 @@ from backend.services.llm_config_service import (
     llm_model_updated_payload,
     refresh_llm_selection_state,
 )
-from backend.ws.handlers.misc import handle_llm_config_set
+from backend.ws.handlers.model import handle_llm_config_set
 
 
 def unexpected_adapter(*args, **kwargs):

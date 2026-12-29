@@ -31,7 +31,7 @@ from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
 from backend.tools.registry import ToolRegistry
 from backend.tools.edit_file import EditFileTool
 from backend.ws.approval_runtime import SessionApprovalRuntimeMixin
-from backend.ws.handlers.misc import handle_interrupt_command
+from backend.ws.handlers.interrupt import handle_interrupt_command
 from backend.ws.turn_wait_state import TurnWaitState
 
 

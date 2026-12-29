@@ -10,7 +10,7 @@ import pytest
 from backend.agent.message import AgentEvent, UserCommand
 from backend.ws.command_dispatcher import SessionCommandDispatcher
 from backend.ws.handler import WebSocketSession
-from backend.ws.handlers.misc import handle_interrupt_command
+from backend.ws.handlers.interrupt import handle_interrupt_command
 from backend.ws.turn_wait_state import TurnWaitState
 
 

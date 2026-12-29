@@ -18,7 +18,7 @@ from backend.tools.base import BaseTool, ToolResult, ToolSchema
 from backend.tools.contracts import ToolSpec
 from backend.tools.registry import ToolRegistry
 from backend.tools.toolsets import ToolsetPolicy
-from backend.ws.handlers.misc import handle_followup_task, handle_send_message, handle_subagent_transcript
+from backend.ws.handlers.subagent import handle_followup_task, handle_send_message, handle_subagent_transcript
 
 
 class _TaskTool:

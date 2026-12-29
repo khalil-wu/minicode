@@ -21,7 +21,7 @@ from backend.tools.registry import ToolRegistry
 from backend.agent.loop import run_agent_loop
 from backend.agent.state import AgentState
 from backend.ws.run_manager import SessionRunManager
-from backend.ws.handlers.misc import handle_user_message_queue_steer
+from backend.ws.handlers.user_message_queue import handle_user_message_queue_steer
 
 
 @asynccontextmanager

@@ -7,7 +7,7 @@ import pytest
 from backend.agent.context import ContextBuilder
 from backend.agent.query_recovery import prepare_query_recovery
 from backend.agent.state import AgentState
-from backend.ws.handlers.misc import handle_interrupt_command
+from backend.ws.handlers.interrupt import handle_interrupt_command
 
 
 @pytest.mark.asyncio

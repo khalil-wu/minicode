@@ -23,6 +23,8 @@ git rev-list --left-right --count HEAD...desktop-updates
 
 前端源码、前端测试和桌面测试的目录用小写字母和连字符，如 `file-viewer/`。Python 测试和项目脚本的目录用小写字母和下划线，如 `app_server/`。样本、资源和第三方代码保留原有内部目录名。
 
+后端 WebSocket 命令按功能放在 [backend/ws/handlers/](backend/ws/handlers/)，例如检查点用 `checkpoint.py`，用户消息队列用 `user_message_queue.py`。每个模块用 `HANDLERS` 声明命令。新增模块时，在 [`__init__.py`](backend/ws/handlers/__init__.py) 注册，并运行[命令注册测试](backend/tests/ws/test_command_handler_registration.py)。
+
 新增测试时，先在对应套件里找同一功能的用例。回归测试也按被测功能归档。涉及多个模块时，按主要验证的行为选择目录，例如中断后恢复对话记录的测试放在 `backend/tests/app_server/`。测试数据放在 `fixtures/`，共用的辅助代码放在 `support/`。只供单个测试使用的辅助函数可以留在该测试文件里。
 
 测试文件名写明被测对象和行为，例如 `test_browser_target_lookup.py`。跨套件的同名测试用场景区分，开发批次和日期留在 Git 历史中。协议版本、处理阶段和固定样本版本有实际含义时保留。

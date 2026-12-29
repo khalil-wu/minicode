@@ -43,7 +43,7 @@ from backend.tests.harness import test_query_engine_process_mail_recovery as cha
 from backend.tests.support.recovery_process import recovery_process_env
 from backend.tools.read_file import ReadFileTool
 from backend.tools.registry import ToolRegistry
-from backend.ws.handlers.misc import handle_agent_resume
+from backend.ws.handlers.checkpoint import handle_agent_resume
 
 POSIX_BOUNDARY = pytest.mark.skipif(
     os.name == "nt" or os.geteuid() == 0,

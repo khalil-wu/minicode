@@ -46,7 +46,7 @@ async def test_slow_file_command_scan_yields_and_keeps_the_requested_workspace(t
     monkeypatch.setattr("backend.commands.catalog._file_command_sources", lambda root:
         [(root / ".minicode" / "commands", "project", False)] if root is not None else [])
     from backend.commands.catalog import get_enabled_composer_command_catalog
-    from backend.ws.handlers.misc import handle_commands_list
+    from backend.ws.handlers.commands import handle_commands_list
 
     session, conversation, _ = session_for(tmp_path, monkeypatch)
     directory = tmp_path / "workspace" / ".minicode" / "commands"

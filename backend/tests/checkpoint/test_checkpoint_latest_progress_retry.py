@@ -41,7 +41,7 @@ from backend.tests.checkpoint import test_checkpoint_legacy_process_boundaries a
 from backend.tests.harness import test_query_engine_process_mail_recovery as chain
 from backend.tests.support.recovery_process import recovery_process_env
 from backend.tools.registry import ToolRegistry
-from backend.ws.handlers.misc import handle_agent_resume
+from backend.ws.handlers.checkpoint import handle_agent_resume
 
 STORE_ID = "isolated-process-fixture"
 RECOVERY_SESSION = "ws-latest-progress-recovery"

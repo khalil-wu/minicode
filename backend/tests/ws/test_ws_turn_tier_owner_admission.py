@@ -18,7 +18,7 @@ from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.sandbox.policy import SandboxPolicy, PermissionProfile, FileSystemSandboxPolicy
 from backend.tests.models.test_model_control_ownership import controls
 from backend.tests.models.test_model_execution_ownership import setup
-from backend.ws.handlers.misc import handle_turn_settings_update
+from backend.ws.handlers.model import handle_turn_settings_update
 
 
 @pytest.mark.asyncio

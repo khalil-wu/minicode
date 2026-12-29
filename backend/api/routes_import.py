@@ -45,7 +45,8 @@ async def refresh_import_consumers(result: dict, *, publish: bool) -> list[str]:
             errors.append(message)
             error_details.append({"code": "refresh_failed", "stage": "refresh_consumers", "message": message})
     if publish:
-        from backend.ws.handlers.misc import handle_commands_list, handle_skills_list
+        from backend.ws.handlers.commands import handle_commands_list
+        from backend.ws.handlers.skills import handle_skills_list
         from backend.ws.handlers.workspace import handle_workspace_recent
         expected_root = (import_service().state_dir / "conversations").resolve()
         for session in _state.ws_manager.iter_sessions():

@@ -19,7 +19,7 @@ from backend.skills.loader import SkillLoader
 from backend.skills.manager import SkillManager
 from backend.workspace import trust
 from backend.ws.handler import WebSocketSession
-from backend.ws.handlers.misc import handle_skills_list
+from backend.ws.handlers.skills import handle_skills_list
 from backend.ws.session_lifecycle import SessionLifecycle
 
 

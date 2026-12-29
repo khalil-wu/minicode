@@ -32,7 +32,7 @@ from backend.services.dictation_history import DictationHistory
 from backend.services.github_service import GitHubCommandError
 from backend.ws.agent_runner import _subagent_completion_progress
 from backend.ws.handlers import mcp as ws_mcp
-from backend.ws.handlers import misc as ws_misc
+from backend.ws.handlers import user_message_queue as ws_queue
 from backend.ws.handlers import session as ws_session
 
 _HAN_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -247,11 +247,11 @@ async def test_ws_handlers_honor_session_locale() -> None:
             session.ui_locale = ui_locale
         return session
 
-    await ws_misc.handle_user_message_queue_steer(
+    await ws_queue.handle_user_message_queue_steer(
         make_steer_session(None, events_zh),
         {"conversation_id": "conv-1", "message_id": "m1"},
     )
-    await ws_misc.handle_user_message_queue_steer(
+    await ws_queue.handle_user_message_queue_steer(
         make_steer_session("en-US", events_en),
         {"conversation_id": "conv-1", "message_id": "m1"},
     )

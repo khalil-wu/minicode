@@ -33,7 +33,7 @@ from backend.ws.handler import (
 )
 from backend.ws.turn_wait_state import TurnWaitState
 from backend.ws.handlers.conversation import handle_context_compact
-from backend.ws.handlers.misc import handle_commands_list
+from backend.ws.handlers.commands import handle_commands_list
 from backend.ws.handlers.preview import handle_preview_refresh
 from backend.ws.session_lifecycle import SessionLifecycle
 from backend.ws.stream_state import create_stream_state, get_stream_content_blocks

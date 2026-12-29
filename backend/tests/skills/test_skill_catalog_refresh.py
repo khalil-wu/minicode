@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 from backend.skills.loader import SkillLoader
 from backend.skills.manager import SkillManager
-from backend.ws.handlers.misc import handle_skills_list
+from backend.ws.handlers.skills import handle_skills_list
 
 
 def test_skill_list_refreshes_session_snapshot_after_install_and_remove(tmp_path, monkeypatch):

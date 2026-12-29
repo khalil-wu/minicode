@@ -20,7 +20,7 @@ from backend.llm.openai_adapter import OpenAIAdapter
 from backend.permissions.context import PermissionContext
 from backend.ws.agent_runner import _clear_session_llm_cache, _get_or_create_session_llm
 from backend.ws.handlers.conversation import handle_context_compact
-from backend.ws.handlers.misc import handle_interrupt_command
+from backend.ws.handlers.interrupt import handle_interrupt_command
 from backend.agent.conversation_query_guard import conversation_query_guards
 from backend.tools.registry import ToolRegistry
 
