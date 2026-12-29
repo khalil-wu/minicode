@@ -84,15 +84,36 @@ test("a fresh browser clears empty form data without opening the keychain and fi
 
     await page.evaluate(() => (window as any).__MINICODE_RUNTIME__.desktop.browserPersonalData.saveContact({
       fullName: "MiniCode test contact", organization: "", addressLine1: "", addressLine2: "",
-      city: "", region: "", postalCode: "", country: "", email: "fixture@example.invalid", phone: "",
+      city: "Unused test city", region: "", postalCode: "", country: "", email: "fixture@example.invalid", phone: "",
     }));
     expect((await counts()).encrypt).toBe(1);
-    await email.click();
-    await email.click({ button: "right" });
-    await expect.poll(menus).toEqual([false, true]);
-    await expect(email).toHaveValue("fixture@example.invalid");
-    await expect(guest.getByLabel("Name")).toHaveValue("MiniCode test contact");
-    await expect(guest.getByLabel("Other")).toHaveValue("");
+    // Observe only synthetic markers on this fixture frame. Never retain a
+    // command body or any data from another page.
+    const delivery = await app.evaluateHandle(({ webContents }, url) => {
+      const frame = webContents.getAllWebContents().find(item => item.getURL() === url)?.mainFrame;
+      if (!frame) throw new Error("Fixture frame missing");
+      const original = frame.executeJavaScript;
+      const sent: boolean[] = [];
+      frame.executeJavaScript = (script, gesture) => {
+        if (gesture && script.includes("fixture@example.invalid")) {
+          sent.push(script.includes("Unused test city") || script.includes('"updatedAt":') || script.includes('"id":'));
+        }
+        return original.call(frame, script, gesture);
+      };
+      return { frame, original, sent };
+    }, url);
+    try {
+      await email.click();
+      await email.click({ button: "right" });
+      await expect.poll(menus).toEqual([false, true]);
+      await expect(email).toHaveValue("fixture@example.invalid");
+      await expect(guest.getByLabel("Name")).toHaveValue("MiniCode test contact");
+      await expect(guest.getByLabel("Other")).toHaveValue("");
+      expect(await delivery.evaluate(state => state.sent)).toEqual([false]);
+    } finally {
+      await delivery.evaluate(({ frame, original }) => { frame.executeJavaScript = original; });
+      await delivery.dispose();
+    }
 
     // Hold only the native selection callback while the real guest changes
     // tabs or windows. A stale selection must not even decrypt the contact.

@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const { EventEmitter } = require("node:events");
-const { attachGuestAutofill, fillBrowserForm } = require("../../browser-autofill");
+const { attachGuestAutofill, fillBrowserForm, valuesForAutofill } = require("../../browser-autofill");
 
 function formFixture(origin = "https://example.test") {
   class Input {
@@ -33,7 +33,11 @@ function formFixture(origin = "https://example.test") {
   const run = (kind, values, expectedOrigin = origin, handle = "fixture-form") => vm.runInNewContext(`(${fillBrowserForm.toString()})(${JSON.stringify(kind)},${JSON.stringify(values)},${JSON.stringify(expectedOrigin)},${JSON.stringify(handle)})`, globals);
   return { globals, username, password, email, address, hidden, run,
     changed: (type, target) => listeners.get(type)?.({ target }), pending: () => listeners.size,
-    fill: (kind, values, expectedOrigin = origin) => { run("prepare", null, expectedOrigin); return run(kind, values, expectedOrigin); } };
+    fill: (kind, values, expectedOrigin = origin) => {
+      run("prepare", null, expectedOrigin);
+      const targets = run("check", kind, expectedOrigin);
+      return targets ? run(kind, valuesForAutofill(kind, values, targets), expectedOrigin) : false;
+    } };
 }
 
 function menuFixture(form = formFixture(), { chinese = false } = {}) {
@@ -132,6 +136,63 @@ test("native choices contain metadata only and resolve credentials after explici
   assert.equal(h.form.password.value, "test-secret");
   assert.equal(h.prompts.length, 0); assert.equal(h.logs.length, 0);
   assert.equal(Object.getOwnPropertyNames(h.form.globals).some(key => key.startsWith("__minicode_autofill_")), false);
+});
+
+test("contact values preserve aliases, compound names, address lines, and email and phone type fallbacks", () => {
+  const record = { fullName: "Lee Van Stone", organization: "Test Org", addressLine1: "10 Test Rd", addressLine2: "Floor 2",
+    city: "Test City", region: "Test Region", postalCode: "10001", country: "Test Country", email: "test@example.invalid", phone: "555" };
+  const tokens = ["name", "given-name", "family-name", "organization", "street-address", "address-line1", "address-line2",
+    "address-level2", "address-level1", "postal-code", "country", "country-name", "email", "tel"];
+  const contacts = tokens.map(token => ({ token, type: "text" }));
+  contacts.push({ token: "username", type: "email" }, { token: "", type: "tel" });
+  assert.deepEqual(valuesForAutofill("contact", record, { contacts }), [
+    "Lee Van Stone", "Lee", "Van Stone", "Test Org", "10 Test Rd\nFloor 2", "10 Test Rd", "Floor 2",
+    "Test City", "Test Region", "10001", "Test Country", "Test Country", "test@example.invalid", "555",
+    "test@example.invalid", "555",
+  ]);
+});
+
+test("an explicit fill sends only values for the matched controls to its original guest", async () => {
+  const h = menuFixture();
+  h.form.globals.document.activeElement = h.form.email;
+  h.form.address.autocomplete = "given-name";
+  h.repository.contactForFill = () => ({ id: "private-record-id", createdAt: 123456, updatedAt: 123457,
+    fullName: "Sam UnusedFamily", email: "sam@example.invalid", phone: "unused-phone", addressLine1: "Unused Street" });
+  await h.open();
+  await h.choose("contact");
+  assert.equal(h.form.email.value, "sam@example.invalid");
+  assert.equal(h.form.address.value, "Sam");
+  const command = h.selections.at(-1);
+  assert.match(command, /sam@example\.invalid/);
+  for (const unused of ["private-record-id", "123456", "123457", "UnusedFamily", "unused-phone", "Unused Street"]) {
+    assert.equal(command.includes(unused), false);
+  }
+
+  const passwordOnly = menuFixture();
+  passwordOnly.form.username.type = "hidden";
+  await passwordOnly.open();
+  await passwordOnly.choose();
+  assert.equal(passwordOnly.form.password.value, "test-secret");
+  assert.equal(passwordOnly.form.username.value, "");
+  assert.equal(passwordOnly.selections.at(-1).includes("test-user"), false);
+});
+
+test("contact assignment and cleanup errors never echo supplied values in the dialog or logs", async () => {
+  const h = menuFixture();
+  h.form.globals.document.activeElement = h.form.email;
+  await h.open();
+  const execute = h.frame.executeJavaScript;
+  h.frame.executeJavaScript = async (script, userGesture) => {
+    if (userGesture) throw new Error("test@example.test synthetic assignment failure");
+    const result = await execute(script);
+    if (script.includes(')("release",null,')) throw new Error("test@example.test synthetic release failure");
+    return result;
+  };
+  await h.choose("contact");
+  assert.equal(h.prompts[0].detail.includes("test@example.test"), false);
+  assert.ok(h.logs.some(message => message.includes("release failed")));
+  assert.equal(h.logs.some(message => message.includes("test@example.test")), false);
+  assert.equal(h.form.pending(), 0);
 });
 
 test("cross-origin frames and navigation while the owner menu is open cannot receive saved data", async () => {

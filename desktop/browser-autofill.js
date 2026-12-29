@@ -53,7 +53,10 @@ function fillBrowserForm(kind, values, expectedOrigin, handle) {
   };
   const fieldsToFill = choice === "password" ? [selection.password, selection.username].filter(Boolean) : selection.contacts;
   if (!owned(selection.active) || !fieldsToFill.every(owned)) return false;
-  if (kind === "check") return true;
+  if (kind === "check") {
+    if (choice === "password") return { username: Boolean(selection.username) };
+    return { contacts: selection.contacts.map(field => ({ token: contactToken(field), type: field.type })) };
+  }
   const assign = (field, value) => {
     const prototype = field instanceof HTMLSelectElement ? HTMLSelectElement.prototype
       : field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -68,21 +71,30 @@ function fillBrowserForm(kind, values, expectedOrigin, handle) {
     assign(selection.password, values.password);
     return true;
   }
-  const nameParts = values.fullName.split(/\s+/);
-  const fields = { name: values.fullName, "given-name": nameParts[0], "family-name": nameParts.slice(1).join(" "), organization: values.organization,
-    "street-address": [values.addressLine1, values.addressLine2].filter(Boolean).join("\n"), "address-line1": values.addressLine1,
-    "address-line2": values.addressLine2, "address-level2": values.city, "address-level1": values.region,
-    "postal-code": values.postalCode, country: values.country, "country-name": values.country, email: values.email, tel: values.phone };
   let filled = false;
-  for (const field of selection.contacts) {
+  for (const [index, field] of selection.contacts.entries()) {
     if (!owned(field) || ["password", "checkbox", "radio", "submit", "button", "file"].includes(field.type)) continue;
-    const token = contactToken(field);
-    const value = fields[token] || (field.type === "email" ? values.email : field.type === "tel" ? values.phone : "");
+    const value = values[index];
     if (!value) continue;
     assign(field, value);
     filled = true;
   }
   return filled;
+}
+
+// Resolve the fields in the owner process. The guest gets only values in
+// the original controls' order, not the full record or storage metadata.
+function valuesForAutofill(kind, values, targets) {
+  if (kind === "password") {
+    return targets.username ? { username: values.username, password: values.password } : { password: values.password };
+  }
+  const nameParts = values.fullName.split(/\s+/);
+  const fields = { name: values.fullName, "given-name": nameParts[0], "family-name": nameParts.slice(1).join(" "), organization: values.organization,
+    "street-address": [values.addressLine1, values.addressLine2].filter(Boolean).join("\n"), "address-line1": values.addressLine1,
+    "address-line2": values.addressLine2, "address-level2": values.city, "address-level1": values.region,
+    "postal-code": values.postalCode, country: values.country, "country-name": values.country, email: values.email, tel: values.phone };
+  return targets.contacts.map(({ token, type }) =>
+    (Object.hasOwn(fields, token) && fields[token]) || (type === "email" ? values.email : type === "tel" ? values.phone : ""));
 }
 
 // A tab can keep its live WebContents through a round trip to another
@@ -307,7 +319,7 @@ function attachGuestAutofill(entry, getRepository, {
       && (documents.get(frame) ?? 0) === frameVersion;
     const evaluate = (kind, values = null) => frame.executeJavaScript(`(${fillBrowserForm.toString()})(${JSON.stringify(kind)},${JSON.stringify(values)},${JSON.stringify(parsed.origin)},${JSON.stringify(handle)})`, kind === "password" || kind === "contact");
     let prepared = false;
-    let values;
+    let applying = false;
     try {
       const choices = await evaluate("prepare");
       prepared = Boolean(choices);
@@ -331,22 +343,26 @@ function attachGuestAutofill(entry, getRepository, {
       const matches = await evaluate("check", selected.kind);
       if (sequence !== menuSequence || !current() || !choiceCurrent()) return;
       if (!matches) throw new Error(text("This form has no matching fields.", "此表单没有可填写的字段。"));
-      values = selected.kind === "password" ? repository.passwordForFill(selected.id, parsed.origin) : repository.contactForFill(selected.id);
+      const values = valuesForAutofill(selected.kind, selected.kind === "password"
+        ? repository.passwordForFill(selected.id, parsed.origin) : repository.contactForFill(selected.id), matches);
       if (sequence !== menuSequence || !current() || !choiceCurrent()) return;
+      applying = true;
       const filled = await evaluate(selected.kind, values);
+      applying = false;
       prepared = false;
       if (!filled) throw new Error(text("This form has no matching fields.", "此表单没有可填写的字段。"));
     } catch (error) {
       if (!ownsMenu()) return;
-      const message = error instanceof Error ? error.message : String(error);
-      const detail = values?.password ? message.replaceAll(values.password, "[redacted]") : message;
+      // A renderer exception may contain a complete or partial field value.
+      const detail = applying ? "[redacted]" : error instanceof Error ? error.message : String(error);
       await dialog.showMessageBox(owner, { type: "error", message: text("Could not fill this form.", "无法填写此表单。"), detail, buttons: [text("OK", "好")] });
     } finally {
       if (prepared && !frame.isDestroyed() && !frame.detached) {
-        await evaluate("release").catch(error => {
-          const detail = values?.password ? String(error).replaceAll(values.password, "[redacted]") : String(error);
-          appendDesktopLog(`[browser-autofill] form target release failed: ${detail}`);
-        });
+        try {
+          await evaluate("release");
+        } catch {
+          appendDesktopLog("[browser-autofill] form target release failed");
+        }
       }
     }
   };
@@ -355,4 +371,4 @@ function attachGuestAutofill(entry, getRepository, {
   });
 }
 
-module.exports = { attachGuestAutofill, captureAutofillOwner, fillBrowserForm };
+module.exports = { attachGuestAutofill, captureAutofillOwner, fillBrowserForm, valuesForAutofill };
