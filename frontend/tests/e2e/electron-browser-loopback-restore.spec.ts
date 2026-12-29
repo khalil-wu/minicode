@@ -98,7 +98,7 @@ test("a suspended manual loopback tab reaches the first restored document and re
     await expect.poll(() => context.pages().some(candidate => candidate.url() === urls[0])).toBe(true);
     const fresh = context.pages().find(candidate => candidate.url() === urls[0])!;
     await expect(fresh.getByRole("heading")).toHaveText("Restore fixture 2");
-    await page.getByRole("button", { name: "刷新", exact: true }).click();
+    await page.getByRole("button", { name: "重新加载页面", exact: true }).click();
     await expect(fresh.getByRole("heading")).toHaveText("Restore fixture 3");
     expect(visits).toEqual([3, 1]);
     await page.screenshot({ path: info.outputPath("restored-loopback.png") });
