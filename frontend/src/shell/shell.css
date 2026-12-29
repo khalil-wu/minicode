@@ -1567,11 +1567,18 @@ html[data-theme="dark"] .mc-sidebar-right {
    ════════════════════════════════════════════════════════ */
 
 .mc-sidebar-right-resize-handle {
+  top: 0;
   background: transparent;
   padding: 0;
   min-height: 0;
   touch-action: none;
   -webkit-app-region: no-drag;
+}
+
+/* Codex 49173, workspace pane resizer (QtZX / jckw, 509236.6d399853fc.js). */
+.mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-sidebar-right-resize-handle {
+  /* The stage contributes its top border as well as the toolbar inset. */
+  top: calc(-1 * var(--app-shell-header-height, var(--height-toolbar)) - var(--hairline-width));
 }
 
 /* Animate openness independently of the resizable stage. Transitioning
@@ -1640,7 +1647,7 @@ html[data-theme="dark"] .mc-sidebar-right {
 .mc-sidebar-right-resize-boundary {
   position: fixed;
   inset: 0;
-  z-index: var(--z-composer);
+  z-index: 30;
   pointer-events: none;
 }
 
@@ -1669,13 +1676,11 @@ html[data-theme="dark"] .mc-sidebar-right {
 .mc-sidebar-right-resize-target::after {
   content: "";
   position: absolute;
-  inset: 0;
-  translate: 50%;
+  inset-block: 0;
+  inset-inline-start: 50%;
+  margin-inline-start: -1px;
+  width: 100%;
   pointer-events: auto;
-}
-
-.mc-sidebar-right-resize-target:dir(rtl)::after {
-  translate: -50%;
 }
 
 .mc-sidebar-right-resize-target[data-resizing="true"] {
@@ -1687,7 +1692,7 @@ html[data-theme="dark"] .mc-sidebar-right {
   height: 100%;
   margin: auto;
   pointer-events: none;
-  background: linear-gradient(to bottom, transparent, color-mix(in oklab, var(--text-primary) 25%, transparent), transparent);
+  background: linear-gradient(to bottom, transparent 0%, color-mix(in oklab, var(--text-primary) 25%, transparent) 50%, transparent 100%);
   opacity: 0;
 }
 

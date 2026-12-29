@@ -1422,11 +1422,11 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
             && (animation.pending || !["finished", "idle"].includes(animation.playState))));
           const root = rect(handle), right = rect(sidebar);
           const overlay = Array.from(document.querySelectorAll<HTMLElement>(".mc-sidebar-right-resize-overlay"))
-            .find(owner => owner.style.positionAnchor === handle.style.anchorName)!;
+            .find(owner => owner.style.getPropertyValue("position-anchor") === handle.style.getPropertyValue("anchor-name"))!;
           const hitOwner = overlay.querySelector<HTMLElement>(".mc-sidebar-right-resize-target")!;
           const hitAnchor = rect(hitOwner);
           const target = getComputedStyle(hitOwner, "::after");
-          const targetBox = { x: hitAnchor.x + hitAnchor.width * parseFloat(target.translate) / 100,
+          const targetBox = { x: hitAnchor.x + parseFloat(target.left) + parseFloat(target.marginLeft),
             y: hitAnchor.y, width: hitAnchor.width, height: hitAnchor.height };
           const indicator = overlay.querySelector<HTMLElement>(".mc-sidebar-right-resize-line")!;
           const indicatorBox = rect(indicator);
@@ -1439,9 +1439,9 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
             && Math.abs(right.width - declaredWidth) < 1 / scale;
           return { viewport: { width: innerWidth, height: innerHeight }, sidebars: owners.map(rect),
             stage: rect(sidebar.closest(".workbench-stage")!), root, right, target: targetBox, line,
-            hitAnchor, overlay: rect(overlay), anchorName: handle.style.anchorName,
-            positionAnchor: overlay.style.positionAnchor,
-            targetCss: { translate: target.translate, pointerEvents: target.pointerEvents,
+            hitAnchor, overlay: rect(overlay), anchorName: handle.style.getPropertyValue("anchor-name"),
+            positionAnchor: overlay.style.getPropertyValue("position-anchor"),
+            targetCss: { insetInlineStart: target.insetInlineStart, marginInlineStart: target.marginInlineStart, pointerEvents: target.pointerEvents,
               ownerPointerEvents: getComputedStyle(hitOwner).pointerEvents,
               separatorPointerEvents: getComputedStyle(handle).pointerEvents,
               direction: getComputedStyle(hitOwner).direction },
@@ -1472,8 +1472,10 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
     expect(beforeRightDrag.targetCss.separatorPointerEvents).toBe("none");
     expect(beforeRightDrag.targetCss.ownerPointerEvents).toBe("none");
     expect(beforeRightDrag.targetCss.pointerEvents).toBe("auto");
-    expect(parseFloat(beforeRightDrag.targetCss.translate))
-      .toBe(beforeRightDrag.targetCss.direction === "rtl" ? -50 : 50);
+    expect(parseFloat(beforeRightDrag.targetCss.insetInlineStart)).toBeCloseTo(beforeRightDrag.hitAnchor.width / 2, 1);
+    expect(parseFloat(beforeRightDrag.targetCss.marginInlineStart)).toBeCloseTo(-1, 1);
+    expect(beforeRightDrag.target.x).toBeCloseTo(beforeRightDrag.targetCss.direction === "rtl"
+      ? beforeRightDrag.line.centerX - beforeRightDrag.target.width + 1 : beforeRightDrag.line.centerX - 1, 2);
     expect(Math.abs(beforeRightDrag.line.centerX - beforeRightDrag.right.x)).toBeLessThan(0.05);
     const rightBefore = Number(await resize.getAttribute("aria-valuenow"));
     const rightMaximum = Number(await resize.getAttribute("aria-valuemax"));
@@ -1483,7 +1485,7 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
       const hit = document.elementFromPoint(x, y)!;
       const overlay = hit.closest<HTMLElement>(".mc-sidebar-right-resize-overlay")!;
       return { isTarget: hit.matches(".mc-sidebar-right-resize-target"),
-        ariaHidden: hit.getAttribute("aria-hidden"), positionAnchor: overlay.style.positionAnchor,
+        ariaHidden: hit.getAttribute("aria-hidden"), positionAnchor: overlay.style.getPropertyValue("position-anchor"),
         anchorName, documentBoundary: overlay.parentElement!.parentElement === document.body };
     }, { ...rightPoint, anchorName: beforeRightDrag.anchorName });
     observations.push({ phase: "right-document-hit-owner", ...rightHit, point: rightPoint });

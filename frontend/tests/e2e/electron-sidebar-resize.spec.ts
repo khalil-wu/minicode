@@ -28,11 +28,11 @@ async function sidebarLayoutSample(page: Page) {
     const handle = sidebar.querySelector<HTMLElement>(".mc-sidebar-right-resize-handle")!;
     const root = rect(handle);
     const overlay = Array.from(document.querySelectorAll<HTMLElement>(".mc-sidebar-right-resize-overlay"))
-      .find(owner => owner.style.positionAnchor === handle.style.anchorName)!;
+      .find(owner => owner.style.getPropertyValue("position-anchor") === handle.style.getPropertyValue("anchor-name"))!;
     const hitOwner = overlay.querySelector<HTMLElement>(".mc-sidebar-right-resize-target")!;
     const hitAnchor = rect(hitOwner);
     const target = getComputedStyle(hitOwner, "::after");
-    const targetBox = { x: hitAnchor.x + hitAnchor.width * parseFloat(target.translate) / 100,
+    const targetBox = { x: hitAnchor.x + parseFloat(target.left) + parseFloat(target.marginLeft),
       y: hitAnchor.y, width: hitAnchor.width, height: hitAnchor.height };
     const indicatorElement = overlay.querySelector<HTMLElement>(".mc-sidebar-right-resize-line")!;
     const indicator = getComputedStyle(indicatorElement);
@@ -61,9 +61,9 @@ async function sidebarLayoutSample(page: Page) {
     const state = (window as any).__zustandStore.getState();
     return {
       time: performance.now(), devicePixelRatio: window.devicePixelRatio, root, target: targetBox,
-      hitAnchor, overlay: rect(overlay), anchorName: handle.style.anchorName, positionAnchor: overlay.style.positionAnchor,
+      hitAnchor, overlay: rect(overlay), anchorName: handle.style.getPropertyValue("anchor-name"), positionAnchor: overlay.style.getPropertyValue("position-anchor"),
       targetCss: { left: target.left, top: target.top, right: target.right, bottom: target.bottom, width: target.width, height: target.height,
-        translate: target.translate, pointerEvents: target.pointerEvents,
+        insetInlineStart: target.insetInlineStart, marginInlineStart: target.marginInlineStart, pointerEvents: target.pointerEvents,
         ownerPointerEvents: getComputedStyle(hitOwner).pointerEvents,
         separatorPointerEvents: getComputedStyle(handle).pointerEvents,
         overlayPointerEvents: getComputedStyle(overlay).pointerEvents,
@@ -321,7 +321,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
     await address.fill(url);
     await address.press("Enter");
     const nativeBounds = async () => owner.evaluate(window => {
-      const child = window.contentView.children.find((view): view is Electron.WebContentsView => "webContents" in view
+      const child = window.contentView.children.find((view: Electron.View): view is Electron.WebContentsView => "webContents" in view
         && (view as Electron.WebContentsView).webContents.getTitle() === "Sidebar resize fixture");
       const content = window.getContentBounds();
       return child ? { ...child.getBounds(), zoom: window.webContents.getZoomFactor(),
@@ -389,12 +389,18 @@ test("native browser leaves the entire sidebar separator draggable and restores 
         expect(initial.lineErrorCss).toBeLessThan(0.05);
         // Native WebContentsView is above renderer CSS layers; preserve the whole real hit-region occlusion regression.
         expect((box.x + box.width) * native.zoom).toBeLessThanOrEqual(native.x + 1);
+        // Probe both edges in the titlebar, where the resizer shares space with the first tab.
+        const titlebarHits = await page.evaluate(({ x, width }) =>
+          [x - 0.5, x + 0.5, x + width - 0.5, x + width + 0.5].map(left =>
+            document.elementFromPoint(left, 20)?.matches(".mc-sidebar-right-resize-target") ?? false),
+        box);
+        expect(titlebarHits).toEqual([false, true, true, false]);
         const point = { x: initial.hitX, y: box.y + box.height * fraction };
         const hit = await page.evaluate(({ x, y }) => {
           const separator = document.querySelector('.mc-sidebar-right-resize-handle')!;
           const box = separator.getBoundingClientRect();
           const overlay = Array.from(document.querySelectorAll<HTMLElement>(".mc-sidebar-right-resize-overlay"))
-            .find(owner => owner.style.positionAnchor === (separator as HTMLElement).style.anchorName)!;
+            .find(owner => owner.style.getPropertyValue("position-anchor") === (separator as HTMLElement).style.getPropertyValue("anchor-name"))!;
           const hitOwner = overlay.querySelector<HTMLElement>(".mc-sidebar-right-resize-target")!;
           const hitElement = document.elementFromPoint(x, y)!;
           const describe = (element: Element) => ({ tag: element.tagName, class: element.className,
@@ -411,7 +417,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
           return { viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
               visualWidth: visualViewport?.width, visualHeight: visualViewport?.height },
             rect: { x: box.x, y: box.y, width: box.width, height: box.height },
-            anchorName: (separator as HTMLElement).style.anchorName, positionAnchor: overlay.style.positionAnchor,
+            anchorName: (separator as HTMLElement).style.getPropertyValue("anchor-name"), positionAnchor: overlay.style.getPropertyValue("position-anchor"),
             isTarget: hitElement === hitOwner, ariaHidden: hitElement.getAttribute("aria-hidden"),
             documentBoundary: overlay.parentElement!.matches(".mc-sidebar-right-resize-boundary")
               && overlay.parentElement!.parentElement === document.body,
@@ -432,10 +438,13 @@ test("native browser leaves the entire sidebar separator draggable and restores 
         expect(geometry.targetCss.overlayPointerEvents).toBe("none");
         expect(geometry.targetCss.ownerPointerEvents).toBe("none");
         expect(geometry.targetCss.pointerEvents).toBe("auto");
-        expect(parseFloat(geometry.targetCss.translate)).toBe(geometry.targetCss.direction === "rtl" ? -50 : 50);
-        expect(parseFloat(geometry.targetCss.left)).toBe(0);
+        expect(parseFloat(geometry.targetCss.insetInlineStart)).toBeCloseTo(geometry.hitAnchor.width / 2, 1);
+        expect(parseFloat(geometry.targetCss.marginInlineStart)).toBeCloseTo(-1, 1);
+        expect(parseFloat(geometry.targetCss.width)).toBeCloseTo(geometry.hitAnchor.width, 1);
+        const rtl = geometry.targetCss.direction === "rtl";
+        expect(parseFloat(geometry.targetCss.left)).toBeCloseTo(rtl ? 1 - geometry.hitAnchor.width / 2 : geometry.hitAnchor.width / 2, 1);
         expect(parseFloat(geometry.targetCss.top)).toBe(0);
-        expect(parseFloat(geometry.targetCss.right)).toBe(0);
+        expect(parseFloat(geometry.targetCss.right)).toBeCloseTo(rtl ? geometry.hitAnchor.width / 2 : 1 - geometry.hitAnchor.width / 2, 1);
         expect(parseFloat(geometry.targetCss.bottom)).toBe(0);
         const width = Number(await handle.getAttribute("aria-valuenow"));
         const minimum = Number(await handle.getAttribute("aria-valuemin"));
@@ -454,8 +463,8 @@ test("native browser leaves the entire sidebar separator draggable and restores 
         expect(hovered.line.centerX).toBeCloseTo(hovered.content.x, 2);
         expect(hovered.line.centerX).toBeCloseTo(hovered.pane.x, 2);
         expect(Math.abs(hovered.line.centerX - hovered.sidebar.x)).toBeLessThan(0.05);
-        expect(hovered.line.centerX).toBeCloseTo(hovered.targetCss.direction === "rtl"
-          ? hovered.target.x + hovered.target.width : hovered.target.x, 2);
+        expect(hovered.line.centerX).toBeCloseTo(rtl
+          ? hovered.target.x + hovered.target.width - 1 : hovered.target.x + 1, 2);
         await page.screenshot({ path: testInfo.outputPath(`native-sidebar-line-hover-${zoom}-height-${fraction}.png`) });
         await page.mouse.down();
         for (let step = 1; step <= 5; step++) {

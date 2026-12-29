@@ -2180,13 +2180,17 @@ describe("BrowserPanel", () => {
 
   it("preserves the real sidebar after hit pixels and yields the same native page during its drag", async ({ onTestFinished }) => {
     const originalStyle = window.getComputedStyle;
+    let projected: DOMRect | null = null;
     vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
-      if (element.classList.contains("mc-sidebar-right-resize-target") && pseudo === "::after") return { translate: "50%" } as CSSStyleDeclaration;
+      if (element.classList.contains("mc-sidebar-right-resize-target") && pseudo === "::after") {
+        return { left: "8px", marginLeft: "-1px" } as CSSStyleDeclaration;
+      }
       return originalStyle.call(window, element, pseudo);
     });
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
       if (this.classList.contains("mc-browser-surface")) return new DOMRect(700, 150, 300, 600);
       if (this.classList.contains("mc-sidebar-right-resize-target")) return new DOMRect(692, 0, 16, 900);
+      if (this.classList.contains("mc-browser-native-stage") && projected) return projected;
       return new DOMRect();
     });
     runtimeMocks.list.mockResolvedValueOnce([page("sidebar-hit-owner", "Sidebar hit page", "https://example.com/", true)]);
@@ -2200,7 +2204,7 @@ describe("BrowserPanel", () => {
     document.body.append(target);
     onTestFinished(() => target.remove());
     await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({
-      id: "sidebar-hit-owner", x: 716, y: 150, width: 284, height: 600,
+      id: "sidebar-hit-owner", x: 715, y: 150, width: 285, height: 600,
     })));
     expect(runtimeMocks.capture).not.toHaveBeenCalled();
     act(() => { target.dataset.resizing = "true"; });
@@ -2210,7 +2214,7 @@ describe("BrowserPanel", () => {
       return image!;
     });
     expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({
-      id: "sidebar-hit-owner", x: 716, y: 150, width: 0, height: 0,
+      id: "sidebar-hit-owner", x: 715, y: 150, width: 0, height: 0,
     }));
     fireEvent.load(snapshot);
     await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -2218,7 +2222,13 @@ describe("BrowserPanel", () => {
     })));
     expect(runtimeMocks.capture).toHaveBeenCalledExactlyOnceWith({ id: "sidebar-hit-owner", conversationId: "conv-browser", expectedUrl: "https://example.com/", purpose: "occlusion" });
     act(() => { delete target.dataset.resizing; });
-    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ x: 716, width: 284, height: 600 })));
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ x: 715, width: 285, height: 600 })));
+    // Blink rounds a fractional zoom independently from the computed CSS inset.
+    projected = new DOMRect(714.99997, 150, 285.00003, 600);
+    fireEvent(window, new Event("resize"));
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({
+      x: 714.99997, width: 285.00003, height: 600,
+    })));
     act(() => target.remove());
     await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ x: 700, width: 300, height: 600 })));
     expect(address.value).toBe("unsent sidebar address");

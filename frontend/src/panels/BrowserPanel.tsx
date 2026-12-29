@@ -679,7 +679,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     height: number;
     token: BrowserOcclusionState;
   } | null>(null);
-  const [nativeStageInset, setNativeStageInset] = useState(0);
+  const nativeStageRef = useRef<HTMLDivElement>(null);
   const overlaysRef = useRef(new Set<HTMLElement>());
   const panelRef = useRef<HTMLDivElement>(null);
   const restoreFocusFrameRef = useRef<number | null>(null);
@@ -1213,22 +1213,37 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const bottom = composerRect && composerRect.width > 0
       && composerRect.left < rect.right && composerRect.right > rect.left
       ? Math.min(rect.bottom, composerRect.top - 8) : rect.bottom;
-    // FHYD after hits extend from the real separator into the pane. The native
+    // QtZX's ::after extends from one pixel before the separator into the pane. The native
     // surface must leave those actual pixels available to its renderer owner.
     let left = rect.left;
     let sidebarResizing = false;
     for (const target of trackedElements.filter(item => item.matches(SIDEBAR_RESIZE_TARGET))) {
       const bounds = target.getBoundingClientRect();
       if (bounds.width === 0 || bounds.height === 0 || getComputedStyle(target).visibility === "hidden") continue;
-      const translate = Number.parseFloat(getComputedStyle(target, "::after").translate) / 100;
-      const hitLeft = bounds.left + bounds.width * translate;
+      const after = getComputedStyle(target, "::after");
+      const hitLeft = bounds.left + Number.parseFloat(after.left) + Number.parseFloat(after.marginLeft);
       const hitRight = hitLeft + bounds.width;
       if (bounds.top >= bottom || bounds.bottom <= rect.top || hitLeft >= rect.right || hitRight <= rect.left) continue;
-      if (hitLeft <= rect.left) left = Math.max(left, hitRight);
+      if (hitLeft <= rect.left) {
+        // Keep the last partial hit pixel on the renderer side of the edge.
+        const scale = window.devicePixelRatio || 1;
+        left = Math.max(left, Math.ceil(hitRight * scale) / scale);
+      }
       if (target.dataset.resizing === "true") sidebarResizing = true;
     }
-    const stage = { x: left, y: rect.top, width: Math.max(0, rect.right - left), height: Math.max(0, bottom - rect.top) };
-    setNativeStageInset(current => current === left - rect.left ? current : left - rect.left);
+    // At fractional zoom the CSS offset and Blink's laid-out edge can fall on
+    // opposite sides of an integer device pixel. Send the same rectangle that
+    // hosts the snapshot to the native view, without another render or IPC.
+    const surface = nativeStageRef.current;
+    const inset = `${left - rect.left}px`;
+    if (surface && surface.style.left !== inset) surface.style.left = inset;
+    const applied = left > rect.left ? surface?.getBoundingClientRect() : null;
+    const stage = {
+      x: applied?.width ? applied.left : left,
+      y: rect.top,
+      width: applied?.width || Math.max(0, rect.right - left),
+      height: Math.max(0, bottom - rect.top),
+    };
     const device = viewportRef.current ? browserDeviceLayout(stage, viewportRef.current) : null;
     const frame = device?.visualBounds || stage;
     if (device) setDeviceFrame(current => current?.id === id && current.owner === owner
@@ -3252,7 +3267,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             onCursorVisibleChange={setAgentCursorVisible}
           />
         )}
-        <div className="mc-browser-native-stage" style={{ position: "absolute", top: 0, bottom: 0, left: nativeStageInset, right: 0, pointerEvents: "none" }}>
+        <div ref={nativeStageRef} className="mc-browser-native-stage" style={{ position: "absolute", top: 0, bottom: 0, right: 0, pointerEvents: "none" }}>
         {viewport && activeTab.url && activeDeviceLayout && (viewport.presetId || "responsive") === "responsive" && <BrowserDeviceResizeHandles key={pageKey}
           viewport={viewport} layout={activeDeviceLayout} onChange={setViewport} onResizeActiveChange={setDeviceResizeActive} />}
         {occludedSnapshot?.id === activeTab.id && occludedSnapshot.owner === conversationId && occludedSnapshot.url === activeTab.url && <img
