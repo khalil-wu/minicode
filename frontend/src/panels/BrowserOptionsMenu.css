@@ -142,3 +142,4 @@
   backdrop-filter: none;
 }
 .context-menu-surface:is(.mc-bookmarks-menu, .mc-bookmark-folder-menu) .mc-menu-leading-icon { opacity: 1; }
+.context-menu-surface:is(.mc-bookmarks-menu, .mc-bookmark-folder-menu) > .mc-tip { display: flex; min-width: 0; }

@@ -4,6 +4,8 @@ export type { BrowserTabSummary } from "./BrowserTab";
 import { translateApp, useI18n } from "../i18n";
 import { BrowserNavigationButton } from "./BrowserNavigationButton";
 import { BrowserBookmarkButton, type BrowserBookmarkHandle } from "./BrowserBookmarkButton";
+import { BrowserBookmarkCommands, type BookmarkCommands } from "./BrowserBookmarkCommands";
+import type { BrowserBookmarkMenuActions } from "./BrowserBookmarkMenu";
 import { useBrowserBookmarkLibrary } from "./useBrowserBookmarkLibrary";
 import { Tip } from "../components/Tooltip";
 import { MoreHorizontal, OpenExternalArrow, RefreshCw as ReloadIcon, SiteCertificateAlert, Sliders, X as StopIcon } from "../lib/codex-source-icons";
@@ -549,6 +551,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [autocompleteIdx, setAutocompleteIdx] = useState(-1);
   const [legacyBookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => loadBrowserBookmarks());
   const bookmarkButton = useRef<BrowserBookmarkHandle>(null);
+  const bookmarkCommands = useRef<BookmarkCommands>(null);
   const serverConversationId = useAppStore((state) => state.conversationId) || "";
   const hasChangesContext = useAppStore((state) => Boolean(state.conversationId || state.workingDirectory));
   const conversationId = useAppStore(browserOwnerId);
@@ -2594,6 +2597,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     );
   }
 
+  const openBookmark: BrowserBookmarkMenuActions["onOpen"] = (bookmark, newTab) => {
+    const url = normalizeBookmarkUrl(bookmark.url);
+    if (!url) return;
+    if (newTab) openTab(url, createTabId());
+    else void navigate(activeTab.id, url);
+  };
+
   return (
     <div ref={panelRef} tabIndex={-1} className="mc-browser-panel" onKeyDown={event => {
       if (!(event.ctrlKey || event.metaKey) || !activeTab.url) return;
@@ -2900,6 +2910,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         </div>
       )}
 
+      {hasLibrary && browserVisible && bookmarkLibrary && (
+        <BrowserBookmarkCommands key={pageKey} ref={bookmarkCommands} library={bookmarkLibrary}
+          fallbackFocus={moreMenuButtonRef} closeMenus={closeMoreMenu} onOpen={openBookmark} />
+      )}
       {moreMenu && moreMenuPosition && (
         <BrowserPageActions
           zoom={zoom}
@@ -2937,12 +2951,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           bookmarkActions={hasLibrary ? {
             library: bookmarkLibrary, loading: bookmarkStatus === "loading",
             onBookmarkPage: () => bookmarkButton.current?.open(),
-            onOpen: (bookmark, newTab) => {
-              const url = normalizeBookmarkUrl(bookmark.url);
-              if (!url) return;
-              if (newTab) openTab(url, createTabId());
-              else void navigate(activeTab.id, url);
-            },
+            onOpen: openBookmark,
+            onContextMenu: (event, bookmark) => bookmarkCommands.current?.show(event, bookmark),
           } : undefined}
         />
       )}

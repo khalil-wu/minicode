@@ -33,29 +33,7 @@
 .mc-sidebar-rename-error { color: var(--color-text-danger); font-size: var(--text-sm); line-height: var(--text-sm--line-height, calc(1.25 / .875)); }
 .mc-sidebar-compact-button[data-color="outline"] { background: var(--codex-background-neutral-soft-alpha); }
 .mc-sidebar-compact-button[data-color="primary"] { background: var(--color-background-primary-solid, var(--text-primary)); color: var(--color-text-primary-solid, var(--codex-surface-elevated-secondary)); }
-.mc-sidebar-compact-button[data-color="outline"]:hover:not(:disabled), .mc-sidebar-rename-close:hover { background: var(--codex-background-secondary-ghost-hover); }
+.mc-sidebar-compact-button[data-color="outline"]:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }
 .mc-sidebar-compact-button[data-color="primary"]:hover:not(:disabled) { background: var(--color-background-primary-solid-hover, var(--codex-background-primary-solid-hover)); }
-.mc-sidebar-rename-close:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
-}
-@media (forced-colors: active) {
-  .mc-sidebar-rename-close:focus-visible { outline: 2px solid transparent; }
-}
-.mc-sidebar-rename-close, .mc-sidebar-rename-input { transition: none; }
+.mc-sidebar-rename-input { transition: none; }
 .mc-sidebar-rename-spinner { display: inline-flex; flex-shrink: 0; line-height: 1; contain: layout paint style; }
-.mc-sidebar-rename-close {
-  position: absolute;
-  top: 16px;
-  right: 16px;
-  display: block;
-  padding: 4px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: color-mix(in oklab, var(--text-primary) 80%, transparent);
-  font-size: 1rem;
-  line-height: 1;
-  cursor: var(--cursor-interaction);
-}
-.mc-sidebar-rename-close svg { display: block; }

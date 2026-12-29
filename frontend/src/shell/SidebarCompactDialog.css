@@ -98,3 +98,28 @@
   .mc-sidebar-compact-button:focus-visible { outline: 2px solid transparent; }
 }
 .mc-sidebar-compact-button { transition: none; }
+
+.mc-sidebar-rename-close:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }
+.mc-sidebar-rename-close:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+@media (forced-colors: active) {
+  .mc-sidebar-rename-close:focus-visible { outline: 2px solid transparent; }
+}
+.mc-sidebar-rename-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: block;
+  transition: none;
+  padding: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: color-mix(in oklab, var(--text-primary) 80%, transparent);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: var(--cursor-interaction);
+}
+.mc-sidebar-rename-close svg { display: block; }
