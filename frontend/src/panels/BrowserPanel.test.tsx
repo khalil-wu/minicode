@@ -3528,6 +3528,70 @@ describe("BrowserPanel", () => {
     expect(editor.getByText("Test target")).toBeTruthy();
   });
 
+  const openDirectComment = async () => {
+    useAppStore.setState({ draft: "Original draft", isConnected: true });
+    runtimeMocks.list.mockResolvedValueOnce([page("tab-comment", "Source page", "https://example.com/", true)]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Source page" });
+    const editor = within(await selectAnnotation());
+    fireEvent.click(editor.getByRole("button", { name: "评论" }));
+    const body = await screen.findByRole("textbox", { name: "评论气泡内容" });
+    fireEvent.change(body, { target: { value: "Do not lose this note" } });
+    return screen.getByRole("button", { name: "立即发送到聊天" });
+  };
+
+  it("restores only declined comment references and reconciles a late receipt without touching newer edits", async () => {
+    feedbackMocks.send.mockResolvedValueOnce(false);
+    const send = await openDirectComment();
+    act(() => { send.click(); send.click(); });
+    await waitFor(() => expect(useAppStore.getState().selectedMentions).toHaveLength(2));
+    expect(screen.queryByRole("region", { name: "页内评论气泡" })).toBeNull();
+    expect(runtimeMocks.commentOverlay.mock.calls.filter(([call]) => call.action === "submit-direct")).toHaveLength(1);
+    expect(feedbackMocks.send).toHaveBeenCalledTimes(1);
+    const { draft, selectedMentions } = useAppStore.getState();
+    expect(draft).toBe("Original draft");
+    expect(selectedMentions.map(ref => ref.path)).toEqual(["browser-comment:comment-1:0", "browser-comment:comment-1:1"]);
+    expect(selectedMentions[0]).toMatchObject({ note: "Do not lose this note", selector: ".hero-cta" });
+    expect(selectedMentions[0]).not.toHaveProperty("targetId");
+    const [options] = feedbackMocks.send.mock.calls[0];
+    expect(options).toMatchObject({ awaitAdmission: true, conversationId: "conv-browser",
+      contextRefs: [expect.objectContaining({ targetId: "tab-comment" }), expect.objectContaining({ targetId: "tab-comment" })] });
+    const edited = { ...selectedMentions[1], note: "Keep this replacement" };
+    act(() => {
+      useAppStore.setState({ draft: "Updated draft", selectedMentions: [selectedMentions[0], edited] });
+      (options.onAdmission as () => void)();
+      (options.onModelAccepted as () => void)();
+    });
+    expect(useAppStore.getState()).toMatchObject({ draft: "Updated draft", selectedMentions: [edited] });
+  });
+
+  it("keeps a failed send with the source even after switching away", async () => {
+    const response = pending<boolean>();
+    feedbackMocks.send.mockReturnValueOnce(response.promise);
+    fireEvent.click(await openDirectComment());
+    await waitFor(() => expect(feedbackMocks.send).toHaveBeenCalledTimes(1));
+    const [options] = feedbackMocks.send.mock.calls[0];
+    expect((options.active as () => boolean)()).toBe(true);
+    act(() => useAppStore.setState({ conversationId: "other-owner", draft: "Unrelated" }));
+    expect((options.active as () => boolean)()).toBe(false);
+    await act(async () => response.reject(new Error("transport closed")));
+    expect(useAppStore.getState()).toMatchObject({ conversationId: "other-owner", draft: "Unrelated", selectedMentions: [] });
+    expect(useAppStore.getState().conversationWorkbenchStates["conv-browser"].selectedMentions).toHaveLength(2);
+    expect(feedbackMocks.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a rejected overlay session editable and retries once without attaching accepted input", async () => {
+    const send = await openDirectComment();
+    runtimeMocks.commentOverlay.mockRejectedValueOnce(new Error("temporarily unavailable"));
+    fireEvent.click(send);
+    expect((await screen.findByRole("alert")).textContent).toContain("temporarily unavailable");
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "评论气泡内容" }).value).toBe("Do not lose this note");
+    expect(feedbackMocks.send).not.toHaveBeenCalled();
+    fireEvent.click(send);
+    await waitFor(() => expect(feedbackMocks.send).toHaveBeenCalledTimes(1));
+    expect(useAppStore.getState()).toMatchObject({ draft: "Original draft", selectedMentions: [] });
+  });
+
   it("W11DESK-02: drives embeddedBrowser.commentOverlay open, multi-anchor add, and direct submit into chat", async () => {
     runtimeMocks.list.mockResolvedValueOnce([page("tab-comment", "Comment Page", "https://example.com/", true)]);
     useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: true, rightStackTab: "browser" });

@@ -80,6 +80,7 @@ import { openArtifactPreview, openAttachmentPreview, openWorkspaceFilePreview } 
 import { openNewSideChat } from "../chat/open-side-chat";
 import { NewTabRecents, type NewTabRecentArtifact } from "./NewTabRecents";
 import { sendChatMessage } from "../chat/send-chat-message";
+import { submitBrowserComment } from "../chat/browser-comment-submit";
 import { captureSteerTurnId } from "../lib/steer-command";
 import {
   acknowledgeBrowserRequest,
@@ -2563,39 +2564,12 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     return { ...commentAnchor(value), id: crypto.randomUUID(), selector: value.selector };
   }, [activeTab?.id, activeTab?.url]);
 
-  const handleSubmitCommentBubble = useCallback(async (comment: BrowserSavedComment, mode: "attach" | "send") => {
-    const owner = serverConversationId;
-    if (!owner) return;
-    const anchors = comment.anchors?.length ? comment.anchors : [comment.primaryAnchor, ...(comment.additionalAnchors ?? [])].filter(Boolean);
-    const selectorSummary = anchors.map((item) => item.selector).filter(Boolean).join(", ");
-    const content = selectorSummary ? `[${selectorSummary}] ${comment.text}` : comment.text;
-    const contextRefs = anchors.map((anchor, index) => ({
-      kind: "browser_annotation" as const,
-      path: `browser-comment:${comment.id}:${index}`,
-      name: anchor.text || anchor.selector || translateApp("页面评论"),
-      url: comment.url || activeTab.url,
-      selector: anchor.selector,
-      targetId: activeTab.id,
-      note: comment.text,
-    }));
-    if (mode === "attach") {
-      useAppStore.setState((state) => ({
-        selectedMentions: [...state.selectedMentions, ...contextRefs],
-        draft: state.draft ? `${state.draft.trimEnd()}\n\n${content}` : content,
-      }));
-      window.dispatchEvent(new Event("composer:focus"));
-      return;
-    }
-    await sendChatMessage({
-      displayContent: content,
-      backendContent: content,
-      conversationId: owner,
-      contextRefs,
-      allowWhileStreaming: true,
-      busyBehavior: feedbackBusyBehavior,
-      awaitAdmission: true,
-    });
-  }, [activeTab.id, activeTab.url, feedbackBusyBehavior, serverConversationId]);
+  const handleSubmitCommentBubble = useCallback((comment: BrowserSavedComment, mode: "attach" | "send") =>
+    submitBrowserComment({
+      owner: serverConversationId, tabId: activeTab.id, comment, mode, busyBehavior: feedbackBusyBehavior,
+      pageActive: () => ownerRef.current === serverConversationId && activeIdRef.current === activeTab.id
+        && tabsRef.current.some(tab => tab.id === activeTab.id && tab.url === comment.url),
+    }), [activeTab.id, feedbackBusyBehavior, serverConversationId]);
 
   const handleSendDesignDiff = useCallback((snippet: string) => {
     const owner = serverConversationId;
@@ -3195,7 +3169,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           onPickElement={() => pickAnchorForCommentOverlay("element")}
           onPickRegion={() => pickAnchorForCommentOverlay("region")}
           onSubmitComment={handleSubmitCommentBubble}
-          onClose={() => setCommentBubblePage(null)}
+          onClose={() => setCommentBubblePage(current => current === pageKey ? null : current)}
         />
       )}
 

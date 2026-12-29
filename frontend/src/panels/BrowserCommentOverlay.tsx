@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUp, Crosshair, LoaderCircle, MessageSquarePlus, RefreshCw, Scan, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import {
@@ -45,6 +45,7 @@ export function BrowserCommentOverlay({
   const [manualSelector, setManualSelector] = useState("");
   const [busy, setBusy] = useState<string | null>("opening");
   const [error, setError] = useState("");
+  const finalizing = useRef(false);
 
   const callOverlay = useCallback(async (payload: Omit<Parameters<NonNullable<NonNullable<ReturnType<typeof desktop>>["embeddedBrowser"]["commentOverlay"]>>[0], "id" | "conversationId" | "expectedUrl">) => {
     const fn = desktop()?.embeddedBrowser?.commentOverlay;
@@ -204,9 +205,10 @@ export function BrowserCommentOverlay({
   };
 
   const handleFinalize = async (mode: "save" | "submit-direct") => {
-    if (!session) return;
+    if (!session || busy || finalizing.current || (mode === "submit-direct" && !canSubmitToChat)) return;
     const text = draftText.trim();
     if (!text) return;
+    finalizing.current = true;
     setBusy(mode);
     setError("");
     try {
@@ -224,6 +226,7 @@ export function BrowserCommentOverlay({
       setDraftText("");
       if (comment) {
         if (mode === "submit-direct") {
+          onClose();
           await onSubmitComment(comment, "send");
         } else {
           pushToast(isEn ? "Comment pinned on page." : "已在页面中固定评论气泡。", "success");
@@ -232,6 +235,7 @@ export function BrowserCommentOverlay({
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
+      finalizing.current = false;
       setBusy(null);
     }
   };
@@ -382,6 +386,7 @@ export function BrowserCommentOverlay({
 
           <textarea
             autoFocus
+            readOnly={busy === "save" || busy === "submit-direct"}
             value={draftText}
             onChange={(event) => handleDraftChange(event.target.value)}
             placeholder={isEn ? "Describe the change or issue for this element…" : "描述此元素需要修改或确认的问题…"}
