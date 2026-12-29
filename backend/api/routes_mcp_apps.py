@@ -83,17 +83,80 @@ def _runtime():
 
 
 async def _resolve_mcp_manager(workspace_root: str | None = None):
-    if _state.bootstrap is None:
+    from backend.owner_scope import canonical_workspace_root
+
+    bootstrap = _state.bootstrap
+    if bootstrap is None:
         return None
-    if workspace_root:
-        resolver = getattr(_state.bootstrap, "get_mcp_manager_for_workspace", None)
-        if callable(resolver):
-            resolved = resolver(Path(workspace_root).expanduser())
-            if hasattr(resolved, "__await__"):
-                resolved = await resolved
-            if resolved is not None:
-                return resolved
-    return getattr(_state.bootstrap, "mcp_manager", None)
+    raw = str(workspace_root or "").strip()
+    if raw.startswith("file:"):
+        return None
+    try:
+        root = Path(raw).expanduser() if raw else None
+        if root is not None and (not root.is_absolute() or not await asyncio.to_thread(root.is_dir)):
+            return None
+        requested = canonical_workspace_root(root)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+    resolver = getattr(bootstrap, "get_mcp_manager_for_workspace", None)
+    if callable(resolver):
+        manager = resolver(root)
+        if hasattr(manager, "__await__"):
+            manager = await manager
+    else:
+        manager = getattr(bootstrap, "mcp_manager", None)
+    if manager is None or bootstrap is not _state.bootstrap:
+        return None
+    # A missing owner must never borrow the last active window's viewer.
+    try:
+        owner = canonical_workspace_root(getattr(manager, "workspace_root", None))
+    except ValueError:
+        return None
+    return manager if owner == requested else None
+
+
+async def _viewer_scope(body: OpenViewerAppRequest, runtime: Any) -> tuple[Any | None, str]:
+    from backend.owner_scope import canonical_workspace_root
+    from backend.services.workspace_service import conversation_execution_path
+
+    requested = str(body.workspace_root or "").strip()
+    resolver = getattr(runtime, "_repository_resolver", None)
+    if not callable(resolver):
+        return None, requested
+    try:
+        repo = resolver(body.conversation_id)
+        getter = getattr(repo, "get_conversation_summary", None) or getattr(repo, "get_conversation", None)
+        if not callable(getter):
+            raise RuntimeError("Conversation repository unavailable")
+        conversation = await asyncio.to_thread(getter, body.conversation_id)
+    except Exception as exc:
+        raise MCPAppError(
+            "Viewer conversation is unavailable", code="source_unavailable", status=503,
+        ) from exc
+    if conversation is None:
+        raise MCPAppError(
+            f"Conversation '{body.conversation_id}' not found", code="conversation_not_found", status=404,
+        )
+    if getattr(conversation, "archived", False):
+        raise MCPAppError(
+            "Archived conversations cannot open viewer apps", code="conversation_archived", status=409,
+        )
+
+    # Use the same fixed execution directory as the owning WebSocket session.
+    owner = conversation_execution_path(conversation)
+    if requested:
+        try:
+            matches = canonical_workspace_root(requested) == canonical_workspace_root(owner)
+        except ValueError:
+            matches = False
+        if not matches:
+            raise MCPAppError(
+                "workspace_root does not belong to the target conversation",
+                code="workspace_mismatch",
+                status=403,
+            )
+    return conversation, owner
 
 
 @router.get("/api/settings/file-type-handlers/catalog")
@@ -107,14 +170,15 @@ async def read_file_type_handlers_catalog(
     return discover_plugin_viewers(manager, host_id=host_id or "local")
 
 
-async def _authorize_viewer_open(
+def _authorize_viewer_open(
     body: OpenViewerAppRequest,
     *,
     manager: Any,
     config: Any,
     tool_def: Any,
-    runtime: Any,
-) -> tuple[str, bool]:
+    conversation: Any | None,
+    effective_workspace_root: str,
+) -> bool:
     """Enforce server tool allow/deny lists, managed policies, conversation ownership, and PermissionChecker."""
     from backend.mcp.policy import load_mcp_policy
     from backend.mcp.registry import MCPToolProxy
@@ -209,63 +273,13 @@ async def _authorize_viewer_open(
         or destructive_hint
     )
 
-    repo = None
-    resolver = getattr(runtime, "_repository_resolver", None)
-    if callable(resolver):
-        try:
-            repo = resolver(body.conversation_id)
-        except Exception:
-            repo = None
-
-    conversation = None
-    effective_workspace_root = str(body.workspace_root or "").strip()
     read_only = False
-    if repo is not None:
-        getter = getattr(repo, "get_conversation", None) or getattr(repo, "get_conversation_summary", None)
-        if callable(getter):
-            conversation = await asyncio.to_thread(getter, body.conversation_id)
-        if conversation is None:
-            raise MCPAppError(
-                f"Conversation '{body.conversation_id}' not found",
-                code="conversation_not_found",
-                status=404,
-            )
-        if getattr(conversation, "archived", False):
-            raise MCPAppError(
-                "Archived conversations cannot open viewer apps",
-                code="conversation_archived",
-                status=409,
-            )
-        conv_roots: list[Path] = []
-        for raw_candidate in (
-            getattr(conversation, "worktree_path", ""),
-            getattr(conversation, "workspace_root", ""),
-            getattr(conversation, "execution_cwd", ""),
-        ):
-            cleaned = str(raw_candidate or "").strip()
-            if not cleaned or cleaned.startswith("file:"):
-                continue
-            try:
-                conv_roots.append(Path(cleaned).expanduser().resolve(strict=False))
-            except OSError:
-                continue
-        if effective_workspace_root:
-            requested_root = Path(effective_workspace_root).expanduser().resolve(strict=False)
-            if conv_roots and not any(
-                requested_root == root or requested_root.is_relative_to(root)
-                for root in conv_roots
-            ):
-                raise MCPAppError(
-                    "workspace_root does not belong to the target conversation",
-                    code="workspace_mismatch",
-                    status=403,
-                )
-        elif conv_roots:
-            effective_workspace_root = str(conv_roots[0])
-
+    if conversation is not None:
         conv_mode = str(getattr(conversation, "permission_mode", "confirm") or "confirm").strip().lower()
-        snapshot = getattr(conversation, "context_snapshot", None)
-        stored_policy = snapshot.get("app_server_policy") if isinstance(snapshot, dict) else None
+        stored_policy = getattr(conversation, "app_server_policy", None)
+        if stored_policy is None:
+            snapshot = getattr(conversation, "context_snapshot", None)
+            stored_policy = snapshot.get("app_server_policy") if isinstance(snapshot, dict) else None
         stored_sandbox = (
             str(stored_policy.get("sandbox_mode") or "").strip().lower()
             if isinstance(stored_policy, dict)
@@ -324,77 +338,90 @@ async def _authorize_viewer_open(
             status=403,
         )
 
-    return effective_workspace_root, read_only
+    return read_only
+
+
+def _viewer_tool(body: OpenViewerAppRequest, manager: Any):
+    get_config = getattr(manager, "get_server_config", None)
+    config = get_config(body.server) if callable(get_config) else None
+    if config is not None and not getattr(config, "enabled", True):
+        raise MCPAppError(
+            f"Viewer server '{body.server}' is disabled or unavailable",
+            code="source_unavailable",
+            status=410,
+        )
+    tools_by_server = manager.get_all_tools() or {}
+    tool_def = next(
+        (t for t in tools_by_server.get(body.server, ()) if getattr(t, "name", None) == body.tool),
+        None,
+    )
+    if tool_def is None:
+        raise MCPAppError(
+            f"Viewer tool '{body.server}/{body.tool}' is no longer installed",
+            code="viewer_unavailable",
+            status=404,
+        )
+    declaration = registered_app_declaration(getattr(tool_def, "meta", None))
+    if declaration is None or declaration.resource_uri != body.resource_uri:
+        raise MCPAppError(
+            f"Viewer tool '{body.server}/{body.tool}' does not declare resource '{body.resource_uri}'",
+            code="viewer_unavailable",
+            status=409,
+        )
+    return config, tool_def, declaration
 
 
 @router.post("/api/mcp/apps/viewer/open")
 async def open_viewer_app(body: OpenViewerAppRequest):
     async with _app_operation():
         runtime = _runtime()
-        manager = await _resolve_mcp_manager(body.workspace_root)
-        if manager is None:
-            raise MCPAppError("MCP manager is unavailable", code="source_unavailable", status=503)
-        get_config = getattr(manager, "get_server_config", None)
-        config = get_config(body.server) if callable(get_config) else None
-        if config is not None and not getattr(config, "enabled", True):
-            raise MCPAppError(
-                f"Viewer server '{body.server}' is disabled or unavailable",
-                code="source_unavailable",
-                status=410,
+        prepared_manager = None
+        while True:
+            conversation, effective_workspace_root = await _viewer_scope(body, runtime)
+            manager = await _resolve_mcp_manager(effective_workspace_root)
+            if manager is None or runtime is not _runtime() or (
+                prepared_manager is not None and manager is not prepared_manager
+            ):
+                raise MCPAppError("MCP manager is unavailable", code="source_unavailable", status=503)
+            config, tool_def, declaration = _viewer_tool(body, manager)
+            read_only = _authorize_viewer_open(
+                body,
+                manager=manager,
+                config=config,
+                tool_def=tool_def,
+                conversation=conversation,
+                effective_workspace_root=effective_workspace_root,
             )
-        tools_by_server = manager.get_all_tools() or {}
-        tool_def = next(
-            (t for t in tools_by_server.get(body.server, ()) if getattr(t, "name", None) == body.tool),
-            None,
-        )
-        if tool_def is None:
-            raise MCPAppError(
-                f"Viewer tool '{body.server}/{body.tool}' is no longer installed",
-                code="viewer_unavailable",
-                status=404,
-            )
-        declaration = registered_app_declaration(getattr(tool_def, "meta", None))
-        if declaration is None or declaration.resource_uri != body.resource_uri:
-            raise MCPAppError(
-                f"Viewer tool '{body.server}/{body.tool}' does not declare resource '{body.resource_uri}'",
-                code="viewer_unavailable",
-                status=409,
-            )
-        effective_workspace_root, read_only = await _authorize_viewer_open(
-            body,
-            manager=manager,
-            config=config,
-            tool_def=tool_def,
-            runtime=runtime,
-        )
-        validated_host_resource: dict[str, Any] | None = None
-        if body.host_resource is not None:
-            if not body.host_resource.resource_uri.startswith("codex-resource://"):
-                raise MCPAppError(
-                    "host_resource.resource_uri must use the codex-resource:// scheme",
-                    code="invalid_host_resource",
-                    status=400,
+            validated_host_resource: dict[str, Any] | None = None
+            if body.host_resource is not None:
+                if not body.host_resource.resource_uri.startswith("codex-resource://"):
+                    raise MCPAppError(
+                        "host_resource.resource_uri must use the codex-resource:// scheme",
+                        code="invalid_host_resource",
+                        status=400,
+                    )
+                resolved_root, resolved_target = validate_host_resource_path(
+                    body.host_resource.path,
+                    effective_workspace_root,
                 )
-            resolved_root, resolved_target = validate_host_resource_path(
-                body.host_resource.path,
-                effective_workspace_root,
-            )
-            validated_host_resource = body.host_resource.model_dump(exclude_none=True)
-            validated_host_resource["path"] = str(resolved_target)
-            validated_host_resource["workspace_root"] = str(resolved_root)
-            effective_workspace_root = str(resolved_root)
-        client = manager.get_client(body.server)
-        if client is None:
+                validated_host_resource = body.host_resource.model_dump(exclude_none=True)
+                validated_host_resource["path"] = str(resolved_target)
+                validated_host_resource["workspace_root"] = str(resolved_root)
+                effective_workspace_root = str(resolved_root)
+            client = manager.get_client(body.server)
+            if client is not None:
+                break
             prepare = getattr(manager, "prepare_server_call", None)
-            if callable(prepare):
-                await prepare(body.server)
-                client = manager.get_client(body.server)
-        if client is None:
-            raise MCPAppError(
-                f"Viewer server '{body.server}' is not connected",
-                code="source_unavailable",
-                status=502,
-            )
+            if prepared_manager is not None or not callable(prepare):
+                raise MCPAppError(
+                    f"Viewer server '{body.server}' is not connected",
+                    code="source_unavailable",
+                    status=502,
+                )
+            # A lazy server can reconnect with new tools. Repeat admission once,
+            # including the latest conversation permissions, before calling it.
+            prepared_manager = manager
+            await prepare(body.server)
         result = await client.call_tool(body.tool, body.arguments)
         wire_error = (
             bool(result.wire_result.get("isError"))
