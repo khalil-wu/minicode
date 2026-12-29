@@ -79,7 +79,7 @@ describe("browser owner entry", () => {
     const restored = render(<BrowserPanel />);
     await waitFor(() => expect((restored.getByRole("textbox", { name: "搜索或输入网址" }) as HTMLInputElement).value).toBe("unsent address"));
     fireEvent.click(restored.getByRole("tab", { name: "Saved page" }));
-    await waitFor(() => expect(native.navigate).toHaveBeenCalledWith(owner, "saved-page", "https://example.com/saved"));
+    await waitFor(() => expect(native.navigate).toHaveBeenCalledWith(owner, "saved-page", "https://example.com/saved", { automaticRestore: true }));
     expect(readBrowserWorkbench(owner)?.activeId).toBe("saved-page");
     expect(useAppStore.getState().conversationId).toBeNull();
   });
@@ -105,7 +105,7 @@ describe("browser owner entry", () => {
     let finish!: (target: unknown) => void;
     native.navigate.mockReturnValueOnce(new Promise(done => { finish = done; }));
     const view = render(<BrowserPanel />);
-    await waitFor(() => expect(native.navigate).toHaveBeenCalledExactlyOnceWith(owner, "saved-page", "https://example.com/saved"));
+    await waitFor(() => expect(native.navigate).toHaveBeenCalledExactlyOnceWith(owner, "saved-page", "https://example.com/saved", { automaticRestore: true }));
     fireEvent.click(view.getByRole("tab", { name: "Saved blank" }));
     fireEvent.click(view.getByRole("tab", { name: "Saved page" }));
     expect(native.navigate).toHaveBeenCalledTimes(1);
