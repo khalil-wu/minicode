@@ -1,8 +1,39 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 describe("frontend security contract", () => {
+  it("bundles the configured endpoints without embedding the build host's environment", async () => {
+    const { build } = await import("vite");
+    const api = "https://api.example.test";
+    const ws = "wss://events.example.test";
+    const cache = "/private-build-cache/only-on-the-builder";
+    const sentinel = "unused-renderer-variable";
+    try {
+      vi.stubEnv("VITE_API_BASE_URL", api);
+      vi.stubEnv("VITE_WS_BASE_URL", ws);
+      vi.stubEnv("VITE_CACHE_DIR", cache);
+      vi.stubEnv("VITE_UNRELATED_TEST_VALUE", sentinel);
+      const result = await build({
+        configFile: false, envDir: false, publicDir: false, mode: "desktop-release", logLevel: "silent",
+        build: {
+          write: false,
+          lib: { entry: path.resolve(__dirname, "../protocol/api.ts"), formats: ["es"], fileName: "api" },
+        },
+      });
+      const code = (Array.isArray(result) ? result : [result]).flatMap(bundle =>
+        "output" in bundle ? bundle.output.map(file => file.type === "chunk" ? file.code : "") : [],
+      ).join("\n");
+      // Avoid printing a bundle containing build environment values on failure.
+      expect(code.includes(api)).toBe(true);
+      expect(code.includes(ws)).toBe(true);
+      expect(code.includes(cache)).toBe(false);
+      expect(code.includes(sentinel)).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("declares a CSP for the app shell", () => {
     const indexPath = path.resolve(__dirname, "..", "..", "index.html");
     const html = fs.readFileSync(indexPath, "utf8");

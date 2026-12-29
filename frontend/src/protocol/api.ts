@@ -109,14 +109,14 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   });
 }
 
-const ENV = (import.meta as unknown as {
-  env?: {
-  VITE_API_BASE_URL?: string;
-  VITE_WS_BASE_URL?: string;
-  VITE_DEV_BACKEND_ORIGIN?: string;
-  DEV?: boolean | string;
-  };
-}).env ?? {};
+// Vite inlines the entire public environment when import.meta.env is read
+// dynamically. Name the renderer inputs explicitly to exclude build paths.
+const ENV = {
+  VITE_API_BASE_URL: import.meta.env?.VITE_API_BASE_URL,
+  VITE_WS_BASE_URL: import.meta.env?.VITE_WS_BASE_URL,
+  VITE_DEV_BACKEND_ORIGIN: import.meta.env?.VITE_DEV_BACKEND_ORIGIN,
+  DEV: import.meta.env?.DEV as boolean | string | undefined,
+};
 
 const envValue = (key: "VITE_API_BASE_URL" | "VITE_WS_BASE_URL" | "VITE_DEV_BACKEND_ORIGIN"): string | undefined =>
   ENV[key] ??
