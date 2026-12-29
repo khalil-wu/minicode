@@ -20,11 +20,12 @@ import { useAppStore } from "../stores";
 import type { UISlice } from "../stores/types";
 import type { BrowserPageZoom } from "./browser-zoom";
 import {
-  BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
+  subscribeBookmarksBarVisibility,
   loadBookmarksBarVisibility,
   saveBookmarksBarVisibility,
   type BookmarksBarVisibility,
 } from "./browser-bookmarks";
+import { browserBookmarksMenu, type BrowserBookmarkMenuActions } from "./BrowserBookmarkMenu";
 import "./BrowserOptionsMenu.css";
 
 // Codex Desktop 49173 G6yb → zeOu.I.Hq → uFmQ is the registered disclosure path.
@@ -106,6 +107,7 @@ export function BrowserOptionsMenu({
   inspectorOpen = false,
   onInspectorToggle,
   bookmarksMenuItem,
+  bookmarkActions,
   annotationOpen = false,
   onToggleAnnotation,
   commentBubbleOpen = false,
@@ -129,6 +131,7 @@ export function BrowserOptionsMenu({
   inspectorOpen?: boolean;
   onInspectorToggle?: () => void;
   bookmarksMenuItem?: ContextMenuItem;
+  bookmarkActions?: BrowserBookmarkMenuActions;
   annotationOpen?: boolean;
   onToggleAnnotation?: () => void;
   commentBubbleOpen?: boolean;
@@ -146,15 +149,15 @@ export function BrowserOptionsMenu({
   const browserEnabled = settings?.browserEnabled !== false;
   const [localBookmarksBarMode, setLocalBookmarksBarMode] = useState<BookmarksBarVisibility>(() => bookmarksBarModeProp ?? loadBookmarksBarVisibility());
   const activeBookmarksBarMode = bookmarksBarModeProp ?? localBookmarksBarMode;
-  useEffect(() => {
-    const syncBar = () => setLocalBookmarksBarMode(loadBookmarksBarVisibility());
-    window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBar);
-    return () => window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBar);
-  }, []);
+  useEffect(() => bookmarksBarModeProp === undefined
+    ? subscribeBookmarksBarVisibility(setLocalBookmarksBarMode) : undefined, [bookmarksBarModeProp]);
   const setBookmarksVisibility = (mode: BookmarksBarVisibility) => {
-    saveBookmarksBarVisibility(mode);
-    setLocalBookmarksBarMode(mode);
-    onBookmarksBarModeChange?.(mode);
+    const saved = saveBookmarksBarVisibility(mode);
+    if (!saved) {
+      pushToast(formatMessage({ id: "browser.bookmarks.visibilityError" }), "error");
+      return;
+    }
+    onBookmarksBarModeChange?.(saved);
   };
 
   useEffect(() => {
@@ -247,7 +250,12 @@ export function BrowserOptionsMenu({
     ] },
     { label: formatMessage({ id: "thread.browser.downloads" }), onClick: () => browserSettings("downloads") },
   );
-  destinations.push(bookmarksMenuItem ?? { label: t("书签栏"), submenu: [
+  if (bookmarkActions) destinations.push(browserBookmarksMenu({
+    ...bookmarkActions, url, formatMessage, visibility: activeBookmarksBarMode,
+    onVisibilityChange: setBookmarksVisibility,
+    onOpenManager: browserEnabled ? () => browserSettings("bookmarks") : undefined,
+  }));
+  else destinations.push(bookmarksMenuItem ?? { label: t("书签栏"), submenu: [
     { label: t("始终显示"), checked: activeBookmarksBarMode === "always", checkType: "radio", onClick: () => setBookmarksVisibility("always") },
     { label: t("仅新标签页"), checked: activeBookmarksBarMode === "new-tab", checkType: "radio", onClick: () => setBookmarksVisibility("new-tab") },
     { label: isEn ? "Hide bookmarks bar" : "隐藏书签栏", checked: activeBookmarksBarMode === "never", checkType: "radio", onClick: () => setBookmarksVisibility("never") },
@@ -267,7 +275,7 @@ export function BrowserOptionsMenu({
 
   return <ContextMenu id={menuId} ariaLabel={t("浏览器选项")} position={position} anchor={anchor} returnFocusTo={anchor}
     onClose={onClose} align="end" compactDropdown={trigger} focusFirst={trigger === "keyboard"}
-    escapeBehavior="back" className="mc-browser-options-menu" submenuIcon={<BrowserSubmenuIcon />}
+    escapeBehavior="back" menuFlyouts className="mc-browser-options-menu" submenuIcon={<BrowserSubmenuIcon />}
     style={{ width: 240, maxHeight: `calc(100dvh - ${Math.max(16, position.y + 9)}px)` }} items={[
       ...controls,
       { label: "", separator: true },

@@ -131,3 +131,14 @@
 [data-theme="dark"] .mc-browser-zoom-row button:active:not(:disabled) {
   background: color-mix(in oklab, var(--text-primary) 16%, transparent);
 }
+
+/* 49173 LkTL.k uses menuWide for the library and the normal flyout
+   width for every folder. The section label uses the same row type. */
+.context-menu-surface.mc-bookmarks-menu[role="menu"] { width: 240px; }
+.context-menu-surface.mc-bookmark-folder-menu[role="menu"] { width: 180px; }
+.mc-browser-options-menu .mc-dropdown-check { display: inline-flex; flex: 0 0 16px; }
+.context-menu-surface:is(.mc-bookmarks-menu, .mc-bookmark-folder-menu) {
+  background: var(--codex-surface-elevated-secondary);
+  backdrop-filter: none;
+}
+.context-menu-surface:is(.mc-bookmarks-menu, .mc-bookmark-folder-menu) .mc-menu-leading-icon { opacity: 1; }

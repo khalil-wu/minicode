@@ -114,14 +114,12 @@ export {
 } from "../stores/browser-workbench";
 import {
   BROWSER_BOOKMARKS_UPDATED_EVENT,
-  BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
+  subscribeBookmarksBarVisibility,
   loadBookmarksBarVisibility,
-  normalizeBookmarksBarVisibility,
   saveBookmarksBarVisibility,
   type BookmarksBarVisibility,
   computeBrowserAutocompleteSuggestions,
   hasDesktopBookmarkStore,
-  loadBookmarksBarMode,
   loadBrowserBookmarks,
   normalizeBookmarkUrl,
   removeBrowserBookmark,
@@ -551,10 +549,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [autocompleteIdx, setAutocompleteIdx] = useState(-1);
   const [legacyBookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => loadBrowserBookmarks());
   const bookmarkButton = useRef<BrowserBookmarkHandle>(null);
-  const [bookmarksBarMode, setBookmarksBarMode] = useState<BookmarksBarVisibility>(() => {
-    const raw = loadBookmarksBarMode();
-    return normalizeBookmarksBarVisibility(raw);
-  });
   const serverConversationId = useAppStore((state) => state.conversationId) || "";
   const hasChangesContext = useAppStore((state) => Boolean(state.conversationId || state.workingDirectory));
   const conversationId = useAppStore(browserOwnerId);
@@ -566,7 +560,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const { open: reviewOpen } = useCodeReviewRoute();
   const browserVisible = usePanelVisible() && !reviewOpen;
   const hasLibrary = typeof desktop()?.browser?.bookmarkLibrary === "function";
-  const { library: bookmarkLibrary } = useBrowserBookmarkLibrary(browserVisible && hasLibrary);
+  const { library: bookmarkLibrary, status: bookmarkStatus } = useBrowserBookmarkLibrary(browserVisible && hasLibrary);
+  const bookmarkFallback = hasLibrary ? "never" : "always";
+  const [bookmarksBarMode, setBookmarksBarMode] = useState<BookmarksBarVisibility>(() => loadBookmarksBarVisibility(bookmarkFallback));
+  useEffect(() => subscribeBookmarksBarVisibility(setBookmarksBarMode, bookmarkFallback), [bookmarkFallback]);
   const bookmarks = hasLibrary ? bookmarkLibrary?.bookmarks ?? [] : legacyBookmarks;
   const browserVisibleRef = useRef(browserVisible);
   browserVisibleRef.current = browserVisible;
@@ -837,30 +834,18 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     void navigate(activeTab.id, item.url);
   };
   useEffect(() => {
-    if (!hasDesktopBookmarkStore()) return;
+    if (hasLibrary || !hasDesktopBookmarkStore()) return;
     let cancelled = false;
     const refreshBookmarks = () => {
       void syncDesktopBrowserBookmarks().then((synced) => {
         if (!cancelled) setBookmarks(synced);
       });
     };
-    if (!hasLibrary) refreshBookmarks();
-    const syncBarMode = () => {
-      setBookmarksBarMode(loadBookmarksBarVisibility());
-    };
-    const onStorage = (event: StorageEvent) => {
-      if (!event.key || event.key === "minicode.browser.bookmarksBarMode.v1") {
-        syncBarMode();
-      }
-    };
-    if (!hasLibrary) window.addEventListener(BROWSER_BOOKMARKS_UPDATED_EVENT, refreshBookmarks);
-    window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBarMode);
-    window.addEventListener("storage", onStorage);
+    refreshBookmarks();
+    window.addEventListener(BROWSER_BOOKMARKS_UPDATED_EVENT, refreshBookmarks);
     return () => {
       cancelled = true;
       window.removeEventListener(BROWSER_BOOKMARKS_UPDATED_EVENT, refreshBookmarks);
-      window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBarMode);
-      window.removeEventListener("storage", onStorage);
     };
   }, [browserVisible, hasLibrary]);
 
@@ -875,15 +860,12 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     }
   };
   const cycleBookmarksBarMode = () => {
-    setBookmarksBarMode((current) => {
-      const next: BookmarksBarVisibility = current === "always" ? "new-tab" : current === "new-tab" ? "never" : "always";
-      saveBookmarksBarVisibility(next);
-      return next;
-    });
+    const next = bookmarksBarMode === "always" ? "new-tab" : bookmarksBarMode === "new-tab" ? "never" : "always";
+    if (!saveBookmarksBarVisibility(next)) pushToast(formatMessage({ id: "browser.bookmarks.visibilityError" }), "error");
   };
-  const showBookmarksBar = bookmarks.length > 0 && (
-    bookmarksBarMode === "always" || (bookmarksBarMode === "new-tab" && !activeTab.url)
-  );
+  const showBookmarksBar = bookmarks.length > 0 && (hasLibrary
+    ? bookmarksBarMode === "always" && !!activeTab.url
+    : bookmarksBarMode === "always" || (bookmarksBarMode === "new-tab" && !activeTab.url));
   useEffect(() => {
     if (!isDesktop() || !browserVisible) return;
     if (typeof desktop()?.browser?.history !== "function") return;
@@ -2952,7 +2934,16 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             }
           }}
           bookmarksBarMode={bookmarksBarMode}
-          onBookmarksBarModeChange={(mode) => setBookmarksBarMode(mode)}
+          bookmarkActions={hasLibrary ? {
+            library: bookmarkLibrary, loading: bookmarkStatus === "loading",
+            onBookmarkPage: () => bookmarkButton.current?.open(),
+            onOpen: (bookmark, newTab) => {
+              const url = normalizeBookmarkUrl(bookmark.url);
+              if (!url) return;
+              if (newTab) openTab(url, createTabId());
+              else void navigate(activeTab.id, url);
+            },
+          } : undefined}
         />
       )}
       <BrowserFindBar
