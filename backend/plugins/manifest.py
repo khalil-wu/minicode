@@ -247,7 +247,10 @@ class _PluginStoreSnapshot:
             except (OSError, ValueError):
                 continue
             matches.append((root, physical, relative))
-        return _PluginLocation(directory, resolved, _looks_like_versioned_store(resolved), tuple(matches))
+        # A selected store record can name a commit, date or tag. Only
+        # directories verified under the store lock bypass the legacy heuristic.
+        versioned = directory in self._directories or _looks_like_versioned_store(resolved)
+        return _PluginLocation(directory, resolved, versioned, tuple(matches))
 
     def unchanged(self, directory: Path) -> bool:
         # materialize(overwrite=True) swaps directories, even for the same version.
