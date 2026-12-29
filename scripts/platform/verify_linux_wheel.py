@@ -56,7 +56,14 @@ def main() -> None:
                 assert (installed / name).read_bytes() == contents, name
                 backend_files += 1
         assert not any("x86_64-pc-windows-msvc" in name for name in names)
+        assert not any(name.startswith(("backend/tests/", "backend/evals/")) for name in names)
+        for family in ("permissions/resources/execpolicy", "network/resources", "agent/code_mode_resources"):
+            prefix = f"backend/{family}/"
+            assert all(name.startswith(prefix + "x86_64-unknown-linux-gnu/") for name in names if name.startswith(prefix))
         required_resources = {
+            "backend/bundled_skills/hatch-pet/SKILL.md", "backend/bundled_skills/hatch-pet/LICENSE.txt",
+            "backend/agent/code_mode_resources/x86_64-unknown-linux-gnu/runtime.json",
+            "backend/agent/code_mode_resources/x86_64-unknown-linux-gnu/codex-code-mode-host",
             "backend/public/apps/menu-settings.svg", "backend/public/pets/codex.webp", "backend/public/pets/animations.json",
             "backend/public/theme-boot.js", "backend/plugins/bundled/.minicode-plugin/marketplace.json",
             "backend/plugins/bundled/computer-use/.minicode-plugin/plugin.json",
@@ -80,6 +87,8 @@ def main() -> None:
         return assets
 
     public_assets = asyncio.run(check_public_routes())
+    code_mode = Path(__file__).resolve().parents[2] / "desktop/scripts/verify-code-mode-runtime.py"
+    subprocess.run([sys.executable, "-I", str(code_mode), str(installed)], check=True, timeout=60)
 
     for name, command in (
         ("pip-check", [sys.executable, "-m", "pip", "check"]),
