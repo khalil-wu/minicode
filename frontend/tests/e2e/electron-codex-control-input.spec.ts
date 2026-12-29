@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import path from "node:path";
+import { installNativeContextMenuProbe } from "./fixtures/native-context-menu";
 import { isolatedElectronArgs, electronFrontendEnv, frontendFile } from "./fixtures/electron";
 import { pathToFileURL } from "node:url";
 
@@ -33,10 +34,12 @@ class ControlledProvider {
     const bytes = []; for await (const chunk of request) bytes.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(bytes).toString("utf8"));
     const user = body.messages.filter((item: Fact) => item.role === "user").map(text)
-      .findLast((value: string) => /HARNESS_(?:PLAN|CANCEL_INPUT|CANONICAL_INPUT|CONTEXT_RESET|SIDE_CHAT)|PLEASE IMPLEMENT THIS PLAN:/.test(value)) || "";
+      .findLast((value: string) => /HARNESS_(?:PLAN|CANCEL_INPUT|CANONICAL_INPUT|CONTEXT_RESET|SIDE_CHAT|SIDEBAR_FORK|LINKED_CHAT)|PLEASE IMPLEMENT THIS PLAN:/.test(value)) || "";
     const route = user.includes("PLEASE IMPLEMENT THIS PLAN:") ? "implement" : /HARNESS_PLAN/.test(user) ? "plan"
       : /HARNESS_CANCEL_INPUT/.test(user) ? "cancel" : /HARNESS_CANONICAL_INPUT/.test(user) ? "input"
       : /HARNESS_CONTEXT_RESET/.test(user) ? "context" : /HARNESS_SIDE_CHAT/.test(user) ? "side"
+      : /HARNESS_LINKED_CHAT/.test(user) ? "linked-chat"
+      : /HARNESS_SIDEBAR_FORK/.test(user) ? "sidebar-fork"
       : body.messages.some((item: Fact) => ["developer", "system"].includes(item.role) && text(item).includes("Previous context window id:")) ? "context-followup" : "auxiliary";
     const tools = body.tools?.map((tool: Fact) => tool.function.name) || [];
     const index = this.counts.get(route) || 0; this.counts.set(route, index + 1);
@@ -58,6 +61,8 @@ class ControlledProvider {
       })}));`, yield_time_ms: 10000 }) } }];
     else if (route === "context") calls = [{ id: "context-window-reset", type: "function", function: { name: "new_context", arguments: "{}" } }];
     else if (route === "context-followup") content = "HARNESS_CONTEXT_WINDOW_COMPLETE";
+    else if (route === "linked-chat") content = "HARNESS_LINKED_CHAT_READY";
+    else if (route === "sidebar-fork") content = "HARNESS_SIDEBAR_FORK_READY";
     else if (route === "side") content = "HARNESS_SIDE_CHAT_COMPLETE";
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     const delta = calls.length ? { tool_calls: calls.map((call, index) => ({ index, ...call })) } : { content };
@@ -229,6 +234,7 @@ test("Source controls, context branches and compaction through the production de
     environment.GIT_CONFIG_NOSYSTEM = "1";
     environment.GIT_CONFIG_GLOBAL = devNull;
     environment.GIT_TERMINAL_PROMPT = "0";
+    environment.GIT_ALLOW_PROTOCOL = "file";
     // The workspace Open in menu is offered for a real Git-backed project.
     execFileSync("git", ["-C", workspace, "init", "--template=", "-b", "main"], { windowsHide: true, env: environment });
     await mkdir(path.join(profile, "data"), { recursive: true });
@@ -254,11 +260,6 @@ test("Source controls, context branches and compaction through the production de
     const providerUrl = await provider.start();
     const entry = path.join(profile, "offscreen-entry.cjs");
     await writeFile(entry, `
-const { app, BrowserWindow } = require('electron');
-app.commandLine.appendSwitch('disable-renderer-backgrounding');
-BrowserWindow.prototype.show = function() {};
-BrowserWindow.prototype.showInactive = function() {};
-BrowserWindow.prototype.focus = function() {};
 const childProcess = require('node:child_process');
 const originalSpawn = childProcess.spawn;
 childProcess.spawn = function(command, args, options) {
@@ -270,11 +271,11 @@ childProcess.spawn = function(command, args, options) {
   }
   return originalSpawn.apply(this, arguments);
 };
-require(${JSON.stringify(path.join(root, "desktop/main.js"))});
+require(${JSON.stringify(path.join(root, "frontend/tests/e2e/fixtures/offscreen-desktop.cjs"))});
 `);
     const launching = _electron.launch({ executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
       args: isolatedElectronArgs(entry, profile), cwd: path.join(root, "desktop"),
-      env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(await port()), ...electronFrontendEnv(),
+      env: { ...environment, MINICODE_CONFIG_DIR: path.join(profile, "config"), MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(await port()), ...electronFrontendEnv(),
         MINICODE_DISABLE_HARDWARE_ACCELERATION: "1", MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "system.toml"),
         MINICODE_REQUIREMENTS_FILE: path.join(profile, "absent-requirements.toml"), MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"),
         LLM_PROVIDER: "custom", CUSTOM_API_KEY: "controlled-loopback-key", CUSTOM_BASE_URL: providerUrl, CUSTOM_MODEL: model, CUSTOM_WIRE_API: "chat",
@@ -287,6 +288,12 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
       await closeDesktop(launched, desktop);
     });
     const app = await launching;
+    if (process.platform === "darwin") {
+      expect(await app.evaluate(({ app }) => ({
+        testKeychain: app.commandLine.hasSwitch("use-mock-keychain"),
+        requested: app.commandLine.getSwitchValue("user-data-dir"),
+      }))).toEqual({ testKeychain: true, requested: profile });
+    }
     app.process().stdout?.on("data", chunk => desktopOutput.push(String(chunk)));
     app.process().stderr?.on("data", chunk => desktopOutput.push(String(chunk)));
     const page = await app.firstWindow(); page.on("pageerror", error => pageErrors.push(error.message));
@@ -516,14 +523,14 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
     const inspection = provider.requests.find(request => request.route === "context" && request.index === 0);
     expect(inspection?.tools).toContain("exec");
     const resetItem = wire.find(frame => frame.conversation_id === windowOwner && frame.type === "item.completed" && frame.item?.type === "context_compaction");
-    expect(resetItem).toBeTruthy(); expect(resetItem.item.source).toBe("auto");
+    expect(resetItem).toBeTruthy(); expect(resetItem?.item.source).toBe("auto");
     const fileRead = wire.find(frame => frame.type === "tool_call" && frame.conversation_id === windowOwner && frame.name === "exec_command");
     expect(fileRead?.args?.cmd).toContain("context-fact.txt");
     const inspected = provider.requests.find(request => request.route === "context" && request.index === 1);
     expect(inspected?.messages.some((message: Fact) => message.role === "tool" && text(message).includes("WINDOW_FILE_FACT"))).toBe(true);
     const remainingCall = wire.find(frame => frame.type === "tool_call" && frame.conversation_id === windowOwner && frame.name === "get_context_remaining");
     expect(remainingCall).toBeTruthy();
-    expect(wire.some(frame => frame.type === "tool_result" && frame.conversation_id === windowOwner && frame.id === remainingCall.id
+    expect(wire.some(frame => frame.type === "tool_result" && frame.conversation_id === windowOwner && frame.id === remainingCall?.id
       && frame.visibility === "debug" && frame.summary?.includes("tokens left"))).toBe(true);
     const resumedPrompt = provider.requests.find(request => request.route === "context-followup")!;
     expect(resumedPrompt.messages.filter((message: Fact) => message.role === "user").some((message: Fact) => text(message).includes("HARNESS_CONTEXT_RESET"))).toBe(false);
@@ -554,6 +561,90 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
     expect(await page.evaluate(owner => (window as any).__zustandStore.getState().conversationWorkbenchStates[owner]?.draft, windowOwner)).toBe("UNSENT_ARCHIVE_DRAFT");
     checks.push({ scenario: "real Header Archive canonical Home switch, frontend/backend empty owner and mode agree, archived draft retained", passed: true });
     await capture(app, page, "13-source-archive-home-draft-retained.png");
+    if (process.platform === "darwin") {
+      // A disposable checkout and a real, non-empty thread exercise the native
+      // Git fork submenu, app-server branch creation and worktree preflight.
+      const git = (...args: string[]) => execFileSync("git", ["-C", workspace, ...args],
+        { windowsHide: true, env: environment, encoding: "utf8" });
+      git("add", "--", "context-fact.txt");
+      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "-c", "commit.gpgSign=false", "commit", "-m", "Initial");
+      await fresh();
+      expect(await page.evaluate(() => (window as any).__zustandStore.getState().setAgentMode("build"))).toBe(true);
+      await send("HARNESS_SIDEBAR_FORK: Respond with a short acknowledgement.");
+      await expect(page.getByText("HARNESS_SIDEBAR_FORK_READY", { exact: true }).first()).toBeVisible();
+      await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().isStreaming)).toBe(false);
+      const row = page.locator("[data-session-row][data-active=true]");
+      await expect(row).toHaveCount(1);
+      const modal = page.getByTestId("thread-handoff-modal");
+      const forkToWorktree = async () => {
+        const sourceId = await row.getAttribute("data-session-thread-id");
+        expect(sourceId).toBeTruthy();
+        const start = wire.length;
+        const nativeMenu = await installNativeContextMenuProbe(app);
+        try {
+          await row.locator(":scope > button").click({ button: "right" });
+          const menu = await nativeMenu.waitForMenu();
+          const choices = menu.items.find(item => item.label === "分叉")?.submenu;
+          expect(choices?.map(item => item.label)).toEqual(["创建聊天分支", "在新工作树中创建聊天分支"]);
+          await nativeMenu.choose(["分叉", "在新工作树中创建聊天分支"]);
+        } finally {
+          await nativeMenu.dispose();
+        }
+        await expect(modal).toBeVisible({ timeout: 10_000 });
+        const branchId = await page.evaluate(() => (window as any).__zustandStore.getState().conversationId);
+        expect(branchId).toBeTruthy();
+        expect(branchId).not.toBe(sourceId);
+        const events = wire.slice(start);
+        expect(events.find(event => event.type === "context.fork")).toMatchObject({ conversation_id: sourceId });
+        expect(events.find(event => event.command === "context.fork")?.data)
+          .toMatchObject({ branch_created: true, branch_conversation_id: branchId });
+        expect(events.filter(event => event.type === "conversation.worktree.handoff.preflight"))
+          .toContainEqual(expect.objectContaining({ conversation_id: branchId, target: "worktree" }));
+        return { start, branchId };
+      };
+      const { start, branchId } = await forkToWorktree();
+      await capture(app, page, "14-sidebar-git-fork-preflight.png");
+      await modal.getByRole("button", { name: "取消", exact: true }).click();
+      await expect(modal).toBeHidden();
+      await expect(row).toHaveAttribute("data-session-thread-id", branchId);
+      expect(wire.slice(start).some(event => event.type === "conversation.worktree.handoff.execute")).toBe(false);
+      expect(git("worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree "))).toHaveLength(1);
+      checks.push({ scenario: "sidebar Git fork and cancel handoff, branch remains active and only one worktree exists", passed: true });
+
+      const retry = await forkToWorktree();
+      await modal.getByRole("button", { name: "移动任务", exact: true }).click();
+      await expect.poll(() => wire.slice(retry.start).some(event => event.command === "conversation.worktree.handoff.execute"),
+        { timeout: 20_000 }).toBe(true);
+      const completed = wire.slice(retry.start).find(event => event.command === "conversation.worktree.handoff.execute");
+      expect(completed?.data).toMatchObject({ completed: true, git_isolated: true, projection_errors: [] });
+      expect(wire.slice(retry.start).filter(event => event.type === "conversation.worktree.handoff.execute"))
+        .toEqual([expect.objectContaining({ conversation_id: retry.branchId, target: "worktree" })]);
+      const checkout = await realpath(completed?.data.worktree_path);
+      expect(checkout.startsWith(profile + path.sep)).toBe(true);
+      const worktrees = git("worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree "));
+      expect(worktrees).toEqual(["worktree " + workspace, "worktree " + checkout]);
+      await expect(modal).toBeHidden();
+      await expect(row).toHaveAttribute("data-session-thread-id", retry.branchId);
+      const linkedMenu = await installNativeContextMenuProbe(app);
+      try {
+        await row.locator(":scope > button").click({ button: "right" });
+        const linked = (await linkedMenu.waitForMenu()).items.find(item => item.label === "分叉")?.submenu;
+        expect(linked?.map(item => item.label)).toEqual(["在同一工作树中创建聊天分支", "在新工作树中创建聊天分支"]);
+        await linkedMenu.dismiss();
+      } finally {
+        await linkedMenu.dispose();
+      }
+      await expect(page.locator("[data-worktree-restore-banner]")).toHaveCount(0);
+      await send("HARNESS_LINKED_CHAT: Verify the moved chat accepts a new turn.");
+      await expect(page.getByText("HARNESS_LINKED_CHAT_READY", { exact: true }).first()).toBeVisible();
+      await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().isStreaming)).toBe(false);
+      expect(await page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(retry.branchId);
+      expect(wire.slice(retry.start).some(frame => frame.conversation_id === retry.branchId && frame.type === "item.completed"
+        && frame.item?.type === "agent_message" && frame.item?.text === "HARNESS_LINKED_CHAT_READY")).toBe(true);
+      await capture(app, page, "15-sidebar-git-fork-linked.png");
+      checks.push({ scenario: "sidebar Git fork, execute one handoff and reopen the linked checkout menu", passed: true });
+    }
     expect(pageErrors).toEqual([]);
     const native = await app.evaluate(({ BrowserWindow }) => ({ visible: BrowserWindow.getAllWindows().map(window => window.isVisible()), qa: (globalThis as any).__offscreenQa }));
     expect(native.visible).toEqual([false]);

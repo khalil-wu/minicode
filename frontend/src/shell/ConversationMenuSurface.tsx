@@ -1,6 +1,8 @@
 import { useLayoutEffect, useMemo } from "react";
 import localIcon from "../../public/apps/thread-local.svg?raw";
 import worktreeIcon from "../../public/apps/thread-worktree.svg?raw";
+import { workspaceRootsEqual } from "../lib/workspace-path";
+import { useAppStore } from "../stores";
 import { RotateCcw } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { ContextMenu } from "../components/ContextMenu";
@@ -110,16 +112,29 @@ export const ConversationMenuSurface = (props: ConversationMenuProps) => {
   ]);
   if (!selected && !archived && onFork) {
     const label = formatMessage({ id: "threadHeader.fork" });
-    group([props.canHandoff ? {
+    // 49173 qMB0 → Z14h uses the source thread's checkout. Read the
+    // loaded Git state once, scoped to this row's working directory.
+    const { gitChanges, workspaceGit } = useAppStore.getState();
+    const checkout = props.workspaceRoot && workspaceRootsEqual(workspaceGit?.currentPath, props.workspaceRoot)
+      ? workspaceGit : null;
+    const worktree = isIsolated || Boolean(checkout?.isWorktree);
+    const git = props.canHandoff || worktree || checkout?.isGitRepo
+      || (props.workspaceRoot && gitChanges.isGitRepo && workspaceRootsEqual(gitChanges.workspaceRoot, props.workspaceRoot));
+    group([git ? {
       label,
       icon: icons.fork,
       submenu: [{
-        label: formatMessage({ id: isIsolated ? "threadHeader.forkIntoSameWorktree" : "threadHeader.forkIntoLocal" }),
-        icon: threadMenuIcon(isIsolated ? "worktree" : "local"),
-        nativeIcon: isIsolated ? worktreeIcon : localIcon,
-        onClick: onFork,
+        label: formatMessage({ id: worktree ? "threadHeader.forkIntoSameWorktree" : "threadHeader.forkIntoLocal" }),
+        icon: threadMenuIcon(worktree ? "worktree" : "local"),
+        nativeIcon: worktree ? worktreeIcon : localIcon,
+        onClick: () => onFork(),
+      }, {
+        label: formatMessage({ id: "threadHeader.forkIntoWorktree" }),
+        icon: threadMenuIcon("worktree"),
+        nativeIcon: worktreeIcon,
+        onClick: () => onFork("worktree"),
       }],
-    } : { label, icon: icons.fork, onClick: onFork }]);
+    } : { label, icon: icons.fork, onClick: () => onFork() }]);
   }
   if (canOpenWindow) group([{
     label: formatMessage({ id: "threadHeader.openInNewWindow" }),
