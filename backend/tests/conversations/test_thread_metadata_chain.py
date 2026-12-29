@@ -150,6 +150,8 @@ async def test_project_section_move_unpins_durably_and_publishes_the_real_projec
     secondary.mkdir()
     store = RecentProjectStore()
     project = store.create("Two sources", [str(root), str(secondary)])
+    assert project.pinned is False
+    project = store.update(project.path, {"pinned": True})
     chat = repository.create_conversation(workspace_root=str(secondary), execution_cwd=str(secondary),
         context_snapshot={"original": "keep hidden workspace checkpoint"}, transcript=[{"id": "u", "role": "user", "content": "Saved task"}])
     before = chat.to_dict()
@@ -400,6 +402,9 @@ async def test_source_create_project_member_uses_the_existing_registry_and_resto
     root.mkdir()
     projects = RecentProjectStore()
     project = projects.create("Actual project", [str(root)])
+    assert project.pinned is False
+    project = projects.update(project.path, {"pinned": True})
+    assert RecentProjectStore().list()[0].pinned is True
     existing = repository.thread_sections.create("Existing")
     pinned = repository.create_conversation(transcript=[{"id": "u", "role": "user", "content": "Original"}])
     repository.set_conversation_pinned(pinned.id, True)
