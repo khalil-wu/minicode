@@ -742,6 +742,7 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
   let capturePageCalls = 0;
   let pendingCapturePage = null;
   let pendingExecuteJs = null;
+  let captureNow;
   let timers = null;
 
   class View {
@@ -813,7 +814,9 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
     URL,
     Buffer,
     AbortController,
-    Date,
+    Date: class extends Date {
+      static now() { return captureNow ?? super.now(); }
+    },
     setTimeout(callback, delay, ...args) {
       if (!timers) return setTimeout(callback, delay, ...args);
       const timer = { callback, delay };
@@ -1122,9 +1125,13 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
   // A compositor that has not yet produced its first surface can reject
   // immediately. Retry only this error, once, while that same page is visible.
   const coldFailure = new Error("UnknownVizError");
-  const startUnpainted = async () => {
+  const startUnpainted = async (elapsed = 0) => {
     place(true);
-    pendingCapturePage = () => Promise.reject(coldFailure);
+    captureNow = 1000;
+    pendingCapturePage = () => {
+      captureNow += elapsed;
+      return Promise.reject(coldFailure);
+    };
     const pending = manager.capture({ ...coldTarget, expectedUrl: coldUrl, purpose: "occlusion" });
     const observed = pending.then(() => null, error => error);
     place(false);
@@ -1154,11 +1161,29 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
   assert.equal((await accepted).data, Buffer.from("cold-frame").toString("base64"));
   assert.equal(copied, 1);
   assert.equal(coldView.visible, false);
-  const warmHung = startCold();
-  await assert.rejects(warmHung, /暂不可截取遮挡快照/);
+  // A subframe or fragment change keeps the working surface warm.
+  for (const details of [{ isMainFrame: false }, { isMainFrame: true, isSameDocument: true }]) {
+    coldView.webContents.emit("did-start-navigation", details);
+    const warmHung = startCold();
+    await assert.rejects(warmHung, /暂不可截取遮挡快照/);
+    finish();
+    await Promise.resolve();
+    assert.equal(copied, 1);
+  }
+
+  // The same WebContents can receive a fresh compositor after a reload.
+  // Even a late initial failure must leave room for recovery before hide.
+  coldView.webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url: coldUrl });
+  const reloaded = await startUnpainted(220);
+  assert.ok(reloaded.retry.delay < 30);
+  assert.ok(unavailable.retry.delay > reloaded.retry.delay);
+  pendingCapturePage = () => new Promise(resolve => { resolveCold = resolve; });
+  reloaded.retry.callback();
   finish();
-  await Promise.resolve();
-  assert.equal(copied, 1);
+  assert.equal(await reloaded.observed, null);
+  assert.equal(copied, 2);
+  assert.equal(coldView.visible, false);
+  assert.equal(timers.size, 0);
   timers = null;
 
   manager.disposeAll();
