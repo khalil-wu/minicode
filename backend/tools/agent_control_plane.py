@@ -469,6 +469,12 @@ class AgentControlPlane:
                 "agent_name must use only lowercase letters, digits, and underscores"
             )
 
+    def missing_target_output(self, target: str) -> str | None:
+        # Reflect only the requested path. Unknown and out-of-scope targets
+        # must not reveal whether an agent exists outside the caller's tree.
+        path = self.normalize_public_tree_path(target) if self.source_v2 else ""
+        return f"live agent path `{path}` not found" if path else None
+
     def normalize_public_tree_path(self, raw_path: Any, *, strict: bool = False) -> str:
         """Resolve a relative or canonical MiniCode agent path.
 

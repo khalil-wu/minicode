@@ -198,7 +198,7 @@ async def test_v2_lifecycle_uses_activities_and_an_unaddressed_wait_call(tmp_pat
         "call_wait2": ("send", "send_message", {"target": "colors", "message": "Extra message."}),
         "call_send": ("stop", "interrupt_agent", {"target": "colors"}),
         "call_stop": ("duplicate", "spawn_agent", {"task_name": "colors", "message": "same name."}),
-        "call_duplicate": ("missing", "send_message", {"target": "not_a_member", "message": "No recipient."}),
+        "call_duplicate": ("missing", "send_message", {"target": "unknown", "message": "No recipient."}),
     }
 
     unsupported = case == "unsupported_effort"
@@ -255,19 +255,22 @@ async def test_v2_lifecycle_uses_activities_and_an_unaddressed_wait_call(tmp_pat
                            if i["type"] not in {"userMessage", "agentMessage"}]
                 assert json.loads(receipts["call_wait"])["timed_out"] is unsupported
                 assert json.loads(receipts["call_wait2"])["timed_out"] is unsupported
-                assert receipts["call_missing"]
+                assert receipts["call_missing"] == "live agent path `/root/unknown` not found"
                 listed = json.loads(receipts["call_ls"])["agents"]
                 assert {entry["agent_name"] for entry in listed} == ({"/root"} if unsupported else {"/root", "/root/colors"})
                 if unsupported:
-                    assert "not supported" in receipts["call_spawn"]
-                    assert all(receipts[k] for k in ("call_follow", "call_send", "call_stop"))
+                    assert receipts["call_spawn"] == (
+                        "Reasoning effort `low` is not supported for model `gpt-5.4`. Supported reasoning efforts: "
+                    )
+                    for call in ("call_follow", "call_send", "call_stop"):
+                        assert receipts[call] == "live agent path `/root/colors` not found"
                     expected = ["wait", "wait"]
                     expected_calls = ["call_wait", "call_wait2"]
                     child_id = None
                 else:
                     assert json.loads(receipts["call_spawn"])["task_name"] == "/root/colors"
                     assert receipts["call_follow"] == receipts["call_send"] == ""
-                    assert receipts["call_duplicate"]
+                    assert receipts["call_duplicate"] == "agent path `/root/colors` already exists"
                     expected = ["started", "completed", "wait", "interacted", "completed", "wait", "interacted", "interrupted"]
                     if case == "child_error":
                         expected = [kind for kind in expected if kind != "completed"]

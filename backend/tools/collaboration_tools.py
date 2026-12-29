@@ -313,10 +313,14 @@ class SpawnAgentTool(CollaborationTool):
         result = await self.task_tool.execute({"description": task_name, "prompt": prompt,
             "task_name": task_name, "fork_turns": fork, "run_in_background": True,
             **{name: args[name] for name in ("agent_type", "model", "reasoning_effort") if name in args}}, child_context)
-        if result.is_error:
-            return replace(result, native_tool_output=result.content)
-        agent_id = result.runtime_metadata["subagent_id"]
         control = AgentControlPlane(context, source_v2=True)
+        if result.is_error:
+            receipt = result.runtime_metadata.get("effort_error") or result.content
+            if result.runtime_metadata.get("duplicate_agent_path"):
+                path = control.normalize_public_tree_path(task_name, strict=True)
+                receipt = f"agent path `{path}` already exists"
+            return replace(result, native_tool_output=receipt)
+        agent_id = result.runtime_metadata["subagent_id"]
         output = {"task_name": control.public_tree_path(agent_id)}
         await control.emit_activity("started", agent_id, public_path=output["task_name"])
         policy = context.metadata.get(ACTIVE_TOOLSET_POLICY_METADATA_KEY)
@@ -469,7 +473,8 @@ class InterruptAgentTool(CollaborationTool):
             return self._error_result("root is not a spawned agent")
         target = control.resolve_target(args["target"], scope="tree")
         if target is None:
-            return self._error_result("Agent is not part of the current task tree")
+            error = self._error_result("Agent is not part of the current task tree")
+            return replace(error, native_tool_output=control.missing_target_output(args["target"]) or error.content)
         if target.subagent_id == control.actor_id:
             return self._error_result("An agent cannot interrupt itself; return the result to its parent")
         previous_status = source_agent_status(target.record, control)

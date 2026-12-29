@@ -419,6 +419,23 @@ def _configured_subagent_overrides(
     return model, effort, explicit_model, explicit_effort
 
 
+class _UnsupportedSubagentEffort(ValueError):
+    """Keep diagnostic detail separate from the provider's native receipt."""
+
+    def __init__(self, provider: str, model: str, effort: str, levels: tuple[str, ...]) -> None:
+        super().__init__(
+            f"Reasoning effort '{effort}' is not supported for model "
+            f"'{provider}/{model}'. Supported reasoning efforts: {', '.join(levels) or 'none'}."
+        )
+        # A non-reasoning model has no selectable efforts. MiniCode uses a
+        # single internal 'off' sentinel for that case.
+        options = "" if levels == ("off",) else ", ".join(levels)
+        self.receipt = (
+            f"Reasoning effort `{effort}` is not supported for model `{model}`. "
+            f"Supported reasoning efforts: {options}"
+        )
+
+
 async def _resolve_subagent_llm(
     inherited_llm: Any,
     *,
@@ -690,11 +707,7 @@ async def _resolve_subagent_llm(
     if not effort_inherits:
         effective_effort = requested_effort.strip().lower()
         if effective_effort not in available_efforts:
-            supported = ", ".join(available_efforts) or "none"
-            raise ValueError(
-                f"Reasoning effort '{effective_effort}' is not supported for model "
-                f"'{target_provider}/{target_model}'. Supported reasoning efforts: {supported}."
-            )
+            raise _UnsupportedSubagentEffort(target_provider, target_model, effective_effort, available_efforts)
     elif model_changed or model_was_selected:
         effective_effort = _default_inherited_effort(available_efforts)
     else:
@@ -789,11 +802,7 @@ async def _resolve_subagent_llm(
             )
         built_efforts = model_thinking_levels(runtime_model, adapter)
         if not effort_inherits and effective_effort not in built_efforts:
-            supported = ", ".join(built_efforts) or "none"
-            raise ValueError(
-                f"Reasoning effort '{effective_effort}' is not supported for model "
-                f"'{target_provider}/{target_model}'. Supported reasoning efforts: {supported}."
-            )
+            raise _UnsupportedSubagentEffort(target_provider, target_model, effective_effort, built_efforts)
         if effort_inherits and (model_changed or model_was_selected):
             effective_effort = _default_inherited_effort(built_efforts)
         apply_model_thinking_level(

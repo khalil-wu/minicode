@@ -104,7 +104,10 @@ async def test_actual_v2_receipt_keeps_json_or_empty_body_with_real_timing_and_c
         for retained in (builder, cold):
             receipt, = [item for item in adapter._build_responses_input(retained._history)
                 if item.get("type") == "function_call_output" and item["call_id"] == call.id]
-            assert receipt == {"type": "function_call_output", "call_id": call.id, "output": result.content}
+            expected = "agent path `/root/worker` already exists" if name == "spawn_error" else result.content
+            assert receipt == {"type": "function_call_output", "call_id": call.id, "output": expected}
+            if name == "spawn_error":
+                assert child_id not in receipt["output"]
             if name in {"send_message", "followup_task"}:
                 assert receipt["output"] == ""
             elif name != "spawn_error":
