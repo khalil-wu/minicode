@@ -809,6 +809,7 @@ def test_git_stage_all_commands_reject_workspace_outside_session(monkeypatch, tm
         await handle_diff_git_unstage_all(session, {"workspace": str(outside), **unstage})
         await handle_diff_git_stage_all(session, stage)
         await handle_diff_git_unstage_all(session, unstage)
+        await session.event_outbox.drain_delivery()
         return session.ws.sent
 
     sent = asyncio.run(scenario())

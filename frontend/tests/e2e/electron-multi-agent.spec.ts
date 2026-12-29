@@ -36,9 +36,9 @@ const deletionReferences = [
   { kind: "folder", name: "src", path: "C:/reference-deletion/src" },
 ];
 const composerMenuCommands = [
-  { name: "mcp", command: "mcp", label: "/mcp", description: "Show MCP server status", type: "local", kind: "local", source: "builtin" },
-  { name: "compact", command: "compact", label: "/compact", description: "Compact this chat's context", type: "local", kind: "local", source: "builtin" },
-  { name: "init", command: "init", label: "/init", description: "Create an AGENTS.md file", type: "template", kind: "template", source: "builtin" },
+  { name: "mcp", command: "mcp", label: "/mcp", expectedLabel: "MCP", description: "Show MCP server status", expectedDescription: "显示 MCP 服务器状态", type: "local", kind: "local", source: "builtin" },
+  { name: "compact", command: "compact", label: "/compact", expectedLabel: "/compact", description: "Compact this chat's context", expectedDescription: "Compact this chat's context", type: "local", kind: "local", source: "builtin" },
+  { name: "init", command: "init", label: "/init", expectedLabel: "初始化", description: "Create an AGENTS.md file", expectedDescription: "创建包含 MiniCode 指令的 AGENTS.md 文件", type: "template", kind: "template", source: "builtin" },
 ];
 
 const processBlock = (id: string, content: string, timestamp: number) => ({
@@ -665,9 +665,9 @@ test("real Electron composer deletes reference spacing without a caret jump and 
       await expect(menu.getByText("Enter", { exact: true })).toHaveCount(0);
       const menuRows: JsonRecord[] = [];
       for (const command of composerMenuCommands) {
-        const option = menu.getByRole("option").filter({ has: page.getByText(command.label, { exact: true }) });
-        const title = await option.getByText(command.label, { exact: true }).boundingBox();
-        const description = await option.getByText(command.description, { exact: true }).boundingBox();
+        const option = menu.getByRole("option").filter({ has: page.getByText(command.expectedLabel, { exact: true }) });
+        const title = await option.getByText(command.expectedLabel, { exact: true }).boundingBox();
+        const description = await option.getByText(command.expectedDescription, { exact: true }).boundingBox();
         expect(title).not.toBeNull();
         expect(description).not.toBeNull();
         expect(Math.abs(title!.y + title!.height / 2 - description!.y - description!.height / 2)).toBeLessThanOrEqual(1);

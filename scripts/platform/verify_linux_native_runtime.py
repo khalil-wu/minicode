@@ -109,11 +109,15 @@ def verify(runtime: Path, reports: Path, *, expected_target: str | None = None) 
         )
         assert "--sandbox-policy-cwd" in legacy_help_text, "Linux sandbox helper rejected --use-legacy-landlock"
     assert identity == expected, identity
+    needed_libraries = re.findall(r"Shared library: \[([^\]]+)\]", dynamic)
+    assert not any(lib.startswith(("libssl.so", "libcrypto.so")) for lib in needed_libraries), (
+        f"{binary.name} must not dynamically link OpenSSL: {needed_libraries}"
+    )
     result = {"runtime": str(runtime), "source_commit": source_commit, "target": manifest["target"],
               "binary_sha256": manifest["files"][engine], "identity": identity,
               "maximum_required_glibc": max(required, key=lambda item: tuple(map(int, item[6:].split(".")))),
               "baseline_glibc": "2.31", "interpreter": re.search(r"Requesting program interpreter: ([^\]]+)", headers).group(1),
-              "needed_libraries": re.findall(r"Shared library: \[([^\]]+)\]", dynamic), "ldd": libraries}
+              "needed_libraries": needed_libraries, "ldd": libraries}
     (reports / "identity.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
 

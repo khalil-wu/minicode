@@ -17,6 +17,11 @@ vi.mock("../desktop/runtime", async original => ({ ...await original<typeof impo
   revealPath: mocks.reveal }));
 vi.mock("./GitDelivery", () => ({ GitDelivery: () => null }));
 const root = "/workspace/source-menu";
+const nativeRevealLabel = process.platform === "darwin"
+  ? "在访达中显示"
+  : process.platform === "win32"
+    ? "在文件资源管理器中显示"
+    : "打开包含的文件夹";
 let sent: ClientCommand[], sequence: number, staged: boolean, sessionId: string;
 const mutations = () => sent.filter(command => /^diff\.git_(?:stage|unstage|revert)_(?:file|all)$/.test(command.type));
 function receive(payload: Record<string, unknown>) {
@@ -47,7 +52,7 @@ afterEach(() => { cleanup(); resetPendingCommandResultsForTests(); registerWebSo
 describe("Source Control menu consumers", () => {
   it("opens via right-click and Shift+F10, returns focus on Escape and retains original group separators", async () => {
     render(<GitPanel />); const menu = await openMenu();
-    expect(within(menu).getAllByRole("menuitem").map(item => item.textContent)).toEqual(["打开更改", "打开文件", "放弃更改", "暂存更改", "在访达中显示", "在资源管理器视图中显示"]);
+    expect(within(menu).getAllByRole("menuitem").map(item => item.textContent)).toEqual(["打开更改", "打开文件", "放弃更改", "暂存更改", nativeRevealLabel, "在资源管理器视图中显示"]);
     expect(within(menu).getAllByRole("separator")).toHaveLength(2); fireEvent.keyDown(document, { key: "Escape" });
     const main = (await row()).querySelector<HTMLButtonElement>(".mc-git-file-main")!; expect(document.activeElement).toBe(main);
     fireEvent.keyDown(main, { key: "F10", shiftKey: true }); expect(screen.getByRole("menu")).toBeTruthy();
@@ -97,7 +102,7 @@ describe("Source Control menu consumers", () => {
     expect(mutations()).toHaveLength(0);
   });
   it("reveals the exact path through OS and Explorer consumers", async () => {
-    render(<GitPanel />); fireEvent.click(within(await openMenu()).getByRole("menuitem", { name: "在访达中显示" }));
+    render(<GitPanel />); fireEvent.click(within(await openMenu()).getByRole("menuitem", { name: nativeRevealLabel }));
     expect(mocks.reveal).toHaveBeenCalledWith(`${root}/src/tracked.ts `);
     fireEvent.click(within(await openMenu()).getByRole("menuitem", { name: "在资源管理器视图中显示" }));
     expect(useAppStore.getState().editorExplorerOpen).toBe(true); expect(useAppStore.getState().fileTreeRevealRequests.at(-1)?.path).toBe(`${root}/src/tracked.ts `);

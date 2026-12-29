@@ -1634,7 +1634,7 @@ def project_public_conversation(
                 safe_goal[int_key] = int_val
         elapsed = _finite_number(goal.get("time_used_seconds"))
         if elapsed is not None and elapsed >= 0 and elapsed <= _MAX_SAFE_INTEGER:
-            safe_goal["time_used_seconds"] = int(elapsed) if elapsed.is_integer() else elapsed
+            safe_goal["time_used_seconds"] = int(elapsed) if isinstance(elapsed, int) or elapsed.is_integer() else elapsed
         projected["goal"] = safe_goal
     parent_index = source.get("parent_message_index")
     if parent_index is None:

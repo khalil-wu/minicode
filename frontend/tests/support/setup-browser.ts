@@ -87,6 +87,26 @@ if (typeof window !== "undefined") {
   ensureFunctionalStorage("sessionStorage");
 }
 
+if (typeof globalThis.ResizeObserver === "undefined") {
+  class ResizeObserverPolyfill {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Object.defineProperty(globalThis, "ResizeObserver", {
+    configurable: true,
+    writable: true,
+    value: ResizeObserverPolyfill,
+  });
+  if (typeof window !== "undefined") {
+    Object.defineProperty(window, "ResizeObserver", {
+      configurable: true,
+      writable: true,
+      value: ResizeObserverPolyfill,
+    });
+  }
+}
+
 // Node 22 undici's `new Response(blob)` calls `blob.stream()`, which jsdom's
 // Blob implementation does not define. Provide a standard ReadableStream
 // wrapper so Response/Blob tests run identically across Node 22+ and jsdom.

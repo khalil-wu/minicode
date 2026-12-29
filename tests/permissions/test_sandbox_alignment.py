@@ -264,8 +264,10 @@ def test_seatbelt_directory_filters_cover_inode_and_descendants(tmp_path: Path) 
         _path_entry(denied, FileSystemAccessMode.DENY),
     )
 
+    from backend.sandbox.runner import _normalize_top_level_system_alias
+
     profile = _seatbelt_profile(policy.resolve(cwd=workspace))
-    escaped = str(denied).replace("\\", "\\\\")
+    escaped = str(_normalize_top_level_system_alias(denied)).replace("\\", "\\\\")
 
     assert f'(literal "{escaped}")' in profile
     assert f'(subpath "{escaped}")' in profile
