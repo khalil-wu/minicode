@@ -91,6 +91,81 @@ test("disabling browser control revokes pending and session approvals and surviv
     expect((await persisted()).browserEnabled).toBe(true);
   } finally {
     server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
+    if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test("browser permissions and site storage stay with the selected desktop profile", async ({ desktop }) => {
+  test.setTimeout(130_000);
+  const primary = desktop.profile;
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    response.end(`<title>Profile fixture</title>
+      <button id="request">Notify</button><script>
+      document.title += location.pathname;
+      document.querySelector("#request").onclick = async () => {
+        document.body.dataset.result = await Notification.requestPermission();
+      };
+      </script>`);
+  });
+  try {
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const origin = "http://127.0.0.1:" + (server.address() as { port: number }).port;
+    const settings = () => desktop.page.evaluate(async url => {
+      const browser = (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser;
+      return { enabled: (await browser.getSettings({ url })).browserEnabled, sites: (await browser.getSitePolicy()).sites };
+    }, origin);
+    const open = async (visit: string) => {
+      const { page, app } = desktop;
+      if (await page.locator("main.settings-center").isVisible()) await page.keyboard.press("Escape");
+      app.context().on("dialog", dialog => { expect(dialog.type()).toBe("beforeunload"); });
+      await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+      await page.waitForFunction(() => (window as any).__zustandStore.getState().conversationId);
+      await page.keyboard.press("ControlOrMeta+t");
+      const address = page.getByRole("textbox", { name: "搜索或输入网址", exact: true });
+      const url = origin + "/" + visit;
+      await address.fill(url);
+      await address.press("Enter");
+      await expect(page.getByRole("tab", { name: "Profile fixture/" + visit })).toBeVisible();
+      await expect.poll(() => app.context().pages().some(candidate => candidate.url() === url)).toBe(true);
+      return app.context().pages().find(candidate => candidate.url() === url)!;
+    };
+    const ask = async (guest: Page, choice: "allow-always" | "block") => {
+      await guest.getByRole("button", { name: "Notify" }).click();
+      const prompt = desktop.page.getByTestId("browser-permission-prompt");
+      await expect(prompt).toContainText(origin);
+      await prompt.getByTestId("browser-permission-" + choice).click();
+      await expect(guest.locator("body")).toHaveAttribute("data-result", choice === "block" ? "denied" : "granted");
+    };
+
+    const first = await open("primary");
+    await first.evaluate(() => localStorage.setItem("profile-marker", "primary"));
+    await ask(first, "allow-always");
+    const toggle = await openControlSetting(desktop.page);
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    const saved = { enabled: false, sites: [{ origin, settings: { notifications: "allow" } }] };
+    expect(await settings()).toEqual(saved);
+
+    await desktop.restart("alternate");
+    expect(desktop.profile).not.toBe(primary);
+    expect(await settings()).toEqual({ enabled: true, sites: [] });
+    const second = await open("alternate");
+    expect(await second.evaluate(() => localStorage.getItem("profile-marker"))).toBeNull();
+    await second.evaluate(() => localStorage.setItem("profile-marker", "alternate"));
+    await ask(second, "block");
+    expect(await settings()).toEqual({ enabled: true, sites: [{ origin, settings: { notifications: "block" } }] });
+
+    await desktop.restart("primary");
+    expect(desktop.profile).toBe(primary);
+    expect(await settings()).toEqual(saved);
+    const restored = await open("restored");
+    expect(await restored.evaluate(() => localStorage.getItem("profile-marker"))).toBe("primary");
+    await restored.getByRole("button", { name: "Notify" }).click();
+    await expect(restored.locator("body")).toHaveAttribute("data-result", "granted");
+    await expect(desktop.page.getByTestId("browser-permission-prompt")).toHaveCount(0);
+  } finally {
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
