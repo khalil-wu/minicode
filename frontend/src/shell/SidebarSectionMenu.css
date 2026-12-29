@@ -9,6 +9,25 @@
   --border-subtle: var(--codex-border-default);
 }
 
+/* 49173, nEiT.c → AAPN.$ → pVJk.W.Content (compact), tQbl.S → GfJU.m. */
+.context-menu-surface.mc-sidebar-project-menu {
+  border-radius: 16px;
+  corner-shape: round;
+  font-size: var(--text-chrome);
+  line-height: 1.4285714286;
+  -webkit-font-smoothing: antialiased;
+  --surface-hover: var(--codex-background-secondary-ghost-hover);
+
+  & .mc-menu-item { border-radius: 12px; corner-shape: round; }
+  & [data-sidebar-source-icon="dropdown-chevron"] { color: var(--text-muted); }
+  & .mc-menu-leading-icon { opacity: 1; }
+  & .mc-menu-shortcut {
+    min-width: 16px;
+    text-align: center;
+    line-height: 16px;
+  }
+}
+
 :where([data-theme="dark"]) .context-menu-surface.mc-conversation-menu[data-point-menu],
 :where([data-theme="dark"]) .context-menu-surface.mc-sidebar-section-menu {
   --menu-shadow: inset var(--section-menu-ring), 0 8px 16px -4px #0000001f;

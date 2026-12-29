@@ -326,6 +326,23 @@ test("sidebar project menus retain shortcuts, section placement and project acti
     };
     const pinned = () => page.evaluate(path => (window as any).__zustandStore.getState().recentWorkspaces
       .find((workspace: { path: string }) => workspace.path === path)?.pinned, project);
+    const metrics = async () => page.evaluate(() => {
+      const measure = (element: Element) => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return {
+          tag: element.tagName, role: element.getAttribute("role"), cls: element.getAttribute("class"),
+          text: element.textContent?.trim().slice(0, 64), x, y, width, height, font: style.font,
+          color: style.color, bg: style.backgroundColor, border: style.border, radius: style.borderRadius,
+          shadow: style.boxShadow, padding: style.padding, margin: style.margin, gap: style.gap,
+        };
+      };
+      return {
+        dpr: devicePixelRatio, trigger: measure(document.querySelector(".mc-workspace-menu")!),
+        title: measure(document.querySelector(".workbench-empty-title")!),
+        all: [...document.querySelectorAll(".mc-project-menu, .mc-project-menu *")].map(measure),
+      };
+    });
     const ordinary = page.getByRole("region", { name: "项目", exact: true });
     const pins = page.getByRole("region", { name: "置顶", exact: true });
     const actions = ["置顶项目", "本地项目设置", "移至分区", "在 Finder 中显示", "归档聊天", "移除项目"];
@@ -335,12 +352,24 @@ test("sidebar project menus retain shortcuts, section placement and project acti
     await expect(menu.getByRole("menuitem")).toHaveCount(actions.length);
     for (const label of actions) await expect(menu.getByRole("menuitem", { name: label, exact: true })).toBeVisible();
     await expect(menu.getByRole("menuitem", { name: "归档聊天" })).toBeDisabled();
+    const first = menu.getByRole("menuitem", { name: "置顶项目", exact: true });
+    await expect(first).toBeFocused();
     await capture("project-sidebar");
+    const initial = await metrics();
+    const surface = initial.all.find(node => node.role === "menu")!;
+    expect(surface).toMatchObject({ radius: "16px", padding: "6px" });
+    expect(surface.width).toBeGreaterThanOrEqual(179.9);
+    expect(surface.height).toBeCloseTo(210.4, 0);
+    await writeFile(info.outputPath("project-metrics.json"), JSON.stringify(initial));
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
-    await more.focus();
-    await page.keyboard.press("Enter");
-    await expect(menu).toBeVisible();
+    await expect(more).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(menu.getByRole("menuitem", { name: "移除项目" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(more).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(first).toBeFocused();
     await page.keyboard.press("e");
     await expect(modal.getByRole("textbox", { name: "项目名称" })).toHaveValue("MiniCode");
     await modal.getByRole("button", { name: "取消" }).click();
@@ -367,11 +396,41 @@ test("sidebar project menus retain shortcuts, section placement and project acti
     await menu.getByRole("menuitem", { name: "置顶项目", exact: true }).click();
     await expect.poll(pinned).toBe(true);
 
+    const create = page.getByRole("menuitem", { name: "新建分区…", exact: true });
+    // In the 705pt window the submenu crosses the translucent home title.
+    // Repeat above the title in a taller window to distinguish the two surfaces.
+    await owner.evaluate(win => win.setContentSize(1016, 905));
+    await page.waitForFunction(() => window.innerHeight > 950);
     await open();
     await menu.getByRole("menuitem", { name: "移至分区" }).hover();
-    const create = page.getByRole("menuitem", { name: "新建分区…", exact: true });
     await expect(create).toBeVisible();
-    await capture("project-section");
+    await capture("project-section-tall");
+    const tall = await metrics();
+    expect(tall.title.y).toBeGreaterThan(tall.all.find(node => node.text === "新建分区…" && node.role === "menuitem")!.y + 50);
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await owner.evaluate(win => win.setContentSize(1016, 705));
+    await page.waitForFunction(() => window.innerHeight < 800);
+    for (const mode of ["dark", "light"] as const) {
+      await page.evaluate(theme => (window as any).__zustandStore.getState().setThemeMode(theme), mode);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
+      await open();
+      await expect(menu.getByRole("menuitem", { name: "取消置顶项目", exact: true })).toBeFocused();
+      const suffix = mode === "dark" ? "-dark" : "";
+      await capture("project-pinned" + suffix);
+      await menu.getByRole("menuitem", { name: "移至分区" }).hover();
+      await expect(create).toBeVisible();
+      await capture("project-section" + suffix);
+      const nested = await metrics();
+      const flyout = nested.all.filter(node => node.role === "menu").at(-1)!;
+      expect(flyout.x).toBeCloseTo(surface.x + surface.width - 3, 0);
+      expect(flyout.height).toBeCloseTo(40.57, 0);
+      await writeFile(info.outputPath("project-section-metrics" + suffix + ".json"), JSON.stringify(nested));
+      if (mode === "dark") {
+        await page.keyboard.press("Escape");
+        await expect(menu).toBeHidden();
+      }
+    }
     await create.click();
     await modal.getByRole("textbox", { name: "分区名称" }).fill("Destination");
     await modal.getByRole("button", { name: "取消" }).click();

@@ -598,7 +598,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   const listRef = useRef<HTMLDivElement | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [selectedRow, setSelectedRow] = useState<{ conversationId: string; rowId: string } | null>(null);
-  const [workspaceMenu, setWorkspaceMenu] = useState<{ path: string; x: number; y: number; anchor?: HTMLElement; contextAnchor?: HTMLElement; method?: "keyboard" | "pointer" } | null>(null);
+  const [workspaceMenu, setWorkspaceMenu] = useState<{ path: string; x: number; y: number; anchor?: HTMLElement; contextAnchor?: HTMLElement; method?: "keyboard" | "pointer"; focusLast?: boolean } | null>(null);
   const { sections: rawSections, mutate: mutateSections } = useSidebarSections();
   const sections = useMemo<SidebarSection[]>(
     () => (Array.isArray(rawSections) ? rawSections : [])
@@ -1990,6 +1990,14 @@ export const ConversationsTab = memo(function ConversationsTab({
       {!overlay && <div className="mc-workspace-actions" data-menu-open={workspaceMenu?.path === group.path || undefined}>
       <button type="button" className="mc-workspace-menu" aria-label={formatMessage({ id: "sidebarElectron.workspaceOptions" }, { folder: group.label })}
         aria-haspopup="menu" aria-expanded={workspaceMenu?.path === group.path}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.defaultPrevented || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const bounds = event.currentTarget.getBoundingClientRect();
+          setWorkspaceMenu({ path: group.path, x: bounds.left, y: bounds.bottom + 4, anchor: event.currentTarget,
+            method: "keyboard", focusLast: event.key === "ArrowUp" });
+        }}
         onClick={event => {
           const bounds = event.currentTarget.getBoundingClientRect();
           setWorkspaceMenu(workspaceMenu?.path === group.path ? null : { path: group.path, x: bounds.left, y: bounds.bottom + 4, anchor: event.currentTarget,
@@ -2533,7 +2541,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       </SidebarThreadSelection.Provider>
       {workspaceMenu && workspaceMenuGroup && <ProjectContextMenu path={workspaceMenu.path} chats={workspaceMenuGroup.items}
         loadAllChats={() => loadProjectThreads(workspaceMenu.path)} position={workspaceMenu} anchor={workspaceMenu.anchor}
-        contextAnchor={workspaceMenu.contextAnchor} openMethod={workspaceMenu.method} onClose={() => setWorkspaceMenu(null)}
+        contextAnchor={workspaceMenu.contextAnchor} openMethod={workspaceMenu.method} focusLast={workspaceMenu.focusLast} onClose={() => setWorkspaceMenu(null)}
         sections={sections}
         onSectionChange={sectionId => { void sectionAction("/sections/move", { kind: "project", id: workspaceMenu.path, section_id: sectionId }); }}
         onNewSection={() => { void editSection({ projectPath: workspaceMenu.path }); }} />}
