@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { BrowserCommentEditor } from "./BrowserCommentEditor";
-import { BrowserDesignPanel } from "./BrowserDesignPanel";
+import { BrowserCommentAdjustments } from "./BrowserCommentAdjustments";
+import { useBrowserCommentAdjustments } from "./use-browser-comment-adjustments";
 import type { BrowserCommentDelivery } from "../chat/browser-comment-submit";
 import { ArrowUp, Crosshair, LoaderCircle, MessageSquarePlus, RefreshCw, Scan, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
@@ -22,7 +23,7 @@ export interface BrowserCommentOverlayProps {
   url: string;
   canSubmitToChat: boolean;
   inline?: boolean;
-  onSendCssDiff?: (snippet: string) => void;
+
   initialSelection?: {
     anchors: Partial<BrowserOverlayAnchor>[];
     viewport: { width: number; height: number };
@@ -43,7 +44,7 @@ export function BrowserCommentOverlay({
   url,
   canSubmitToChat,
   inline = false,
-  onSendCssDiff,
+
   initialSelection,
   onPickElement,
   onPickRegion,
@@ -56,7 +57,7 @@ export function BrowserCommentOverlay({
   const [savedComments, setSavedComments] = useState<BrowserSavedComment[]>([]);
   const [draftText, setDraftText] = useState("");
   const [manualSelector, setManualSelector] = useState("");
-  const [designSelector, setDesignSelector] = useState("");
+  const tweaks = useBrowserCommentAdjustments({ conversationId, tabId, navigationGeneration, session, inline });
   const [busy, setBusy] = useState<string | null>("opening");
   const [error, setError] = useState("");
   const finalizing = useRef(false);
@@ -225,7 +226,7 @@ export function BrowserCommentOverlay({
   const handleFinalize = async (mode: "save" | "submit-direct") => {
     if (!session || busy || finalizing.current || (mode === "submit-direct" && !canSubmitToChat)) return;
     const text = draftText.trim();
-    if (!text) return;
+    if (tweaks.blocked || (!text && !tweaks.changed)) return;
     finalizing.current = true;
     setBusy(mode);
     setError("");
@@ -234,6 +235,7 @@ export function BrowserCommentOverlay({
         action: mode,
         sessionId: session.sessionId,
         text,
+        designRevision: tweaks.state?.revision,
         submitDirectly: mode === "submit-direct",
         ...(inline && mode === "save" ? { annotationFlow: "batch" as const } : {}),
       });
@@ -279,19 +281,7 @@ export function BrowserCommentOverlay({
     }
   };
 
-  const pickDesignElement = async () => {
-    setBusy("element");
-    try {
-      const element = await onPickElement();
-      if (element?.selector) setDesignSelector(element.selector);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setBusy(null);
-    }
-  };
-  const adjustable = inline && session?.primaryAnchor.selector && !session.editCommentId &&
-    !session.additionalAnchors.length && desktop()?.embeddedBrowser?.designOverlay;
+
 
   const handleAttach = async (item: BrowserSavedComment) => {
     if (busy || !canSubmitToChat || finalizing.current) return;
@@ -343,7 +333,7 @@ export function BrowserCommentOverlay({
       data-editing={Boolean(session?.editCommentId)}
       data-guest-pick={busy === "region" || busy === "element" || busy === "preview"}
     >
-      {error && <div className="mc-browser-comment-error" role="alert">{error}</div>}
+      {(error || tweaks.error) && <div className="mc-browser-comment-error" role="alert">{error || tweaks.error}</div>}
       {session && (
         <BrowserCommentEditor
           key={session.sessionId}
@@ -356,20 +346,11 @@ export function BrowserCommentOverlay({
           onSubmit={handleFinalize}
           onCancel={() => void handleCancelSession(true)}
           onDelete={() => { if (session.editCommentId) void handleDeleteSaved(session.editCommentId); }}
-          onAdjust={adjustable ? () => setDesignSelector(value => value ? "" : session.primaryAnchor.selector ?? "") : undefined}
-          adjustments={adjustable && designSelector ? (
-            <BrowserDesignPanel
-              conversationId={conversationId}
-              tabId={tabId}
-              selector={designSelector}
-              onPickElement={() => void pickDesignElement()}
-              onAttachCssDiff={snippet => {
-                handleDraftChange([draftText.trimEnd(), snippet].filter(Boolean).join("\n\n"));
-                setDesignSelector("");
-              }}
-              onSendCssDiff={onSendCssDiff}
-              onClose={() => setDesignSelector("")}
-            />
+          onAdjust={tweaks.toggle}
+          changed={tweaks.changed}
+          blocked={tweaks.blocked}
+          adjustments={tweaks.expanded && tweaks.state ? (
+            <BrowserCommentAdjustments state={tweaks.state} values={tweaks.values} onChange={tweaks.change} disabled={busy !== null} />
           ) : null}
           onHover={handleHoverAnchor}
           onRemove={handleRemoveAnchor}

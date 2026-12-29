@@ -1,0 +1,239 @@
+/* Codex 49173, 80172 nFeD.s design controls inside the 344px editor. */
+.mc-tweaks {
+  margin: 10px -16px 0 -48px;
+  color: var(--text-secondary);
+  position: relative;
+}
+
+.mc-tweaks::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: auto 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--codex-border-default) 60%, transparent);
+}
+
+.mc-tweak-target {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+  gap: 12px;
+  padding: 6px 16px;
+  cursor: grab;
+  touch-action: none;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  background: color-mix(in oklab, var(--text-primary) 5%, transparent);
+}
+
+.mc-tweak-target:active { cursor: grabbing; }
+.mc-tweak-target bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-tweak-target svg { flex: none; transform: rotate(90deg); color: var(--codex-text-foreground-tertiary); }
+
+.mc-browser-comment-editor fieldset.mc-tweak-scroll {
+  display: block;
+  overflow-y: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  max-height: min(216px, max(28px, var(--editor-limit, 336px) - 120px));
+}
+
+.mc-tweak-grid, .mc-tweak-spacing-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 120px) minmax(0, 1fr);
+  align-items: start;
+  gap: 6px 12px;
+}
+
+.mc-tweak-grid { padding: 8px 16px; }
+.mc-tweak-spacing-pair { grid-column: 1 / -1; position: relative; }
+.mc-tweak-rule { grid-column: 1 / -1; margin: 2px 0; border-top: 1px solid var(--codex-border-subtle); }
+.mc-tweak-label, .mc-tweak-spacing {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  font-size: 13px;
+  line-height: calc(13px * 10 / 7);
+  white-space: nowrap;
+}
+.mc-tweak-label { overflow: hidden; text-overflow: ellipsis; }
+.mc-tweak-label[data-scrub="true"] { cursor: ew-resize; touch-action: none; }
+.mc-tweak-value { display: flex; justify-content: end; align-items: center; padding-left: 24px; position: relative; }
+.mc-tweak-frame, #root .mc-tweaks .mc-tweak-choice, #root .mc-tweaks .mc-tweak-frame input {
+  font: 430 12px/16px ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  color: var(--codex-text-foreground-tertiary);
+}
+.mc-tweak-frame {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  border-radius: 10px;
+  height: 30px;
+  border: 1px solid var(--codex-border-strong);
+  background: var(--codex-background-control);
+  box-shadow: 0 1px 2px -1px #00000014;
+  padding: 0 12px;
+}
+.mc-tweak-frame[data-kind="number"] { width: min(100%, 112px); gap: 4px; }
+.mc-tweak-frame[data-kind="font"] { padding: 0; }
+.mc-tweak-frame:has([data-weight="true"]) { height: 28px; border: 0; }
+.mc-tweak-frame[data-kind="font"] input { padding: 0 0 0 12px; }
+.mc-tweak-frame[data-kind="color"] { gap: 8px; padding: 0 8px; }
+.mc-tweak-frame:focus-within { border-color: var(--codex-ring-secondary); box-shadow: 0 0 0 1px var(--codex-ring-secondary); }
+.mc-tweak-frame input {
+  display: block;
+  width: 0;
+  height: 28px;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  background: transparent;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  text-overflow: ellipsis;
+  user-select: text;
+  appearance: none;
+  outline: none;
+}
+#root .mc-tweak-frame input:focus-visible { outline: none !important; box-shadow: none !important; }
+.mc-tweak-frame input::-webkit-inner-spin-button,
+.mc-tweak-frame input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+#root .mc-tweaks .mc-tweak-frame input:is([data-changed="true"], :focus) { color: var(--text-primary); }
+.mc-tweak-unit { flex: none; }
+#root .mc-tweaks button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: var(--cursor-interaction, default);
+}
+#root .mc-tweaks button.mc-tweak-swatch {
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--codex-border-default);
+  border-radius: 8px;
+}
+#root .mc-tweaks button.mc-tweak-choice { height: 28px; width: 28px; border-left: 1px solid var(--codex-border-subtle); }
+#root .mc-tweaks button.mc-tweak-choice[data-weight="true"] {
+  width: 100%;
+  justify-content: space-between;
+  padding: 0 6px 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--codex-border-strong);
+}
+.mc-tweak-chevron { color: var(--codex-text-foreground-tertiary); flex: none; }
+#root .mc-tweaks button.mc-tweak-reset {
+  width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  margin-left: -24px;
+  border-radius: 999px;
+  color: var(--codex-text-foreground-tertiary);
+}
+#root .mc-tweaks button.mc-tweak-reset:hover, #root .mc-tweak-spacing button:hover { background: var(--codex-background-secondary-ghost-hover); }
+
+.mc-tweak-pair {
+  position: absolute;
+  left: 90px;
+  top: 0;
+  width: 36px;
+  height: 62px;
+}
+.mc-tweak-pair > svg { color: var(--codex-text-foreground-tertiary); width: 100%; height: 100%; pointer-events: none; }
+#root .mc-tweak-pair > button {
+  position: absolute;
+  top: 23px;
+  right: 0;
+  border-radius: 999px;
+  color: var(--text-secondary);
+  width: 16px;
+  height: 16px;
+  background: var(--codex-surface-elevated-secondary);
+}
+#root .mc-tweak-pair > button[aria-pressed="true"] {
+  color: var(--codex-ring-secondary);
+  background: color-mix(in srgb, var(--codex-ring-secondary) 14%, var(--codex-surface-elevated-secondary));
+}
+.mc-tweak-spacing { grid-column: 1 / -1; justify-content: space-between; align-items: flex-start; gap: 6px; }
+#root .mc-tweak-spacing > button { margin: 2.7px 0 0 -4px; padding: 2px 4px; gap: 4px; border-radius: 4px; color: var(--text-secondary); }
+.mc-tweak-frame[data-kind="sides"] { max-width: 204px; padding: 0; }
+.mc-tweak-frame[data-kind="sides"] > span { min-width: 0; flex: 1; display: flex; }
+.mc-tweak-frame[data-kind="sides"] > span + span { box-shadow: inset 1px 0 var(--codex-border-subtle); }
+.mc-tweak-frame[data-kind="sides"] input { text-align: center; }
+
+.mc-tweak-popover {
+  position: fixed;
+  z-index: 1000;
+  outline: none;
+  max-height: min(350px, 100vh - 12px);
+  max-width: calc(100vw - 12px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 16px;
+  box-shadow: var(--menu-box-shadow, var(--shadow-popover));
+  color: var(--text-primary);
+  background: var(--codex-surface-elevated-secondary);
+  -webkit-app-region: no-drag;
+  font: 430 13px/1.42857 -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro", "Segoe UI", sans-serif;
+}
+.mc-tweak-popover[role="menu"] {
+  min-width: 180px;
+  padding: 6px;
+  background: color-mix(in srgb, var(--codex-surface-elevated-secondary) 90%, transparent);
+  backdrop-filter: blur(8px);
+}
+.mc-tweak-popover[role="menu"] button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+}
+.mc-tweak-popover[role="menu"] button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 226px; }
+.mc-tweak-popover[role="menu"] button:is(:hover,:focus-visible) { outline: none; background: var(--codex-background-secondary-ghost-hover); }
+.mc-tweak-popover[role="dialog"] { width: 260px; padding: 14px; }
+.mc-tweak-picker { position: relative; }
+.mc-tweak-popover .react-colorful { width: 100%; height: auto; gap: 12px; }
+.mc-tweak-popover .react-colorful__saturation { flex: none; aspect-ratio: 16 / 9; border-radius: 10px; border: 0; }
+.mc-tweak-popover .react-colorful__hue { flex: none; margin: 8px 0; width: calc(100% - 62px); height: 16px; border-radius: 999px; }
+.mc-tweak-popover .react-colorful__pointer { width: 20px; height: 20px; }
+.mc-tweak-picker > button {
+  display: flex; align-items: center; justify-content: center;
+  position: absolute;
+  right: 0; bottom: 0;
+  width: 50px; height: 32px;
+  background: transparent;
+  border: 1px solid var(--codex-border-default);
+  border-radius: 10px;
+}
+.mc-tweak-popover label {
+  display: flex; flex-direction: column; gap: 6px;
+  margin-top: 12px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 16px;
+}
+.mc-tweak-popover label input {
+  font-size: 13px; color: var(--text-primary);
+  height: 32px; padding: 0 8px;
+  border: 1px solid var(--codex-border-default);
+  border-radius: 10px; background: transparent; outline: none;
+}
+.mc-tweak-popover label input:focus { border-color: var(--codex-text-foreground-tertiary); }

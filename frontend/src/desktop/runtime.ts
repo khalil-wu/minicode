@@ -334,7 +334,22 @@ export interface BrowserOverlayAnchor {
   source?: { path: string; line: number; column?: number };
 }
 
+export interface BrowserDesignEdits {
+  declarations: { property: string; previousValue: string; value: string }[];
+  text?: { previousValue: string; value: string };
+}
+
+export interface BrowserAdjustmentState {
+  elementTagName: string;
+  text?: string;
+  declarations: { property: string; previousValue: string }[];
+  revision: number;
+  edits?: BrowserDesignEdits;
+}
+
 export interface BrowserCommentOverlaySession {
+  adjustable?: boolean;
+  adjustments?: BrowserAdjustmentState;
   sessionId: string;
   editCommentId?: string;
   focusAnchorId?: string;
@@ -350,6 +365,7 @@ export interface BrowserCommentOverlaySession {
 }
 
 export interface BrowserSavedComment {
+  designChange?: BrowserDesignEdits & { comment: string; selector: string; elementTagName: string };
   id: string;
   annotationFlow?: "batch";
   url: string;
@@ -2187,6 +2203,7 @@ export interface MiniCodeDesktop {
       canSubmit?: boolean;
       busy?: boolean;
       toolbarLabels?: Record<string, string>;
+      designRevision?: number;
       action:
         | "update-toolbar"
         | "set-markers"
@@ -2227,12 +2244,19 @@ export interface MiniCodeDesktop {
     designOverlay?(payload: {
       id: string;
       conversationId: string;
-      action: "list" | "get-state" | "export-css" | "set-enabled" | "select" | "inspect" | "upsert" | "apply" | "delete" | "reset-selector" | "clear" | "reset-all";
+      action: "list" | "get-state" | "export-css" | "set-enabled" | "select" | "inspect" | "upsert" | "apply" | "delete"
+        | "reset-selector" | "clear" | "reset-all" | "inspect-comment" | "preview-comment";
+      sessionId?: string;
+      expectedUrl?: string;
+      navigationGeneration?: number;
+      values?: Record<string, string>;
+      revision?: number;
       enabled?: boolean;
       selector?: string;
       styles?: Record<string, string>;
     }): Promise<{
       ok?: boolean;
+      adjustments?: BrowserAdjustmentState | { invalid: true };
       stale?: boolean;
       destroyed?: boolean;
       found?: boolean;

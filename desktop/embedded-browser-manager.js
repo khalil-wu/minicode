@@ -30,6 +30,7 @@ const { canonicalJson, publicBrowserCommand } = require("./browser-command-captu
 const { browserNumberShortcut } = require("./browser-shortcuts");
 const { createCommentPreviews } = require("./browser-comment-preview");
 const commentPreviews = createCommentPreviews(BrowserWindow);
+const { createCommentAdjustments, rememberTarget } = require("./browser-annotation-adjustments");
 const { createAnnotationToolbars } = require("./browser-annotation-toolbar");
 const annotationToolbars = createAnnotationToolbars(WebContentsView, session);
 const { isConnectorOAuthCallbackUrl } = require("./deep-link");
@@ -3573,7 +3574,8 @@ function pickerElementSelector(element) {
 // Run in a private isolated world so page code cannot replace the picker or
 // provide its own result. Only the originating UI request can dismiss it.
 const ANNOTATION_PICKER_WORLD = 1001;
-function pickAnnotation(requestId, expectedUrl, selectorFor) {
+const commentAdjustments = createCommentAdjustments(ANNOTATION_PICKER_WORLD, sanitizeDesignCssValue);
+function pickAnnotation(requestId, expectedUrl, selectorFor, remember, targetId) {
   if (location.href !== expectedUrl) return null;
   window.__minicodeAnnotation?.cancel();
   return new Promise(resolve => {
@@ -3680,6 +3682,7 @@ function pickAnnotation(requestId, expectedUrl, selectorFor) {
       const element = elementAt(e);
       if (!element || element === layer) { reset(); return; }
       const { x, y, width, height } = element.getBoundingClientRect();
+      remember(element, targetId);
       finish({
         selector: selectorFor(element), rect: { x, y, width, height }, viewport,
         tagName: element.localName, viewportPoint: { x: e.clientX, y: e.clientY },
@@ -4976,6 +4979,7 @@ function attachViewEvents(entry) {
       entry.loadError = null;
       entry.unresponsive = false;
       entry.crashed = null;
+      commentAdjustments.clear(entry);
       if (entry.commentOverlaySessions instanceof Map) entry.commentOverlaySessions.clear();
       if (entry.savedComments instanceof Map) entry.savedComments.clear();
       if (entry.designOverlay?.changesets instanceof Map) {
@@ -5201,6 +5205,7 @@ function attachViewEvents(entry) {
     // W10DW3-08: Clear document-scoped saved comments & overlay sessions on main-frame
     // cross-document navigation so site A annotations can never leak onto site B.
     entry.commentMarkerContext = null;
+    commentAdjustments.clear(entry);
     if (entry.commentOverlaySessions instanceof Map) entry.commentOverlaySessions.clear();
     if (entry.savedComments instanceof Map && entry.savedComments.size > 0) {
       entry.savedComments.clear();
@@ -5233,6 +5238,7 @@ function attachViewEvents(entry) {
     entry.navigationVersion++;
     entry.annotationPicker?.cancel();
     annotationToolbars.dispose(entry);
+    commentAdjustments.navigate(entry, url);
     const decision = assessNavigationTarget(url, entry.conversationId, entry);
     if (!decision.allowed) {
       emit(entry, "error", { error: decision.reason || "已阻止不安全的页面跳转。" });
@@ -7050,8 +7056,11 @@ async function dispatchControlCommand(payload = {}, control = {}) {
       // while choosing an extra anchor so the same point can be picked.
       if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
       webContents.focus();
-      const value = await evaluate(`(${pickAnnotation})(${scriptValue(id)}, ${scriptValue(page.url)}, ${pickerElementSelector})`);
-      return { ok: true, action, value: entry.annotationPicker === picker && active() && browserSettings.browserEnabled ? value : null };
+      const targetId = randomUUID();
+      const selected = await evaluate(`(${pickAnnotation})(${scriptValue(id)}, ${scriptValue(page.url)}, ${pickerElementSelector}, ${rememberTarget}, ${scriptValue(targetId)})`);
+      const value = entry.annotationPicker === picker && active() && browserSettings.browserEnabled ? selected : null;
+      if (entry.annotationPicker === picker) commentAdjustments.picked(entry, targetId, value);
+      return { ok: true, action, value };
     } finally {
       if (entry.annotationPicker === picker) entry.annotationPicker = null;
       if (!entry.annotationPicker && entry.commentMarkerContext && entry.view?.webContents === webContents) {
@@ -7630,6 +7639,7 @@ function serializeCommentSession(sessionRecord) {
   if (!sessionRecord) return null;
   return {
     sessionId: sessionRecord.sessionId,
+    ...commentAdjustments.describe(sessionRecord),
     ...(sessionRecord.editCommentId ? { editCommentId: sessionRecord.editCommentId, focusAnchorId: sessionRecord.focusAnchorId } : {}),
     url: sessionRecord.url,
     text: sessionRecord.text,
@@ -7674,8 +7684,10 @@ function syncAnnotationToolbar(entry) {
   annotationToolbars.sync(entry, {
     requestId: marker.requestId,
     active,
+    showOriginal: held => commentAdjustments.showOriginal(entry, held),
     state: {
       count: comments.length,
+      hasQueuedTweaks: comments.some(comment => !!comment.designChange),
       labels: controls.labels,
       markersVisible: !controls.hidden,
       canSubmit: controls.canSubmit === true,
@@ -7762,12 +7774,13 @@ function handleCommentMarker(entry, event, payload) {
   // saved comment from the host copy, retaining the original until Save.
   const record = active ?? {
     sessionId: comment.id, editCommentId: comment.id, focusAnchorId: payload.anchorId,
-    url: comment.url, text: comment.text, primaryAnchor: comment.primaryAnchor,
+    url: comment.url, text: comment.designChange?.comment ?? comment.text, primaryAnchor: comment.primaryAnchor,
     additionalAnchors: [...comment.additionalAnchors],
     previewDataUrl: comment.previewDataUrl, previewWidth: comment.previewWidth, previewHeight: comment.previewHeight,
     createdAt: comment.createdAt, updatedAt: comment.updatedAt,
   };
   if (!active) {
+    commentAdjustments.resume(comment, record);
     entry.commentOverlaySessions.set(record.sessionId, record);
     syncGuestCommentMarkers(entry);
   }
@@ -7842,6 +7855,7 @@ function removeLinkedComment(payload, ownsDetachedPage) {
   // Keep an in-progress edit as an unsaved draft. In particular, do not
   // replace a detached editor's more recent text with the removed chip's.
   const editing = entry.commentOverlaySessions.get(saved.id);
+  commentAdjustments.unlink(entry, saved, editing);
   if (editing?.editCommentId === saved.id) delete editing.editCommentId;
   syncGuestCommentMarkers(entry);
   emit(entry, "comment-overlay-deleted", { commentId: saved.id, comments: Array.from(entry.savedComments.values()) });
@@ -7938,6 +7952,7 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
       updatedAt: now,
     };
     if (entry.savedComments.has(sessionId) || entry.commentOverlaySessions.has(sessionId)) return staleResult();
+    commentAdjustments.bind(entry, record);
     entry.commentOverlaySessions.set(sessionId, record);
     if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
     const serialized = serializeCommentSession(record);
@@ -8004,6 +8019,7 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
     }
     const deleted = entry.savedComments.delete(commentId);
     if (deleted) {
+      commentAdjustments.release(entry, saved);
       if (entry.commentOverlaySessions.get(commentId)?.editCommentId === commentId) {
         entry.commentOverlaySessions.delete(commentId);
         emit(entry, "comment-overlay-closed", { sessionId: commentId });
@@ -8029,6 +8045,7 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
       || sessionRecord.primaryAnchor?.selector && anchor.selector === sessionRecord.primaryAnchor.selector
       || sessionRecord.additionalAnchors.some(item => item.id === anchor.id || (anchor.selector && item.selector === anchor.selector));
     if (!exists) {
+      commentAdjustments.release(entry, sessionRecord);
       sessionRecord.additionalAnchors.push(anchor);
       sessionRecord.updatedAt = Date.now();
       if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
@@ -8080,6 +8097,7 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
   }
 
   if (action === "save" || action === "submit" || action === "submit-direct") {
+    if (!commentAdjustments.ready(sessionRecord, payload)) return staleResult();
     const nextText = typeof payload.text === "string" ? payload.text : sessionRecord.text;
     sessionRecord.text = nextText;
     sessionRecord.updatedAt = Date.now();
@@ -8091,6 +8109,7 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
       id: sessionRecord.sessionId,
       url: sessionRecord.url,
       text: sessionRecord.text,
+      ...commentAdjustments.prepare(sessionRecord, nextText),
       primaryAnchor: sessionRecord.primaryAnchor,
       additionalAnchors: [...sessionRecord.additionalAnchors],
       anchors: [sessionRecord.primaryAnchor, ...sessionRecord.additionalAnchors].filter(Boolean),
@@ -8104,13 +8123,14 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
     let result;
     if ((submitDirectly || batch) && sendToSource) {
       result = await handoff(comment, batch ? "sync" : "send", () => entry.commentOverlaySessions.get(sessionId) === sessionRecord
-        && sessionRecord.text === nextText);
+        && sessionRecord.text === nextText && commentAdjustments.ready(sessionRecord, payload));
       if (!result.routedToSource) return result;
     }
     if (!contents.isDestroyed?.()) {
       contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
     }
     entry.commentOverlaySessions.delete(sessionId);
+    commentAdjustments.commit(entry, sessionRecord, submitDirectly ? null : comment);
     if (submitDirectly) {
       if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
       emit(entry, "comment-overlay-direct-submit", { comment });
@@ -8128,6 +8148,7 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
       contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
     }
     entry.commentOverlaySessions.delete(sessionId);
+    commentAdjustments.release(entry, sessionRecord, true);
     if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
     emit(entry, "comment-overlay-closed", { sessionId });
     return { closed: true, sessionId };
@@ -8143,6 +8164,23 @@ async function designOverlay(payload = {}) {
     return { ok: false, destroyed: true };
   }
   const action = String(payload.action || "").trim().toLowerCase();
+
+  if (action === "inspect-comment" || action === "preview-comment") {
+    const { key, ownershipVersion, navigationGeneration, documentVersion, navigationVersion } = entry;
+    const session = entry.commentOverlaySessions.get(payload.sessionId);
+    const current = () => browserSettings.browserEnabled && views.get(key) === entry
+      && entry.ownershipVersion === ownershipVersion && entry.navigationGeneration === navigationGeneration
+      && entry.documentVersion === documentVersion && entry.navigationVersion === navigationVersion
+      && payload.navigationGeneration === navigationGeneration && !entry.pendingTeardown && !entry.pendingCommentSubmission
+      && !entry.deepLinkHandoff && !entry.awaitingHandoff && !entry.isSuspended
+      && entry.view?.webContents === contents && !contents.isDestroyed() && contents.getURL() === payload.expectedUrl
+      && session?.url === payload.expectedUrl && entry.commentOverlaySessions.get(payload.sessionId) === session
+      && !entry.window.isDestroyed() && getWindowByInstanceId(entry.windowInstanceId) === entry.window
+      && activeViewIds.get(entry.windowInstanceId) === entry.id;
+    if (!session || !current()) return { ok: false, stale: true };
+    const adjustments = await commentAdjustments.update(entry, session, payload, current);
+    return adjustments ? { ok: true, adjustments } : { ok: false, stale: true };
+  }
 
   if (action === "list" || action === "get-state" || action === "export-css") {
     return serializeDesignOverlayState(entry);

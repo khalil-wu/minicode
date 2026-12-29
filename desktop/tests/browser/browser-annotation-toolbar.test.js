@@ -86,6 +86,30 @@ test("a non-navigable toolbar gets no guest or network privileges", async () => 
   assert.equal(children.length, 0);
 });
 
+test("holding original only affects committed changes and releasing or disposing restores the preview", async () => {
+  const { api, entry, config, event, commands, post, page } = await fixture();
+  const held = [];
+  assert.equal(post("original"), false);
+  const changes = { ...config, state: { ...config.state, hasQueuedTweaks: true }, showOriginal: on => held.push(on) };
+  api.sync(entry, changes);
+  assert.equal(post("original", {}, { sender: page, senderFrame: event.senderFrame }), false);
+  assert.equal(post("original", { token: "expired" }), false);
+  assert.equal(post("original"), true);
+  assert.equal(post("original"), true);
+  assert.deepEqual(held, [true]);
+  assert.equal(commands.at(-1).original, true);
+  assert.equal(post("restore"), true);
+  assert.equal(commands.at(-1).original, false);
+  assert.equal(post("original"), true);
+  entry.presented = false;
+  api.sync(entry, changes);
+  assert.equal(post("original"), false);
+  entry.presented = true;
+  assert.equal(post("original"), true);
+  api.dispose(entry);
+  assert.deepEqual(held, [true, false, true, false, true, false]);
+});
+
 test("only a live toolbar main frame bound to its current owner can request submission", async () => {
   const { api, config, entry, view, commands, event, post, owner, contents, calls, page, children } = await fixture();
   assert.equal(post("send", {}, { sender: page, senderFrame: event.senderFrame }), false);

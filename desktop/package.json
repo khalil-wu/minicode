@@ -218,6 +218,7 @@
       "system-fonts.js",
       "browser-password-preload.js",
       "browser-comment-preview.js",
+      "browser-annotation-adjustments.js",
       "browser-annotation-toolbar.js",
       "browser-annotation-toolbar-preload.js",
       "browser-annotation-toolbar.html",

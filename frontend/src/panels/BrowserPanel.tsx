@@ -3265,7 +3265,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           navigationGeneration={activeTab.navigationGeneration}
           markerRequest={markerRequest}
           inline={batchActive}
-          onSendCssDiff={serverConversationId && isConnected ? handleSendDesignDiff : undefined}
           initialSelection={batchActive ? inlineTarget ? {
             anchors: [commentAnchor(inlineTarget)], viewport: inlineTarget.viewport, text: "",
           } : undefined : pickedElements.length ? {
