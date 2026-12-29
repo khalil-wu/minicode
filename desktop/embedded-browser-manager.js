@@ -3245,6 +3245,7 @@ function configureGuestSession(session) {
   // contain cookies, authorization values, or user data.
   const webRequest = session.webRequest;
   const navigationFilter = { urls: ["http://*/*", "https://*/*"] };
+  const beforeRequestFilter = { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] };
   webRequest.onHeadersReceived(navigationFilter, (details, deliver) => {
     const owner = entriesByWebContentsId.get(Number(details.webContentsId));
     const callback = response => deliverBrowserResponse(owner, details, deliver, response);
@@ -3276,7 +3277,7 @@ function configureGuestSession(session) {
     callback({ responseHeaders: nextHeaders });
   });
   if (webRequest?.onBeforeRequest) {
-    webRequest.onBeforeRequest(navigationFilter, (details, callback) => {
+    webRequest.onBeforeRequest(beforeRequestFilter, (details, callback) => {
       if (isManagedBlockedUrl(details.url, getManagedBlockedHosts())) {
         appendDesktopLog(`[desktop] managed network policy blocked embedded browser request: ${String(details.url || "").slice(0, 200)}`);
         callback({ cancel: true });

@@ -1757,11 +1757,11 @@ test("B36-W7: mixed-content WS/fetch and managed-policy WS/WSS interception acro
       return result;
     };
 
-    // Note: embedded-browser-manager.js:2852 currently passes { urls: ["http://*/*", "https://*/*"] }
-    // to onBeforeRequest (omitting "ws://*/*" and "wss://*/*"); documented as an open W7 follow-up gap.
     assert.ok(Array.isArray(capturedFilter?.urls));
     assert.ok(capturedFilter.urls.includes("http://*/*"));
     assert.ok(capturedFilter.urls.includes("https://*/*"));
+    assert.ok(capturedFilter.urls.includes("ws://*/*"));
+    assert.ok(capturedFilter.urls.includes("wss://*/*"));
 
     // Default-block mixed-content fetch (xhr), script, and ws on HTTPS page; allow HTTPS/WSS
     assert.deepEqual(check({ webContentsId: siteWcId, resourceType: "xhr", url: "http://insecure.example/api" }), { cancel: true });
