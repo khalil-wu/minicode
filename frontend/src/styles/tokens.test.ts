@@ -734,94 +734,75 @@ it("harmonizes composer dropdown --menu-shadow in ui-polish.css with --codex-mod
   }
 });
 
-it("deduplicates BrowserBookmarksSettings --bookmark-viewer-shadow and uses single dark inset ring at root and nested dark scopes", () => {
+it("keeps manager shadows distinct from 49173 bookmark editor controls in both CSS orders", () => {
   const uiPolishCss = readFileSync(resolve(__dirname, "./ui-polish.css"), "utf8");
   const bookmarksCss = readFileSync(resolve(__dirname, "../overlays/BrowserBookmarksSettings.css"), "utf8");
-
-  const orders: [string, string][] = [
-    ["ui-polish-bookmarks", `${uiPolishCss}\n${bookmarksCss}`],
-    ["bookmarks-ui-polish", `${bookmarksCss}\n${uiPolishCss}`],
-  ];
-
+  const orders = [uiPolishCss + "\n" + bookmarksCss, bookmarksCss + "\n" + uiPolishCss];
   const prevRootTheme = document.documentElement.getAttribute("data-theme");
   const norm = (v: string) => v.trim().replace(/\s*,\s*/g, ", ").replace(/\s*\/\s*/g, " / ");
-  const expectedLight = "0 0 0 1px rgb(26 28 31 / 5%), 0 4px 16px #0000000d";
-  const expectedDark = "inset 0 0 0 .5px #ffffff14, 0 8px 16px -4px #0000001f";
-
-  for (const [, css] of orders) {
-    const styleEl = document.createElement("style");
-    styleEl.textContent = css;
-    document.head.appendChild(styleEl);
-
-    const lightHost = document.createElement("div");
-    lightHost.setAttribute("data-theme", "light");
-    const manager = document.createElement("div");
-    manager.className = "bookmark-manager";
-    const managerFormEnd = document.createElement("div");
-    managerFormEnd.className = "bookmark-form-end";
-    const managerBtn = document.createElement("button");
-    managerBtn.className = "bookmark-button";
-    managerFormEnd.appendChild(managerBtn);
-    manager.appendChild(managerFormEnd);
-
-    const popover = document.createElement("div");
-    popover.className = "bookmark-popover";
-    const popoverFormEnd = document.createElement("div");
-    popoverFormEnd.className = "bookmark-form-end";
-    const popoverBtn = document.createElement("button");
-    popoverBtn.className = "bookmark-button";
-    popoverFormEnd.appendChild(popoverBtn);
-    popover.appendChild(popoverFormEnd);
-
-    const darkWrap = document.createElement("div");
-    darkWrap.setAttribute("data-theme", "dark");
-    const nestedManager = document.createElement("div");
-    nestedManager.className = "bookmark-manager";
-    const nestedPopover = document.createElement("div");
-    nestedPopover.className = "bookmark-popover";
-    darkWrap.append(nestedManager, nestedPopover);
-
-    lightHost.append(manager, popover, darkWrap);
-    document.body.appendChild(lightHost);
-
-    try {
-      document.documentElement.setAttribute("data-theme", "light");
-      for (const el of [manager, popover]) {
-        const val = norm(getComputedStyle(el).getPropertyValue("--bookmark-viewer-shadow"));
-        expect(val).toBe(expectedLight);
-        expect(val.match(/0 0 0 (?:1px|\.5px)/g)).toHaveLength(1);
-        expect(val).not.toContain("inset");
-      }
-      for (const btn of [managerBtn, popoverBtn]) {
-        expect(getComputedStyle(btn).boxShadow.trim()).toBe("var(--bookmark-viewer-shadow)");
-      }
-      for (const el of [nestedManager, nestedPopover]) {
-        const val = norm(getComputedStyle(el).getPropertyValue("--bookmark-viewer-shadow"));
-        expect(val).toBe(expectedDark);
-        expect(val.match(/inset 0 0 0 \.5px #ffffff14/g)).toHaveLength(1);
-      }
-
-      document.documentElement.setAttribute("data-theme", "dark");
-      const rootManager = document.createElement("div");
-      rootManager.className = "bookmark-manager";
-      const rootPopover = document.createElement("div");
-      rootPopover.className = "bookmark-popover";
-      document.body.append(rootManager, rootPopover);
+  // rUh1.y / pKMN, RoXY.G and LkTL.N share the same 36px editor actions.
+  // Chromium reports two outer 0.5px strokes in dark mode, unlike the single
+  // inset stroke in the settings manager.
+  const manager = {
+    light: "0 0 0 1px rgb(26 28 31 / 5%), 0 4px 16px #0000000d",
+    dark: "inset 0 0 0 .5px #ffffff14, 0 8px 16px -4px #0000001f",
+  };
+  const editor = {
+    light: "0 0 0 1px rgb(26 28 31 / 4.7%), 0 4px 16px rgb(0 0 0 / 5%)",
+    dark: "0 0 0 .5px var(--bookmark-border), 0 0 0 .5px var(--bookmark-border), var(--codex-shadow-xl)",
+  };
+  const check = (host: HTMLElement, theme: "light" | "dark") => {
+    for (const [className, expected] of [
+      ["bookmark-manager", manager], ["bookmark-popover", editor], ["bookmark-dialog", editor],
+    ] as const) {
+      const surface = document.createElement("div");
+      surface.className = className;
+      const actions = document.createElement("div");
+      actions.className = "bookmark-form-end";
+      const button = document.createElement("button");
+      button.className = "bookmark-button";
+      actions.append(button);
+      surface.append(actions);
+      host.append(surface);
       try {
-        for (const el of [rootManager, rootPopover]) {
-          const val = norm(getComputedStyle(el).getPropertyValue("--bookmark-viewer-shadow"));
-          expect(val).toBe(expectedDark);
-          expect(val.match(/inset 0 0 0 \.5px #ffffff14/g)).toHaveLength(1);
+        const styles = getComputedStyle(surface);
+        const value = norm(styles.getPropertyValue("--bookmark-viewer-shadow"));
+        expect(value).toBe(expected[theme]);
+        const editorDark = theme === "dark" && expected === editor;
+        expect(value.match(/0 0 0 (?:1px|\.5px)/g)).toHaveLength(editorDark ? 2 : 1);
+        if (theme === "dark" && expected === manager) {
+          expect(value.match(/inset 0 0 0 \.5px #ffffff14/g)).toHaveLength(1);
+        } else {
+          expect(value).not.toContain("inset");
         }
+        if (editorDark) expect(norm(styles.getPropertyValue("--bookmark-border"))).toBe("light-dark(rgb(26 28 31 / 8%), rgb(255 255 255 / 8.2%))");
+        expect(getComputedStyle(button).boxShadow.trim()).toBe("var(--bookmark-viewer-shadow)");
       } finally {
-        rootManager.remove();
-        rootPopover.remove();
+        surface.remove();
       }
+    }
+  };
+  for (const css of orders) {
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.append(style);
+    const lightHost = document.createElement("div");
+    lightHost.dataset.theme = "light";
+    const darkHost = document.createElement("div");
+    darkHost.dataset.theme = "dark";
+    lightHost.append(darkHost);
+    document.body.append(lightHost);
+    try {
+      document.documentElement.dataset.theme = "light";
+      check(lightHost, "light");
+      check(darkHost, "dark");
+      document.documentElement.dataset.theme = "dark";
+      check(document.body, "dark");
     } finally {
       if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
       else document.documentElement.setAttribute("data-theme", prevRootTheme);
       lightHost.remove();
-      styleEl.remove();
+      style.remove();
     }
   }
 });
