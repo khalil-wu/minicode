@@ -255,6 +255,32 @@ describe("Browser Use permission preferences and exceptions", () => {
     await waitFor(() => expect(onChange.mock.calls).toEqual([[{ operation: "site", origin: address, values: { origin: "block" } }]]));
   });
 
+  it("preserves the draft through a drag out of the compact sheet and dismisses an outside click", async () => {
+    const { onChange } = show();
+    const add = screen.getByRole("button", { name: "添加", exact: true });
+    add.focus();
+    const dialog = addDialog();
+    const input = within(dialog).getByRole("textbox");
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: "https://example.test" } });
+    await within(dialog).findByRole("status");
+    const backdrop = dialog.parentElement!;
+    const pointer = (target: HTMLElement, type: string) => fireEvent(target, new MouseEvent(type, { bubbles: true, button: 0 }));
+    pointer(input, "pointerdown");
+    pointer(backdrop, "pointerup");
+    fireEvent.click(backdrop);
+    expect(input).toHaveProperty("value", "https://example.test");
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "更多选项" }));
+    expect(document.activeElement).toBe(dialog);
+    pointer(backdrop, "pointerdown");
+    pointer(backdrop, "pointerup");
+    fireEvent.click(backdrop);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(add);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("ignores duplicate submits and a late completion after the dialog owner unmounts", async () => {
     let done!: () => void;
     const onChange = vi.fn(() => new Promise<void>(resolve => { done = resolve; }));
@@ -268,6 +294,10 @@ describe("Browser Use permission preferences and exceptions", () => {
     choose("网站的浏览权限", "阻止");
     fireEvent.submit(input.closest("form")!);
     fireEvent.submit(input.closest("form")!);
+    expect(within(dialog).getByRole("button", { name: "添加" }).getAttribute("aria-busy")).toBe("true");
+    expect(within(dialog).getByRole("button", { name: "取消" })).toHaveProperty("disabled", true);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByRole("dialog")).toBe(dialog);
     expect(onChange).toHaveBeenCalledTimes(1);
     rerender(view(false));
     rerender(view(true));
@@ -295,6 +325,7 @@ describe("Browser Use permission preferences and exceptions", () => {
     show(browserUseSettings({ sites: [{ origin: "https://example.com", values: { ...values, origin: "block" } }] }), onChange);
     fireEvent.click(screen.getByRole("button", { name: "移除 https://example.com 的自定义权限" }));
     const dialog = screen.getByRole("dialog", { name: "移除 https://example.com 的自定义权限？" });
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "取消" }));
     expect(within(dialog).getByText("这会将此网站的自定义权限恢复为默认设置")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "移除", exact: true }));
     expect((await screen.findByRole("alert")).textContent).toContain("Original host unavailable");

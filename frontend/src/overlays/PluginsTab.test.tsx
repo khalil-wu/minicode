@@ -1502,7 +1502,10 @@ describe("PluginsTab loading", () => {
     expect(readCss("./FileTypeHandlersTab.css")).not.toContain("--bg-hover");
     expect(readCss("./FileTypeHandlersTab.css")).not.toContain("--text-danger");
     expect(readCss("./BrowserIntegrationTab.css")).not.toContain("--surface-subtle");
-    expect(readCss("./BrowserIntegrationTab.css")).toContain('.settings-browser-permission-form input[aria-invalid="true"]');
+    const permissionEditor = readCss("./BrowserUsePermissions.tsx");
+    expect(permissionEditor).toContain('import "../shell/SidebarRenameDialog.css"');
+    expect(permissionEditor).toContain('<input className="mc-sidebar-rename-input"');
+    expect(readCss("../shell/SidebarRenameDialog.css")).toMatch(/\.mc-sidebar-rename-input\[aria-invalid="true"\]\s*\{[^}]*border-color:\s*var\(--color-text-danger\)[^}]*box-shadow:/);
     expect(readCss("./ClearBrowsingDataDialog.css")).toContain(".mc-clear-data-dialog .settings-row-title");
     expect(readCss("./thread-automation-panel.css")).toContain("z-index: var(--z-dialog)");
     expect(readCss("./thread-automation-panel.css")).toContain("background: var(--dialog-overlay)");
