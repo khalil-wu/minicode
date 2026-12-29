@@ -16,7 +16,7 @@ from backend.agent.environment_selection import (
 from backend.environments.manager import EnvironmentManager
 from backend.permissions.context import PermissionContext
 from backend.sandbox.policy import FileSystemSandboxPolicy, PermissionProfile
-from backend.tests.environments.test_environments import PEER, configure
+from backend.tests.support.environment_peer import PEER, configure
 
 
 async def capture_config(selection, config, environment, peer_info):

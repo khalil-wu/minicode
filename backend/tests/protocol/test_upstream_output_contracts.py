@@ -99,7 +99,7 @@ async def test_read_file_truncation_avoids_duplicate_preview_in_history_and_cold
     from backend.agent.state import AgentState
     from backend.config_layers import ConfigLayerStack
     from backend.environments import EnvironmentManager
-    from backend.tests.environments.test_environments import configure
+    from backend.tests.support.environment_peer import configure
     from backend.tools.read_file import ReadFileTool
     from backend.workspace.executor_local import LocalExecutionEnvironmentBackend
 

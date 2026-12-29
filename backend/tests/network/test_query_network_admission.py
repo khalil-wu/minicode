@@ -21,7 +21,7 @@ from backend.llm.base import ToolCallEvent
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext
 from backend.terminal.manager import BackgroundCommandManager
-from backend.tests.environments.test_environments import configure
+from backend.tests.support.environment_peer import configure
 from backend.tests.network.test_managed_network_runtime import source_policy
 from backend.tests.sandbox.test_native_exec_policy_chain import setup
 from backend.tests.harness.test_query_native_command_start_admission_chain import NativeCommandModel, shell_path

@@ -28,7 +28,7 @@ from backend.checkpoint.store import CheckpointStore
 from backend.permissions.grants import permission_profile_payload
 from backend.terminal.manager import BackgroundCommandManager
 from backend.terminal.task_persistence import cleanup_orphaned_tasks, load_task, save_task
-from backend.tests.environments.test_environments import PEER, configure
+from backend.tests.support.environment_peer import PEER, configure
 from backend.tests.sandbox.test_native_exec_policy_chain import setup
 from backend.tools.edit_file import EditFileTool
 from backend.tools.read_file import ReadFileTool

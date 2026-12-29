@@ -720,7 +720,7 @@ async def test_captured_named_environment_stays_owned_through_actual_hooks_and_l
     )
     from backend.environments.manager import EnvironmentManager
     from backend.workspace.executor_local import LocalExecutionEnvironmentBackend
-    from backend.tests.environments.test_environments import PEER, configure
+    from backend.tests.support.environment_peer import PEER, configure
 
     main, other, config_root = (
         tmp_path / "main",
