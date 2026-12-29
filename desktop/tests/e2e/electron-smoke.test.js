@@ -1,5 +1,6 @@
 "use strict";
 const { desktopRoot } = require("../support/desktop");
+const { isolatedElectronArgs } = require("../support/isolated-electron");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -240,7 +241,7 @@ require(${JSON.stringify(path.join(desktopRoot, "main.js"))});
   // so disable Chromium's sandbox for this test process only.
   const electronArgs = ["--disable-gpu"];
   if (process.platform !== "win32") electronArgs.push("--no-sandbox");
-  electronArgs.push(entry);
+  electronArgs.push(...isolatedElectronArgs(entry, userDataDir));
   const child = spawn(electronPath, electronArgs, {
     cwd: desktopRoot,
     env: {

@@ -7,7 +7,7 @@ import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { electronFrontendEnv, pythonExecutable, frontendFile } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, pythonExecutable, frontendFile } from "./fixtures/electron";
 
 type Fact = Record<string, any>;
 const root = path.resolve(import.meta.dirname, "../../..");
@@ -83,7 +83,7 @@ class DesktopRun {
     const isolatedMac = process.platform === "darwin" && Boolean(environment.MINICODE_E2E_ISOLATION_ROOT);
     this.provider.phase = this.phase;
     this.app = await _electron.launch({ executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
-      args: [path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs")], cwd: path.join(root, "desktop"),
+      args: isolatedElectronArgs(path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs"), this.profile), cwd: path.join(root, "desktop"),
       env: { ...environment, ...(isolatedMac ? { MAC_CHROMIUM_TMPDIR: tmpdir() } : {}),
         MINICODE_USER_DATA_DIR: this.profile, MINICODE_BACKEND_PORT: String(await freePort()), ...electronFrontendEnv(),
         MINICODE_PYTHON: pythonExecutable(),

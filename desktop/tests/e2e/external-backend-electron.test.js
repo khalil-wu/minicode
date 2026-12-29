@@ -1,5 +1,6 @@
 "use strict";
 const { desktopRoot, fixturesRoot } = require("../support/desktop");
+const { isolatedElectronArgs } = require("../support/isolated-electron");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -222,7 +223,7 @@ require(${JSON.stringify(path.join(desktopRoot, "main.js"))});
     assert.equal(JSON.stringify(readiness).includes(peer.env.MINICODE_EMBEDDED_BROWSER_TOKEN), false);
     const electronArgs = ["--disable-gpu"];
     if (process.platform !== "win32") electronArgs.push("--no-sandbox");
-    electronArgs.push(entry);
+    electronArgs.push(...isolatedElectronArgs(entry, profile));
     desktop = spawn(require("electron"), electronArgs, {cwd:desktopRoot, env:{...env, MINICODE_SKIP_BACKEND:"1", MINICODE_USER_DATA_DIR:profile,
       MINICODE_API_BASE_URL:origin, MINICODE_WS_BASE_URL:origin.replace("http:", "ws:"), MINICODE_FRONTEND_URL:origin + "/oracle",
       MINICODE_BACKEND_STARTUP_TIMEOUT_MS:"15000", MINICODE_DISABLE_HARDWARE_ACCELERATION:"1"}, windowsHide:true, stdio:["pipe", "pipe", "pipe"]});

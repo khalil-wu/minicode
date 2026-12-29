@@ -20,6 +20,10 @@ if (mode === "deadline" || mode === "stuck-close") {
 exports._electron = { async launch({ env, args }) {
   process.on("SIGINT", () => process.exit(130));
   const profile = env.MINICODE_USER_DATA_DIR;
+  const isolated = process.platform === "darwin" && mode !== "external";
+  if (args.includes("--use-mock-keychain") !== isolated || args.includes("--user-data-dir=" + profile) !== isolated) {
+    throw new Error("Wrong Electron keychain scope for " + mode);
+  }
   if (process.cwd().startsWith("/Volumes/")) {
     const path = require("node:path");
     const home = fs.realpathSync(env.HOME);
@@ -31,10 +35,11 @@ exports._electron = { async launch({ env, args }) {
   const workspace = JSON.parse(fs.readFileSync(profile + "/data/active_workspace.json")).root;
   if (mode === "profiling") {
     const path = require("node:path");
-    const scripts = path.dirname(args[0]);
+    const entry = args.at(-1);
+    const scripts = path.dirname(entry);
     if (path.dirname(scripts) !== process.env.TMPDIR) throw new Error("profile scripts outside temporary directory");
     const worker = path.join(scripts, "profile-worker.py");
-    if (!fs.readFileSync(args[0], "utf8").includes(JSON.stringify(worker))) throw new Error("missing worker path");
+    if (!fs.readFileSync(entry, "utf8").includes(JSON.stringify(worker))) throw new Error("missing worker path");
     const destination = JSON.parse(fs.readFileSync(worker, "utf8").match(/destination = pathlib.Path\\((.*)\\)/)[1]);
     fs.writeFileSync(path.join(destination, "timings.jsonl"), "fixture");
   }
@@ -129,6 +134,9 @@ async function fixture(t, mode) {
     await writeFile(file, value);
   };
   await mkdir(directory, { recursive: true });
+  const helper = "desktop/tests/support/isolated-electron.js";
+  await mkdir(path.dirname(path.join(root, helper)), { recursive: true });
+  await copyFile(new URL("../../" + helper, import.meta.url), path.join(root, helper));
   for (const file of await readdir(new URL(".", import.meta.url))) {
     if (file !== "audit-runtime-regression.mjs" && /^audit-[\w-]+\.mjs$/.test(file)) {
       await copyFile(new URL(file, import.meta.url), path.join(directory, file));

@@ -1,5 +1,6 @@
 "use strict";
 const { desktopRoot, requireDesktop } = require("../support/desktop");
+const { isolatedElectronArgs } = require("../support/isolated-electron");
 
 const { test, mock } = require("node:test");
 const assert = require("node:assert/strict");
@@ -389,6 +390,8 @@ test("real Electron 43.8.6 process attaches visualization and mcp webviews witho
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-electron-sandbox-attach-"));
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
   const reportFile = path.join(tempDir, "report.json");
+  const profile = path.join(tempDir, "profile");
+  fs.mkdirSync(profile);
   const probeFile = path.join(tempDir, "probe.cjs");
   fs.writeFileSync(probeFile, `
 const fs = require('node:fs');
@@ -399,7 +402,7 @@ const { createSandboxServices, registerSandboxSchemes } = require(${JSON.stringi
 const report = { exceptions: [], logs: [], attached: 0, finished: [], failed: [] };
 const writeReport = () => fs.writeFileSync(${JSON.stringify(reportFile)}, JSON.stringify(report, null, 2));
 process.on('uncaughtException', err => { report.exceptions.push(err.message); writeReport(); });
-app.setPath('userData', ${JSON.stringify(path.join(tempDir, "profile"))});
+app.setPath('userData', ${JSON.stringify(profile)});
 registerSandboxSchemes(protocol);
 
 app.whenReady().then(async () => {
@@ -456,7 +459,7 @@ app.whenReady().then(async () => {
   delete env.ELECTRON_RUN_AS_NODE;
   const electronArgs = ["--disable-gpu"];
   if (process.platform !== "win32") electronArgs.push("--no-sandbox");
-  electronArgs.push(probeFile);
+  electronArgs.push(...isolatedElectronArgs(probeFile, profile));
   const needsXvfb = process.platform === "linux" && !env.DISPLAY;
   const spawnCmd = needsXvfb ? "xvfb-run" : electronPath;
   const spawnArgs = needsXvfb ? ["-a", electronPath, ...electronArgs] : electronArgs;
@@ -1540,6 +1543,8 @@ test("real Electron 43.8.6 nativeImage.createFromBuffer decodes valid PNG and re
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "mc-e-png-"));
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
   const reportFile = path.join(tempDir, "report.json");
+  const profile = path.join(tempDir, "profile");
+  fs.mkdirSync(profile);
   const probeFile = path.join(tempDir, "probe.cjs");
   fs.writeFileSync(probeFile, `
 const fs = require('node:fs');
@@ -1602,7 +1607,7 @@ function makeCorruptIdatPng(width, height) {
   ]));
 }
 
-app.setPath('userData', ${JSON.stringify(path.join(tempDir, "profile"))});
+app.setPath('userData', ${JSON.stringify(profile)});
 app.whenReady().then(() => {
   const captured = [];
   const mockClipboard = {
@@ -1709,7 +1714,7 @@ app.whenReady().then(() => {
   delete env.ELECTRON_RUN_AS_NODE;
   const electronArgs = ["--disable-gpu"];
   if (process.platform !== "win32") electronArgs.push("--no-sandbox");
-  electronArgs.push(probeFile);
+  electronArgs.push(...isolatedElectronArgs(probeFile, profile));
   const child = spawn(electronPath, electronArgs, { cwd: desktopRoot, env, stdio: ["ignore", "pipe", "pipe"] });
   t.after(() => { if (child.exitCode === null) try { child.kill("SIGKILL"); } catch {} });
   let stderr = "";

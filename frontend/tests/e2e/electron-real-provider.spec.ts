@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv } from "./fixtures/electron";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -78,9 +78,8 @@ function realProviderEnv({
 async function launchRealProvider(userDataDir: string, backendPort: number) {
   return electron.launch({
     executablePath: electronExecutable,
-    args: process.platform === "win32"
-      ? [desktopMain]
-      : ["--disable-gpu", "--no-sandbox", desktopMain],
+    args: [...(process.platform === "win32" ? [] : ["--disable-gpu", "--no-sandbox"]),
+      ...isolatedElectronArgs(desktopMain, userDataDir)],
     cwd: desktopEntry,
     env: realProviderEnv({ userDataDir, backendPort, frontendPort }),
   });
@@ -215,7 +214,7 @@ test.describe("real provider desktop multi-agent path", () => {
     const backendPort = await availablePort();
     const app = await electron.launch({
       executablePath: electronExecutable,
-      args: [desktopMain],
+      args: isolatedElectronArgs(desktopMain, userDataDir),
       cwd: desktopEntry,
       env: realProviderEnv({ userDataDir, backendPort, frontendPort }),
     });

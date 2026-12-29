@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { electronFrontendEnv, frontendFile } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, frontendFile } from "./fixtures/electron";
 
 type Fact = Record<string, any>;
 const root = path.resolve(import.meta.dirname, "../../..");
@@ -83,7 +83,7 @@ test("Source Markdown review targets, actual file read, model comments and cold 
   let app: ElectronApplication | undefined;
   const launch = async () => {
     app = await _electron.launch({ executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
-      args: [entry], cwd: path.join(root, "desktop"),
+      args: isolatedElectronArgs(entry, profile), cwd: path.join(root, "desktop"),
       env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(await freePort()), ...electronFrontendEnv(),
         MINICODE_DISABLE_HARDWARE_ACCELERATION: "1", MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent-system.toml"),
         MINICODE_REQUIREMENTS_FILE: path.join(profile, "absent-requirements.toml"), MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"),

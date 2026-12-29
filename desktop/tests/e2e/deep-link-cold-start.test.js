@@ -1,5 +1,6 @@
 "use strict";
 const { desktopRoot } = require("../support/desktop");
+const { isolatedElectronArgs } = require("../support/isolated-electron");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -102,7 +103,7 @@ test("real Electron cold argv, late subscription, ack and responsive cleanup", {
   t.after(() => fs.rmSync(userData, { recursive: true, force: true, maxRetries: 3 }));
   const env = { ...process.env, ...peer.env, MINICODE_USER_DATA_DIR: userData, MINICODE_SKIP_BACKEND: "1", MINICODE_API_BASE_URL: origin, MINICODE_WS_BASE_URL: origin.replace("http:", "ws:"), MINICODE_FRONTEND_URL: origin, MINICODE_BACKEND_STARTUP_TIMEOUT_MS: "10000" };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(require("electron"), [desktopRoot, "minicode://conversation/cold-oracle"], { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(require("electron"), [...isolatedElectronArgs(desktopRoot, userData), "minicode://conversation/cold-oracle"], { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   child.stdout.on("data", (data) => { output += data; });
   child.stderr.on("data", (data) => { output += data; });

@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { electronFrontendEnv, hostShellCommand, frontendFile } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, hostShellCommand, frontendFile } from "./fixtures/electron";
 
 type Fact = Record<string, any>;
 type WireMessage = { role: string; content: string | Array<{ text?: string }>; name?: string };
@@ -193,7 +193,7 @@ async function launch(profile: string, providerUrl: string) {
   const entry = process.env.MINICODE_PROJECTION_E2E_OFFSCREEN === "1"
     ? path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs")
     : path.join(desktopRoot, "main.js");
-  return electron.launch({ executablePath: electronExecutable, args: [entry], cwd: desktopRoot,
+  return electron.launch({ executablePath: electronExecutable, args: isolatedElectronArgs(entry, profile), cwd: desktopRoot,
     env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(await availablePort()),
       // Exercise the current production build, including replay after restart.
       ...electronFrontendEnv(), MINICODE_DISABLE_HARDWARE_ACCELERATION: "1",

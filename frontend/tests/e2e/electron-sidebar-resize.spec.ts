@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { electronFrontendEnv, pythonExecutable } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, pythonExecutable } from "./fixtures/electron";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const desktop = path.join(root, "desktop");
@@ -139,7 +139,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
   try {
     const entry = environment.MINICODE_E2E_ISOLATION_ROOT
       ? path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs") : path.join(desktop, "main.js");
-    app = await _electron.launch({ executablePath: electron, args: [entry], cwd: desktop,
+    app = await _electron.launch({ executablePath: electron, args: isolatedElectronArgs(entry, profile), cwd: desktop,
       env: { ...environment, MINICODE_PYTHON: pythonExecutable(),
         MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(port), ...electronFrontendEnv(),
         MINICODE_CONFIG_DIR: path.join(profile, "config"), MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent.toml"),

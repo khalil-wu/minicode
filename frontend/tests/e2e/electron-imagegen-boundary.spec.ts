@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { electronFrontendEnv, frontendFile, pickComposerFiles } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, frontendFile, pickComposerFiles } from "./fixtures/electron";
 
 type Fact = Record<string, any>;
 const root = path.resolve(import.meta.dirname, "../../..");
@@ -132,7 +132,7 @@ test("image API ownership, progress, hidden drafts, persisted projection and rea
   await writeFile(shim, `const {app,BrowserWindow}=require('electron'); app.commandLine.appendSwitch('disable-renderer-backgrounding'); BrowserWindow.prototype.show=function(){this.showInactive()}; BrowserWindow.prototype.focus=function(){}; require(${JSON.stringify(path.join(root, "desktop/main.js"))});`);
   const provider = new ImageProvider(); const providerUrl = await provider.start();
   const { ELECTRON_RUN_AS_NODE: _node, ...environment } = process.env;
-  const app = await electron.launch({ executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"), args: [shim], cwd: path.join(root, "desktop"), env: {
+  const app = await electron.launch({ executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"), args: isolatedElectronArgs(shim, profile), cwd: path.join(root, "desktop"), env: {
     ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_STATE_ROOT: profile, MINICODE_CONFIG_DIR: config,
     ...electronFrontendEnv(), MINICODE_BACKEND_PORT: String(await freePort()), MINICODE_DISABLE_HARDWARE_ACCELERATION: "1",
     MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "no-system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "no-requirements.toml"), MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"),

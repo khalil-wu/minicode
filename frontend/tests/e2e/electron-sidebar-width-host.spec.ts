@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv, pythonExecutable, sourceEditor } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, pythonExecutable, sourceEditor } from "./fixtures/electron";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const electron = createRequire(path.join(root, "desktop/package.json"))("electron") as string;
@@ -67,7 +67,7 @@ test("host width survives legacy migration, independent windows, settings and co
     await new Promise<void>(resolve => socket.close(() => resolve()));
     const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
     app = await _electron.launch({ executablePath: electron,
-      args: [path.join(root, "frontend/tests/e2e/fixtures/offscreen-desktop.cjs")], cwd: path.join(root, "desktop"),
+      args: isolatedElectronArgs(path.join(root, "frontend/tests/e2e/fixtures/offscreen-desktop.cjs"), profile), cwd: path.join(root, "desktop"),
       env: { ...environment, MINICODE_PYTHON: pythonExecutable(),
         MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(port),
         ...electronFrontendEnv(),

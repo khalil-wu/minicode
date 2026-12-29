@@ -1,5 +1,6 @@
 "use strict";
 const { desktopRoot } = require("../support/desktop");
+const { isolatedElectronArgs } = require("../support/isolated-electron");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -221,7 +222,7 @@ if (process.env.MINICODE_UNLOAD_TEST_CHILD === "1") {
       for (const mode of ["write", "read"]) {
         const env = { ...process.env, MINICODE_UNLOAD_TEST_CHILD: "1", MINICODE_UNLOAD_TEST_PROFILE: profile, MINICODE_UNLOAD_TEST_MODE: mode };
         delete env.ELECTRON_RUN_AS_NODE;
-        const child = spawn(require("electron"), [__filename], { cwd: desktopRoot, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+        const child = spawn(require("electron"), isolatedElectronArgs(__filename, profile), { cwd: desktopRoot, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
         child.stdout.on("data", (chunk) => { output += chunk; process.stdout.write(chunk); }); child.stderr.on("data", (chunk) => { output += chunk; process.stderr.write(chunk); });
         const timer = setTimeout(() => child.kill("SIGKILL"), 25000);
         try {

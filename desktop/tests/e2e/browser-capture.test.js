@@ -1,5 +1,6 @@
 "use strict";
 const { desktopRoot } = require("../support/desktop");
+const { isolatedElectronArgs } = require("../support/isolated-electron");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -409,7 +410,7 @@ if (process.env.MINICODE_BROWSER_CAPTURE_TEST_CHILD === "1") {
     const env = { ...process.env, MINICODE_BROWSER_CAPTURE_TEST_CHILD: "1", MINICODE_BROWSER_CAPTURE_TEST_PROFILE: profile };
     delete env.ELECTRON_RUN_AS_NODE;
     const args = process.platform === "win32" ? [] : ["--no-sandbox", "--disable-gpu"];
-    const child = spawn(require("electron"), [...args, __filename], { cwd: desktopRoot, env, windowsHide: true });
+    const child = spawn(require("electron"), [...args, ...isolatedElectronArgs(__filename, profile)], { cwd: desktopRoot, env, windowsHide: true });
     const closed = once(child, "close").then(([code, signal]) => ({ code, signal, timedOut: false }));
     let output = "";
     child.stdout.on("data", (chunk) => { output += chunk; process.stdout.write(chunk); });

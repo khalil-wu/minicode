@@ -1,5 +1,6 @@
 "use strict";
 const { desktopRoot } = require("../support/desktop");
+const { isolatedElectronArgs } = require("../support/isolated-electron");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -52,7 +53,7 @@ if (process.env.MINICODE_VIEWPORT_TEST_CHILD === "1") {
     // npm-installed Electron has no root-owned SUID sandbox helper.
     const args = ["--disable-gpu"];
     if (process.platform !== "win32") args.push("--no-sandbox");
-    args.push(__filename);
+    args.push(...isolatedElectronArgs(__filename, userDataDir));
     const child = spawn(require("electron"), args, { cwd: desktopRoot, env, windowsHide: true });
     let output = "";
     child.stdout.on("data", (chunk) => { output += chunk; });

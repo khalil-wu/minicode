@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { electronFrontendEnv, hostShellCommand, frontendFile, pickComposerFiles, pythonExecutable, sourceEditor } from "./fixtures/electron";
+import { isolatedElectronArgs, electronFrontendEnv, hostShellCommand, frontendFile, pickComposerFiles, pythonExecutable, sourceEditor } from "./fixtures/electron";
 
 type WireMessage = { role: string; content: string | Array<{ text?: string }>; tool_call_id?: string };
 type ProviderRequest = { model: string; messages: WireMessage[]; tools?: Array<{ function: { name: string } }> };
@@ -219,7 +219,7 @@ async function launch(profile: string, providerUrl: string, offscreen = false) {
   const entry = isolated ? path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs")
     : offscreen ? path.join(profile, "offscreen-entry.cjs") : path.join(desktopRoot, "main.js");
   if (offscreen && !isolated) await writeFile(entry, `const { app } = require('electron');\napp.on('browser-window-created', (_, win) => { win.setPosition(-16000, -16000); win.show = win.showInactive.bind(win); });\nrequire(${JSON.stringify(path.join(desktopRoot, "main.js"))});\n`);
-  const app = await electron.launch({ executablePath: electronExecutable, args: [entry], cwd: desktopRoot,
+  const app = await electron.launch({ executablePath: electronExecutable, args: isolatedElectronArgs(entry, profile), cwd: desktopRoot,
     env: { ...environment, TEMP: sandboxTemp, TMP: sandboxTemp, TMPDIR: sandboxTemp,
       MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(await availablePort()),
       ...electronFrontendEnv("", process.env.MINICODE_CONTROLLED_FRONTEND_FILE),
