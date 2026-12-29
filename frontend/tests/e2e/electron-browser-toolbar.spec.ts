@@ -923,6 +923,92 @@ test("annotation toolbar selects real guest elements and regions, suspends, canc
   }
 });
 
+test("page comments keep picked anchors, previews and drafts through the native session echo", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/annotation");
+    await expect(guest).toHaveTitle("Annotate fixture");
+    const editor = page.getByRole("region", { name: "页面批注" });
+    const trigger = button(page, "提出修改要求");
+    const start = async () => {
+      await trigger.click();
+      await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
+      await guest.mouse.click(75, 80);
+      await expect(editor).toContainText("Point at this");
+    };
+    const open = editor.getByRole("button", { name: "评论", exact: true });
+    const comments = page.getByRole("region", { name: "页内评论气泡" });
+    const body = comments.getByRole("textbox", { name: "评论气泡内容" });
+    const selector = comments.getByRole("textbox", { name: "评论锚点选择器" });
+    const anchors = comments.getByRole("list", { name: "评论锚点列表" }).getByRole("listitem");
+    const list = () => page.evaluate(async url => {
+      const { conversationId } = (window as any).__zustandStore.getState();
+      const { embeddedBrowser } = (window as any).__MINICODE_RUNTIME__.desktop;
+      const tabs = await embeddedBrowser.list({ conversationId });
+      const source = tabs.find((item: { url: string }) => item.url === url);
+      if (!source) throw new Error("No active comment owner");
+      const { sessions, comments } = await embeddedBrowser.commentOverlay({ id: source.id, conversationId, action: "list" });
+      return { sessions: sessions.map(({ primaryAnchor, additionalAnchors, text, previewWidth, previewHeight }: any) =>
+        ({ primaryAnchor, additionalAnchors, text, previewWidth, previewHeight })), comments: comments.length };
+    }, guest.url());
+
+    // Manual creation still works after clearing the selection. The host emits
+    // comment-overlay-opened before the original IPC request resolves.
+    await start();
+    await editor.getByRole("button", { name: "移除元素 1" }).click();
+    await open.click();
+    await selector.fill("#target");
+    await comments.getByRole("button", { name: "创建气泡" }).click();
+    await expect.poll(list).toMatchObject({ sessions: [{ primaryAnchor: { selector: "#target" } }] });
+    await expect(body).toBeVisible({ timeout: 3000 });
+    await comments.getByRole("button", { name: "取消" }).click();
+    await expect.poll(list).toEqual({ sessions: [], comments: 0 });
+    await comments.getByRole("button", { name: "关闭评论气泡" }).click();
+    await trigger.click();
+    await expect(editor).toBeHidden();
+
+    await start();
+    await open.click();
+    await expect(anchors).toHaveText(["Point at this"]);
+    await expect(body).toBeFocused();
+    await expect(comments.getByRole("img", { name: "区域截图预览" })).toBeVisible();
+    const selected = await list();
+    expect(selected.sessions).toMatchObject([{ primaryAnchor: { selector: "#target",
+      rect: { x: 32, y: 60, width: 145, height: 45 } }, additionalAnchors: [] }]);
+    const scale = await guest.evaluate(() => window.devicePixelRatio);
+    const expected = { previewWidth: Math.round((145 + 24) * scale), previewHeight: Math.round((45 + 24) * scale) };
+    expect(selected.sessions[0]).toMatchObject(expected);
+    await comments.getByRole("button", { name: "重新截图" }).click();
+    await expect(comments.getByRole("button", { name: "重新截图" })).toBeEnabled();
+    expect((await list()).sessions[0]).toMatchObject(expected);
+    await body.fill("Remember this comment");
+    await selector.fill("output");
+    await comments.getByRole("button", { name: "添加锚点" }).click();
+    await expect(anchors).toHaveCount(2);
+    await expect(body).toHaveValue("Remember this comment");
+    await comments.getByRole("button", { name: "关闭评论气泡" }).click();
+    await expect(comments).toBeHidden();
+    await open.click();
+    await expect(body).toHaveValue("Remember this comment");
+    await expect(anchors).toHaveCount(2);
+    const restored = await list();
+    expect(restored.sessions).toHaveLength(1);
+    await screenshot(page, info, "comment-complete");
+    await comments.getByRole("button", { name: "移除锚点 output" }).click();
+    await expect(anchors).toHaveCount(1);
+    await comments.getByRole("button", { name: "保存气泡" }).click();
+    await expect.poll(list).toEqual({ sessions: [], comments: 1 });
+    await expect(comments).toContainText("Remember this comment");
+    await comments.getByRole("button", { name: "删除评论气泡" }).click();
+    await expect.poll(list).toEqual({ sessions: [], comments: 0 });
+    await expect(guest.locator("output")).toHaveText("0");
+    await writeFile(info.outputPath("actions.json"), JSON.stringify({ selected, restored, hits: fixture.hits }));
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("full browser toggles the same floating composer and releases native guest space without losing drafts", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   const host = await app.browserWindow(page);

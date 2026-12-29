@@ -2114,6 +2114,7 @@ export interface MiniCodeDesktop {
     commentOverlay?(payload: {
       id: string;
       conversationId: string;
+      expectedUrl?: string;
       action:
         | "list"
         | "open"

@@ -366,6 +366,13 @@ interface PickedElement {
   text?: string;
 }
 
+const commentAnchor = (value: PickedElement): Partial<BrowserOverlayAnchor> => ({
+  selector: value.selector,
+  text: value.text || value.selector || translateApp("选中的区域"),
+  rect: value.rect,
+  source: value.source,
+});
+
 interface AnnotationDraft {
   elements?: PickedElement[];
   open: boolean;
@@ -1731,10 +1738,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       }
       if (event.type === "find-result" || event.type === "find-request" || event.type === "print-request") return;
       if (event.type === "comment-overlay-opened" || event.type === "comment-overlay-updated" || event.type === "comment-overlay-saved" || event.type === "comment-overlay-direct-submit" || event.type === "comment-overlay-deleted" || event.type === "comment-overlay-closed" || event.type === "design-overlay-changed" || event.type === "attach-image" || event.type === "browser-use-viewport" || event.type === "browser-use-page-released" || event.type === "browser-use-cursor-arrived") {
-        if (event.type === "comment-overlay-opened" && event.id === activeIdRef.current) {
-          const active = tabsRef.current.find((tab) => tab.id === event.id);
-          if (active?.url) setCommentBubblePage(`${event.conversationId}:${event.id}:${active.url}`);
-        } else if (event.type === "browser-use-viewport") {
+        // The mounted comment editor consumes its own session events. A late
+        // open acknowledgement must neither replace its page key nor reopen it.
+        if (event.type === "browser-use-viewport") {
           const vp = event.viewport && event.viewport.locked
             ? { width: event.viewport.width, height: event.viewport.height, locked: true }
             : null;
@@ -2545,17 +2551,14 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     if (!activeTab?.url) return null;
     const owner = ownerRef.current;
     const tabId = activeTab.id;
+    const generation = pageGenerationRef.current;
     const result = await embeddedBrowserInspect(owner, tabId, kind);
+    if (generation !== pageGenerationRef.current || owner !== ownerRef.current
+      || tabId !== activeIdRef.current || !browserVisibleRef.current) return null;
     if (!result?.ok) throw new Error(result?.error || translateApp("页面目标选取失败。"));
     const value = result.value as PickedElement | null | undefined;
     if (!value) return null;
-    return {
-      id: `anchor_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      selector: value.selector || "body",
-      text: value.text || value.selector || (kind === "region" ? translateApp("选中的区域") : translateApp("选中元素")),
-      rect: value.rect,
-      source: value.source,
-    };
+    return { ...commentAnchor(value), id: crypto.randomUUID(), selector: value.selector };
   }, [activeTab?.id, activeTab?.url]);
 
   const handleSubmitCommentBubble = useCallback(async (comment: BrowserSavedComment, mode: "attach" | "send") => {
@@ -3176,6 +3179,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
 
       {annotationOpen && commentBubbleOpen && activeTab.url && annotationsEnabled && (
         <BrowserCommentOverlay
+          key={pageKey}
+          initialSelection={pickedElements.length ? {
+            anchors: pickedElements.map(commentAnchor), viewport: pickedElements[0].viewport, text: annotationNote,
+          } : undefined}
           conversationId={conversationId}
           tabId={activeTab.id}
           url={activeTab.url}

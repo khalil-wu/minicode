@@ -3476,6 +3476,58 @@ describe("BrowserPanel", () => {
     expect(await screen.findByText("Chrome Favorite")).toBeTruthy();
   });
 
+  it("opens a comment from the selected page target, rejects stale acknowledgements and does not repick", async () => {
+    const target = page("picked", "Document", "https://example.com/", true);
+    runtimeMocks.list.mockResolvedValueOnce([target]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Document" });
+    const editor = within(await selectAnnotation());
+    fireEvent.change(editor.getByRole("textbox", { name: "批注内容" }), { target: { value: "Existing annotation" } });
+    fireEvent.click(editor.getByRole("button", { name: "评论" }));
+    const draft = await screen.findByRole("textbox", { name: "评论气泡内容" });
+    expect(runtimeMocks.inspect).toHaveBeenCalledTimes(1);
+    expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
+      id: target.id, conversationId: target.conversationId, expectedUrl: target.url, action: "open",
+      primaryAnchor: { selector: "#target", text: "Test target", rect: testSelection().value.rect },
+      additionalAnchors: [], viewport: { width: 800, height: 600 }, text: "Existing annotation",
+    }));
+    expect(document.activeElement).toBe(draft);
+    fireEvent.change(draft, { target: { value: "Unsent comment" } });
+    const opened = { ...target, type: "comment-overlay-opened" as const, commentOverlay: {
+      sessionId: "sess-1", url: target.url, text: "Unsent comment",
+      primaryAnchor: { id: "active", selector: "#target" }, additionalAnchors: [], createdAt: 10, updatedAt: 11,
+    } };
+    act(() => emitNative(opened));
+    act(() => emitNative({ ...opened, url: "https://other.example/", commentOverlay: {
+      ...opened.commentOverlay, url: "https://other.example/", text: "A stale page",
+    } }));
+    expect(screen.getByRole("textbox", { name: "评论气泡内容" })).toBe(draft);
+    expect((draft as HTMLTextAreaElement).value).toBe("Unsent comment");
+    fireEvent.click(screen.getByRole("button", { name: "关闭评论气泡" }));
+    act(() => emitNative(opened));
+    expect(screen.queryByRole("region", { name: "页内评论气泡" })).toBeNull();
+    expect(editor.getByRole<HTMLTextAreaElement>("textbox", { name: "批注内容" }).value).toBe("Existing annotation");
+  });
+
+  it("keeps the current annotation on list failure and starts no session after dismissal", async () => {
+    runtimeMocks.list.mockResolvedValueOnce([page("pending", "Pending", "https://example.com/", true)]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Pending" });
+    const editor = within(await selectAnnotation());
+    const show = editor.getByRole("button", { name: "评论" });
+    runtimeMocks.commentOverlay.mockRejectedValueOnce(new Error("private IPC detail"));
+    fireEvent.click(show);
+    expect((await screen.findByRole("alert")).textContent).toBe("无法打开评论，请重试。");
+    fireEvent.click(show);
+    const response = pending<{ ok: true; sessions: never[]; comments: never[] }>();
+    runtimeMocks.commentOverlay.mockReturnValueOnce(response.promise);
+    fireEvent.click(show);
+    fireEvent.click(screen.getByRole("button", { name: "关闭评论气泡" }));
+    await act(async () => response.resolve({ ok: true, sessions: [], comments: [] }));
+    expect(runtimeMocks.commentOverlay.mock.calls.map(([call]) => call.action)).toEqual(["list", "list"]);
+    expect(editor.getByText("Test target")).toBeTruthy();
+  });
+
   it("W11DESK-02: drives embeddedBrowser.commentOverlay open, multi-anchor add, and direct submit into chat", async () => {
     runtimeMocks.list.mockResolvedValueOnce([page("tab-comment", "Comment Page", "https://example.com/", true)]);
     useAppStore.setState({ conversationId: "conv-browser", rightPanelOpen: true, rightStackTab: "browser" });
@@ -3483,7 +3535,9 @@ describe("BrowserPanel", () => {
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "Comment Page" });
 
-    fireEvent.click(within(await selectAnnotation()).getByRole("button", { name: "评论" }));
+    const manual = within(await selectAnnotation());
+    fireEvent.click(manual.getByRole("button", { name: "移除元素 1" }));
+    fireEvent.click(manual.getByRole("button", { name: "评论" }));
     const overlay = await screen.findByRole("region", { name: "页内评论气泡" });
     await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
       id: "tab-comment",
@@ -3522,7 +3576,9 @@ describe("BrowserPanel", () => {
     // W10FW4-06: Switching to a tab with no active comment overlay sessions clears stale draft/session state.
     act(() => emitNative({ ...page("tab-clean", "Clean Page", "https://clean.example/", true), type: "page" }));
     fireEvent.click(await screen.findByRole("tab", { name: "Clean Page" }));
-    fireEvent.click(within(await selectAnnotation()).getByRole("button", { name: "评论" }));
+    const clean = within(await selectAnnotation());
+    fireEvent.click(clean.getByRole("button", { name: "移除元素 1" }));
+    fireEvent.click(clean.getByRole("button", { name: "评论" }));
     await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
       id: "tab-clean",
       action: "list",
