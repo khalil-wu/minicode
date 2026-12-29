@@ -289,6 +289,115 @@ function permissionDialog() {
   } };
 }
 
+function permissionWindows(dialog = {}) {
+  const h = browserHarness(dialog);
+  const targetEvents = [];
+  h.ownerWindow.webContents.id = 101;
+  const receiver = { ...h.ownerWindow, webContents: {
+    id: 202, send(_channel, event) { targetEvents.push(event); }, getZoomFactor: () => 1,
+  } };
+  h.manager.init({
+    getWindowByInstanceId: instance => instance === "receiver" ? receiver : h.ownerWindow,
+    getMainWindows: () => [h.ownerWindow, receiver],
+    lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+  h.manager.setPermissionPromptMode(202, "inline");
+  const source = { id: "page", window_instance_id: "fixture-window", conversation_id: "client-draft:local" };
+  const target = { ...source, window_instance_id: "receiver" };
+  const move = () => h.manager.transferViewToWindow({
+    id: source.id, fromWindowInstanceId: source.window_instance_id, toWindowInstanceId: target.window_instance_id,
+    fromConversationId: source.conversation_id, toConversationId: target.conversation_id,
+  });
+  const show = page => {
+    h.manager.activate(page.id, page.conversation_id, page.window_instance_id);
+    h.manager.setBounds({ ...page, x: 0, y: 0, width: 400, height: 400 });
+  };
+  return { ...h, targetEvents, source, target, move, show };
+}
+
+test("an inline permission follows the live page to its new owner and retires the old presentation once", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  h.manager.setPermissionPromptMode(101, "inline");
+  await h.manager.create({ ...h.source, url: "https://example.com/" });
+  h.show(h.source);
+  const contents = h.views[0].webContents;
+  const results = [];
+  h.session.permissionRequest(contents, "geolocation", granted => results.push(granted), { requestingUrl: contents.url });
+  const first = h.events.find(event => event.type === "permission-requested");
+  const respond = (requestId, sender) => h.manager.respondGuestPermission({ requestId, decision: "allow-once" }, sender).handled;
+  assert.equal(respond(first.requestId, undefined), false);
+  assert.equal(h.move().awaitingHandoff, true);
+  assert.equal(respond(first.requestId, 101), false);
+  assert.equal(respond(first.requestId, 202), false);
+  assert.deepEqual(h.events.filter(event => event.type === "permission-resolved").map(event => event.requestId), [first.requestId]);
+  h.manager.releaseWindow(h.source.window_instance_id);
+  await new Promise(setImmediate);
+  assert.deepEqual(results, []);
+  assert.equal(h.targetEvents.some(event => event.type === "permission-requested"), false);
+  const claimed = { ...h.target, id: "claimed-tab" };
+  assert.equal((await h.manager.create({ ...claimed, url: contents.url })).reusedTransferredView, true);
+  h.show(claimed);
+  const next = h.targetEvents.find(event => event.type === "permission-requested");
+  assert.equal(next.id, claimed.id);
+  assert.notEqual(next.requestId, first.requestId);
+  assert.equal(respond(next.requestId, 101), false);
+  assert.equal(respond(next.requestId, 202), true);
+  assert.equal(respond(next.requestId, 202), false);
+  await new Promise(setImmediate);
+  assert.deepEqual(results, [true]);
+  assert.equal(h.session.permissionCheck(contents, "geolocation", "https://example.com"), true);
+  assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
+  assert.deepEqual(h.targetEvents.filter(event => event.type === "permission-resolved").map(event => event.requestId), [next.requestId]);
+});
+
+test("an in-flight native permission decision cannot outlive its presentation during window transfer", async t => {
+  const dialog = permissionDialog();
+  const h = permissionWindows(dialog);
+  t.after(() => h.manager.disposeAll());
+  await h.manager.create({ ...h.source, url: "https://example.com/" });
+  h.show(h.source);
+  const contents = h.views[0].webContents;
+  const results = [];
+  h.session.permissionRequest(contents, "notifications", granted => results.push(granted), { requestingUrl: contents.url });
+  dialog.prompts[0].respond({ response: 2 });
+  h.move();
+  assert.equal(dialog.prompts[0].options.signal.aborted, true);
+  h.show(h.target);
+  await new Promise(setImmediate);
+  assert.deepEqual(results, []);
+  assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
+  const next = h.targetEvents.find(event => event.type === "permission-requested");
+  assert.equal(h.manager.respondGuestPermission({ requestId: next.requestId, decision: "block" }, 202).handled, true);
+  await new Promise(setImmediate);
+  assert.deepEqual(results, [false]);
+  assert.equal(h.manager.getSitePolicy().sites[0].settings.notifications, "block");
+});
+
+test("draft materialization rotates inline permission IDs and navigation closes the prompt exactly once", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  h.manager.setPermissionPromptMode(101, "inline");
+  await h.manager.create({ ...h.source, url: "https://example.com/" });
+  h.show(h.source);
+  const contents = h.views[0].webContents;
+  const results = [];
+  h.session.permissionRequest(contents, "media", granted => results.push(granted), { requestingUrl: contents.url, mediaTypes: ["video"] });
+  const first = h.events.find(event => event.type === "permission-requested");
+  h.manager.transferOwner(h.source.conversation_id, "real-owner", h.source.window_instance_id);
+  assert.equal(h.manager.respondGuestPermission({ requestId: first.requestId, decision: "allow" }, 101).handled, false);
+  await new Promise(setImmediate);
+  const next = h.events.filter(event => event.type === "permission-requested").at(-1);
+  assert.equal(next.conversationId, "real-owner");
+  assert.notEqual(next.requestId, first.requestId);
+  contents.emit("did-navigate", {}, "https://example.com/new");
+  await new Promise(setImmediate);
+  assert.equal(h.manager.respondGuestPermission({ requestId: next.requestId, decision: "allow" }, 101).handled, false);
+  assert.deepEqual(results, [false]);
+  assert.deepEqual(h.events.filter(event => event.type === "permission-resolved").map(event => event.requestId), [first.requestId, next.requestId]);
+  assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
+});
+
 test("hidden guest permission requests keep their callback and resume the original prompt when its page is presented", async () => {
   const dialog = permissionDialog(); const h = browserHarness(dialog);
   h.manager.init({ lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }] });
