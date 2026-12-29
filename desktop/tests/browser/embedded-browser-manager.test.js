@@ -1083,6 +1083,31 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
   await assert.rejects(navigated, err => err.code === "ERR_BROWSER_OCCLUSION_SUPERSEDED");
   assert.equal(copied, 0);
 
+  // A same-URL reload supersedes the previous document immediately. A
+  // pending native read may reject after navigation or never return.
+  for (const late of ["reject", "empty", "never"]) {
+    place(true);
+    let fail;
+    pendingCapturePage = () => new Promise((resolve, reject) => {
+      resolveCold = resolve;
+      fail = reject;
+    });
+    const pending = manager.capture({ ...coldTarget, expectedUrl: coldUrl, purpose: "occlusion" });
+    const outcome = pending.then(() => null, error => error);
+    place(false);
+    coldView.webContents.emit("did-start-navigation", { isMainFrame: false });
+    assert.equal(coldView.visible, true);
+    coldView.webContents.emit("did-start-navigation", { isMainFrame: true, url: coldUrl });
+    assert.equal(coldView.visible, false);
+    assert.equal(coldView.webContents.bgThrottling, true);
+    if (late === "reject") fail(new Error("UnknownVizError"));
+    if (late === "empty") resolveCold({ isEmpty: () => true });
+    const result = await Promise.race([outcome, new Promise(resolve => setImmediate(() => resolve(null)))]);
+    assert.equal(result?.code, "ERR_BROWSER_OCCLUSION_SUPERSEDED");
+    assert.equal([...timers].some(timer => timer.delay === 250 || timer.delay === 1000), false);
+    assert.equal(copied, 0);
+  }
+  pendingCapturePage = () => new Promise(resolve => { resolveCold = resolve; });
   const stalled = startCold();
   const limit = [...timers].find(timer => timer.delay === 1000);
   assert.ok(limit, "first readback must also have a finite deadline");

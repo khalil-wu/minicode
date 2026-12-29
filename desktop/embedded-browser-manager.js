@@ -4305,6 +4305,10 @@ function supersededOcclusionError(message = "当前页面暂不可截取遮挡�
   return Object.assign(new Error(message), { code: "ERR_BROWSER_OCCLUSION_SUPERSEDED" });
 }
 
+function navigationOcclusionError() {
+  return supersededOcclusionError("浏览器页面正在切换，已放弃过期的遮挡快照。");
+}
+
 function failHiddenCaptureWaiters(entry) {
   for (const complete of Array.from(entry.captureWaiters)) {
     if (complete.failWhenHidden) {
@@ -4361,7 +4365,7 @@ function captureOcclusionPage(entry, stillCurrent) {
       entry,
       previous,
       null,
-      supersededOcclusionError("浏览器页面正在切换，已放弃过期的遮挡快照。"),
+      navigationOcclusionError(),
       { flushDeferredHide: false },
     );
   }
@@ -4945,6 +4949,12 @@ function attachViewEvents(entry) {
       entry.webMcpState = createWebMcpPageState();
       entry.navigationGeneration++;
       entry.documentVersion++;
+      // The guest can discard the old surface before capturePage resolves,
+      // even for a reload at the same URL. Release the menu and its timers
+      // now. A late Viz error belongs to the superseded document.
+      if (entry.occlusionCapture?.contents === webContents) {
+        settleOcclusionCapture(entry, entry.occlusionCapture, null, navigationOcclusionError());
+      }
       if (entry.commentMarkerContext) {
         entry.commentMarkerContext = null;
         syncGuestCommentMarkers(entry);
@@ -6291,7 +6301,7 @@ async function capture(payload) {
   // Navigation invalidates the overlay request just like closing its menu.
   // The IPC bridge discards only superseded occlusions, never genuine failures.
   const pageChangedError = () => isOcclusion
-    ? supersededOcclusionError("浏览器页面正在切换，已放弃过期的遮挡快照。")
+    ? navigationOcclusionError()
     : new Error("浏览器页面已经变化，请重新选择批注位置。");
   if (contents.isDestroyed?.() || contents.getURL() !== payload.expectedUrl) throw pageChangedError();
   const initialNavigationVersion = entry.navigationVersion;
