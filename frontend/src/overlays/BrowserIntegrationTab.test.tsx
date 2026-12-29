@@ -151,6 +151,19 @@ it("renders the committed download directory and saves the native download promp
   expect(screen.getByRole("switch", { name: "下载前询问保存位置" }).getAttribute("aria-checked")).toBe("false");
 });
 
+it.each([null, ""])("preserves the download folder when the native picker cancels with %j", async result => {
+  settings.mockResolvedValue(embeddedBrowserSettings({ downloadDirectory: "/Volumes/D/Downloads" }));
+  pickDirectory.mockResolvedValueOnce(result);
+  render(<BrowserIntegrationTab />);
+  const change = await screen.findByRole("button", { name: "更改" });
+  await act(async () => { fireEvent.click(change); });
+  expect(pickDirectory).toHaveBeenCalledOnce();
+  expect(update).not.toHaveBeenCalled();
+  expect(screen.getByText("/Volumes/D/Downloads")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(change).toHaveProperty("disabled", false);
+});
+
 it("uses browser control and the observed settings rows without the old download-policy panel", async () => {
   render(<BrowserIntegrationTab />);
   const control = await screen.findByRole("switch", { name: "允许 MiniCode 控制内置浏览器" });
