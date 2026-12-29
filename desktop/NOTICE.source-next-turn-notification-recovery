@@ -1,7 +1,6 @@
 Ordinary next-turn notification recovery
 
-Reference: read-only Codex Rust source at
-/Volumes/D/MiniCode/.tmp/codex-src, Git revision
+Reference: Codex Rust source at https://github.com/openai/codex, Git revision
 37103d7f01e82162472c6fba7b4088d5a1303321. Original files, declarations,
 LICENSE and NOTICE remain unchanged. Exact source bytes, SHA-256 identities
 and the observed production call chain are retained locally in
