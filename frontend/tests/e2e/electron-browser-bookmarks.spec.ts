@@ -32,7 +32,7 @@ test("bookmark editor validates URL, saves a title, URL and folder together and 
   const { id } = await seed(page);
   const panel = await openManager(page);
   const popup = dialog(page);
-  await expect(button(panel, "前进")).toBeDisabled();
+  await expect(button(page.locator(".settings-panel-toolbar"), "前进")).toBeDisabled();
   await button(panel, "管理 Guide").click();
   await page.screenshot({ path: info.outputPath("bookmark-editor.png") });
   const url = popup.locator('input[inputmode="url"]');
@@ -94,7 +94,7 @@ test("bookmark editor validates URL, saves a title, URL and folder together and 
   await button(dialog(next), "移除").click();
   await expect(restored).toContainText("此文件夹中没有书签");
   expect(await library(next)).toMatchObject({ bookmarks: [], folders: [] });
-  await button(restored, "返回").click();
+  await button(next.locator(".settings-panel-toolbar"), "返回").click();
   await expect(button(next, "管理书签")).toBeVisible();
 });
 

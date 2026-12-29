@@ -5,21 +5,17 @@
    single .5px ring (inset in dark mode) plus --shadow-xl. Match root and nested dark scopes. */
 :where([data-theme="dark"]) :is(.bookmark-manager,.bookmark-popover) { --bookmark-viewer-shadow:inset 0 0 0 .5px #ffffff14,0 8px 16px -4px #0000001f; }
 .bookmark-manager { line-height:1.428571; display:flex; flex-direction:column; min-height:0; color:var(--text-primary); font-size:13px; }
-.bookmark-navigation, .bookmark-navigation nav, .bookmark-breadcrumbs, .bookmark-breadcrumb-part { display:flex; min-width:0; align-items:center; gap:4px; }
-.bookmark-navigation { gap:1px; margin-bottom:24px; }
-.bookmark-navigation nav { margin-left:8px; font-size:14px; }
-.bookmark-nav-button, .bookmark-manage { display:flex; align-items:center; justify-content:center; flex-shrink:0; width:28px; height:28px; padding:0; border:0; border-radius:6px; background:transparent; color:var(--text-secondary); }
-.bookmark-nav-button { border-radius:10px; }
+/* 49173 pBBs.K → hVgX.P + yq7A.J + fcHg.V. Use the settings panel as the scroll root. */
+.bookmark-breadcrumbs, .bookmark-breadcrumb-part { display:flex; min-width:0; align-items:center; gap:4px; color:var(--codex-text-foreground-tertiary); }
+.bookmark-breadcrumbs .bookmark-button.ghost { color:inherit; }
+.bookmark-breadcrumbs .bookmark-drop-folder:last-child { flex:1; color:var(--text-primary); }
+.bookmark-manage { display:flex; align-items:center; justify-content:center; flex-shrink:0; width:28px; height:28px; padding:0; border:0; border-radius:9999px; background:transparent; color:var(--codex-text-foreground-tertiary); }
 .bookmark-manager button:disabled, .bookmark-popover button:disabled { opacity:.5; cursor:not-allowed; }
-.bookmark-scroll { min-height:0; overflow-y:auto; }
-.bookmark-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; padding-bottom:32px; }
-.bookmark-heading h1 { margin:0; font-size:24px; line-height:32px; font-weight:var(--fw-medium); }
-.bookmark-sticky-controls { position:sticky; z-index:1; top:0; display:flex; flex-direction:column; gap:8px; padding-bottom:8px; background:var(--bookmark-surface); }
-.bookmark-search { font-size:14px; line-height:18px; display:flex; align-items:center; gap:8px; height:32px; padding:0 10px; border:1px solid var(--bookmark-outline); border-radius:9999px; background:var(--bookmark-surface); color:var(--text-secondary); }
-.bookmark-search input { flex:1; min-width:0; min-height:0; height:18px; padding:0; border:0; border-radius:0; outline:0; box-shadow:none; background:transparent; font:inherit; font-size:14px; line-height:18px; color:var(--text-primary); }
-.bookmark-search input:focus { border:0; outline:0; box-shadow:none; }
-.bookmark-search > button { display:flex; padding:0; border:0; color:var(--text-secondary); background:transparent; }
-.bookmark-breadcrumbs { font-size:13px; }
+.bookmark-scroll { min-height:0; }
+.bookmark-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding-bottom:32px; }
+.bookmark-manager .settings-action-button { font-weight:var(--font-ui-weight); }
+.bookmark-sticky-controls { display:flex; flex-direction:column; gap:8px; }
+.bookmark-sticky-controls + * { margin-top:20px; }
 .bookmark-breadcrumbs [aria-current] { display:flex; align-items:center; height:28px; min-width:0; padding:0 8px; }
 .bookmark-list { border:0; background:transparent; }
 .bookmark-list ul { margin:0; padding:0; list-style:none; }
@@ -27,8 +23,11 @@
 .bookmark-row-icon { display:flex; flex-shrink:0; }
 .bookmark-row-label .settings-row-copy { min-width:0; flex:1; }
 .bookmark-row-label .settings-row-title > button, .bookmark-row-label a { display:block; width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:start; border:0; padding:0; background:none; color:inherit; font:inherit; text-decoration:none; }
+.bookmark-row-label .settings-row-title > button { display:inline-block; vertical-align:middle; }
 .bookmark-row-label .settings-row-description > span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .bookmark-empty { display:flex; align-items:center; justify-content:center; width:100%; padding:32px 16px; text-align:center; color:var(--text-secondary); }
+.bookmark-manager .settings-card > :not(:last-child) { position:relative; }
+.bookmark-manager .settings-card > :not(:last-child)::after { content:""; position:absolute; inset:auto 0 0; height:1px; background:var(--codex-border-default); pointer-events:none; }
 .bookmark-empty > div { display:flex; width:100%; max-width:288px; flex-direction:column; align-items:center; gap:12px; }
 .bookmark-empty-copy { display:flex; flex-direction:column; gap:8px; width:100%; }
 .bookmark-empty-title { font-size:16px; line-height:24px; font-weight:var(--fw-medium); color:var(--text-primary); }
@@ -54,8 +53,8 @@
 .bookmark-button.danger { color:var(--text-primary); }
 .bookmark-button.danger:not(:disabled):is(:hover,:focus-visible) { color:var(--color-text-danger); }
 .bookmark-popover > .bookmark-button { justify-content:flex-start; color:var(--text-tertiary); }
-.bookmark-button:not(.primary):hover, .bookmark-manage:hover, .bookmark-nav-button:hover { background:var(--surface-hover); }
-.bookmark-button:not(.primary):active, .bookmark-manage:active, .bookmark-nav-button:active { background:var(--codex-background-ghost-active); }
+.bookmark-button:not(.primary):hover, .bookmark-manage:hover { background:var(--surface-hover); }
+.bookmark-button:not(.primary):active, .bookmark-manage:active { background:var(--codex-background-ghost-active); }
 .bookmark-folder-trigger { display:flex; align-items:center; gap:8px; width:100%; min-height:38px; padding:8px 12px; border:1px solid var(--bookmark-border); border-radius:10px; background:var(--bookmark-surface); color:var(--text-primary); font:inherit; }
 .bookmark-folder-trigger span { min-width:0; flex:1; text-align:start; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .bookmark-folder-options { min-width:340px; }
@@ -70,7 +69,7 @@
 .bookmark-drag-overlay { display:flex; align-items:center; gap:8px; width:max-content; max-width:160px; height:20px; border-radius:9999px; padding:0 8px; background:var(--bookmark-surface); font-size:12px; line-height:16px; gap:4px; box-shadow:inset 0 0 0 .5px var(--bookmark-border),0 1px 2px #0000000d; }
 .bookmark-drag-overlay span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
-.settings-center-main:has(.settings-tab-pane:not([hidden]) .bookmark-manager) > .settings-page-header { display:none; }
+.bookmark-heading h1 { flex:1; min-width:0; margin:0; font-size:24px; line-height:1.2; font-weight:400; }
 
 /* Codex Desktop 49173, rUh1 and pKMN. The fields use the page surface,
    while the popover and button foreground use the elevated surface. */
@@ -93,14 +92,11 @@
 
 #root .bookmark-popover :is(button,input) { font-size:13px; }
 #root .bookmark-popover input:is(:focus,:focus-visible) { border-color:var(--codex-ring-secondary) !important; box-shadow:none !important; }
-#root .bookmark-search input:focus-visible { border:0 !important; box-shadow:none !important; }
 .bookmark-popover label, .bookmark-field-label, .bookmark-help, .bookmark-error { line-height:16px; }
 .bookmark-button.danger { min-height:36px; padding:0 12px; font-weight:500; border-radius:9999px; }
 
-.bookmark-search input::placeholder { color:var(--text-tertiary); }
-.bookmark-search > button:hover { color:var(--text-primary); }
 
 /* AWNZ rows inherit zero inline padding through ZEx5 under data-settings-panel. */
-.settings-center-main[data-settings-panel] .bookmark-list .settings-row { padding-inline:0; }
+.settings-center-main[data-settings-panel] .bookmark-list .settings-row { padding:12px 0; gap:24px; }
 .bookmark-list .settings-row::after { content:none; }
 .bookmark-button.danger { line-height:1.428571; }

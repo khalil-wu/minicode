@@ -204,9 +204,12 @@ export const BROWSER_LINK_SETTINGS = {
   },
 } as const satisfies Record<string, SettingsOption>;
 
-export function isBrowserLinkDestination(settingId?: string) {
-  return settingId === BROWSER_LINK_SETTINGS.openLinks.settingId || settingId === BROWSER_LINK_SETTINGS.webDefault.settingId
-    || settingId === BROWSER_LINK_SETTINGS.pluginLinks.settingId;
+export function browserSectionForSearch(settingId?: string) {
+  if (settingId === "browser-bookmarks") return "bookmarks";
+  if (settingId === "browser-browsing-history") return "history";
+  if (settingId === BROWSER_LINK_SETTINGS.openLinks.settingId || settingId === BROWSER_LINK_SETTINGS.webDefault.settingId
+    || settingId === BROWSER_LINK_SETTINGS.pluginLinks.settingId) return "link-destinations";
+  return "general";
 }
 
 export function translateSettingsOptionTitle(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
@@ -357,7 +360,12 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
       descriptionId: "browser.bookmarks.showBar.description", enDescription: "Show saved bookmarks below the address bar on browser tabs.",
     }],
     ["浏览数据", "清除应用内浏览器中的浏览历史记录、网站数据、缓存和下载历史记录", "下载 文件 网站 cookie 清理"],
-    ["浏览历史记录", "查看和管理在内置浏览器中访问过的页面", "history 历史 网站"],
+    ["浏览历史记录", "查看和管理在内置浏览器中访问过的页面", "history 历史 网站", {
+      settingId: "browser-browsing-history", enTitle: "Browsing history", enDescription: "View and manage pages visited in the built-in browser",
+    }],
+    ["书签", "查看和管理已保存的页面和文件夹", "bookmarks", {
+      settingId: "browser-bookmarks", enTitle: "Bookmarks", enDescription: "View and manage saved pages and folders",
+    }],
     ["批注截图", "截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量", "annotation screenshot browser 批注 截图"],
     ["密码管理器", "添加、删除和编辑已保存的密码", "passwords autofill 密码 管理器"],
     ["联系信息", "添加、删除和编辑已保存的地址、电话号码及电子邮箱", "contacts autofill address email 联系 信息"],

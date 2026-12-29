@@ -34,9 +34,8 @@ function BrowserControlIcon() {
   </svg>;
 }
 
-export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0, panelToolbar, pluginLinks }: {
+export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks }: {
   active?: boolean;
-  bookmarksDeepLinkSeq?: number;
   panelToolbar?: HTMLDivElement | null;
   pluginLinks?: BrowserPluginLinkGroups;
 }) => {
@@ -44,23 +43,14 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
   const { preferences, error: preferencesError, update } = useDesktopPreferences();
   const section = useAppStore(state => state.browserSettingsSection);
   const setSection = useAppStore(state => state.setBrowserSettingsSection);
-  const [bookmarksOpen, setBookmarksOpen] = useState(false);
   useEffect(() => {
-    if (!active || !bookmarksOpen) return;
+    if (!active || section !== "bookmarks") return;
     // The installed browser-use/bookmarks route returns to browser-use.
     // Participate in SettingsCenter's existing nested-page Escape dispatch.
-    const back = () => setBookmarksOpen(false);
+    const back = () => setSection("general");
     window.addEventListener("settings:browser-subpage-back", back);
     return () => window.removeEventListener("settings:browser-subpage-back", back);
-  }, [active, bookmarksOpen]);
-  useEffect(() => {
-    if (bookmarksDeepLinkSeq > 0) {
-      setBookmarksOpen(true);
-    }
-  }, [bookmarksDeepLinkSeq]);
-  useEffect(() => {
-    if (section !== "general") setBookmarksOpen(false);
-  }, [section]);
+  }, [active, section, setSection]);
   const [importOpen, setImportOpen] = useState(false);
   const [importAllowed, setImportAllowed] = useState(false);
   const [browserSettings, setBrowserSettings] = useState<EmbeddedBrowserSettings>();
@@ -74,7 +64,6 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
     if (active) return;
     setImportOpen(false);
     setImportAllowed(false);
-    setBookmarksOpen(false);
     if (section !== "general") setSection("general");
   }, [active, section, setSection]);
   useEffect(() => active ? subscribeBookmarksBarVisibility(setBookmarksBarVisibility) : undefined, [active]);
@@ -154,10 +143,10 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
     }
     finally { setChoosingDirectory(false); }
   };
-  if (bookmarksOpen) {
+  if (section === "bookmarks") {
     return (
       <Suspense fallback={null}>
-        <BrowserBookmarksSettings active={active} onBack={() => setBookmarksOpen(false)} />
+        <BrowserBookmarksSettings active={active} panelToolbar={panelToolbar} onBack={() => setSection("general")} />
       </Suspense>
     );
   }
@@ -219,7 +208,7 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
             className="settings-action-button"
             data-testid="browser-open-bookmarks-manager"
             aria-label={locale === "en-US" ? "Manage bookmarks" : "管理书签"}
-            onClick={() => setBookmarksOpen(true)}
+            onClick={() => setSection("bookmarks")}
           >
             {t("管理")}
           </button>

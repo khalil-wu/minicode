@@ -1078,6 +1078,18 @@ describe("useDesktopEvents open actions", () => {
       expect(consumePendingIntegrationSearch()).toBe("github");
       expect(ackDeepLink).toHaveBeenCalledWith("dl-settings");
 
+      for (const [subpath, expected] of [
+        ["contact-info", "contacts"], ["site-settings", "sites"], ["contacts", "contacts"], ["sites", "sites"],
+        ["link-destinations", "link-destinations"], ["bookmarks", "bookmarks"], ["", "general"],
+      ]) {
+        const id = "dl-browser-" + subpath;
+        await act(async () => {
+          await emitDeepLink!({ id, target: { kind: "settings", section: "browser-use", subpath } });
+        });
+        expect(useAppStore.getState().browserSettingsSection).toBe(expected);
+        expect(ackDeepLink).toHaveBeenCalledWith(id);
+      }
+
       await act(async () => {
         await emitDeepLink!({
           id: "dl-plugins",

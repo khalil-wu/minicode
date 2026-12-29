@@ -7,8 +7,19 @@ import { bookmarkMoveTarget } from "./BrowserBookmarkDrag";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import type { BrowserBookmarkLibrary } from "../desktop/runtime";
 const bridge = vi.hoisted(() => ({ get: vi.fn(), action: vi.fn(), listener: undefined as undefined | ((value: BrowserBookmarkLibrary | null) => void), open: vi.fn(() => true), leave: vi.fn() }));
-vi.mock("../i18n", () => ({ useI18n: () => ({ locale: "en-US", t: (key: string) => key }) }));
-vi.mock("../desktop/runtime", () => ({ browserBookmarkLibraryGet: bridge.get, browserBookmarkLibraryAction: bridge.action, onDesktopBrowserBookmarkLibraryChanged: (listener: typeof bridge.listener) => { bridge.listener = listener; return () => { bridge.listener = undefined; }; } }));
+vi.mock("../i18n", async () => {
+  const { default: messages } = await import("../i18n/source-message-defaults.json");
+  return { useI18n: () => ({ locale: "en-US", t: (key: string) => key, formatMessage: ({ id }: { id: keyof typeof messages }) => messages[id] }) };
+});
+vi.mock("../desktop/runtime", async importOriginal => ({
+  ...await importOriginal<typeof import("../desktop/runtime")>(),
+  browserBookmarkLibraryGet: bridge.get,
+  browserBookmarkLibraryAction: bridge.action,
+  onDesktopBrowserBookmarkLibraryChanged: (listener: typeof bridge.listener) => {
+    bridge.listener = listener;
+    return () => { bridge.listener = undefined; };
+  },
+}));
 vi.mock("../chat/open-web-in-browser", () => ({ openWebInBrowser: bridge.open }));
 vi.mock("../lib/settings-navigation", () => ({ openRightPanelFromSettings: bridge.leave }));
 function library(): BrowserBookmarkLibrary {
@@ -72,6 +83,30 @@ it("retries an unavailable library in place and accepts newer events while the r
   fireEvent.click(screen.getByRole("button", { name: "Reload bookmarks" }));
   expect(await screen.findByRole("link", { name: "Alpha" })).toBeTruthy();
   expect(bridge.action).not.toHaveBeenCalled();
+});
+it("uses the shared toolbar, focuses search and toggles the associated edit dialog", async () => {
+  const back = vi.fn();
+  const toolbar = document.createElement("div");
+  document.body.appendChild(toolbar);
+  try {
+    const view = render(<BrowserBookmarksSettings onBack={back} panelToolbar={toolbar} />);
+    const trigger = await screen.findByRole("button", { name: "Manage Alpha" });
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Search bookmarks" }));
+    expect(view.container.querySelector("#browser-bookmarks")).toBeTruthy();
+    expect(toolbar.contains(screen.getByRole("button", { name: "Back" }))).toBe(true);
+    expect((screen.getByRole("button", { name: "Forward" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-controls")).toBe(screen.getByRole("dialog").id);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(trigger);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(trigger.hasAttribute("aria-controls")).toBe(false);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(back).toHaveBeenCalledTimes(1);
+  } finally {
+    toolbar.remove();
+  }
 });
 it("normalizes combining marks and both forms of Greek sigma in title and URL search", async () => {
   const items = library();
@@ -147,6 +182,25 @@ it("rejects invalid URLs locally, then submits only the changed URL and original
   expect(bridge.action).toHaveBeenCalledWith({ type: "update", id: "first", expectedUrl: "https://example.test/alpha", url });
 });
 
+it("keeps the editor active and the manager inert until the pending change settles", async () => {
+  let resolve!: (value: { ok: false; reason: "url-conflict" }) => void;
+  bridge.action.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  const { container } = render(<BrowserBookmarksSettings />);
+  const trigger = await screen.findByRole("button", { name: "Manage Alpha" });
+  fireEvent.click(trigger);
+  fireEvent.change(screen.getByLabelText("URL"), { target: { value: "https://example.test/changed" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save bookmark changes" }));
+  expect(container.querySelector(".bookmark-scroll[inert]")).toBeTruthy();
+  expect(trigger.getAttribute("aria-disabled")).toBe("true");
+  expect(screen.getByRole("dialog").closest("[inert]")).toBeNull();
+  fireEvent.click(trigger);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  await act(async () => resolve({ ok: false, reason: "url-conflict" }));
+  await screen.findByRole("alert");
+  expect(container.querySelector("[inert]")).toBeNull();
+  expect(trigger.getAttribute("aria-disabled")).toBe("false");
+  expect(bridge.action).toHaveBeenCalledTimes(1);
+});
 it.each(["url-conflict", "partial-update", "missing-bookmark"])("retains a copyable draft after %s without allowing another mutation", async reason => {
   render(<BrowserBookmarksSettings />);
   fireEvent.click(await screen.findByRole("button", { name: "Manage Alpha" }));
