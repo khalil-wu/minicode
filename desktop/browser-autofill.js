@@ -296,7 +296,8 @@ function attachGuestAutofill(entry, getRepository, {
       Menu.buildFromTemplate(buildFallbackTemplate(params)).popup(popupTarget);
       return;
     }
-    const ownsMenu = captureAutofillOwner(entry, contents);
+    const ownsView = captureAutofillOwner(entry, contents);
+    const ownsMenu = () => ownsView() && getRepository() === repository;
     if (!ownsMenu()) return;
     const { window: owner, documentVersion, navigationVersion } = entry;
     const frameVersion = documents.get(frame) ?? 0;
@@ -311,6 +312,7 @@ function attachGuestAutofill(entry, getRepository, {
       const choices = await evaluate("prepare");
       prepared = Boolean(choices);
       if (sequence !== menuSequence || !current()) return;
+      const unchanged = repository.captureAutofillRevision();
       const { passwords, contacts } = choices
         ? repository.autofillChoices(parsed.origin, choices) : { passwords: [], contacts: [] };
       const selected = await new Promise(resolve => {
@@ -323,12 +325,14 @@ function attachGuestAutofill(entry, getRepository, {
         Menu.buildFromTemplate(template).popup({ ...popupTarget, callback: () => resolve(null) });
       });
       if (!selected || !ownsMenu()) return;
+      const choiceCurrent = () => unchanged(selected.kind);
+      if (!choiceCurrent()) return;
       if (!current() || sequence !== menuSequence) throw new Error(text("The browser page changed.", "浏览器页面已变化。"));
       const matches = await evaluate("check", selected.kind);
-      if (sequence !== menuSequence || !current()) return;
+      if (sequence !== menuSequence || !current() || !choiceCurrent()) return;
       if (!matches) throw new Error(text("This form has no matching fields.", "此表单没有可填写的字段。"));
       values = selected.kind === "password" ? repository.passwordForFill(selected.id, parsed.origin) : repository.contactForFill(selected.id);
-      if (sequence !== menuSequence || !current()) return;
+      if (sequence !== menuSequence || !current() || !choiceCurrent()) return;
       const filled = await evaluate(selected.kind, values);
       prepared = false;
       if (!filled) throw new Error(text("This form has no matching fields.", "此表单没有可填写的字段。"));
