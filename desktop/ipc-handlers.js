@@ -822,12 +822,21 @@ function registerIpcHandlers() {
     return { windowOwnerId: record.windowOwnerId, windowInstanceId: record.windowInstanceId };
   }));
 
+  // Moving a tab requires its live guest. Ordinary deep links may still open
+  // a URL without an existing view, including links into a remote workspace.
+  const canMoveBrowserView = (info, conversationId, url) => Boolean(
+    info && !info.awaitingHandoff && info.liveUrl === url && conversationId
+    && !conversationId.startsWith("client-draft:") && info.conversationId === conversationId
+    && typeof ctx.dispatchDeepLink === "function" && typeof ctx.embeddedBrowserManager?.transferViewToWindow === "function"
+  );
+
   ipcMain.handle("minicode:window:detachTarget", withMainSender("minicode:window:detachTarget", async (_event, payload) => {
     if (!payload || typeof payload !== "object") {
       throw new Error("Detach target payload is required.");
     }
     const source = getWindowRecord(getWin(_event));
     const kind = payload.kind;
+    const requireTransfer = kind === "browser" && payload.requireTransfer === true;
     const workspaceRoot = typeof payload.workspaceRoot === "string" ? payload.workspaceRoot.trim() : "";
     let deepLinkTarget = null;
     let conversationId = null;
@@ -860,6 +869,12 @@ function registerIpcHandlers() {
         conversationId = payload.conversationId.trim();
       }
       browserViewId = typeof payload.viewId === "string" && payload.viewId.trim() ? payload.viewId.trim() : null;
+      if (requireTransfer) {
+        const info = browserViewId && !source.remoteHostId && ctx.embeddedBrowserManager?.getTransferableViewInfo?.({
+          id: browserViewId, windowInstanceId: source.windowInstanceId, conversationId,
+        });
+        if (!canMoveBrowserView(info, conversationId, safeUrl)) throw new Error("Browser tab is no longer available to move.");
+      }
       if (
         !browserViewId
         && payload.reuseView !== false
@@ -889,6 +904,7 @@ function registerIpcHandlers() {
 
     const detachedMode = payload.detached !== false;
     const win = await ctx.createNewWindow({
+      ...(requireTransfer ? { deferShow: true } : {}),
       ...(conversationId ? { conversationId } : {}),
       ...(workspaceRoot ? { initialWorkspaceRoot: workspaceRoot } : {}),
       detached: detachedMode,
@@ -907,6 +923,7 @@ function registerIpcHandlers() {
       && typeof ctx.embeddedBrowserManager?.transferViewToWindow === "function"
     ) {
       try {
+        if (requireTransfer) assertMainSender(_event, "minicode:window:detachTarget");
         const transferred = ctx.embeddedBrowserManager.transferViewToWindow({
           id: browserViewId,
           deepLinkUrl: deepLinkTarget.url,
@@ -925,6 +942,10 @@ function registerIpcHandlers() {
       } catch {
         if (deepLinkTarget) delete deepLinkTarget.viewId;
       }
+    }
+    if (requireTransfer && !transferredViewId) {
+      if (!win.isDestroyed()) win.destroy();
+      throw new Error("Unable to move the browser tab to a new window.");
     }
     ctx.focusMainWindow(win);
     if (deepLinkTarget && typeof ctx.dispatchDeepLink === "function") {
@@ -984,6 +1005,7 @@ function registerIpcHandlers() {
     // W10DW7-02: Validate target payload & view URL BEFORE transferring views or focusing/creating windows.
     let deepLinkTarget = null;
     let shouldTransferView = false;
+    let viewInfo = null;
     if (rawUrl || viewId) {
       let resolvedBrowserUrl = null;
       if (rawUrl) {
@@ -994,7 +1016,7 @@ function registerIpcHandlers() {
       }
       if (viewId && !record.remoteHostId) {
         const hasViewInfoApi = typeof ctx.embeddedBrowserManager?.getTransferableViewInfo === "function";
-        const viewInfo = hasViewInfoApi
+        viewInfo = hasViewInfoApi
           ? ctx.embeddedBrowserManager.getTransferableViewInfo({
             id: viewId,
             windowInstanceId: record.windowInstanceId,
@@ -1042,6 +1064,10 @@ function registerIpcHandlers() {
       return { restored: false };
     }
 
+    const requireTransfer = deepLinkTarget.kind === "browser" && payload?.requireTransfer === true;
+    if (requireTransfer && !canMoveBrowserView(viewInfo, conversationId, deepLinkTarget.url)) {
+      return { restored: false };
+    }
     const expectedRemoteHostId = record.remoteHostId ?? null;
     const matchesHost = (candidate) => Boolean(
       candidate
@@ -1053,9 +1079,11 @@ function registerIpcHandlers() {
     if (!matchesHost(targetWin)) {
       targetWin = (ctx.getMainWindows?.() || []).find((candidate) => matchesHost(candidate)) || null;
     }
-    if (!targetWin && typeof ctx.createNewWindow === "function") {
+    const creatingWindow = !targetWin;
+    if (creatingWindow && typeof ctx.createNewWindow === "function") {
       targetWin = await ctx.createNewWindow({
         restoreLastConversation: true,
+        ...(requireTransfer ? { deferShow: true } : {}),
         ...(record.remoteHostId ? { remoteHostId: record.remoteHostId, runtime: record.runtime } : {}),
       });
     }
@@ -1070,14 +1098,20 @@ function registerIpcHandlers() {
       && !record.remoteHostId
       && typeof ctx.embeddedBrowserManager?.transferViewToWindow === "function"
     ) {
-      const transferred = ctx.embeddedBrowserManager.transferViewToWindow({
-        id: viewId,
-        deepLinkUrl: deepLinkTarget.url,
-        fromWindowInstanceId: record.windowInstanceId,
-        toWindowInstanceId: targetRecord.windowInstanceId,
-        ...(conversationId ? { fromConversationId: conversationId } : {}),
-        toConversationId: conversationId,
-      });
+      let transferred;
+      try {
+        if (requireTransfer) assertMainSender(event, "minicode:window:restoreDetachedTarget");
+        transferred = ctx.embeddedBrowserManager.transferViewToWindow({
+          id: viewId,
+          deepLinkUrl: deepLinkTarget.url,
+          fromWindowInstanceId: record.windowInstanceId,
+          toWindowInstanceId: targetRecord.windowInstanceId,
+          ...(conversationId ? { fromConversationId: conversationId } : {}),
+          toConversationId: conversationId,
+        });
+      } catch (error) {
+        if (!requireTransfer) throw error;
+      }
       if (transferred) {
         transferredViewId = transferred.id || viewId;
         handoff = transferred.handoff;
@@ -1085,6 +1119,10 @@ function registerIpcHandlers() {
           deepLinkTarget.viewId = transferredViewId;
         }
       }
+    }
+    if (requireTransfer && !transferredViewId) {
+      if (creatingWindow && !targetWin.isDestroyed()) targetWin.destroy();
+      return { restored: false };
     }
     ctx.focusMainWindow(targetWin);
     if (deepLinkTarget && typeof ctx.dispatchDeepLink === "function") {

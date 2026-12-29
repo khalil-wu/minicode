@@ -1076,6 +1076,75 @@ test("fullscreen and real zoom project only to their window owner through the sa
   assert.equal(publications(primary).length, primaryBefore);
 });
 
+test("moving a live tab never opens a fallback URL or closes its owner when a window transfer fails", async (t) => {
+  const { manager, created, closed } = windowFixture(t);
+  const primary = await manager.createMainWindow();
+  const sender = win => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
+  const request = { viewId: "web-1", conversationId: "source", url: "https://example.org/app", requireTransfer: true };
+  const handlers = new Map(), dispatched = [];
+  const ipc = load("ipc-handlers.js", { electron: { ipcMain: {
+    on: (channel, handler) => handlers.set(channel, handler),
+    handle: (channel, handler) => handlers.set(channel, handler),
+  } } });
+  let result = "stale";
+  ipc.init({
+    getWindowForSender: manager.getWindowForSender,
+    getWindowRecord: manager.getWindowRecord,
+    getWindowByInstanceId: manager.getWindowByInstanceId,
+    getMainWindows: manager.getMainWindows,
+    createNewWindow: manager.createNewWindow,
+    focusMainWindow: manager.focusMainWindow,
+    dispatchDeepLink: (target, win) => { dispatched.push([target, win]); },
+    embeddedBrowserManager: {
+      getTransferableViewInfo: ({ id }) => id === request.viewId
+        ? { id, conversationId: request.conversationId, liveUrl: request.url, awaitingHandoff: result === "busy" }
+        : null,
+      transferViewToWindow: ({ id }) => {
+        if (result === "destroyed") throw new Error("Guest closed during transfer");
+        return result === "ok" ? { id, awaitingHandoff: true } : null;
+      },
+    },
+  });
+  ipc.registerIpcHandlers();
+  const detach = (patch = {}) => handlers.get("minicode:window:detachTarget")(sender(primary), { kind: "browser", ...request, ...patch });
+  for (const patch of [{ viewId: undefined }, { viewId: "gone" }, { conversationId: "different" }, { url: request.url + "?changed" }]) {
+    await assert.rejects(detach(patch), /no longer available/);
+  }
+  result = "busy";
+  await assert.rejects(detach(), /no longer available/);
+  assert.equal(created.length, 1);
+  for (result of ["stale", "destroyed"]) {
+    await assert.rejects(detach(), /Unable to move/);
+    assert.equal(created.at(-1).deferShow, true);
+    assert.equal(closed.at(-1).windowInstanceId, created.at(-1).windowInstanceId);
+    assert.equal(manager.getMainWindows().length, 1);
+    assert.equal(dispatched.length, 0);
+    assert.equal(primary.isDestroyed(), false);
+  }
+  result = "ok";
+  const moved = await detach();
+  assert.equal(moved.transferred, true);
+  const receiver = manager.getWindowByInstanceId(moved.windowInstanceId);
+  assert.equal(dispatched[0][1], receiver);
+  const restore = () => handlers.get("minicode:window:restoreDetachedTarget")(sender(receiver), { ...request, closeWindow: true });
+  for (result of ["stale", "destroyed", "busy"]) {
+    assert.equal((await restore()).restored, false);
+    assert.equal(receiver.isDestroyed(), false);
+    assert.equal(primary.isDestroyed(), false);
+    assert.equal(dispatched.length, 1);
+  }
+  primary.destroy();
+  result = "stale";
+  assert.equal((await restore()).restored, false);
+  assert.equal(manager.getMainWindows().length, 1);
+  assert.equal(receiver.isDestroyed(), false);
+  result = "ok";
+  assert.equal((await restore()).transferred, true);
+  assert.equal(receiver.isDestroyed(), true);
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1][0].viewId, request.viewId);
+});
+
 test("DESKTOP-03 & W9FDR-05: detachTarget preserves initialWorkspaceRoot, remote POSIX/URI paths, detached mode, per-window deep links, and focusSource/restoreDetachedTarget", async (t) => {
   const { manager } = windowFixture(t);
   const primary = await manager.createMainWindow();
