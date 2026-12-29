@@ -19,6 +19,7 @@ import {
   Target,
 } from "../lib/icons";
 import { createSourceIconFactory } from "../lib/source-icon";
+import { BrowserLinkIcon } from "../lib/destination-icons";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useAppStore } from "../stores";
@@ -155,9 +156,18 @@ const sidebarIconProps = { size: 16, strokeWidth: 1.5 } as const;
 
 // Codex desktop right-panel artwork (dF4T wbR / aqqU / cciB).
 const rightPanelSourceIcon = createSourceIconFactory({
+  // Codex 49173, ckxx.r → zeOu.wQ / mx / Hh → 953835.37b8cf3858.js (edsq, xNYb, H0Dg).
   "folder-on-folder-light-16": {
     viewBox: "0 0 16 16",
-    body: "<path d=\"M7.60791 1.47461C8.06198 1.47464 8.50506 1.61631 8.87549 1.87891L9.53662 2.34766C9.72953 2.48444 9.96128 2.55852 10.1978 2.55859H12.9995C14.2099 2.55859 15.1919 3.53958 15.1919 4.75V9C15.1919 10.2104 14.2099 11.1914 12.9995 11.1914H11.8589V11.667C11.8587 12.8773 10.8768 13.8584 9.6665 13.8584H3.00049C1.79017 13.8584 0.808271 12.8773 0.808105 11.667V6.33398C0.808105 5.12356 1.79006 4.1416 3.00049 4.1416H4.14111V3.66699C4.14111 2.45669 5.12324 1.47481 6.3335 1.47461H7.60791ZM3.00049 5.19238C2.36996 5.19238 1.85889 5.70346 1.85889 6.33398V11.667C1.85905 12.2974 2.37006 12.8086 3.00049 12.8086H9.6665C10.2969 12.8086 10.8079 12.2974 10.8081 11.667V7.41699C10.8081 6.78647 10.297 6.27539 9.6665 6.27539H6.86475C6.41064 6.27539 5.96763 6.1337 5.59717 5.87109L4.93506 5.40234C4.7421 5.26554 4.51144 5.19241 4.2749 5.19238H3.00049ZM6.3335 2.52539C5.70314 2.52559 5.19189 3.03659 5.19189 3.66699V4.34375C5.31402 4.4001 5.43168 4.46733 5.54248 4.5459L6.20361 5.01465C6.39659 5.15144 6.6282 5.22559 6.86475 5.22559H9.6665C10.8769 5.22559 11.8589 6.20657 11.8589 7.41699V10.1416H12.9995C13.63 10.1416 14.1411 9.63052 14.1411 9V4.75C14.1411 4.11947 13.63 3.6084 12.9995 3.6084H10.1978C9.74372 3.60832 9.30057 3.46671 8.93018 3.2041L8.26807 2.73535C8.07516 2.59866 7.84434 2.52542 7.60791 2.52539H6.3335Z\" fill-rule=\"evenodd\" clip-rule=\"evenodd\" fill=\"currentColor\"/>",
+    body: "<path d=\"M7.6125 1.475c0.45 0 0.8875 0.1375 1.2625 0.4l0.6625 0.475c0.1875 0.1375 0.425 0.2125 0.6625 0.2125h2.8c1.2125 0 2.1875 0.975 2.1875 2.1875v4.25c0 1.2125-0.975 2.1875-2.1875 2.1875h-1.1375v0.475c0 1.2125-0.9875 2.2-2.2 2.2h-6.6625c-1.2125 0-2.1875-0.9875-2.1875-2.2v-5.325c0-1.2125 0.975-2.2 2.1875-2.2h1.1375v-0.475c0-1.2 0.9875-2.1875 2.2-2.1875h1.275zM3 5.1875c-0.625 0-1.1375 0.5125-1.1375 1.15v5.325c0 0.6375 0.5125 1.15 1.1375 1.15h6.6625c0.6375 0 1.15-0.5125 1.15-1.15v-4.25c0-0.625-0.5125-1.1375-1.15-1.1375h-2.8c-0.45 0-0.9-0.1375-1.2625-0.4l-0.6625-0.475c-0.2-0.1375-0.425-0.2125-0.6625-0.2125h-1.275zM6.3375 2.525c-0.6375 0-1.15 0.5125-1.15 1.1375v0.6875c0.125 0.05 0.25 0.1125 0.35 0.2l0.6625 0.4625c0.2 0.1375 0.425 0.2125 0.6625 0.2125h2.8c1.2125 0 2.2 0.9875 2.2 2.1875v2.725h1.1375c0.625 0 1.1375-0.5125 1.1375-1.1375v-4.25c0-0.625-0.5125-1.1375-1.1375-1.1375h-2.8c-0.4625 0-0.9-0.15-1.275-0.4125l-0.6625-0.4625c-0.1875-0.1375-0.4125-0.2125-0.65-0.2125h-1.275z\" fill-rule=\"evenodd\" clip-rule=\"evenodd\" fill=\"currentColor\"/>",
+  },
+  "plus-minus-square-light-16": {
+    viewBox: "0 0 16 16",
+    body: "<path d=\"M9.6625 10.1375c0.3 0 0.525 0.2375 0.525 0.525 0 0.3-0.2375 0.525-0.525 0.525h-3.325c-0.3 0-0.525-0.225-0.525-0.525 0-0.2875 0.225-0.525 0.525-0.525h3.325z\" fill=\"currentColor\"/> <path d=\"M8 4.475c0.2875 0 0.525 0.2375 0.525 0.525v1.1375h1.1375c0.3 0 0.525 0.2375 0.525 0.525 0 0.3-0.2375 0.525-0.525 0.525h-1.1375v1.15c0 0.2875-0.2375 0.525-0.525 0.525-0.2875 0-0.525-0.2375-0.525-0.525v-1.15h-1.1375c-0.3 0-0.525-0.225-0.525-0.525 0-0.2875 0.225-0.525 0.525-0.525h1.1375v-1.1375c0-0.2875 0.2375-0.525 0.525-0.525z\" fill=\"currentColor\"/> <path fill-rule=\"evenodd\" clip-rule=\"evenodd\" d=\"M11.4625 2.1375c1.325 0 2.4 1.075 2.4 2.4v6.925c0 1.325-1.075 2.4-2.4 2.4h-6.925c-1.325 0-2.4-1.075-2.4-2.4v-6.925c0-1.325 1.075-2.4 2.4-2.4h6.925zM4.5375 3.1875c-0.75 0-1.35 0.6-1.35 1.35v6.925c0 0.75 0.6 1.35 1.35 1.35h6.925c0.75 0 1.35-0.6 1.35-1.35v-6.925c0-0.75-0.6-1.35-1.35-1.35h-6.925z\" fill=\"currentColor\"/>",
+  },
+  "terminal-light-16": {
+    viewBox: "0 0 16 16",
+    body: "<path d=\"M11 8.975c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-2.3375c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h2.3375z\" fill=\"currentColor\"/> <path d=\"M4.8 6.125c0.2-0.2 0.5375-0.2 0.7375 0l1.3875 1.3875c0.2625 0.2625 0.2625 0.7125 0 0.975l-1.3875 1.3875c-0.2 0.2-0.5375 0.2-0.7375 0-0.2125-0.2125-0.2125-0.5375 0-0.75l1.125-1.125-1.125-1.125c-0.2125-0.2125-0.2125-0.5375 0-0.75z\" fill=\"currentColor\"/> <path d=\"M11.1125 1.8125c0.375 0 0.625 0 0.8375 0.025 1.1375 0.1875 2.025 1.075 2.2125 2.2125 0.025 0.2125 0.025 0.4625 0.025 0.8375v6.225c0 0.375 0 0.625-0.025 0.8375-0.1875 1.1375-1.075 2.025-2.2125 2.2125-0.2125 0.025-0.4625 0.025-0.8375 0.025h-6.225c-0.375 0-0.625 0-0.8375-0.025-1.1375-0.1875-2.025-1.075-2.2125-2.2125-0.025-0.2125-0.025-0.4625-0.025-0.8375v-6.225c0-0.375 0-0.625 0.025-0.8375 0.1875-1.1375 1.075-2.025 2.2125-2.2125 0.2125-0.025 0.4625-0.025 0.8375-0.025h6.225zM4.8875 2.8625c-0.4125 0-0.5625 0-0.675 0.0125-0.6875 0.1125-1.225 0.65-1.3375 1.3375-0.0125 0.1125-0.0125 0.2625-0.0125 0.675v6.225c0 0.4125 0 0.5625 0.0125 0.675 0.1125 0.6875 0.65 1.225 1.3375 1.3375 0.1125 0.0125 0.2625 0.0125 0.675 0.0125h6.225c0.4125 0 0.5625 0 0.675-0.0125 0.6875-0.1125 1.225-0.65 1.3375-1.3375 0.0125-0.1125 0.0125-0.2625 0.0125-0.675v-6.225c0-0.4125 0-0.5625-0.0125-0.675-0.1125-0.6875-0.65-1.225-1.3375-1.3375-0.1125-0.0125-0.2625-0.0125-0.675-0.0125h-6.225z\" fill-rule=\"evenodd\" clip-rule=\"evenodd\" fill=\"currentColor\"/>",
   },
   // Desktop 26.1218.51550: 284889.cd70911e82.js side-chat → zeOu.mY → 953835.37b8cf3858.js ImhZ.m.
   "plus-chat-bubble-right-light-16": {
@@ -178,9 +188,11 @@ const rightPanelSourceIcon = createSourceIconFactory({
   },
 });
 
-// 896337 new-tab actions resolve bVeK.V37 / bVeK.oKy to this artwork.
+// Codex 49173 new-tab launcher, ckxx.r in 284889.cd70911e82.js.
 const NewTabFilesIcon = rightPanelSourceIcon(["folder-on-folder-light-16"]);
 const NewTabSideChatIcon = rightPanelSourceIcon(["plus-chat-bubble-right-light-16"]);
+const NewTabChangesIcon = rightPanelSourceIcon(["plus-minus-square-light-16"]);
+const NewTabTerminalIcon = rightPanelSourceIcon(["terminal-light-16"]);
 const SubagentRobot = rightPanelSourceIcon(["robot-light-16"]);
 // Codex 49173 HYDi.J, dglp.E and OJJM.K. The new section icon uses the
 // same 16px plus as the workspace tab and its launcher.
@@ -218,6 +230,7 @@ const LazyDiagnosticsTab = lazy(() =>
 const LazySchedulerTab = lazy(() => import("../overlays/SchedulerTab").then(module => ({ default: module.SchedulerTab })));
 const LazySideChatPanel = lazy(() => import("../panels/SideChatPanel").then(module => ({ default: module.SideChatPanel })));
 const LazyNewTabPage = lazy(() => import("./NewTabPage").then(module => ({ default: module.NewTabPage })));
+const LazyLauncherPreview = lazy(() => import("./NewTabPage").then(module => ({ default: module.NewTabArtifactPreview })));
 const LazyProposedPlanSidePanel = lazy(() => import("../panels/ProposedPlanSidePanel").then(module => ({ default: module.ProposedPlanSidePanel })));
 
 const MAX_SCOPED_TAB_ORDERS = 64;
@@ -365,6 +378,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     });
   }, []);
   const [openedPanelAnchor, setOpenedPanelAnchor] = useState<HTMLButtonElement | null>(null);
+  const [launcherAnchor, setLauncherAnchor] = useState<HTMLButtonElement | null>(null);
   const [renamingTab, setRenamingTab] = useState<{ scope: string; key: string; value: string } | null>(null);
   const [tabActionWidths, setTabActionWidths] = useState<Record<string, number>>({});
   const [tabMenu, setTabMenu] = useState<{ key: string; x: number; y: number } | null>(null);
@@ -464,16 +478,22 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   const setActiveTab = initialTab === undefined ? setRightStackTab : setLocalTab;
   useEffect(() => {
     setOpenedPanelAnchor(null);
+    setLauncherAnchor(null);
     setTabMenu(null);
     setRenamingTab(null);
     cancelTabFocus();
   }, [ownerVisible, conversationId, tabScopeKey]);
+  useEffect(() => {
+    setLauncherAnchor(null);
+  }, [activeTab, pendingConversationSwitchId, workingDirectory]);
 
   const subagents = useAppStore((s) => s.subagents);
   const activePreviewArtifact = useAppStore((s) => selectActiveConversationPreview(s).previewArtifact);
   const previewSurfaceArtifact = useAppStore((s) => selectPreviewSurface(s).previewArtifact);
   const diffReview = useAppStore((s) => s.diffReview);
   const gitChanges = useAppStore((s) => s.gitChanges);
+  const gitWorkspace = useAppStore((s) => Boolean(s.workingDirectory
+    && (s.workspaceGit?.isGitRepo ?? s.gitChanges.isGitRepo ?? s.workspaceGit?.branch)));
   const mcpServers = useAppStore((s) => s.mcpServers);
   const runningSubagents = useMemo(() => projectAgentViews(subagents).filter((agent) => agent.status === "running").length, [subagents]);
   const mcpErrors = mcpServers.filter(mcpServerNeedsAttention).length;
@@ -1291,12 +1311,12 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   // Codex new tab page: the chosen destination replaces the new tab in place.
   const newTabActions: NewTabAction[] = [
     { id: "sidechat", title: tr("侧边聊天"), keyboardShortcut: formatShortcutForDisplay(shortcutBindings.openSideChat), icon: <NewTabSideChatIcon {...sidebarIconProps} /> },
-    { id: "diff", title: tr("变更"), keyboardShortcut: formatShortcutForDisplay(shortcutBindings.toggleDiff), icon: <FileDiff {...sidebarIconProps} /> },
-    { id: "terminal", title: tr("终端"), keyboardShortcut: formatShortcutForDisplay(shortcutBindings.terminal), icon: <TerminalSquare {...sidebarIconProps} /> },
-    { id: "files", title: tr("文件"), keyboardShortcut: formatShortcutForDisplay(shortcutBindings.globalSearch), icon: <NewTabFilesIcon {...sidebarIconProps} /> },
+    { id: "diff", title: tr("变更"), keyboardShortcut: formatShortcutForDisplay(shortcutBindings.openReviewTab), icon: <NewTabChangesIcon {...sidebarIconProps} /> },
+    { id: "terminal", title: tr("终端"), keyboardShortcut: formatShortcutForDisplay(shortcutBindings.terminal), icon: <NewTabTerminalIcon {...sidebarIconProps} /> },
+    { id: "files", title: isEn ? "Files" : tr("文件"), keyboardShortcut: formatShortcutForDisplay(shortcutBindings.fileTree), icon: <NewTabFilesIcon {...sidebarIconProps} /> },
     ...(appMode === "code" && initialTab === undefined ? [{ id: "browse-directory", title: tr("浏览另一目录…"), menuOnly: true,
       icon: <NewTabFilesIcon {...sidebarIconProps} /> }] : []),
-    { id: "browser", title: tr("浏览器"), isDefaultShortcut: false, icon: <Globe2 {...sidebarIconProps} /> },
+    { id: "browser", title: tr("浏览器"), isDefaultShortcut: false, keyboardShortcut: formatShortcutForDisplay(shortcutBindings.browserTab), icon: <BrowserLinkIcon {...sidebarIconProps} /> },
     { id: "bottom-terminal", title: tr("打开底部终端"), menuOnly: true, keyboardShortcut: formatShortcutForDisplay(shortcutBindings.bottomPanel), icon: <TerminalSquare {...sidebarIconProps} /> },
   ];
   const isConnected = useAppStore((s) => s.isConnected);
@@ -1347,11 +1367,33 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
         };
       });
   }, [artifactDigest, visible, conversationId, isConnected, pendingConversationSwitchId, wsSessionId]);
-  const openNewTabArtifact = (artifact: NewTabArtifact) => {
+  const openNewTabArtifact = (artifact: NewTabArtifact, replaceNewTab = true) => {
     if (!openArtifactPreview({ artifactId: artifact.artifactId, name: artifact.title, kind: artifact.kind, mediaType: artifact.mediaType,
       conversationId: conversationId || undefined })) return;
-    setOpenTabIds(current => current.filter(value => value !== "newtab"));
+    if (replaceNewTab) setOpenTabIds(current => current.filter(value => value !== "newtab"));
   };
+  // 11550 p4D9.p opens Jlvt.C on contextmenu. Its panel-launcher actions
+  // leave any existing new-tab page in place, unlike picking from that page.
+  const openLauncherAction = (tab: StackTab) => {
+    if (!tabFocusOwnerVisibleRef.current || tabScopeKeyRef.current !== tabScopeKey
+      || useAppStore.getState().pendingConversationSwitchId) return;
+    const hasTerminal = terminalPanelRef.current !== null;
+    if (tab === "files" || tab === "browser" || tab === "terminal") {
+      flushSync(() => {
+        setLauncherAnchor(null);
+        activateTab(tab);
+      });
+    } else activateTab(tab);
+    if (tab === "browser") openNewBrowserTab();
+    if (tab === "terminal" && hasTerminal) void terminalPanelRef.current?.create();
+    if (tab === "sidechat") {
+      suppressSideChatOpenFocusRef.current = false;
+      requestSideChatComposerFocus();
+    }
+  };
+  const launcherOrder: StackTab[] = gitWorkspace
+    ? ["diff", "terminal", "browser", "files", "sidechat"]
+    : ["files", "sidechat", "browser", "diff", "terminal"];
   const chooseNewTabAction = (id: string) => {
     if (id === "browse-directory") {
       void pickFilesBrowserDirectory().then(accepted => { if (accepted) chooseNewTabAction("files"); })
@@ -1374,8 +1416,12 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       : current.map(value => value === "newtab" ? tab : value));
     setTabOrderByScope(previous => replaceScopedTabOrderKey(previous, scope, "newtab", tab));
     if (tab === "sidechat") useAppStore.getState().setRightStackTab("sidechat");
-    setActiveTab(tab);
-    if (tab === "browser") openNewBrowserTab();
+    // A retained blank tab focuses its address synchronously on a new request.
+    // Commit the visible owner before dispatching it.
+    if (tab === "browser") {
+      flushSync(() => setActiveTab(tab));
+      openNewBrowserTab();
+    } else setActiveTab(tab);
   };
   const openNewTabFile = (file: { path: string; name: string }) => {
     const state = useAppStore.getState();
@@ -1631,9 +1677,19 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
             <HeaderShortcutTip title={addTabLabel} bindings={activeTab === "terminal" ? shortcutBindings.terminal : shortcutBindings.browserTab} delayDuration={250}>
               <button
                 type="button"
-                onClick={() => { setOpenedPanelAnchor(null); if (activeTab === "terminal") void terminalPanelRef.current!.create(); else activateTab("newtab"); }}
+                onClick={() => { setLauncherAnchor(null); setOpenedPanelAnchor(null); if (activeTab === "terminal") void terminalPanelRef.current!.create(); else activateTab("newtab"); }}
+                onContextMenu={event => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (pendingConversationSwitchId) return;
+                  setOpenedPanelAnchor(null);
+                  setTabMenu(null);
+                  setLauncherAnchor(event.currentTarget);
+                }}
                 disabled={activeTab === "terminal" && !terminalPanelRef.current}
                 aria-label={addTabLabel}
+                aria-haspopup="menu"
+                aria-expanded={launcherAnchor !== null}
                 className="mc-sidebar-right-action mc-sidebar-right-action-add mc-icon-button mc-panel-toolbar-button"
               >
                 <NewTabIcon />
@@ -1767,6 +1823,30 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
           </button>
         </div>
       )}
+      {ownerVisible && launcherAnchor && !pendingConversationSwitchId && <ContextMenu
+        position={{ x: 0, y: 0 }} anchor={launcherAnchor} returnFocusTo={launcherAnchor} align="start"
+        ariaLabel={addTabLabel} compactDropdown="pointer" className="mc-panel-tab-launcher"
+        onClose={() => setLauncherAnchor(null)}
+        items={[
+          ...launcherOrder.flatMap(tab => {
+            if ((tab === "files" || tab === "terminal") && !workingDirectory) return [];
+            if (tab === "sidechat" && !conversationId) return [];
+            if (tab === "diff" && !gitWorkspace && !gitChangeCount) return [];
+            const action = newTabActions.find(candidate => candidate.id === tab);
+            return action ? [{ id: tab, label: action.title, icon: action.icon, shortcut: action.keyboardShortcut,
+              onClick: () => openLauncherAction(tab) }] : [];
+          }),
+          ...(newTabArtifacts.length ? [
+            { label: "", separator: true },
+            { label: isEn ? "Suggested" : tr("推荐"), sectionHeader: true },
+            ...newTabArtifacts.map(artifact => ({
+              id: `artifact:${artifact.artifactId}`, label: artifact.title,
+              icon: <Suspense fallback={<FileText size={16} />}><LazyLauncherPreview artifact={artifact} compact /></Suspense>,
+              onClick: () => openNewTabArtifact(artifact, false),
+            })),
+          ] : []),
+        ]}
+      />}
       {ownerVisible && openedPanelAnchor && <ContextMenu
         position={{ x: 0, y: 0 }} anchor={openedPanelAnchor} returnFocusTo={openedPanelAnchor} side="bottom" align="end"
         onClose={() => setOpenedPanelAnchor(null)}

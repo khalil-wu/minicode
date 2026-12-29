@@ -1435,6 +1435,30 @@ html[data-theme="dark"] .mc-sidebar-right {
   background: light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent),
                          color-mix(in oklab, var(--text-primary) 16%, transparent));
 }
+/* Codex 49173 p4D9 → G6yb.A (panel width), Jlvt.C with xs action icons. */
+.context-menu-surface.mc-panel-tab-launcher[role="menu"] {
+  width: var(--dropdown-overlay-panel-width, 280px);
+  border-radius: 16px;
+  --surface-hover: var(--codex-background-secondary-ghost-hover);
+  --mc-menu-item-font-size: var(--text-sm);
+  --mc-font-caption: var(--text-xs);
+  --text-muted: var(--codex-text-foreground-tertiary);
+  --border-subtle: var(--codex-border-default);
+  font-weight: 430;
+  corner-shape: round;
+}
+.context-menu-surface.mc-panel-tab-launcher[role="menu"] .mc-menu-item {
+  border-radius: 12px;
+  font-weight: inherit;
+  corner-shape: round;
+}
+.context-menu-surface.mc-panel-tab-launcher .mc-menu-shortcut {
+  line-height: 1.333333333;
+}
+.context-menu-surface.mc-panel-tab-launcher .mc-menu-leading-icon img {
+  border-radius: 4px;
+  object-fit: cover;
+}
 #root .mc-panel-toolbar-button:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--codex-ring-secondary);

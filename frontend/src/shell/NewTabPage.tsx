@@ -117,7 +117,7 @@ function SortableShortcutCard({ action, pinned, onToggle, moveLabel }: {
   </div>;
 }
 
-function NewTabArtifactPreview({ artifact }: { artifact: NewTabArtifact }) {
+export function NewTabArtifactPreview({ artifact, compact = false }: { artifact: NewTabArtifact; compact?: boolean }) {
   const [retryAttempt, setRetryAttempt] = useState(0);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
@@ -131,13 +131,16 @@ function NewTabArtifactPreview({ artifact }: { artifact: NewTabArtifact }) {
     : "";
 
   if (!resolvedSrc || failedSrc === resolvedSrc) {
-    return <FileTreeIcon name={artifact.title} size={20} />;
+    return <FileTreeIcon name={artifact.title} size={compact ? 16 : 20} />;
   }
 
   return (
     <img
       src={resolvedSrc}
       alt=""
+      referrerPolicy="no-referrer"
+      width={compact ? 18 : undefined}
+      height={compact ? 18 : undefined}
       onLoad={() => setFailedSrc(null)}
       onError={() => {
         if (retryAttempt < 1 && !isInlineImageResourceUrl(artifact.url)) {

@@ -7,6 +7,7 @@ import type { TerminalPanelHandle, TerminalPanelProps } from "../panels/Terminal
 import type { BrowserPanelHandle, BrowserPanelProps } from "../panels/BrowserPanel";
 import { createPortal } from "react-dom";
 import { openNewSideChat, reopenSideChatThread, setSkipSideChatCloseConfirm } from "../chat/open-side-chat";
+import { acknowledgeBrowserRequest, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 import { registerComposerPromptInput } from "../composer/composer-prompt-input";
 
 const {
@@ -2628,6 +2629,108 @@ describe("SidebarRight activity", () => {
 
     expect(screen.getByText("Diff panel")).toBeTruthy();
     expect(useAppStore.getState().rightStackTab).toBe("diff");
+  });
+
+  it("opens the panel launcher on secondary click, navigates actions, and restores focus on Escape", async () => {
+    useAppStore.setState({ conversationId: "launcher", rightStackTab: "diff", draft: "Original draft" });
+    render(<SidebarRight />);
+    const trigger = screen.getByRole("button", { name: "新标签页" });
+    expect(fireEvent.contextMenu(trigger)).toBe(false);
+    const menu = screen.getByRole("menu", { name: "新标签页" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(menu);
+    const actions = within(menu).getAllByRole("menuitem");
+    expect(actions.map(item => item.querySelector(".truncate")?.textContent)).toEqual(["变更", "终端", "浏览器", "文件", "侧边聊天"]);
+    expect(actions[2].querySelector(".mc-menu-shortcut")?.textContent).toMatch(/(?:⌘|Ctrl\+)T/);
+    expect(actions[3].querySelector(".mc-menu-shortcut")?.textContent).toMatch(/(?:⇧⌘|Ctrl\+Shift\+)E/);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(actions[0]);
+    fireEvent.keyDown(actions[0], { key: "End" });
+    expect(document.activeElement).toBe(actions.at(-1));
+    fireEvent.keyDown(actions.at(-1)!, { key: "Home" });
+    fireEvent.keyDown(actions[0], { key: "ArrowUp" });
+    expect(document.activeElement).toBe(actions[0]);
+    fireEvent.keyDown(actions[0], { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+    expect(useAppStore.getState()).toMatchObject({ rightStackTab: "diff", draft: "Original draft" });
+    fireEvent.contextMenu(trigger);
+    act(() => useAppStore.setState({ pendingConversationSwitchId: "another" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.contextMenu(trigger);
+    expect(screen.queryByRole("menu")).toBeNull();
+    act(() => useAppStore.setState({ pendingConversationSwitchId: null, conversationId: null, workingDirectory: "", workspaceGit: null }));
+    expect(trigger.isConnected).toBe(false);
+    fireEvent.contextMenu(screen.getByRole("button", { name: "新标签页" }));
+    expect(within(screen.getByRole("menu")).getAllByRole("menuitem")).toHaveLength(1);
+    expect(screen.getByRole("menuitem", { name: "浏览器" })).toBeTruthy();
+  });
+
+  it("uses the current owner for launcher actions without replacing a new-tab page", async () => {
+    useAppStore.setState({ conversationId: "launcher-browser", rightStackTab: "newtab", draft: "Preserve", workspaceGit: null });
+    render(<SidebarRight />);
+    const original = await screen.findByRole("tab", { name: "打开新标签页" });
+    const open = () => {
+      fireEvent.contextMenu(screen.getByRole("button", { name: "新标签页" }));
+      return within(screen.getByRole("menu"));
+    };
+    const launcher = open();
+    expect(launcher.getAllByRole("menuitem").map(el => el.querySelector(".truncate")?.textContent)).toEqual(["文件", "侧边聊天", "浏览器", "终端"]);
+    fireEvent.click(launcher.getByRole("menuitem", { name: "文件" }));
+    expect(useAppStore.getState().rightStackTab).toBe("files");
+    expect(screen.getByRole("tab", { name: "打开新标签页" })).toBe(original);
+    const requests: string[] = [];
+    const unsubscribe = subscribeBrowserRequests(request => {
+      if (request.conversationId !== "launcher-browser") return;
+      requests.push(request.kind);
+      acknowledgeBrowserRequest(request.id);
+    });
+    try {
+      fireEvent.click(open().getByRole("menuitem", { name: "浏览器" }));
+      await screen.findByRole("tab", { name: "浏览器" });
+      expect(requests).toEqual(["new"]);
+      expect(screen.getByRole("tab", { name: "打开新标签页" })).toBe(original);
+      expect(useAppStore.getState()).toMatchObject({ draft: "Preserve", rightStackTab: "browser", conversationId: "launcher-browser" });
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("sends the terminal launcher action to an already mounted terminal exactly once", async () => {
+    terminalFixtureCount = 1;
+    useAppStore.setState({ rightStackTab: "terminal", appMode: "cowork", activeTerminalSessionId: "fixture-terminal-1" });
+    render(<SidebarRight />);
+    const existing = await screen.findByRole("tab", { name: "终端 1" });
+    act(() => useAppStore.getState().setRightStackTab("diff"));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "新标签页" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "终端" }));
+    expect(terminalCreateMock).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("tab", { name: "终端 2" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "终端 1" })).toBe(existing);
+    expect(useAppStore.getState().rightStackTab).toBe("terminal");
+  });
+
+  it("opens a suggested artifact with the current owner and keeps the launcher independent of the new-tab page", async () => {
+    useAppStore.setState({
+      conversationId: "artifact-launcher", rightStackTab: "newtab",
+      conversations: [{ id: "artifact-launcher", title: "Artifact", updatedAt: "2026-01-01" }],
+      messages: [chatMessage({ id: "assistant-artifact", role: "assistant",
+        artifacts: [{ artifactId: "summary-42", kind: "file", summary: "summary.md", mediaType: "text/markdown" }],
+      })],
+    });
+    render(<SidebarRight />);
+    const original = await screen.findByRole("tab", { name: "打开新标签页" });
+    fireEvent.contextMenu(screen.getByRole("button", { name: "新标签页" }));
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getByText("推荐")).toBeTruthy();
+    fireEvent.click(menu.getByRole("menuitem", { name: "summary.md" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(useAppStore.getState().rightStackTab).toBe("preview");
+    expect(sendClientCommandAwaitResultMock).toHaveBeenCalledWith(expect.objectContaining({
+      type: "read_artifact", artifact_id: "summary-42", conversation_id: "artifact-launcher",
+    }), "read_artifact");
+    expect(screen.getByRole("tab", { name: "打开新标签页" })).toBe(original);
   });
 
   it("opens a browser from the Codex new tab page and keeps the previous panel mounted", () => {
