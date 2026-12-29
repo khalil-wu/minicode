@@ -48,8 +48,9 @@ def _machine_passphrase() -> bytes:
 class EnvVault:
     """Read the current index inside each credential operation's lock."""
 
-    def __init__(self, vault_path: Path | None = None) -> None:
+    def __init__(self, vault_path: Path | None = None, *, backend_factory: Callable | None = None) -> None:
         self._path = vault_path or VAULT_FILE
+        self._backend_factory = backend_factory
         self._entries: dict[str, _VaultEntry] = {}
         self._service = f"minicode:{hashlib.sha256(str(self._path.resolve()).encode()).hexdigest()[:20]}"
 
@@ -86,7 +87,7 @@ class EnvVault:
                 **({"value": entry.encrypted_value} if entry.encrypted_value else {}),
                 **({"salt": entry.salt} if entry.salt else {}),
             }
-        atomic_write_text(self._path, json.dumps(data, indent=2))
+        atomic_write_text(self._path, json.dumps(data, indent=2), mode=0o600)
 
     def set(self, name: str, value: str, *, description: str = "", scope: str = "global") -> None:
         self.set_many({name: (value, description, scope)})
@@ -94,9 +95,11 @@ class EnvVault:
     def set_many(
         self, changes: Mapping[str, tuple[str | None, str, str]], *,
         publish: Callable[[], Any] | None = None,
+        verify: bool = False,
+        before_publish: Callable[[], None] | None = None,
     ) -> Any:
         """Commit one credential family; None removes a member of the family."""
-        keyring, credential_errors, PasswordDeleteError = load_credential_backend()
+        keyring, credential_errors, PasswordDeleteError = (self._backend_factory or load_credential_backend)()
         with file_mutation_locks([self._path]):
             self._load_unlocked()
             original_index = self._path.read_bytes() if self._path.exists() else None
@@ -105,6 +108,7 @@ class EnvVault:
             except credential_errors as exc:
                 raise VaultReadError("OS credential store could not read the previous credential family") from exc
             rollback_values: dict[str, str | None] = {}
+            publishing = False
             try:
                 for name, (value, description, scope) in changes.items():
                     # A replacement may remove the old item before failing.
@@ -122,6 +126,13 @@ class EnvVault:
                     else:
                         keyring.set_password(self._service, name, value)
                         self._entries[name] = _VaultEntry(description=description, scope=scope)
+                if verify:
+                    for name, (value, _, _) in changes.items():
+                        if keyring.get_password(self._service, name) != value:
+                            raise VaultWriteError("Credential store did not retain the requested value")
+                if before_publish is not None:
+                    before_publish()
+                publishing = True
                 self._save_unlocked()
                 return publish() if publish is not None else None
             except Exception as failure:
@@ -138,13 +149,13 @@ class EnvVault:
                     except credential_errors as exc:
                         rollback_errors.append(exc)
                 try:
-                    if original_index is None:
-                        if self._path.exists():
-                            self._path.unlink()
-                    else:
+                    # Don't overwrite a concurrent replacement before publication.
+                    if publishing and original_index is None:
+                        self._path.unlink(missing_ok=True)
+                    elif publishing:
                         current_index = self._path.read_bytes() if self._path.exists() else None
                         if current_index != original_index:
-                            atomic_write_text(self._path, original_index.decode("utf-8"))
+                            atomic_write_text(self._path, original_index.decode("utf-8"), mode=0o600)
                     self._load_unlocked()
                 except (OSError, VaultReadError) as exc:
                     rollback_errors.append(exc)
@@ -167,7 +178,7 @@ class EnvVault:
             return self._get_unlocked(name, entry)
 
     def _get_unlocked(self, name: str, entry: _VaultEntry) -> str | None:
-        keyring, credential_errors, _ = load_credential_backend()
+        keyring, credential_errors, _ = (self._backend_factory or load_credential_backend)()
         try:
             value = keyring.get_password(self._service, name)
             if value is not None:
