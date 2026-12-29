@@ -42,6 +42,17 @@ test("long chat navigation lands on measured prompts and restores bookmark focus
   };
 
   await expect(marker(99)).toBeAttached();
+  // No wheel or key input should be needed when a late measured row above
+  // the viewport changes the virtual height of a freshly opened transcript.
+  await expect.poll(() => scroll.evaluate(async viewport => {
+    for (let frame = 0; frame < 8; frame++) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      const latest = viewport.querySelector('[data-message-id="user-99"]');
+      if (!latest || latest.getBoundingClientRect().top >= viewport.getBoundingClientRect().bottom
+        || Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop) > 1) return false;
+    }
+    return true;
+  })).toBe(true);
   await scroll.hover();
   await page.mouse.wheel(0, 10000);
   await expect(marker(99)).toHaveAttribute("aria-current", "true");
