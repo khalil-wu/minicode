@@ -380,7 +380,7 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
 .mc-sidebar-heading-actions > .mc-icon-button { --mc-icon-button-size: 28px; }
 /* RSO8 with the page surface sets the navigation row to --height-toolbar
    (46px). The embedded and floating navigation use the smaller header. */
-.mc-desktop-shell[data-native-titlebar="true"] .mc-sidebar-left[data-sidebar-navigation-root="threads"][data-embedded="false"] .mc-sidebar-heading {
+.mc-desktop-shell[data-native-titlebar="true"] .mc-sidebar-left[data-sidebar-navigation-root="threads"][data-embedded="false"]:not([data-app-shell-floating-left-panel]) .mc-sidebar-heading {
   --sidebar-navigation-header-height: 46px;
   position: relative;
   z-index: var(--z-sticky);
@@ -738,6 +738,42 @@ html[data-theme="dark"] .workbench-empty-state {
     width var(--transition-panel-sidebar),
     opacity var(--transition-panel-sidebar),
     border-color var(--transition-fast);
+}
+
+/* Codex Desktop 49173 RSO8.nm, c1686baad7bb.css --elevation-sidebar.
+   The floating panel overlays the page. Only the pinned panel takes flex space. */
+.mc-desktop-shell[data-native-titlebar="true"]:has([data-app-shell-floating-left-panel]) > .mc-header { z-index: 41; }
+.mc-header > .mc-header-start[aria-hidden="true"] { visibility: hidden; }
+.mc-sidebar-left[data-app-shell-floating-left-panel] {
+  --native-sidebar-background: var(--surface-base);
+  --elevation-sidebar: 0 0 0 .5px var(--codex-border-strong), 0 3px 7.5px #00000008, 0 0 16px #00000005;
+  inset-block: calc(var(--app-shell-root-banner-height, 0px) + var(--app-shell-application-menu-height, 0px)) 0;
+  inset-inline-start: 0;
+  z-index: 42;
+  min-height: 0;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--elevation-sidebar);
+  transition: none;
+}
+.mc-desktop-shell:not([data-native-titlebar]) .mc-sidebar-left[data-app-shell-floating-left-panel] {
+  --app-shell-application-menu-height: var(--app-shell-header-height);
+}
+.mc-sidebar-left[data-app-shell-floating-left-panel] .mc-sidebar-left-viewport {
+  border-radius: inherit;
+}
+.mc-sidebar-left[data-app-shell-floating-left-panel] .mc-sidebar-left-resize-handle { margin-block: 0; }
+.mc-sidebar-left[data-app-shell-floating-left-panel] .mc-sidebar-left-resize-target { pointer-events: auto; }
+.mc-floating-sidebar-titlebar {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  height: var(--height-toolbar);
+  background: var(--codex-titlebar-tint, transparent);
+  -webkit-app-region: drag;
+}
+.mc-sidebar-left[data-app-shell-floating-left-panel] .mc-sidebar-heading {
+  --sidebar-navigation-header-height: 36px;
 }
 
 /* Clip the moving viewport. The navigation rows keep their expanded
@@ -1784,7 +1820,7 @@ html[data-theme="dark"] [aria-label="Agent is waiting for input"] section {
 }
 
 @media (max-width: 820px) {
-  .mc-sidebar-left[data-open="true"]:not([data-embedded="true"]) {
+  .mc-sidebar-left[data-open="true"]:not([data-embedded="true"], [data-app-shell-floating-left-panel]) {
     max-width: min(320px, 36vw);
   }
 }

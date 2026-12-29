@@ -1,6 +1,7 @@
 import { useI18n } from "../i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent, ReactNode } from "react";
+import type { MouseEvent, ReactNode, Ref } from "react";
+import { FloatingSidebarContext, useFloatingSidebar, useFloatingSidebarMotion } from "./floating-sidebar";
 import { AppearanceDisclosureDown } from "../lib/appearance-disclosure-source-icons";
 import { ActivityFilter, ActivityFilterBadge, Plugin } from "../lib/codex-source-icons";
 import { Check, Layers, Pin, Search, Settings, X } from "../lib/icons";
@@ -66,9 +67,11 @@ export function selectWorkbenchAppMode(mode: "cowork" | "code"): void {
 
 export const SidebarLeft = ({
   embedded = false,
+  floatingHeaderRef,
   onNavigate,
 }: {
   embedded?: boolean;
+  floatingHeaderRef?: Ref<HTMLDivElement>;
   onNavigate?: () => void;
 }) => {
   const { t: tr, locale, formatMessage } = useI18n();
@@ -138,7 +141,13 @@ export const SidebarLeft = ({
   const activityHint = activityView ? tr("关闭活动视图") : tr("查看活动");
   const activityLabel = !activityView && needsAttention ? tr("查看活动，有聊天需要关注") : activityHint;
   const modeTrigger = useRef<HTMLButtonElement>(null);
-  const { sidebarRef, isOpen, contentTotalWidth, resizeHandleProps } = useLeftSidebarResize({ embedded });
+  const settingsOpen = useAppStore(state => state.settingsOpen || state.modelsOpen);
+  const reducedMotion = useAppStore(state => state.reducedMotion);
+  const allowFloating = !embedded && !settingsOpen && appMode !== "code";
+  const { sidebarRef, isOpen: pinned, contentTotalWidth, resizeHandleProps } = useLeftSidebarResize({ embedded, floating: allowFloating });
+  const hover = useFloatingSidebar(allowFloating && !pinned, contentTotalWidth, resizeHandleProps.isResizing);
+  const floating = useFloatingSidebarMotion(sidebarRef, hover.open, allowFloating && !pinned, reducedMotion);
+  const isOpen = pinned || hover.open;
   useEffect(() => {
     if (!isOpen || skillsMarketplaceOpen) closeModeMenu();
     if (!isOpen) {
@@ -174,11 +183,15 @@ export const SidebarLeft = ({
   const navigationWidth = `${contentTotalWidth}px`;
   const ActivityIcon = !activityView && needsAttention ? ActivityFilterBadge : ActivityFilter;
   const scheduledLabel = isEn ? "Scheduled" : tr("定时任务");
-  const sidebarWidth = embedded ? "100%" : isOpen ? navigationWidth : "0px";
+  const sidebarWidth = embedded ? "100%" : isOpen || floating ? navigationWidth : "0px";
 
   return (
+    <FloatingSidebarContext.Provider value={hover.open ? hover.retain : null}>
     <aside
       ref={sidebarRef}
+      data-app-shell-floating-left-panel={floating || undefined}
+      data-testid={floating ? "app-shell-floating-left-panel" : undefined}
+      data-pip-obstacle={floating ? "app-shell-floating-left-panel" : undefined}
       className="mc-sidebar-left flex flex-col"
       data-sidebar-navigation-root={skillsMarketplaceOpen ? "catalog" : "threads"}
       data-sidebar-collapsed={isOpen ? undefined : ""}
@@ -186,11 +199,11 @@ export const SidebarLeft = ({
       data-embedded={embedded ? "true" : "false"}
       aria-hidden={!isOpen}
       style={{
-        position: "relative",
+        position: floating ? "fixed" : "relative",
         display: "flex",
         flexDirection: "column",
         overflow: "visible",
-        ...(isOpen ? { paddingInline: 0, paddingBottom: 0 } : { padding: 0 }),
+        ...(isOpen || floating ? { paddingInline: 0, paddingBottom: 0 } : { padding: 0 }),
         boxSizing: "border-box",
         width: sidebarWidth,
         minWidth: 0,
@@ -198,6 +211,7 @@ export const SidebarLeft = ({
         opacity: isOpen ? 1 : 0,
       }}
     >
+      {floating && floatingHeaderRef && <div ref={floatingHeaderRef} className="mc-floating-sidebar-titlebar" />}
       <div className="mc-sidebar-left-viewport">
       <div className="mc-sidebar-left-inner" style={{ width: embedded ? "100%" : navigationWidth }}>
       <div className="mc-sidebar-heading">
@@ -370,7 +384,7 @@ export const SidebarLeft = ({
       </div>
       </div>
       {isOpen && !skillsMarketplaceOpen && modeMenu && <SidebarModeMenu menu={modeMenu} mode={appMode === "code" ? "code" : "cowork"} onClose={closeModeMenu} onRestoreFocus={() => {
-        const stillOpen = embedded || useAppStore.getState().leftSidebarWidth > 0;
+        const stillOpen = embedded || hover.open || useAppStore.getState().leftSidebarWidth > 0;
         if (stillOpen) modeTrigger.current?.focus();
         else {
           const toggle = document.querySelector<HTMLButtonElement>(".mc-header-start button:not([aria-haspopup])")
@@ -392,6 +406,7 @@ export const SidebarLeft = ({
         />
       )}
     </aside>
+    </FloatingSidebarContext.Provider>
   );
 };
 

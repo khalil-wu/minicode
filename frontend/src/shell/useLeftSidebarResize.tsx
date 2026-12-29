@@ -12,6 +12,7 @@ type SidebarDrag = {
   nextWidth: number;
   frame: number | null;
   didMove: boolean;
+  floating: boolean;
 };
 
 function releaseDrag(drag: SidebarDrag) {
@@ -46,9 +47,10 @@ export function effectiveLeftSidebarWidth(
   );
 }
 
-export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
+export function useLeftSidebarResize({ embedded = false, collapsible = true, floating = false }: {
   embedded?: boolean;
   collapsible?: boolean;
+  floating?: boolean;
 } = {}) {
   const leftSidebarWidth = useAppStore(state => state.leftSidebarWidth);
   const leftSidebarExpandedWidth = useAppStore(state => state.leftSidebarExpandedWidth);
@@ -61,7 +63,8 @@ export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
   const [isResizing, setIsResizing] = useState(false);
   const minimumWidth = LEFT_SIDEBAR_MIN_WIDTH;
   const isOpen = embedded || !collapsible || leftSidebarWidth > 0;
-  const dualSidebarMaxWidth = leftSidebarDualMaxWidth(shellWidth, rightPanelOpen, rightPanelExpanded, embedded);
+  const floatingResize = floating && !isOpen;
+  const dualSidebarMaxWidth = leftSidebarDualMaxWidth(shellWidth, rightPanelOpen, rightPanelExpanded, embedded || floatingResize);
   const totalWidth = effectiveLeftSidebarWidth(leftSidebarWidth, shellWidth, minimumWidth, {
     rightPanelOpen,
     rightPanelExpanded,
@@ -92,13 +95,13 @@ export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
       // Electron's page zoom already expresses clientX in Chromium CSS pixels.
       const width = drag.width + drag.direction * (event.clientX - drag.x);
       const effectiveMin = Math.min(minimumWidth, dualSidebarMaxWidth);
-      drag.nextWidth = collapsible && width < effectiveMin / 2 ? 0 : Math.max(effectiveMin, Math.min(width, dualSidebarMaxWidth));
+      drag.nextWidth = collapsible && !drag.floating && width < effectiveMin / 2 ? 0 : Math.max(effectiveMin, Math.min(width, dualSidebarMaxWidth));
     };
     const finish = () => {
       const drag = resizeRef.current;
       if (!drag) return;
       resizeRef.current = null;
-      if (drag.didMove) setLeftSidebarWidth(drag.nextWidth, { preserveCollapsed: !collapsible });
+      if (drag.didMove) setLeftSidebarWidth(drag.nextWidth, { preserveCollapsed: drag.floating || !collapsible });
       releaseDrag(drag);
       setIsResizing(false);
     };
@@ -116,9 +119,9 @@ export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
       // collapsible workspace batches subsequent previews until the next paint.
       const preview = () => {
         drag.frame = null;
-        setLeftSidebarWidth(drag.nextWidth, { persist: false, preserveCollapsed: !collapsible });
+        setLeftSidebarWidth(drag.nextWidth, { persist: false, preserveCollapsed: drag.floating || !collapsible });
       };
-      if (first || !collapsible) preview();
+      if (first || drag.floating || !collapsible) preview();
       else drag.frame = requestAnimationFrame(preview);
     };
     const up = (event: globalThis.PointerEvent) => {
@@ -154,7 +157,7 @@ export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
     event.preventDefault();
     event.currentTarget.setPointerCapture?.(event.pointerId);
     resizeRef.current = {
-      pointerId: event.pointerId, captureTarget: event.currentTarget, x: event.clientX,
+      pointerId: event.pointerId, captureTarget: event.currentTarget, x: event.clientX, floating: floatingResize,
       direction: document.documentElement.dir === "rtl" ? -1 : 1,
       width: contentTotalWidth, nextWidth: contentTotalWidth, didMove: false, frame: null,
     };
@@ -167,37 +170,39 @@ export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
     if (resizeRef.current) releaseDrag(resizeRef.current);
     resizeRef.current = null;
     setIsResizing(false);
-    setLeftSidebarWidth(LEFT_SIDEBAR_DEFAULT_WIDTH, { preserveCollapsed: !collapsible });
+    setLeftSidebarWidth(LEFT_SIDEBAR_DEFAULT_WIDTH, { preserveCollapsed: floatingResize || !collapsible });
   };
 
-  return { sidebarRef, isOpen, contentTotalWidth, resizeHandleProps: { onPointerDown, onClick, isResizing } };
+  return { sidebarRef, isOpen, contentTotalWidth, resizeHandleProps: { onPointerDown, onClick, isResizing, floating: floatingResize } };
 }
 
-export function LeftSidebarResizeHandle({ onPointerDown, onClick, isResizing }: {
+export function LeftSidebarResizeHandle({ onPointerDown, onClick, isResizing, floating = false }: {
   onPointerDown: (event: PointerEvent<HTMLDivElement>) => void;
   onClick: (event: MouseEvent<HTMLDivElement>) => void;
   isResizing: boolean;
+  floating?: boolean;
 }) {
-  // rero.b → jckw.$ waits for a deliberate mouse hover. Touch and pen drag immediately.
+  // rero.b delays pinned handles. The floating rero.a uses the centered, immediate jckw.$ default.
   const [mouseReady, setMouseReady] = useState(false);
+  const ready = floating || mouseReady;
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   return <div className="mc-sidebar-left-resize-handle" role="separator" aria-orientation="vertical"
-    data-resizing={isResizing || undefined} data-mouse-ready={mouseReady || undefined}
+    data-resizing={isResizing || undefined} data-mouse-ready={ready || undefined}
     onPointerEnter={event => {
-      if (event.pointerType !== "mouse") return;
+      if (floating || event.pointerType !== "mouse") return;
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => setMouseReady(true), 150);
     }}
     onPointerLeave={event => {
-      if (event.pointerType !== "mouse") return;
+      if (floating || event.pointerType !== "mouse") return;
       window.clearTimeout(timer.current);
       setMouseReady(false);
     }}
-    onPointerDown={event => { if (mouseReady || event.pointerType !== "mouse") onPointerDown(event); }}
+    onPointerDown={event => { if (ready || event.pointerType !== "mouse") onPointerDown(event); }}
     onClick={event => {
       const native = event.nativeEvent;
-      if (mouseReady || (typeof window.PointerEvent !== "undefined" && native instanceof window.PointerEvent && native.pointerType !== "mouse")) {
+      if (ready || (typeof window.PointerEvent !== "undefined" && native instanceof window.PointerEvent && native.pointerType !== "mouse")) {
         onClick(event);
       }
     }}>

@@ -3,6 +3,7 @@ import { createPortal, flushSync } from "react-dom";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { useI18n } from "../i18n";
 import { MenuControlSourceIcon } from "../lib/menu-control-source-icons";
+import { useRetainFloatingSidebar } from "./floating-sidebar";
 
 type Mode = "cowork" | "code";
 type ModeMenu = { id: string; anchor: HTMLButtonElement; keyboard: boolean };
@@ -45,6 +46,7 @@ export function SidebarModeMenu({ menu, mode, onClose, onRestoreFocus, onSelect 
   onSelect: (mode: Mode) => void;
 }) {
   const { t: tr } = useI18n();
+  useRetainFloatingSidebar();
   const surface = useRef<HTMLDivElement>(null);
   const pressedItem = useRef<HTMLButtonElement | null>(null);
   const search = useRef({ value: "", time: 0 });
