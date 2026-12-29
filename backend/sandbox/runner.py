@@ -505,6 +505,7 @@ class SandboxRunner:
         self._bubblewrap_mount_targets: BubblewrapMountTargets | None = None
         self._synthetic_mount_overrides: dict[str, Path] = {}
         self._sandbox_ready_file: Path | None = None
+        self._bubblewrap_seccomp_active: bool = False
         self._windows_private_desktop: Any | None = None
         self._windows_native_temp_dir: Path | None = None
         self._windows_native_cwd: Path | None = None
@@ -522,6 +523,7 @@ class SandboxRunner:
         and, when requested, network isolation. Process groups and command
         string validation are not filesystem sandboxes.
         """
+        self._bubblewrap_seccomp_active = False
         resolved = self._policy.resolve(cwd=cwd)
         selection = self._policy.windows_sandbox_selection
         if selection == "mxc":
@@ -839,6 +841,8 @@ class SandboxRunner:
             }
             if self._bubblewrap_mount_targets is not None:
                 spawn_kwargs["pass_fds"] = self._bubblewrap_mount_targets.preserved_fds
+            if self._bubblewrap_seccomp_active:
+                spawn_kwargs["posix_pipes"] = True
             if creationflags is not None:
                 spawn_kwargs["creationflags"] = creationflags
             if on_exit is not None:
@@ -887,6 +891,8 @@ class SandboxRunner:
             }
             if self._bubblewrap_mount_targets is not None:
                 spawn_kwargs["pass_fds"] = self._bubblewrap_mount_targets.preserved_fds
+            if self._bubblewrap_seccomp_active:
+                spawn_kwargs["posix_pipes"] = True
             if isinstance(wrapped, list):
                 process = await spawn_exec(*wrapped, **spawn_kwargs)
             else:
@@ -1093,6 +1099,8 @@ class SandboxRunner:
 
                     self._process_job = WindowsProcessJob()
                     spawn_kwargs["creationflags"] = win32process.CREATE_SUSPENDED
+                if self._bubblewrap_seccomp_active:
+                    spawn_kwargs["posix_pipes"] = True
                 spawn = spawn_exec if isinstance(wrapped_command, list) else spawn_shell
                 command_args = wrapped_command if isinstance(wrapped_command, list) else [wrapped_command]
                 proc = await spawn(*command_args, on_exit=exit_observed.set, **spawn_kwargs)
@@ -1503,6 +1511,7 @@ class SandboxRunner:
         argv: list[str] | None = None,
         tty: bool = False,
     ) -> str | list[str]:
+        self._bubblewrap_seccomp_active = False
         resolved = self._policy.resolve(cwd=cwd)
         if not resolved.enforce_managed_network and resolved.enforcement in {
             SandboxEnforcement.DISABLED,
@@ -1645,6 +1654,7 @@ class SandboxRunner:
                     )
                     if bpf_bytes:
                         seccomp_fd = self._bubblewrap_mount_targets.seccomp_descriptor(bpf_bytes)
+            self._bubblewrap_seccomp_active = seccomp_fd is not None
             logical_command_cwd = (
                 Path(cwd)
                 if cwd is not None and str(cwd).strip()
@@ -1947,6 +1957,7 @@ class SandboxRunner:
         ready_file = self._sandbox_ready_file
         self._synthetic_mount_targets = []
         self._sandbox_ready_file = None
+        self._bubblewrap_seccomp_active = False
         for target in reversed(targets):
             target.remove_if_owned()
         if ready_file is not None:
