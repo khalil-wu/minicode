@@ -57,6 +57,9 @@ vi.mock("./MainSlots", () => ({
   },
 }));
 vi.mock("../panels/SideChatPanel", () => ({ SideChatPanel: () => null }));
+vi.mock("../panels/BrowserPanel", () => ({
+  BrowserPanel: ({ externalTabs }: { externalTabs?: boolean }) => <div data-testid="detached-browser" data-external-tabs={externalTabs} />,
+}));
 vi.mock("../overlays/SkillsMarketplace", () => ({ SkillsMarketplace: () => <main>Extensions page</main> }));
 vi.mock("./ProjectsPage", () => ({ ProjectsPage: () => <main>Projects page</main> }));
 vi.mock("../overlays/ScheduledTasksPage", () => ({ ScheduledTasksPage: () => <main>Scheduled page<textarea aria-label="Scheduled task draft" /></main> }));
@@ -86,7 +89,7 @@ const chooseMode = (name: "代码" | "协作") => {
   fireEvent.click(screen.getByRole("menuitem", { name: menuName, exact: true }));
 };
 
-var runtimeState: { runtimeToken: string; windowOwnerId?: string } | null = { runtimeToken: "test-token" };
+var runtimeState: { runtimeToken: string; windowOwnerId?: string; initialNavigation?: { detached: boolean; detachedKind: string } } | null = { runtimeToken: "test-token" };
 var nativeDesktop: {
   platformInfo: { isDesktop?: boolean; platform: "darwin" };
   windowControls: {
@@ -165,6 +168,25 @@ describe("WorkbenchShell narrow navigation", () => {
     __resetOpenWebInBrowserForTests();
     delete window.__MINICODE_RUNTIME__;
     vi.unstubAllGlobals();
+  });
+
+  it("renders the transferred browser without a duplicate workbench, drawer or Code workspace", async () => {
+    useMiniCodeShell(true);
+    runtimeState = { runtimeToken: "test-token", initialNavigation: { detached: true, detachedKind: "browser" } };
+    useAppStore.setState({ appMode: "code", rightStackTab: "browser", compactPanel: "right" });
+    render(<WorkbenchShell />);
+    expect((await screen.findByTestId("detached-browser")).getAttribute("data-external-tabs")).toBe("true");
+    expect(document.querySelector(".mc-desktop-shell")).toBeNull();
+    expect(screen.queryByTestId("right-sidebar")).toBeNull();
+    expect(sourceWorkbenchRenders).not.toHaveBeenCalled();
+  });
+
+  it.each(["file", "conversation"])("keeps the workspace for a detached %s", kind => {
+    useMiniCodeShell(true);
+    runtimeState = { runtimeToken: "test-token", initialNavigation: { detached: true, detachedKind: kind } };
+    render(<WorkbenchShell />);
+    expect(document.querySelector(".mc-desktop-shell")).toBeTruthy();
+    expect(screen.queryByTestId("detached-browser")).toBeNull();
   });
 
   it.each(["system", "light", "dark"] as const)("does not save a delayed native paint over the %s preference", async mode => {

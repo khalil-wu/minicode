@@ -1,0 +1,47 @@
+.mc-detached-browser {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+}
+
+/* 860372.F, with a fallback inset for Electron hiddenInset traffic lights. */
+.mc-detached-titlebar {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 6px;
+  height: max(44px, env(titlebar-area-height, 0px));
+  padding: 0 8px 0 calc(env(titlebar-area-x, var(--detached-window-inset)) + 8px);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 430;
+  line-height: calc(20 / 14);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+.mc-detached-page-title { flex: 1; min-width: 0; }
+.mc-detached-titlebar :is(.mc-detached-page-title, [role="status"], button > span) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-detached-titlebar > .mc-tip { flex: none; -webkit-app-region: no-drag; }
+.mc-detached-titlebar > .mc-tip:has([data-browser-focus-source]) { min-width: 0; max-width: 50%; flex-shrink: 1; }
+#root .mc-detached-titlebar .mc-panel-toolbar-button[data-browser-focus-source] {
+  width: auto;
+  max-width: 100%;
+  padding-inline: 8px;
+  flex-shrink: 1;
+}
+.mc-detached-titlebar button > svg { flex-shrink: 0; }
+#root .mc-detached-titlebar .mc-panel-toolbar-button:not([aria-pressed="true"]) {
+  color: var(--codex-text-foreground-tertiary);
+}
+#root .mc-detached-titlebar .mc-panel-toolbar-button:disabled { opacity: .4; cursor: default; }
+.mc-detached-titlebar .mc-window-controls { -webkit-app-region: no-drag; }

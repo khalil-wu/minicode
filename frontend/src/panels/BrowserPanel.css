@@ -200,20 +200,6 @@
 .context-menu-surface.mc-browser-history-menu .mc-menu-item { border-radius: 12px; }
 .mc-browser-toolbar > button,
 .mc-browser-toolbar .mc-browser-options-button { width: 32px; height: 32px; }
-.mc-browser-toolbar > .mc-browser-always-on-top[aria-pressed="true"] {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-.mc-browser-toolbar > .mc-browser-move-to-sidebar {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  width: auto;
-  padding-inline: 10px;
-  font-size: var(--text-xs);
-  color: var(--text-primary);
-}
 
 .mc-browser-selected-target {
   display: flex;

@@ -15,7 +15,7 @@ import { isCompactWorkbenchViewport, LEFT_SIDEBAR_MIN_WIDTH } from "../stores/sh
 import { effectiveLeftSidebarWidth } from "./useLeftSidebarResize";
 import { SafeBoundary } from "./ChunkErrorBoundary";
 import { ChatErrorFallback } from "../components/ChatErrorFallback";
-import { desktop, isDesktop } from "../desktop/runtime";
+import { desktop, isDesktop, runtime } from "../desktop/runtime";
 import { isMacDesktop } from "../desktop/platform";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
@@ -36,6 +36,7 @@ const SkillsMarketplace = lazy(() => import("../overlays/SkillsMarketplace").the
 const ProjectsPage = lazy(() => import("./ProjectsPage").then((m) => ({ default: m.ProjectsPage })));
 const ScheduledTasksPage = lazy(() => import("../overlays/ScheduledTasksPage").then(module => ({ default: module.ScheduledTasksPage })));
 const LazyBottomDock = lazy(() => import("./BottomDock").then((m) => ({ default: m.BottomDock })));
+const DetachedBrowser = lazy(() => import("../panels/BrowserPanel").then((m) => ({ default: m.BrowserPanel })));
 
 const useWorkbenchWidth = () => {
   const [width, setWidth] = useState(() => window.innerWidth);
@@ -180,6 +181,19 @@ const NarrowSidebarDrawer = ({
 };
 
 export const WorkbenchShell = memo(function WorkbenchShell() {
+  // 49173, 860372.q mounts only the detached renderer and its titlebar.
+  const navigation = runtime()?.initialNavigation;
+  if (isDesktop() && navigation?.detached && navigation.detachedKind === "browser") {
+    return (
+      <div className="mc-detached-browser">
+        <Suspense fallback={null}><DetachedBrowser externalTabs /></Suspense>
+      </div>
+    );
+  }
+  return <MainWorkbench />;
+});
+
+function MainWorkbench() {
   const { t: tr } = useI18n();
   const skillsMarketplaceOpen = useAppStore((s) => s.skillsMarketplaceOpen);
   const [marketplaceVisited, setMarketplaceVisited] = useState(skillsMarketplaceOpen);
@@ -480,4 +494,4 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
     </div>
     </OrdinaryVisualizationProvider>
   );
-});
+}

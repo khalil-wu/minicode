@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Code2,
   CornerDownLeft,
-  Minus,
   PanelLeft,
   PanelRight,
   Pin,
@@ -15,10 +14,7 @@ import {
   Settings,
   SidebarHidden,
   SidebarHiddenBadge,
-  Square,
-  Copy,
   SquarePen,
-  X,
 } from "../lib/icons";
 import "./HeaderBar.css";
 import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode, type Ref } from "react";
@@ -26,6 +22,7 @@ import { desktop, isDesktop, runtime, type DesktopMenuKey, type DesktopWindowSta
 import { getMacTitlebarInset } from "../desktop/platform";
 import { useAppStore } from "../stores";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import { DesktopWindowControls } from "./DesktopWindowControls";
 import { HeaderShortcutTip } from "./HeaderShortcutTip";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { Folder as SourceFolder } from "../lib/codex-source-icons";
@@ -534,17 +531,7 @@ export const HeaderBar = ({
           </>
         )}
         {!nativeTitlebar && isDesktop() && (
-          <div className="mc-window-controls">
-            <WindowControlButton label={tr("最小化")} onClick={() => desktop()?.windowControls.minimize()}>
-              <Minus size={14} />
-            </WindowControlButton>
-            <WindowControlButton label={windowMaximized ? tr("还原窗口") : tr("最大化")} onClick={() => desktop()?.windowControls.maximize()}>
-              {windowMaximized ? <Copy size={14} /> : <Square size={14} />}
-            </WindowControlButton>
-            <WindowControlButton label={tr("关闭")} onClick={() => desktop()?.windowControls.close()} danger>
-              <X size={14} />
-            </WindowControlButton>
-          </div>
+          <DesktopWindowControls windowMaximized={windowMaximized} />
         )}
       </div>
       {menu && <ContextMenu key={menu.key} anchor={menu.anchor} align="start" items={browserMenuItems(menu.key)} position={{ x: menu.x, y: menu.y }} onClose={() => setMenu(null)} />}
@@ -711,25 +698,3 @@ const VscodeLayoutIcon = ({
     </svg>
   );
 };
-
-const WindowControlButton = ({
-  children,
-  danger,
-  label,
-  onClick,
-}: {
-  children: ReactNode;
-  danger?: boolean;
-  label: string;
-  onClick: () => void;
-}) => (
-  <button
-    type="button"
-    title={label}
-    aria-label={label}
-    onClick={onClick}
-    className={`mc-window-control${danger ? " mc-window-control-danger" : ""}`}
-  >
-    {children}
-  </button>
-);

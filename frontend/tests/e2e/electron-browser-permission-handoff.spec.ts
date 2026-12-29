@@ -64,6 +64,9 @@ for (const decision of ["block", "allow-once", "allow", "dismiss"] as const) {
       await expect(first).toContainText(origin + " 想要");
       await expect(first.getByRole("listitem")).toHaveText(["显示通知"]);
       await expect(page.getByRole("button", { name: `来自 ${origin} 的网站权限请求` })).toHaveAttribute("aria-expanded", "true");
+      await expect(page.locator(".mc-header-thread-title-text")).toHaveText("新聊天");
+      await expect(page.locator("[data-session-row][data-active=true] [data-thread-title]").first()).toHaveText("新聊天");
+      await expect(page.getByRole("textbox", { name: "消息输入", exact: true })).toBeVisible();
       if (decision === "block") await page.screenshot({ path: info.outputPath("permission-before-transfer.png") });
       const prompt = await page.evaluate(() => (window as any).__observedPermission);
       expect(prompt.permission).toBe("notifications");
@@ -79,9 +82,14 @@ for (const decision of ["block", "allow-once", "allow", "dismiss"] as const) {
       const old = await page.evaluate(requestId =>
         (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.respondPermission({ requestId, decision: "allow" }), prompt.requestId);
       expect(old.handled).toBe(false);
-      await expect(receiver.locator(".mc-header-thread-title-text")).toHaveText("新聊天");
-      await expect(receiver.locator("[data-session-row][data-active=true] [data-thread-title]").first()).toHaveText("新聊天");
-      await expect(receiver.getByRole("textbox", { name: "消息输入", exact: true })).toBeVisible();
+      const titlebar = receiver.locator("[data-window-titlebar]");
+      await expect(titlebar.locator(".mc-detached-page-title")).toHaveText("Permission fixture", { timeout: 15_000 });
+      const sourceChat = titlebar.getByRole("button", { name: "新聊天", exact: true });
+      await expect(sourceChat).toBeVisible();
+      await expect(titlebar.getByRole("button", { name: "保持窗口置顶" })).toHaveAttribute("aria-pressed", "false");
+      await expect(titlebar.getByRole("button", { name: "还原到主窗口" })).toBeEnabled();
+      await expect(receiver.locator(".mc-desktop-shell, [data-session-row], [role=tab]")).toHaveCount(0);
+      await expect(receiver.getByRole("textbox", { name: "消息输入", exact: true })).toHaveCount(0);
       const next = receiver.getByTestId("browser-permission-prompt");
       await expect(next).toContainText(origin + " 想要", { timeout: 15_000 });
       await expect(next.getByRole("listitem")).toHaveText(["显示通知"]);
@@ -92,7 +100,7 @@ for (const decision of ["block", "allow-once", "allow", "dismiss"] as const) {
       await expect(guest.locator("body")).toHaveAttribute("data-result", "pending");
       if (decision === "block") await receiver.screenshot({ path: info.outputPath("permission-after-transfer.png") });
       if (decision === "allow-once") {
-        await receiver.getByRole("button", { name: "移回侧栏", exact: true }).click();
+        await titlebar.getByRole("button", { name: "还原到主窗口", exact: true }).click();
         await expect.poll(() => receiver.isClosed(), { timeout: 15_000 }).toBe(true);
         await expect(first).toContainText(origin);
         const currentRequestId = await page.evaluate(() => (window as any).__observedPermission.requestId);
@@ -108,6 +116,17 @@ for (const decision of ["block", "allow-once", "allow", "dismiss"] as const) {
       }
       const granted = decision === "allow" || decision === "allow-once";
       await expect(guest.locator("body")).toHaveAttribute("data-result", granted ? "granted" : "denied");
+      if (decision === "block") {
+        const source = await app.browserWindow(page);
+        try {
+          await sourceChat.click();
+          await expect.poll(() => source.evaluate(win => win.isFocused())).toBe(true);
+          await expect(page.getByRole("textbox", { name: "消息输入", exact: true })).toBeVisible();
+          await expect(titlebar.locator('[role="status"]')).toHaveCount(0);
+        } finally {
+          await source.dispose();
+        }
+      }
       const sites = await page.evaluate(async () => (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSitePolicy()).sites);
       expect(sites).toEqual(decision === "block" || decision === "allow"
         ? [{ origin, settings: { notifications: decision } }] : []);
