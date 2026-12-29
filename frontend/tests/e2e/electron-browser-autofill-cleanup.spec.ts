@@ -8,6 +8,7 @@ test.skip(process.platform !== "darwin", "Requires Electron's disposable macOS t
 test("a fresh browser clears empty form data without opening the keychain and fills only a selected contact", async ({ desktop }, info) => {
   test.setTimeout(90_000);
   const { app, page, profile } = desktop;
+  app.context().on("dialog", dialog => { expect(dialog.type()).toBe("beforeunload"); });
   const server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     response.end(`<!doctype html><title>Autofill fixture</title><form>
@@ -22,6 +23,7 @@ test("a fresh browser clears empty form data without opening the keychain and fi
       encrypt: safeStorage.encryptString, decrypt: safeStorage.decryptString };
     const counts = { probe: 0, encrypt: 0, decrypt: 0 };
     const menus: boolean[] = [];
+    const delayed = { hold: false, choose: null as (() => void) | null };
     safeStorage.isEncryptionAvailable = () => { counts.probe++; return original.probe.call(safeStorage); };
     safeStorage.encryptString = value => { counts.encrypt++; return original.encrypt.call(safeStorage, value); };
     safeStorage.decryptString = value => { counts.decrypt++; return original.decrypt.call(safeStorage, value); };
@@ -29,10 +31,15 @@ test("a fresh browser clears empty form data without opening the keychain and fi
       const contact = this.items.find(item => item.label === "联系信息")?.submenu?.items
         .find(item => item.label === "MiniCode test contact");
       menus.push(Boolean(contact));
-      contact?.click();
-      options?.callback?.();
+      const choose = () => { contact?.click(); options?.callback?.(); };
+      if (contact && delayed.hold) {
+        delayed.hold = false;
+        delayed.choose = choose;
+        return;
+      }
+      choose();
     };
-    return { original, counts, menus };
+    return { original, counts, menus, delayed };
   });
   const counts = () => app.evaluate((_, state) => state.counts, probe);
   const menus = () => app.evaluate((_, state) => state.menus, probe);
@@ -78,6 +85,63 @@ test("a fresh browser clears empty form data without opening the keychain and fi
     await expect(email).toHaveValue("fixture@example.invalid");
     await expect(guest.getByLabel("Name")).toHaveValue("MiniCode test contact");
     await expect(guest.getByLabel("Other")).toHaveValue("");
+
+    // Hold only the native selection callback while the real guest changes
+    // tabs or windows. A stale selection must not even decrypt the contact.
+    const targets = () => guest.evaluate(() => Object.getOwnPropertyNames(globalThis)
+      .filter(key => key.startsWith("__minicode_autofill_")).length);
+    const holdSelection = async () => {
+      await probe.evaluate(state => { state.delayed.hold = true; });
+      await email.click();
+      await email.click({ button: "right" });
+      await expect.poll(() => probe.evaluate(state => Boolean(state.delayed.choose))).toBe(true);
+      await expect.poll(targets).toBe(1);
+    };
+    const receiveStaleSelection = async () => {
+      const before = await counts();
+      await probe.evaluate(({ delayed }) => {
+        const choose = delayed.choose;
+        delayed.choose = null;
+        if (!choose) throw new Error("No contact command awaiting selection");
+        choose();
+      });
+      await expect.poll(targets).toBe(0);
+      expect(await counts()).toEqual(before);
+      await expect(email).toHaveValue("");
+      await expect(guest.getByLabel("Name")).toHaveValue("");
+    };
+    await email.fill("");
+    await guest.getByLabel("Name").fill("");
+    const tab = page.getByRole("tab", { name: /Autofill fixture/ });
+    await holdSelection();
+    await page.keyboard.press("ControlOrMeta+t");
+    await expect(tab).toHaveAttribute("aria-selected", "false");
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await receiveStaleSelection();
+
+    await holdSelection();
+    const [receiver, transfer] = await Promise.all([
+      app.waitForEvent("window"),
+      page.evaluate(async url => {
+        const { conversationId } = (window as any).__zustandStore.getState();
+        const { embeddedBrowser, windowControls } = (window as any).__MINICODE_RUNTIME__.desktop;
+        const tabs = await embeddedBrowser.list({ conversationId });
+        const source = tabs.find((item: { url: string }) => item.url === url);
+        if (!source) throw new Error("Autofill owner missing before detach");
+        return windowControls.detachTarget({ kind: "browser", url, viewId: source.id, conversationId });
+      }, url),
+    ]);
+    expect(transfer.transferred).toBe(true);
+    const titlebar = receiver.locator("[data-window-titlebar]");
+    await expect(titlebar.locator(".mc-detached-page-title")).toHaveText("Autofill fixture", { timeout: 15_000 });
+    await receiveStaleSelection();
+    await email.click();
+    await email.click({ button: "right" });
+    await expect(email).toHaveValue("fixture@example.invalid");
+    await expect(guest.getByLabel("Name")).toHaveValue("MiniCode test contact");
+    await titlebar.getByRole("button", { name: "还原到主窗口", exact: true }).click();
+    await expect.poll(() => receiver.isClosed(), { timeout: 15_000 }).toBe(true);
   } finally {
     server.closeAllConnections();
     if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));

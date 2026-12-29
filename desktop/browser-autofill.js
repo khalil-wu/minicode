@@ -61,6 +61,18 @@ function fillBrowserForm(kind, values, expectedOrigin, handle) {
   return filled;
 }
 
+// A tab can keep its live WebContents through a round trip to another
+// window or several tab switches. Neither restores the original decision.
+// Callers that fill a specific document must also verify its frame/version.
+function captureAutofillOwner(entry, contents) {
+  const { window: owner, view, conversationId, ownershipVersion, presentationVersion, mountGeneration } = entry;
+  const ownsView = () => entry.window === owner && !owner.isDestroyed() && entry.view === view && view?.webContents === contents
+    && !contents.isDestroyed() && entry.conversationId === conversationId && entry.ownershipVersion === ownershipVersion
+    && entry.mountGeneration === mountGeneration && entry.presented && entry.presentationVersion === presentationVersion
+    && !entry.isSuspended && !entry.pendingTeardown && !entry.awaitingHandoff;
+  return ownsView() ? ownsView : () => false;
+}
+
 function attachGuestAutofill(entry, getRepository, {
   Menu,
   dialog,
@@ -260,11 +272,14 @@ function attachGuestAutofill(entry, getRepository, {
       Menu.buildFromTemplate(buildFallbackTemplate(params)).popup(popupTarget);
       return;
     }
-    const documentVersion = documents.get(frame) ?? 0;
-    const navigation = entry.navigationVersion;
+    const ownsMenu = captureAutofillOwner(entry, contents);
+    if (!ownsMenu()) return;
+    const { window: owner, documentVersion, navigationVersion } = entry;
+    const frameVersion = documents.get(frame) ?? 0;
     const handle = `__minicode_autofill_${randomUUID().replaceAll("-", "")}`;
-    const current = () => !contents.isDestroyed() && !frame.isDestroyed() && !frame.detached
-      && entry.navigationVersion === navigation && (documents.get(frame) ?? 0) === documentVersion;
+    const current = () => ownsMenu() && !frame.isDestroyed() && !frame.detached && frame.origin === parsed.origin
+      && entry.navigationVersion === navigationVersion && entry.documentVersion === documentVersion
+      && (documents.get(frame) ?? 0) === frameVersion;
     const evaluate = (kind, values = null) => frame.executeJavaScript(`(${fillBrowserForm.toString()})(${JSON.stringify(kind)},${JSON.stringify(values)},${JSON.stringify(parsed.origin)},${JSON.stringify(handle)})`, kind === "password" || kind === "contact");
     let prepared = false;
     let values;
@@ -275,6 +290,7 @@ function attachGuestAutofill(entry, getRepository, {
       const { passwords, contacts } = choices
         ? repository.autofillChoices(parsed.origin, choices) : { passwords: [], contacts: [] };
       const selected = await new Promise(resolve => {
+        if (sequence !== menuSequence || !current()) return resolve(null);
         const template = [];
         if (passwords.length) template.push({ label: text("Passwords", "密码"), submenu: passwords.map(item => ({ label: item.username || parsed.hostname, click: () => resolve({ kind: "password", id: item.id }) })) });
         if (contacts.length) template.push({ label: text("Contact info", "联系信息"), submenu: contacts.map(item => ({ label: item.label, click: () => resolve({ kind: "contact", id: item.id }) })) });
@@ -282,17 +298,18 @@ function attachGuestAutofill(entry, getRepository, {
         template.push(...buildFallbackTemplate(params, () => resolve(null)));
         Menu.buildFromTemplate(template).popup({ ...popupTarget, callback: () => resolve(null) });
       });
-      if (!selected) return;
-      if (!current() || sequence !== menuSequence || frame.origin !== parsed.origin) throw new Error(text("The browser page changed.", "浏览器页面已变化。"));
+      if (!selected || !ownsMenu()) return;
+      if (!current() || sequence !== menuSequence) throw new Error(text("The browser page changed.", "浏览器页面已变化。"));
       values = selected.kind === "password" ? repository.passwordForFill(selected.id, parsed.origin) : repository.contactForFill(selected.id);
+      if (sequence !== menuSequence || !current()) return;
       const filled = await evaluate(selected.kind, values);
       prepared = false;
       if (!filled) throw new Error(text("This form has no matching fields.", "此表单没有可填写的字段。"));
     } catch (error) {
+      if (!ownsMenu()) return;
       const message = error instanceof Error ? error.message : String(error);
       const detail = values?.password ? message.replaceAll(values.password, "[redacted]") : message;
-      if (!entry.window.isDestroyed()) await dialog.showMessageBox(entry.window, { type: "error", message: text("Could not fill this form.", "无法填写此表单。"), detail, buttons: [text("OK", "好")] });
-      else appendDesktopLog(`[browser-autofill] ${detail}`);
+      await dialog.showMessageBox(owner, { type: "error", message: text("Could not fill this form.", "无法填写此表单。"), detail, buttons: [text("OK", "好")] });
     } finally {
       if (prepared && !frame.isDestroyed() && !frame.detached) {
         await evaluate("release").catch(error => {
@@ -307,4 +324,4 @@ function attachGuestAutofill(entry, getRepository, {
   });
 }
 
-module.exports = { attachGuestAutofill, fillBrowserForm };
+module.exports = { attachGuestAutofill, captureAutofillOwner, fillBrowserForm };

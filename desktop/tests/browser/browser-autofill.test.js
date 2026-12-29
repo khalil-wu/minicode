@@ -49,7 +49,7 @@ function menuFixture(form = formFixture(), { chinese = false } = {}) {
     },
     passwordForFill(id, origin) { resolved++; assert.equal(id, "saved"); assert.equal(origin, "https://example.test"); return { username: "test-user", password: "test-secret" }; },
     contactForFill() { return { fullName: "Test Person", email: "test@example.test", addressLine1: "123 Test St" }; } };
-  const entry = { navigationVersion: 0, view: { webContents: contents }, window: { isDestroyed: () => false } };
+  const entry = { presented: true, navigationVersion: 0, view: { webContents: contents }, window: { isDestroyed: () => false } };
   attachGuestAutofill(entry, () => repository, { text: (en, zh) => chinese ? zh : en, appendDesktopLog: message => logs.push(message),
     Menu: { buildFromTemplate(items) { templates.push(items); return { popup(options) { this.options = options; selections.push(options); } }; } },
     dialog: { async showMessageBox(_owner, prompt) { prompts.push(prompt); } } });
@@ -140,6 +140,68 @@ test("cross-origin frames and navigation while the owner menu is open cannot rec
   await h.choose();
   assert.equal(h.resolved(), 0);
   assert.equal(h.prompts.length, 1);
+});
+
+test("late menu choices require the same guest, owner, and uninterrupted active tab", async () => {
+  for (const [reason, change] of [
+    ["window", { window: { isDestroyed: () => false } }],
+    ["conversation", { conversationId: "different" }],
+    ["returned to original window", { ownershipVersion: 2 }],
+    ["hidden tab", { presented: false }],
+    ["reactivated tab", { presentationVersion: 1 }],
+    ["suspended", { isSuspended: true }],
+    ["remounted", { mountGeneration: 2 }],
+    ["handoff", { awaitingHandoff: true }],
+    ["closing", { pendingTeardown: { reason: "closed" } }],
+    ["replacement view", { view: {} }],
+  ]) {
+    const h = menuFixture();
+    h.form.globals.document.activeElement = h.form.email;
+    let lookups = 0;
+    h.repository.contactForFill = () => { lookups++; return { fullName: "Test", email: "fixture@example.invalid" }; };
+    await h.open();
+    Object.assign(h.entry, change);
+    await h.choose("contact");
+    assert.equal(lookups, 0, reason);
+    assert.equal(h.form.email.value, "", reason);
+    assert.equal(h.prompts.length, 0, reason);
+    assert.equal(Object.getOwnPropertyNames(h.form.globals).some(key => key.startsWith("__minicode_autofill_")), false, reason);
+  }
+});
+
+test("an owner change during form preparation releases the target without opening a menu", async () => {
+  const h = menuFixture();
+  const pending = h.open();
+  h.entry.ownershipVersion = 1;
+  await pending;
+  assert.equal(h.templates.length, 0);
+  assert.equal(h.prompts.length, 0);
+  assert.equal(Object.getOwnPropertyNames(h.form.globals).some(key => key.startsWith("__minicode_autofill_")), false);
+});
+
+test("main document navigation also expires an embedded frame's form selection", async () => {
+  const h = menuFixture();
+  h.frame.url = "https://example.test/embedded-form";
+  await h.open();
+  h.entry.documentVersion = 1;
+  await h.choose();
+  assert.equal(h.resolved(), 0);
+  assert.equal(h.form.password.value, "");
+  assert.match(h.prompts[0].detail, /page changed/);
+});
+
+test("an owner change during contact lookup releases the form without writing to the new owner", async () => {
+  const h = menuFixture();
+  h.form.globals.document.activeElement = h.form.email;
+  h.repository.contactForFill = () => {
+    h.entry.ownershipVersion = 1;
+    return { fullName: "Test", email: "fixture@example.invalid" };
+  };
+  await h.open();
+  await h.choose("contact");
+  assert.equal(h.form.email.value, "");
+  assert.equal(h.prompts.length, 0);
+  assert.equal(Object.getOwnPropertyNames(h.form.globals).some(key => key.startsWith("__minicode_autofill_")), false);
 });
 
 test("same-origin iframe fill uses the original frame and native menu frame target", async () => {
@@ -404,7 +466,7 @@ test("contact autofill submenus use recognizable non-empty labels for single-fie
     executeJavaScript() { assert.fail("unexpected main-frame fill"); },
   });
   attachGuestAutofill(
-    { navigationVersion: 0, view: { webContents: contents }, window: { isDestroyed: () => false } },
+    { presented: true, navigationVersion: 0, view: { webContents: contents }, window: { isDestroyed: () => false } },
     () => repository,
     {
       text: en => en,
