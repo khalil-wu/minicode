@@ -167,6 +167,29 @@ describe("WorkbenchShell narrow navigation", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(["system", "light", "dark"] as const)("does not save a delayed native paint over the %s preference", async mode => {
+    useMiniCodeShell(true);
+    const previous = localStorage.getItem("minicode.theme");
+    const root = document.documentElement;
+    const previousPaint = root.dataset.theme;
+    try {
+      useAppStore.getState().setThemeMode(mode);
+      const { resolvedTheme } = useAppStore.getState();
+      render(<WorkbenchShell />);
+      // The preload can still report an older native frame after a mode switch.
+      await act(async () => { root.dataset.theme = resolvedTheme === "dark" ? "light" : "dark"; });
+      expect(useAppStore.getState()).toMatchObject({ themeMode: mode, resolvedTheme });
+      expect(localStorage.getItem("minicode.theme")).toBe(mode);
+      await act(async () => { root.dataset.theme = resolvedTheme; });
+      expect(localStorage.getItem("minicode.theme")).toBe(mode);
+    } finally {
+      if (previous === null) localStorage.removeItem("minicode.theme");
+      else localStorage.setItem("minicode.theme", previous);
+      if (previousPaint === undefined) delete root.dataset.theme;
+      else root.dataset.theme = previousPaint;
+    }
+  });
+
   it.each([true, false])("uses a single viewport-sized frame only on native macOS (native=%s)", async native => {
     useMiniCodeShell(native);
     const { container } = render(<WorkbenchShell />);
