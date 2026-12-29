@@ -1,5 +1,20 @@
 .settings-browser-settings { display: grid; gap: 38px; }
 .settings-browser-settings .settings-browser-group { display: grid; gap: 14px; }
+/* 49173 CBcf.te: yPHX.X header sits directly above the settings card. */
+.settings-browser-settings .settings-browser-downloads { gap: 0; }
+.settings-browser-downloads .settings-row-control { gap: 4px; }
+.settings-browser-download-path { font-family: var(--font-mono); text-wrap: wrap; word-break: break-all; }
+.settings-browser-downloads .settings-browser-download-reset {
+  background: transparent;
+  color: var(--codex-text-foreground-tertiary);
+}
+.settings-browser-downloads .settings-row-control .settings-action-button.settings-browser-download-reset:hover:not(:disabled) {
+  background: var(--codex-background-secondary-ghost-hover);
+  color: var(--codex-text-foreground-tertiary);
+}
+.settings-browser-downloads .settings-row-control .settings-action-button.settings-browser-download-reset:active:not(:disabled) {
+  background: light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, var(--text-primary) 16%, transparent));
+}
 @media (min-width: 761px) {
   .settings-center-content:has(.settings-tab-pane:not([hidden]) .settings-browser-settings) > .settings-page-heading { margin-bottom: 28px; }
   .settings-browser-settings > .settings-browser-group:first-of-type { gap: 6px; }

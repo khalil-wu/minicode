@@ -315,8 +315,21 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["批注截图", "截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量", "annotation screenshot browser 批注 截图"],
     ["密码管理器", "添加、删除和编辑已保存的密码", "passwords autofill 密码 管理器"],
     ["联系信息", "添加、删除和编辑已保存的地址、电话号码及电子邮箱", "contacts autofill address email 联系 信息"],
-    ["下载前询问保存位置", "对在内置浏览器中发起的下载显示保存对话框", "download prompt save dialog 下载 询问"],
-    ["下载历史记录", "查看和管理从内置浏览器下载的文件", "downloads history files 下载 历史"],
+    ["下载位置", "系统下载文件夹", "download location downloads folder 位置 下载文件夹", {
+      settingId: "browser-download-location",
+      titleId: "settings.browserUse.downloads.location.downloadLocation", enTitle: "Download location",
+      descriptionId: "settings.browserUse.downloads.location.system", enDescription: "System Downloads folder",
+    }],
+    ["下载前询问保存位置", "对在内置浏览器中发起的下载显示保存对话框", "download prompt save dialog 下载 询问", {
+      settingId: "browser-prompt-for-download-location",
+      titleId: "settings.browserUse.downloads.prompt.label", enTitle: "Ask where to save downloads",
+      descriptionId: "settings.browserUse.downloads.prompt.description", enDescription: "Show a save dialog for downloads you start in the built-in browser",
+    }],
+    ["下载历史记录", "查看和管理从内置浏览器下载的文件", "downloads history files 下载 历史", {
+      settingId: "browser-download-history",
+      titleId: "settings.browserUse.downloads.history.label", enTitle: "Download history",
+      descriptionId: "settings.browserUse.downloads.history.description", enDescription: "View and manage files downloaded from the built-in browser",
+    }],
     ["网站设置", "管理内置浏览器中的摄像头和麦克风权限", "site settings permissions camera microphone popups pdf 网站 设置"],
     ["默认使用网站工具", "允许 MiniCode 发现并调用网站提供的工具（包括 WebMCP），除非你为某个站点设置了其他权限", "site tools browser extension 网站 工具"],
     ["网站权限", "设置默认权限，并为特定网站单独配置例外", "site permissions defaults exceptions 网站 权限"],
