@@ -13,7 +13,7 @@ import tomlkit
 from backend import config_helpers
 from backend.atomic_io import atomic_write_text, file_mutation_locks
 from backend.config import _update_settings_json, load_config_layer_stack
-from backend.config_layers import ConfigLayer, ConfigLayerStack, _sanitize_project_config, merge_user_config_documents
+from backend.config_layers import ConfigLayer, ConfigLayerStack, _deep_merge, _sanitize_project_config, merge_user_config_documents
 from backend.hooks.runtime import raise_if_config_change_blocked, run_config_change_hook
 
 
@@ -33,7 +33,14 @@ def _values(config: Mapping[str, Any]) -> dict[str, Any]:
 
 def _scope_layers(stack: ConfigLayerStack) -> dict[str, ConfigLayer]:
     layers = stack.get_layers(include_disabled=True)
-    user = next(layer for layer in reversed(layers) if layer.source.kind == "user")
+    user_layers = [layer for layer in layers if layer.source.kind == "user"]
+    user = user_layers[-1]
+    if not user.source.profile and len(user_layers) > 1:
+        merged_user: dict[str, Any] = {}
+        for item in user_layers:
+            if not item.source.profile:
+                _deep_merge(merged_user, item.config)
+        user = ConfigLayer(user.source, merged_user)
     managed = next((layer for layer in reversed(layers) if layer.source.kind in MANAGED_SOURCES), None)
     projects = {f"project:{_scope_workspace(layer)}": layer for layer in layers if layer.source.kind == "project"}
     return {**projects, "user": user, **({"managed": managed} if managed is not None else {})}
@@ -421,7 +428,10 @@ def _write_layer(stack: ConfigLayerStack, layer: ConfigLayer, updates: dict[str,
             candidate = deepcopy(dict(raw))
             _apply_updates(candidate, updates)
             changed_layer = document_layer(candidate)
-            changed_stack = replace(stack, layers=tuple(changed_layer if item is layer else item for item in stack.layers))
+            changed_stack = replace(
+                stack,
+                layers=tuple(changed_layer if item.source == layer.source else item for item in stack.layers),
+            )
             effective = {**_DEFAULTS, **_values(changed_stack.effective_config())}
             _validate_requirements(changed_stack, {key: effective[key] for key in resets})
         _apply_updates(document, updates, file_path=str(path))
