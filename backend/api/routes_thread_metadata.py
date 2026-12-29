@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.services.thread_metadata_service import publish_project_metadata, publish_thread_metadata
-from backend.workspace.recent_projects import RecentProjectStore
+from backend.workspace.recent_projects import RecentProjectPersistenceError, RecentProjectStore
 from . import _state
 from .i18n import bind_request_locale, t_api
 
@@ -52,7 +52,7 @@ async def _mutate(repository, background_tasks, operation):
         result = await to_thread_cancel_safe(operation)
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
-    except OSError as error:
+    except (OSError, RecentProjectPersistenceError) as error:
         raise HTTPException(500, t_api("thread_metadata.save_failed", error=error)) from error
     background_tasks.add_task(publish_thread_metadata, repository)
     return result

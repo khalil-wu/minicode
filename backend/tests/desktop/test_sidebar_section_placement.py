@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -10,7 +12,8 @@ from backend.api import routes_thread_metadata as routes
 from backend.atomic_io import canonical_file_path_key
 from backend.conversations.repository import ConversationRepository
 from backend.conversations.thread_sections import BUILTIN_PINNED_SECTION_ID
-from backend.workspace.recent_projects import RecentProjectStore
+from backend.services.codex_app_tools_service import execute_codex_app_tool
+from backend.workspace.recent_projects import RecentProjectPersistenceError, RecentProjectStore
 
 
 @pytest.mark.asyncio
@@ -132,3 +135,96 @@ def test_restore_does_not_take_back_members_changed_in_another_window(tmp_path, 
     record = cold.get_conversation_summary(thread.id)
     assert (record is None) if change == "delete-thread" else record.pinned == (change == "pin-thread")
     assert bool(RecentProjectStore().list()[0].pinned) == (change == "pin-project")
+
+
+@pytest.mark.asyncio
+async def test_project_pin_moves_out_of_sections_and_shares_one_owner_with_app_tools(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.workspace.recent_projects.DEFAULT_STORE_PATH", tmp_path / "recent.json")
+    repo = ConversationRepository(tmp_path / "owner")
+    folder = tmp_path / "source"
+    folder.mkdir()
+    project = RecentProjectStore().create("Project", [str(folder)])
+    key = "project:" + canonical_file_path_key(project.path)
+    origin = repo.thread_sections.create("Work", item_keys=[key])
+    session = SimpleNamespace(conversation_repo=repo, is_connected=True,
+        send_conversation_list=AsyncMock(), send_payload=AsyncMock())
+    manager = SimpleNamespace(get_session={"owner": session}.get, iter_sessions=lambda: [session])
+    monkeypatch.setattr(routes._state, "ws_manager", manager)
+    app = FastAPI()
+    app.include_router(routes.router)
+
+    def cold_placement():
+        restarted = ConversationRepository(repo.storage_root)
+        return RecentProjectStore().list()[0].pinned, restarted.thread_sections.list()[0]["item_keys"]
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://metadata") as client:
+        def fail_save(_store, _projects):
+            raise RecentProjectPersistenceError("injected project failure")
+
+        with monkeypatch.context() as failure:
+            failure.setattr(RecentProjectStore, "_save", fail_save)
+            response = await client.post("/api/thread-metadata/sections/move", params={"session_id": "owner"},
+                json={"kind": "project", "id": project.path, "section_id": "pinned"})
+            assert response.status_code == 500
+            assert cold_placement() == (False, [key])
+        for target in ("pinned", BUILTIN_PINNED_SECTION_ID):
+            response = await client.post("/api/thread-metadata/sections/move", params={"session_id": "owner"},
+                json={"kind": "project", "id": project.path, "section_id": target})
+            assert response.status_code == 200, response.text
+            assert cold_placement() == (True, [])
+            response = await client.post("/api/thread-metadata/sections/move", params={"session_id": "owner"},
+                json={"kind": "project", "id": project.path, "section_id": origin["id"]})
+            assert response.status_code == 200, response.text
+            assert cold_placement() == (False, [key])
+    assert session.send_conversation_list.await_count == 4
+    assert session.send_payload.await_count == 4
+
+    for target, pinned in (("pinned", True), ("threads", False)):
+        result = await execute_codex_app_tool("move_project_to_sidebar_section",
+            {"projectPath": project.path, "sectionId": target}, repository=repo, ws_manager=manager)
+        assert result["sectionId"] == ("pinned" if pinned else None)
+        assert cold_placement() == (pinned, [])
+
+
+@pytest.mark.parametrize("prior_pin", [False, True])
+def test_failed_project_move_restores_original_pin_before_releasing_concurrent_writer(tmp_path, monkeypatch, prior_pin):
+    monkeypatch.setattr("backend.workspace.recent_projects.DEFAULT_STORE_PATH", tmp_path / "recent.json")
+    repo = ConversationRepository(tmp_path / "owner")
+    folder = tmp_path / "source"
+    folder.mkdir()
+    registry = RecentProjectStore()
+    project = registry.create("Project", [str(folder)])
+    key = "project:" + canonical_file_path_key(project.path)
+    origin = repo.thread_sections.create("Work", item_keys=[] if prior_pin else [key])
+    if prior_pin:
+        registry.update(project.path, {"pinned": True})
+    before = repo.thread_sections.path.read_bytes()
+    writing, release, waiting = Event(), Event(), Event()
+
+    def fail_write(_sections):
+        assert RecentProjectStore().list()[0].pinned is not prior_pin
+        writing.set()
+        assert release.wait(5)
+        raise OSError("injected section failure")
+
+    def next_window():
+        waiting.set()
+        return RecentProjectStore().update(project.path, {"name": "Later edit"})
+
+    monkeypatch.setattr(repo.thread_sections, "_write", fail_write)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        moving = pool.submit(repo.thread_sections.move_project, project.path, origin["id"] if prior_pin else "pinned")
+        try:
+            assert writing.wait(5)
+            peer = pool.submit(next_window)
+            assert waiting.wait(5)
+            assert not peer.done()
+        finally:
+            release.set()
+        with pytest.raises(OSError, match="injected section failure"):
+            moving.result(5)
+        assert peer.result(5).pinned is prior_pin
+
+    assert repo.thread_sections.path.read_bytes() == before
+    restarted = RecentProjectStore().list()[0]
+    assert (restarted.name, restarted.pinned) == ("Later edit", prior_pin)

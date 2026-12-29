@@ -3383,21 +3383,14 @@ async def execute_codex_app_tool(
         store = RecentProjectStore()
         try:
             if is_builtin_pinned_section_id(sec_token):
-                repo.thread_sections.move_project(proj_path, None)
-                if store.project_for_root(proj_path) is None:
-                    store.add(proj_path, Path(proj_path).name)
-                store.update(proj_path, {"pinned": True})
                 resolved_section: str | None = "pinned"
             elif sec_token in ("", "threads", "chats"):
-                repo.thread_sections.move_project(proj_path, None)
-                if store.project_for_root(proj_path) is not None:
-                    store.update(proj_path, {"pinned": False})
                 resolved_section = None
             else:
-                if store.project_for_root(proj_path) is None:
-                    store.add(proj_path, Path(proj_path).name)
-                repo.thread_sections.move_project(proj_path, sec_token)
                 resolved_section = sec_token
+            if resolved_section is not None and store.project_for_root(proj_path) is None:
+                store.add(proj_path, Path(proj_path).name)
+            repo.thread_sections.move_project(proj_path, resolved_section)
         except ValueError as exc:
             code = "ERR_SECTION_NOT_FOUND" if "not found" in str(exc).lower() else "ERR_INVALID_ARGS"
             raise AppToolError(str(exc), code=code) from exc
