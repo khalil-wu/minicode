@@ -49,11 +49,11 @@ it("expands in its provider row and retains edits through keyboard collapse and 
 
 it("keeps the existing list while adding and changes provider type through the shared select", () => {
   renderDisclosure();
-  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商" }));
   expect(screen.getByRole("button", { name: "编辑 Local gateway" }).getAttribute("aria-expanded")).toBe("false");
   expect(screen.getByRole("textbox", { name: "接口地址" })).toHaveProperty("value", "");
   fireEvent.click(screen.getByRole("button", { name: "提供商类型，当前：自定义" }));
-  fireEvent.click(screen.getByRole("option", { name: "Anthropic", exact: true }));
+  fireEvent.click(screen.getByRole("option", { name: "Anthropic" }));
   expect(screen.getByRole("button", { name: "提供商类型，当前：Anthropic" })).toBeTruthy();
   expect(screen.getByText("Anthropic Messages", { exact: true })).toBeTruthy();
 });
@@ -63,16 +63,16 @@ it("confirms discarding authored changes while collapse only retains them", asyn
   fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
   fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Unsaved gateway" } });
   fireEvent.change(screen.getByLabelText("API 密钥"), { target: { value: "fixture-canceled" } });
-  fireEvent.click(screen.getByRole("button", { name: "取消", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).toContain("确定放弃对 Unsaved gateway 的更改吗？");
-  fireEvent.click(within(dialog).getByRole("button", { name: "取消", exact: true }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
   expect(screen.getByRole("textbox", { name: "提供商显示名称" })).toHaveProperty("value", "Unsaved gateway");
   expect(screen.getByLabelText("API 密钥")).toHaveProperty("value", "fixture-canceled");
-  await waitFor(() => expect(screen.getByRole("button", { name: "取消", exact: true })).toHaveProperty("disabled", false));
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "取消", exact: true })));
-  fireEvent.click(screen.getByRole("button", { name: "取消", exact: true }));
-  fireEvent.click(await screen.findByRole("button", { name: "放弃", exact: true }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "取消" })).toHaveProperty("disabled", false));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "取消" })));
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  fireEvent.click(await screen.findByRole("button", { name: "放弃" }));
   await waitFor(() => expect(screen.queryByRole("textbox", { name: "提供商显示名称" })).toBeNull());
   fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
   expect(screen.getByRole("textbox", { name: "提供商显示名称" })).toHaveProperty("value", "Local gateway");
@@ -85,7 +85,7 @@ it("keeps a failed save expanded and focuses its inline error without losing dra
   renderDisclosure();
   fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
   fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Retry gateway" } });
-  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
   const error = await screen.findByRole("alert");
   expect(error.textContent).toContain("Fixture save unavailable");
   await waitFor(() => expect(document.activeElement).toBe(error));
@@ -103,9 +103,9 @@ it("preserves the open draft when another visible provider is deleted", async ()
   fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Retained gateway" } });
   fireEvent.click(screen.getByRole("button", { name: "Other gateway 的操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "删除提供商" }));
-  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "删除", exact: true }));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "删除" }));
   await waitFor(() => expect(fetchWithTimeout).toHaveBeenCalledOnce());
-  await waitFor(() => expect(screen.getByRole("button", { name: "保存", exact: true })).toHaveProperty("disabled", false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "保存" })).toHaveProperty("disabled", false));
   expect(screen.getByRole("textbox", { name: "提供商显示名称" })).toHaveProperty("value", "Retained gateway");
 });
 
@@ -144,7 +144,7 @@ it.each([false, true])("persists an API profile without applying it to an offici
     fireEvent.click(screen.getByRole("menuitem", { name: "切换提供商" }));
   } else {
     fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
-    fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
   }
   await waitFor(() => expect(payloadRef.current).toEqual(saved));
   await waitFor(() => expect(screen.getByRole("button", { name: "编辑 Local gateway" })).toHaveProperty("disabled", false));
@@ -185,7 +185,7 @@ it.each([
   fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
   fireEvent.click(screen.getByRole("button", { name: "默认模型，当前：local-model" }));
   fireEvent.click(screen.getByRole("option", { name: "next-model" }));
-  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(fetchWithTimeout).toHaveBeenCalledOnce());
   expect(JSON.parse(String(vi.mocked(fetchWithTimeout).mock.calls[0][1]?.body)).custom).toMatchObject({
     model: "next-model", reasoning_effort: expected, reasoning_effort_levels: levels,
@@ -226,7 +226,7 @@ it("edits each model independently and submits native tools and prompt settings 
   expect(instructions.value).toBe("Beta guidance");
   expect(screen.getByRole("button", { name: "提供商联网搜索，当前：自动识别官方接口" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "提供商联网搜索，当前：自动识别官方接口" }));
-  fireEvent.click(screen.getByRole("option", { name: "禁用", exact: true }));
+  fireEvent.click(screen.getByRole("option", { name: "禁用" }));
   fireEvent.click(screen.getByRole("button", { name: "工具调用模式，当前：跟随 MiniCode 默认" }));
   fireEvent.click(screen.getByRole("option", { name: "仅代码编排" }));
   expect(screen.getByRole("button", { name: "上下文压缩方式，当前：自动选择" })).toBeTruthy();
@@ -237,7 +237,7 @@ it("edits each model independently and submits native tools and prompt settings 
   expect(instructions.value).toBe("Edited alpha guidance");
   expect(screen.getByRole("button", { name: "提供商联网搜索，当前：该接口支持联网搜索" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "工具调用模式，当前：直接工具" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
   expect(saved.mock.calls[0][0].openai.model_metadata).toEqual({
     alpha: { context_window: 128000, model_instructions: "Edited alpha guidance", supports_custom_tools: true, responses_websocket: true, native_compaction: true, tool_mode: "direct", supports_hosted_web_search: true },
@@ -270,7 +270,7 @@ it("blocks invalid non-empty endpoints before save or discovery and succeeds aft
 
   const endpointInput = screen.getByRole("textbox", { name: "接口地址" });
   const discoverButton = screen.getByRole("button", { name: "获取模型列表" }) as HTMLButtonElement;
-  const saveButton = screen.getByRole("button", { name: "保存", exact: true }) as HTMLButtonElement;
+  const saveButton = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
 
   for (const invalidUrl of ["not-a-valid-url", "ftp://example.com/v1", "http://"]) {
     fireEvent.change(endpointInput, { target: { value: invalidUrl } });
@@ -377,7 +377,7 @@ it("retains manual context windows and behavior across live model discovery, sur
   expect((screen.getByRole("spinbutton", { name: "alpha 上下文窗口" }) as HTMLInputElement).value).toBe("131072");
 
   // Saving keeps the manual value and strips UI-only conflict marker from payload.
-  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(savedRequests).toHaveLength(1));
   const savedAlpha = (savedRequests[0].custom as { model_metadata: Record<string, Record<string, unknown>> }).model_metadata.alpha;
   expect(savedAlpha.context_window).toBe(131072);
@@ -423,7 +423,7 @@ it("blocks malformed IPv6 and embedded credential endpoint URLs across save and 
 
   const endpointInput = screen.getByRole("textbox", { name: "接口地址" });
   const discoverButton = screen.getByRole("button", { name: "获取模型列表" }) as HTMLButtonElement;
-  const saveButton = screen.getByRole("button", { name: "保存", exact: true }) as HTMLButtonElement;
+  const saveButton = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
 
   fireEvent.change(endpointInput, { target: { value: "http://[::1" } });
   expect(screen.getByRole("alert").textContent).toContain("接口地址必须是以 http:// 或 https:// 开头的有效 URL。");
@@ -496,14 +496,14 @@ it("blocks query and fragment suffixes on create while allowing query edits with
   render(<ProviderTab selectedProvider="custom" settingsPayload={payload} settingsPayloadRef={{ current: payload }} onProviderChange={vi.fn()} />);
 
   // 1. Create mode rejects any query (?) or fragment (#), including trailing empty delimiters.
-  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商" }));
   const createUrlInput = screen.getByRole("textbox", { name: "接口地址" });
   fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
   const createModelInput = screen.getByPlaceholderText("实际请求模型 ID");
   fireEvent.change(createModelInput, { target: { value: "r43-model" } });
   fireEvent.blur(createModelInput);
   const createDiscover = screen.getByRole("button", { name: "获取模型列表" }) as HTMLButtonElement;
-  const createSave = screen.getByRole("button", { name: "保存", exact: true }) as HTMLButtonElement;
+  const createSave = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
 
   for (const blocked of [
     "http://127.0.0.1:54048/origin-query/v1?region=R43_QUERY#R43_FRAGMENT",
@@ -543,7 +543,7 @@ it("blocks query and fragment suffixes on create while allowing query edits with
   fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
   const editUrlInput = screen.getByRole("textbox", { name: "接口地址" });
   const editDiscover = screen.getByRole("button", { name: "获取模型列表" }) as HTMLButtonElement;
-  const editSave = screen.getByRole("button", { name: "保存", exact: true }) as HTMLButtonElement;
+  const editSave = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
 
   for (const blockedEdit of [
     "http://127.0.0.1:54048/origin-query/v1#R43_FRAGMENT",
@@ -712,14 +712,14 @@ it("renders multi custom cards independently and isolates create, edit, activate
   expect(within(betaRow).queryByRole("status")).toBeNull();
 
   // 1. 新增卡发送 profile_mode="create" 且不携带 profile_id / provider，并用 saved_profile_id 绑定会话。
-  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商" }));
   fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Gateway Gamma" } });
   fireEvent.change(screen.getByRole("textbox", { name: "接口地址" }), { target: { value: "https://gamma.invalid/v1" } });
   fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
   const modelInput = screen.getByPlaceholderText("实际请求模型 ID");
   fireEvent.change(modelInput, { target: { value: "gamma-1" } });
   fireEvent.blur(modelInput);
-  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
   await waitFor(() => expect(requests).toHaveLength(1));
   expect(requests[0].body.profile_mode).toBe("create");
@@ -735,7 +735,7 @@ it("renders multi custom cards independently and isolates create, edit, activate
   // 2. 编辑卡片改名发送 profile_mode="edit" + 原 profile_id。
   fireEvent.click(screen.getByRole("button", { name: "编辑 Gateway Alpha" }));
   fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Gateway Alpha Edited" } });
-  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
   await waitFor(() => expect(requests).toHaveLength(2));
   expect(requests[1].body.profile_mode).toBe("edit");
@@ -758,7 +758,7 @@ it("renders multi custom cards independently and isolates create, edit, activate
   // 4. 删除卡片发送精确 profile_id。
   fireEvent.click(screen.getByRole("button", { name: "Gateway Alpha Edited 的操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "删除网关" }));
-  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "删除", exact: true }));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "删除" }));
   await waitFor(() => expect(requests).toHaveLength(4));
   expect(requests[3].method).toBe("DELETE");
   expect(requests[3].body.profile_id).toBe("custom-a");
@@ -777,7 +777,7 @@ it("keeps provider add and edit details open with authored drafts on composing E
     ["编辑 Local gateway", "未确认编辑提供商"],
     ["添加提供商", "未确认新增提供商"],
   ] as const) {
-    fireEvent.click(screen.getByRole("button", { name: buttonName, exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: buttonName }));
     const nameInput = screen.getByRole("textbox", { name: "提供商显示名称" }) as HTMLInputElement;
     fireEvent.change(nameInput, { target: { value: expectedDraft } });
     nameInput.focus();
@@ -830,7 +830,7 @@ it("UI13-09: renders configuredReasoningEffort selector, runs Test connection ch
       onProviderChange={vi.fn()}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
 
   // Test connection button triggers live probe and renders latency status
   fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
@@ -873,15 +873,15 @@ it("keeps the 模型提供商 heading accessible while hiding duplicate text and
   expect(heading.textContent?.trim()).toBe("模型提供商");
   expect(heading.parentElement?.classList.contains("provider-settings-heading")).toBe(true);
   expect(screen.getByText("尚未配置提供商")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "添加提供商", exact: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "添加提供商" })).toBeTruthy();
 });
 
 it("shows visible validation hints as required fields are completed and handles long URLs and model names", async () => {
   const emptyPayload: LLMSettingsPayload = { provider: "custom", active_model: "", provider_history: [] };
   render(<ProviderTab selectedProvider="custom" settingsPayload={emptyPayload} settingsPayloadRef={{ current: emptyPayload }} onProviderChange={vi.fn()} />);
 
-  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
-  const saveButton = screen.getByRole("button", { name: "保存", exact: true }) as HTMLButtonElement;
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商" }));
+  const saveButton = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
   expect(saveButton.disabled).toBe(true);
   expect(screen.getByRole("status").textContent).toBe("请先填写接口地址");
 
@@ -912,9 +912,9 @@ it("shows visible validation hints as required fields are completed and handles 
   // Collapse retains long values, reopen restores them intact.
   fireEvent.click(screen.getByRole("button", { name: "返回提供商列表" }));
   expect(screen.queryByRole("textbox", { name: "接口地址" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商" }));
   expect(screen.getByRole("textbox", { name: "接口地址" })).toHaveProperty("value", longValidUrl);
-  expect((screen.getByRole("button", { name: "保存", exact: true }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 it("clears stale connection test and discovery state across add, restored draft, edit, and discard", async () => {
@@ -966,7 +966,7 @@ it("clears stale connection test and discovery state across add, restored draft,
   render(<ProviderTab selectedProvider="custom" settingsPayload={payload} settingsPayloadRef={{ current: payload }} onProviderChange={vi.fn()} />);
 
   // Author a draft in Add, then collapse it so later reopen hits the restored-draft branch.
-  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商" }));
   fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Draft New" } });
   fireEvent.click(screen.getByRole("button", { name: "返回提供商列表" }));
 
@@ -978,7 +978,7 @@ it("clears stale connection test and discovery state across add, restored draft,
   expect(await screen.findByText(/已获取 1 个候选模型/)).toBeTruthy();
 
   // Reopening the collapsed Add draft must NOT show Gateway A's test/discovery banners or candidate select.
-  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商" }));
   expect(screen.getByRole("textbox", { name: "提供商显示名称" })).toHaveProperty("value", "Draft New");
   expect(screen.queryByTestId("provider-connection-test-status")).toBeNull();
   expect(screen.queryByText(/已获取 1 个候选模型/)).toBeNull();
@@ -994,10 +994,10 @@ it("clears stale connection test and discovery state across add, restored draft,
   // Discarding edits clears stale status banners before the next open.
   fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
   expect(await screen.findByText(/已获取 1 个候选模型/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "取消", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
   const confirmDialog = screen.queryByRole("dialog");
   if (confirmDialog) {
-    fireEvent.click(within(confirmDialog).getByRole("button", { name: "放弃", exact: true }));
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "放弃" }));
   }
   await waitFor(() => expect(screen.getByRole("button", { name: "编辑 Gateway B" }).getAttribute("aria-expanded")).toBe("false"));
   fireEvent.click(screen.getByRole("button", { name: "编辑 Gateway B" }));
@@ -1009,7 +1009,7 @@ it("keeps model mapping DOM nodes mounted when committing a model ID on blur so 
   const emptyPayload: LLMSettingsPayload = { provider: "custom", active_model: "", provider_history: [] };
   render(<ProviderTab selectedProvider="custom" settingsPayload={emptyPayload} settingsPayloadRef={{ current: emptyPayload }} onProviderChange={vi.fn()} />);
 
-  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商" }));
   fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
 
   const firstIdInput = screen.getByPlaceholderText("实际请求模型 ID") as HTMLInputElement;
@@ -1074,7 +1074,7 @@ it("removes section-heading dividers and tightens add-form spacing inside Provid
   const emptyPayload: LLMSettingsPayload = { provider: "custom", active_model: "", provider_history: [] };
   render(<ProviderTab selectedProvider="custom" settingsPayload={emptyPayload} settingsPayloadRef={{ current: emptyPayload }} onProviderChange={vi.fn()} />);
 
-  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商" }));
   const detail = screen.getByRole("region");
   expect(detail.querySelectorAll('.settings-section-heading[data-divider="true"]')).toHaveLength(0);
   expect(detail.querySelectorAll(".provider-form-pair").length).toBeGreaterThanOrEqual(2);
@@ -1095,7 +1095,7 @@ it("portals the add-provider button into headerActionsContainer without renderin
       />,
     );
 
-    const addButton = screen.getByRole("button", { name: "添加提供商", exact: true });
+    const addButton = screen.getByRole("button", { name: "添加提供商" });
     expect(headerActions.contains(addButton)).toBe(true);
     expect(container.querySelector(".provider-settings-header")).toBeNull();
     expect(screen.getByRole("heading", { level: 3, name: "模型提供商" }).parentElement?.classList.contains("provider-settings-heading")).toBe(true);
@@ -1171,7 +1171,7 @@ it("drops loaded and probed model metadata on rename while keeping only context 
 
   // Save and inspect outgoing PUT payload to confirm probed/old capabilities were dropped on edited-model-v2.
   vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json(payloadWithMeta));
-  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(fetchWithTimeout).toHaveBeenCalledTimes(1));
   const putBody = JSON.parse(String((vi.mocked(fetchWithTimeout).mock.calls[0][1] as RequestInit).body));
   const savedMeta = putBody.model_metadata ?? putBody.custom?.model_metadata ?? {};
@@ -1279,7 +1279,7 @@ it("initializes an existing provider profile on first searchTarget mount and pre
 
   // Saving preserves the real profile_id ("local-gw").
   vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json(refreshedPayload));
-  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(fetchWithTimeout).toHaveBeenCalledTimes(1));
   const putBody = JSON.parse(String((vi.mocked(fetchWithTimeout).mock.calls[0][1] as RequestInit).body));
   expect(putBody.profile_id).toBe("local-gw");

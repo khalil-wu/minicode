@@ -531,7 +531,7 @@ it("mounts the add-provider button inside the API services header row and keeps 
 
   // After payload loads, the button mounts inside the header row with no standalone row below the divider.
   await act(async () => { resolveLoad(payload); });
-  const addButton = await screen.findByRole("button", { name: "添加提供商", exact: true });
+  const addButton = await screen.findByRole("button", { name: "添加提供商" });
   expect(actionsSlot.contains(addButton)).toBe(true);
   expect(header.contains(addButton)).toBe(true);
   expect(document.querySelector(".provider-settings-header")).toBeNull();
@@ -554,7 +554,7 @@ it("mounts the add-provider button inside the API services header row and keeps 
   mocks.load.mockRejectedValueOnce(new Error("refresh offline"));
   act(() => useAppStore.setState({ modelsOpen: true }));
   await screen.findByText("模型设置刷新失败，编辑草稿已保留");
-  expect(actionsSlot.contains(screen.getByRole("button", { name: "添加提供商", exact: true }))).toBe(true);
+  expect(actionsSlot.contains(screen.getByRole("button", { name: "添加提供商" }))).toBe(true);
 });
 
 it("leaves the API services header action slot empty when initial load fails", async () => {
