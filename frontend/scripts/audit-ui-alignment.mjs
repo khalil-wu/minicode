@@ -388,7 +388,7 @@ async function auditPluginCatalog() {
     return { workspace: state.workingDirectory, conversation: state.conversationId, draft: state.draft,
       richDraft: state.richDraft, attachments: state.attachments, hiddenDrafts: state.workspaceComposerDrafts };
   });
-  const rail = page.getByRole("navigation", { name: "应用导航", exact: true });
+  const rail = page.getByRole("navigation", { name: "工作区导航", exact: true });
   const received = Promise.withResolvers();
   const matcher = url => url.pathname === "/api/plugins/marketplaces" && url.searchParams.get("workspace_root") === owner.workspace;
   const handler = route => (async () => {

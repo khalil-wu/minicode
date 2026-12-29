@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
+import select
 import ssl
 import threading
 import time
@@ -100,10 +101,19 @@ class Endpoint(BaseHTTPRequestHandler):
             self.server.body_started.set()
             deadline = time.monotonic() + 20.0
             while not self.server.stop_idle.is_set() and time.monotonic() < deadline:
+                has_pending = isinstance(self.connection, ssl.SSLSocket) and self.connection.pending() > 0
+                if not has_pending:
+                    try:
+                        readable, _, _ = select.select([self.connection], [], [], 0.2)
+                    except (OSError, ValueError):
+                        self.server.response_closed.set()
+                        break
+                    if not readable:
+                        continue
                 self.connection.settimeout(0.5)
                 try:
                     chunk = self.connection.recv(1)
-                except TimeoutError:
+                except (TimeoutError, ssl.SSLWantReadError, ssl.SSLWantWriteError):
                     continue
                 except OSError:
                     self.server.response_closed.set()

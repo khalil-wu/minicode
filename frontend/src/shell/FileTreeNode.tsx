@@ -108,6 +108,13 @@ export const TreeNode = memo(({
   const blurredAttemptRef = useRef<number | null>(null);
   const renameAttemptRef = useRef(0);
   const renameSelectionStateRef = useRef<"prefix" | "all" | "suffix">("prefix");
+  const renameFocusRafRef = useRef<number | null>(null);
+  const cancelPendingRenameFocus = () => {
+    if (renameFocusRafRef.current !== null) {
+      cancelAnimationFrame(renameFocusRafRef.current);
+      renameFocusRafRef.current = null;
+    }
+  };
   const hasQuery = query.trim().length > 0;
   const compacted = useMemo(
     () => (compactFolders && node.is_dir && !hasQuery
@@ -125,14 +132,25 @@ export const TreeNode = memo(({
     suppressBlurRef.current = false;
     blurredAttemptRef.current = null;
     renameSelectionStateRef.current = "prefix";
-    const raf = requestAnimationFrame(() => {
+    const mountAttempt = renameAttemptRef.current;
+    cancelPendingRenameFocus();
+    renameFocusRafRef.current = requestAnimationFrame(() => {
+      renameFocusRafRef.current = null;
       const input = renameInputRef.current;
-      if (!input || hasActiveFocusTrap()) return;
+      if (
+        !input
+        || !input.isConnected
+        || renameAttemptRef.current !== mountAttempt
+        || blurredAttemptRef.current !== null
+        || hasActiveFocusTrap()
+      ) {
+        return;
+      }
       input.focus();
       input.setSelectionRange(0, renameSelectionEndIndex(targetNode.name, targetNode.is_dir));
     });
     return () => {
-      cancelAnimationFrame(raf);
+      cancelPendingRenameFocus();
       renameAttemptRef.current += 1;
       suppressBlurRef.current = false;
       blurredAttemptRef.current = null;
@@ -412,6 +430,7 @@ export const TreeNode = memo(({
                 }
               } else if (e.key === "Escape") {
                 e.preventDefault();
+                cancelPendingRenameFocus();
                 renameAttemptRef.current += 1;
                 blurredAttemptRef.current = null;
                 submittingRenameRef.current = false;
@@ -427,6 +446,7 @@ export const TreeNode = memo(({
                 }
               } else if (e.key === "Enter") {
                 e.preventDefault();
+                cancelPendingRenameFocus();
                 if (submittingRenameRef.current) return;
                 const result = validateInlineTreeRename(draftName, targetNode.name);
                 if (!result.ok) {
@@ -482,6 +502,7 @@ export const TreeNode = memo(({
             }}
             onBlur={(e) => {
               if (suppressBlurRef.current) return;
+              cancelPendingRenameFocus();
               if (submittingRenameRef.current) {
                 if (e.relatedTarget !== null || document.activeElement !== e.currentTarget) {
                   blurredAttemptRef.current = renameAttemptRef.current;
