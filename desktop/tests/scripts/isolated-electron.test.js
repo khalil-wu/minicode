@@ -17,10 +17,10 @@ function helpers(root, { platform = "darwin", tmp = root, files = fs, overrides 
   Object.assign(env, overrides);
   const mod = {};
   vm.runInNewContext(source, {
-    module: mod, process: { platform, env },
+    module: mod, process: { platform, env }, setImmediate,
     require: name => name === "node:fs" ? files : name === "node:os" ? { tmpdir: () => tmp } : require(name),
   }, { filename });
-  return mod.exports;
+  return { ...mod.exports, env };
 }
 
 function launcher(root, options) {
@@ -72,6 +72,51 @@ test("a desktop test cannot load a real keychain or use an unrelated Chromium pr
   assert.throws(() => attempt(true, path.resolve("other")), /test keychain/);
 });
 
+test("explicitly isolated launchers constrain native Git probes and keep stricter caller settings", t => {
+  const { root } = fixture(t);
+  const home = path.join(root, "home"), profile = path.join(root, "profile"), tmp = path.join(root, "t");
+  for (const folder of [home, profile, tmp]) fs.mkdirSync(folder);
+  const app = { setPath() {}, setAppLogsPath() {}, commandLine: { appendSwitch() {} } };
+  for (const [allowed, expected] of [[undefined, "file"], ["file:https:ssh", "file"], ["ssh", ""], ["", ""]]) {
+    const overrides = { HOME: home, MINICODE_USER_DATA_DIR: profile, GIT_TERMINAL_PROMPT: "1" };
+    if (allowed !== undefined) overrides.GIT_ALLOW_PROTOCOL = allowed;
+    const session = helpers(root, { platform: "linux", tmp, overrides });
+    const check = env => {
+      assert.equal(env.GIT_ALLOW_PROTOCOL, expected);
+      assert.equal(env.GIT_TERMINAL_PROMPT, "0");
+      assert.equal(env.CODEX_HOME, path.join(home, ".codex"));
+      assert.ok(fs.statSync(env.CODEX_HOME).isDirectory());
+    };
+    // External FastAPI is started first. The desktop prelude must also
+    // apply the restriction when launched directly.
+    check(session.isolatedCredentialEnv());
+    assert.equal(session.env.GIT_ALLOW_PROTOCOL, allowed);
+    session.configureIsolatedElectron(app);
+    check(session.env);
+  }
+  const inherited = { HOME: home, GIT_ALLOW_PROTOCOL: "https", GIT_TERMINAL_PROMPT: "1" };
+  const ordinary = helpers(undefined, { platform: "linux", overrides: inherited });
+  ordinary.configureIsolatedElectron(app);
+  assert.deepEqual({ ...ordinary.env, ...ordinary.isolatedCredentialEnv() }, inherited);
+});
+
+test("an isolated native app-server cannot inherit an unrelated or redirected Codex home", t => {
+  const { root, temp } = fixture(t);
+  const home = path.join(root, "home"), selected = path.join(root, "native"), file = path.join(root, "file");
+  fs.mkdirSync(home);
+  fs.mkdirSync(selected);
+  fs.writeFileSync(file, "");
+  const alias = path.join(root, "redirected");
+  fs.symlinkSync(temp, alias, "junction");
+  for (const platform of ["linux", "win32", "darwin"]) {
+    const launchEnv = value => helpers(root, { platform, overrides: { HOME: home, CODEX_HOME: value } }).isolatedCredentialEnv();
+    assert.equal(launchEnv(selected).CODEX_HOME, selected);
+    for (const entry of [root, temp, alias, file, "", "relative"]) {
+      assert.throws(() => launchEnv(entry), /escapes|absolute test path/);
+    }
+  }
+});
+
 test("all test app directories stay under their owner and registration is local to the test", t => {
   const { root, temp } = fixture(t);
   const home = path.join(root, "home"), profile = path.join(root, "profile"), tmp = path.join(root, "tmp");
@@ -107,6 +152,30 @@ test("macOS requires an absolute child of the selected test root", t => {
     assert.throws(() => launch(profile), /absolute test profile|under the test root/);
   }
   assert.throws(() => launcher(undefined, { tmp: root })(sibling), /under the test root/);
+});
+
+test("only an isolated macOS primary can report an occluded close without a hide event", async t => {
+  const { root } = fixture(t);
+  async function observe({ isolated = true, platform = "darwin", visible = true, closed = false, hide = true, event = false } = {}) {
+    const window = Object.assign(new (require("node:events").EventEmitter)(), {
+      setPosition() {}, setFocusable() {}, isDestroyed: () => closed, isVisible: () => visible,
+    });
+    let reports = 0;
+    helpers(isolated ? root : undefined, { platform }).observePrimaryWindowHide(window, () => reports++);
+    window.emit("close");
+    if (hide) visible = false;
+    if (event) window.emit("hide");
+    await new Promise(resolve => setImmediate(resolve));
+    return reports;
+  }
+  assert.equal(await observe(), 1);
+  assert.equal(await observe({ event: true }), 1);
+  assert.equal(await observe({ closed: true }), 0);
+  assert.equal(await observe({ visible: false }), 0);
+  assert.equal(await observe({ hide: false }), 0);
+  assert.equal(await observe({ platform: "linux" }), 0);
+  assert.equal(await observe({ isolated: false }), 0);
+  assert.equal(await observe({ isolated: false, event: true }), 1);
 });
 
 test("explicit isolation roots cannot be empty, relative, files or redirected through links", t => {
