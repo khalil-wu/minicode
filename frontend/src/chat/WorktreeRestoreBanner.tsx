@@ -310,6 +310,7 @@ export function WorktreeRestoreBanner() {
     conversations,
   });
   const candidateRootsKey = candidateRoots.join("\0");
+  const activeCheckout = workspaceRootsEqual(worktreePath, workingDirectory);
 
   const checkWorktreeStatus = useCallback(async () => {
     if (!isConnected || !conversationId || !isIsolatedWorktree || !worktreePath) {
@@ -322,8 +323,9 @@ export function WorktreeRestoreBanner() {
     let succeededCount = 0;
 
     try {
-      if (rootsToProbe.length === 0) {
-        // Fallback: probe the worktree path directly and let backend resolve the source repo.
+      // After a handoff the active checkout owns the workspace API. A request
+      // against the old root can return 409 even when the checkout exists.
+      if (activeCheckout || rootsToProbe.length === 0) {
         let present = false;
         try {
           const directInfo = await fetchWorkspaceGitWorktree(worktreePath);
@@ -334,12 +336,15 @@ export function WorktreeRestoreBanner() {
               || directInfo.worktrees.some((entry) => workspaceRootsEqual(entry.path, worktreePath))),
           );
         } catch {
-          present = false;
+          if (seq !== activeCheckId.current) return;
+          // Deleted checkouts can still be recovered via their source repo.
         }
         if (present) {
           setConversationBannerState(conversationId, HIDDEN_BANNER);
           return;
         }
+      }
+      if (rootsToProbe.length === 0) {
         const snapshotsResult = await fetchWorkspaceGitWorktreeSnapshots(worktreePath, conversationId, { worktreePath });
         if (seq !== activeCheckId.current) return;
         const matched = snapshotsResult.snapshots.find((snap) =>
@@ -418,7 +423,7 @@ export function WorktreeRestoreBanner() {
         message: error instanceof Error ? error.message : pick("无法检查工作树状态", "Couldn't check worktree status"),
       });
     }
-  }, [isConnected, conversationId, isIsolatedWorktree, candidateRootsKey, worktreePath, pick]);
+  }, [isConnected, conversationId, isIsolatedWorktree, activeCheckout, candidateRootsKey, worktreePath, pick]);
 
   useEffect(() => {
     void checkWorktreeStatus();

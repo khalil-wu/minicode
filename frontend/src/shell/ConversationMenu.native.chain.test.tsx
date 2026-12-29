@@ -31,10 +31,11 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function Rows({ recent = true, section = false, remote, git, count = 2, projectName = "Same name" }: { recent?: boolean; section?: boolean; remote?: boolean; git?: boolean; count?: number; projectName?: string }) {
+function Rows({ recent = true, section = false, remote, git, isolated, ephemeral, count = 2, projectName = "Same name" }: { recent?: boolean; section?: boolean; remote?: boolean; git?: boolean; isolated?: boolean; ephemeral?: boolean; count?: number; projectName?: string }) {
   const [owner, setOwner] = useState<string | null>(null);
   return <StrictMode>{["one", "two"].map(id => <SessionRow key={id} {...events}
     rowId={id} recentRow={recent} conversation={{ id, title: id, updatedAt: "today",
+      ephemeral, worktreePath: isolated ? "/repo/linked" : undefined,
       environment: remote ? "remote" : "local", gitBranch: git ? "main" : undefined, readState: { revision: "1", firstUnread: null } }}
     sessionStatus="idle" active={false} menuOpen={owner === id} onSetMenuFor={setOwner}
     renaming={false} renameValue="" waitingLabel={null} currentProject=""
@@ -80,7 +81,7 @@ it("renders a single 16pt template per icon at display scale and sends only alph
   expect(entry("移至项目").submenu![0].iconMask).toBeUndefined();
   expect(entry("移至分区").submenu![0].iconMask).toBe(entry("移至分区").iconMask);
   expect(entry("复制").submenu!.every(item => item.iconMask === entry("复制").iconMask)).toBe(true);
-  expect(entry("分叉").submenu![0].iconMask).toHaveLength(1024);
+  for (const item of entry("分叉").submenu!) expect(item.iconMask).toHaveLength(1024);
   expect(decode.mock.calls.every(([src]) => src.startsWith("data:image/svg+xml;utf8,") && !src.includes("currentColor"))).toBe(true);
   expect(new Set(decode.mock.calls.map(([src]) => src)).size).toBe(decode.mock.calls.length);
   await finish(null);
@@ -215,6 +216,26 @@ it("closes on bridge failure and retries through the existing window action", as
   await finish(entry("在新窗口中打开", 1).id!);
   expect(host.open).toHaveBeenCalledExactlyOnceWith("two");
   expect(events.onSwitch).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("opens a separate worktree fork for a Git checkout, linked=%s", async isolated => {
+  render(<Rows git={!isolated} isolated={isolated} />);
+  await context();
+  const options = entry("分叉").submenu!;
+  expect(options.map(item => item.label)).toEqual([
+    isolated ? "在同一工作树中创建聊天分支" : "创建聊天分支", "在新工作树中创建聊天分支",
+  ]);
+  await finish(options[1].id!);
+  expect(events.onFork).toHaveBeenCalledExactlyOnceWith("one", "worktree");
+  expect(events.onHandoff).not.toHaveBeenCalled();
+  expect(events.onSwitch).not.toHaveBeenCalled();
+});
+
+it("keeps both fork actions out of ephemeral thread menus", async () => {
+  render(<Rows git ephemeral />);
+  await context();
+  expect(items().map(item => item.label)).not.toContain("分叉");
+  await finish(null);
 });
 
 it("presents the same native menu for local project rows and forwards direct forks for non-Git chats", async () => {

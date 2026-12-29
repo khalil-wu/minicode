@@ -443,6 +443,40 @@ describe("ChatPane search shortcuts", () => {
     expect(screen.queryByLabelText("搜索对话内容")).toBeNull();
   });
 
+  it("checks the active worktree before asking stale repository owners after handoff", async () => {
+    const workspaceApi = await import("../protocol/workspace");
+    const { WorktreeRestoreBanner, getLostWorktreeBlockReason, resetWorktreeRestoreStateForTests } =
+      await import("./WorktreeRestoreBanner");
+    resetWorktreeRestoreStateForTests();
+    const root = "/repo";
+    const checkout = "/profile/config/worktrees/conv_linked";
+    const id = "conv_linked";
+    const status = vi.spyOn(workspaceApi, "fetchWorkspaceGitWorktree").mockImplementation(async path => {
+      if (path !== checkout) throw new Error("409 workspace owner changed");
+      return {
+        is_git_repo: true, is_worktree: true, current_path: checkout, main_repo_path: root,
+        worktrees: [{ path: checkout, is_current: true }, { path: root, is_main: true }],
+      };
+    });
+    const snapshots = vi.spyOn(workspaceApi, "fetchWorkspaceGitWorktreeSnapshots").mockResolvedValue({ snapshots: [] });
+    try {
+      useAppStore.setState({
+        isConnected: true, conversationId: id, workingDirectory: checkout,
+        recentWorkspaces: [{ path: root, name: "repo", lastOpened: "2026-12-04T00:00:00Z" }],
+        conversations: [{ id, title: "Linked", workspaceRoot: checkout, worktreePath: checkout, gitIsolated: true }],
+      });
+      render(<WorktreeRestoreBanner />);
+      await waitFor(() => expect(status).toHaveBeenCalledExactlyOnceWith(checkout));
+      expect(snapshots).not.toHaveBeenCalled();
+      expect(getLostWorktreeBlockReason(id)).toBeNull();
+      expect(screen.queryByText("当前工作目录缺失")).toBeNull();
+    } finally {
+      status.mockRestore();
+      snapshots.mockRestore();
+      resetWorktreeRestoreStateForTests();
+    }
+  });
+
   it("detects modern ~/.minicode/worktrees/<hash>/<repo> missing worktrees, blocks sending until restored, and emits restore event + terminal resync", async () => {
     const workspaceApi = await import("../protocol/workspace");
     const {

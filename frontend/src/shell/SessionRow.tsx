@@ -55,7 +55,7 @@ export type SessionRowProps = {
   onCancelRename: () => void;
   onSetRenameValue: (value: string) => void;
   onArchive: (id: string, archived: boolean) => void;
-  onFork?: (id: string) => void;
+  onFork?: (id: string, target?: "worktree") => void;
   onDelete?: (id: string) => void;
   onCopyLink: (id: string) => void;
   onCopyMarkdown: (id: string) => void;
@@ -772,7 +772,7 @@ const SessionRowComponent = ({
           conversationType={c.conversationType}
           environment={c.environment}
           archived={Boolean(c.archived)}
-          isIsolated={Boolean(c.gitIsolated)}
+          isIsolated={Boolean(c.gitIsolated || c.worktreePath)}
           canCopy={Boolean(c.executionCwd || c.worktreePath || c.workspaceRoot)}
           canHandoff={Boolean(c.gitBranch || c.gitIsolated || c.worktreePath)}
           pinned={c.pinned} hasUnreadTurn={c.hasUnreadTurn} currentProject={currentProject} projectOptions={projectOptions}
@@ -785,8 +785,8 @@ const SessionRowComponent = ({
           onCopyLink={() => onCopyLink(c.id)}
           onCopyMarkdown={() => onCopyMarkdown(c.id)}
           onCopy={() => onCopy(c.executionCwd || c.worktreePath || c.workspaceRoot)}
-          onFork={contextInvocation && onFork && c.conversationType !== "side_chat" && !c.attachedToThreadId
-            ? () => onFork(c.id)
+          onFork={contextInvocation && onFork && !c.ephemeral && c.conversationType !== "side_chat" && !c.attachedToThreadId
+            ? target => target ? onFork(c.id, target) : onFork(c.id)
             : undefined}
           onDelete={onDelete ? () => onDelete(c.id) : undefined}
           onHandoff={() => onHandoff(c.id, c.gitIsolated ? "local" : "worktree")}

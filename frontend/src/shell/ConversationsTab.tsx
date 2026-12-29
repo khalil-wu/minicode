@@ -1414,10 +1414,13 @@ export const ConversationsTab = memo(function ConversationsTab({
     }
   }, [locale, tr]);
 
-  const forkConversation = useCallback(async (id: string) => {
+  const forkConversation = useCallback(async (id: string, target?: "worktree") => {
     const isEn = locale === "en-US";
     try {
       const current = useAppStore.getState();
+      const source = current.conversations.find(chat => chat.id === id);
+      if (!source || source.ephemeral || source.archived || source.conversationType === "side_chat" || source.attachedToThreadId) return;
+      const session = getWebSocket()?.sessionId;
       if (current.conversationId !== id || current.pendingConversationSwitchId) {
         requestConversationSwitch(id);
         const switched = await new Promise<boolean>((resolve) => {
@@ -1452,6 +1455,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           return;
         }
       }
+      if (session !== getWebSocket()?.sessionId) return;
       const result = await wsOutbox.sendClientCommandAwaitResult(
         { type: "context.fork", conversation_id: id, create_branch: true, activate: true },
         "context.fork",
@@ -1467,14 +1471,26 @@ export const ConversationsTab = memo(function ConversationsTab({
           : typeof result.data?.forked_conversation_id === "string"
             ? result.data.forked_conversation_id
             : "";
-      if (forkedId && forkedId !== id && result.data?.superseded !== true) {
+      const latest = useAppStore.getState();
+      if (result.data?.superseded || session !== getWebSocket()?.sessionId
+        || (latest.conversationId !== id && latest.conversationId !== forkedId)
+        || (latest.pendingConversationSwitchId && latest.pendingConversationSwitchId !== forkedId)) return;
+      if (target === "worktree" && (!forkedId || forkedId === id || result.data?.branch_created !== true || result.data.branch_conversation_id !== forkedId)) {
+        pushToast(isEn ? "Failed to branch chat." : "分支聊天失败。", "error", 6000);
+        return;
+      }
+      if (forkedId && forkedId !== id && latest.conversationId !== forkedId && !latest.pendingConversationSwitchId) {
         requestConversationSwitch(forkedId);
+      }
+      if (target === "worktree") {
+        await handoffConversationWorktree(forkedId, `${source.title || tr("新聊天")} · ${tr("分支")}`, "worktree");
+        return;
       }
       pushToast(isEn ? "Branched chat" : "已创建分支聊天", "success");
     } catch (error) {
       pushToast(error instanceof Error ? error.message : (isEn ? "Failed to branch chat." : "分支聊天失败。"), "error", 6000);
     }
-  }, [locale, requestConversationSwitch]);
+  }, [locale, requestConversationSwitch, tr]);
 
   const deleteConversation = useCallback(async (id: string) => {
     const isEn = locale === "en-US";

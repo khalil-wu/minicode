@@ -1449,6 +1449,7 @@
   "appUndo.projectPinned": "Project pinned",
   "appUndo.projectUnpinned": "Project unpinned",
   "sidebar.projectPin.saveError": "Couldn't update pinned project",
+  "threadHeader.forkIntoWorktree": "Branch chat in a new worktree",
   "sidebarElectron.archiveProjectThreads.confirmTitle": "{count, plural, one {Archive # chat?} other {Archive # chats?}}",
   "sidebarElectron.archiveProjectThreads.confirm": "Archive all",
   "sidebarElectron.archiveProjectThreads.success": "Archived {count, plural, one {# chat} other {# chats}}",

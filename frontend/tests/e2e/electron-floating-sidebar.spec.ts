@@ -303,6 +303,54 @@ const addSidebarProject = async (app: ElectronApplication, page: Page, profile: 
   }
 };
 
+test("sidebar Git fork menu keeps an empty chat on its source after rejection", async ({ desktop: { app, page, profile }, nativeMenu }, info) => {
+  test.setTimeout(90_000);
+  const { project } = await addSidebarProject(app, page, profile);
+  execFileSync("git", ["-C", project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "Initial"], { windowsHide: true });
+  expect(await page.evaluate(workspaceRoot => (window as any).__zustandStore.getState()
+    .createConversation({ bindWorkspace: true, workspaceRoot, appMode: "cowork" }), project)).toBe(true);
+  const row = page.locator("[data-session-row][data-active=true]");
+  await expect(row).toHaveCount(1);
+  const thread = row.locator(":scope > button");
+  const sourceId = await row.getAttribute("data-session-thread-id");
+  expect(sourceId).toBeTruthy();
+  const probe = await page.context().newCDPSession(page);
+  const wire: Array<{ type: string; command?: string; level?: string; message?: string; conversation_id?: string; target?: string;
+    data?: { branch_created?: boolean; branch_conversation_id?: string; allowed?: boolean } }> = [];
+  try {
+    await probe.send("Network.enable");
+    const observe = (frame: { response: { opcode: number; payloadData: string } }) => {
+      if (frame.response.opcode !== 1) return;
+      const event = JSON.parse(frame.response.payloadData);
+      if (["context.fork", "conversation.worktree.handoff.preflight", "conversation.worktree.handoff.execute"]
+        .includes(event.command ?? event.type)) wire.push(event);
+    };
+    probe.on("Network.webSocketFrameReceived", observe);
+    probe.on("Network.webSocketFrameSent", observe);
+    await thread.click({ button: "right" });
+    const menu = await nativeMenu.waitForMenu();
+    const choices = menu.items.find(item => item.label === "分叉")?.submenu;
+    expect(choices?.map(item => item.label)).toEqual(["创建聊天分支", "在新工作树中创建聊天分支"]);
+    expect(choices?.every(item => item.enabled && item.iconSize?.width === 16)).toBe(true);
+    const masks = (await nativeMenu.readIconMasks(2)).filter(icon => icon.path[0] === "分叉");
+    await nativeMenu.choose(["分叉", "在新工作树中创建聊天分支"]);
+    const modal = page.getByTestId("thread-handoff-modal");
+    await expect.poll(() => wire.find(event => event.command === "context.fork")?.level).toBe("error");
+    expect(wire.find(event => event.command === "context.fork")?.message).toContain("visible message");
+    expect(wire.find(event => event.type === "context.fork")).toMatchObject({ conversation_id: sourceId });
+    await expect(modal).toHaveCount(0);
+    await expect(row).toHaveAttribute("data-session-thread-id", sourceId!);
+    expect(wire.some(event => event.type.startsWith("conversation.worktree.handoff."))).toBe(false);
+    const worktrees = execFileSync("git", ["-C", project, "worktree", "list", "--porcelain"],
+      { encoding: "utf8", windowsHide: true }).split("\n").filter(line => line.startsWith("worktree "));
+    expect(worktrees).toHaveLength(1);
+    await writeFile(info.outputPath("git-fork.json"), JSON.stringify({ menu, masks }));
+  } finally {
+    await probe.detach();
+  }
+});
+
 test("sidebar thread menus retain native grouping, shortcuts and section placement", async ({ desktop: { app, page, profile }, nativeMenu }, info) => {
   test.setTimeout(90_000);
   const owner = await app.browserWindow(page);

@@ -2132,6 +2132,51 @@ describe('ConversationsTab project navigation', () => {
     }
   })
 
+  it.each(['ready', 'superseded', 'invalid', 'switched', 'pending'])('only hands the newly forked Git chat to the worktree dialog when still owned (%s)', async state => {
+    const wsOutbox = await import('../protocol/ws-outbox')
+    const fork = vi.mocked(wsOutbox.sendClientCommandAwaitResult)
+    const handoff = vi.spyOn(await import('../lib/handoff-worktree'), 'handoffConversationWorktree').mockResolvedValue(true)
+    const previousSwitch = useAppStore.getState().requestConversationSwitch
+    const switchChat = vi.fn()
+    const today = new Date().toISOString()
+    useAppStore.setState({
+      conversationId: 'git-source',
+      conversations: [{ id: 'git-source', title: 'Git source', gitBranch: 'main', updatedAt: today }],
+      pendingConversationSwitchId: null,
+      requestConversationSwitch: switchChat,
+    })
+    fork.mockClear()
+    fork.mockImplementationOnce(async command => {
+      if (state === 'switched') useAppStore.setState({ conversationId: 'other' })
+      if (state === 'pending') useAppStore.setState({ pendingConversationSwitchId: 'other' })
+      return {
+        type: 'command.result', command: command.type, level: 'success', message: '',
+        data: { branch_conversation_id: 'git-fork', branch_created: state !== 'invalid', superseded: state === 'superseded' },
+      } as never
+    })
+    try {
+      render(<ConversationsTab conversationId="git-source" onSetConfirmDialog={vi.fn()} />)
+      fireEvent.contextMenu(screen.getByRole('button', { name: 'Git source' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: '分叉', exact: true }))
+      await act(async () => {
+        fireEvent.click(screen.getByRole('menuitem', { name: '在新工作树中创建聊天分支' }))
+      })
+      expect(fork).toHaveBeenCalledExactlyOnceWith({
+        type: 'context.fork', conversation_id: 'git-source', create_branch: true, activate: true,
+      }, 'context.fork')
+      if (state === 'ready') {
+        expect(switchChat).toHaveBeenCalledWith('git-fork')
+        expect(handoff).toHaveBeenCalledExactlyOnceWith('git-fork', expect.stringContaining('Git source'), 'worktree')
+      } else {
+        expect(switchChat).not.toHaveBeenCalled()
+        expect(handoff).not.toHaveBeenCalled()
+      }
+    } finally {
+      handoff.mockRestore()
+      useAppStore.setState({ pendingConversationSwitchId: null, requestConversationSwitch: previousSwitch })
+    }
+  })
+
   it.each([false, true])('waits for the sidebar fork owner and handles superseded=%s after the fork result', async (superseded) => {
     const today = new Date().toISOString()
     const wsOutbox = await import('../protocol/ws-outbox')

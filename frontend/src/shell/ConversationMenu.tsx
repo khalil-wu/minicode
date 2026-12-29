@@ -54,7 +54,7 @@ export interface ConversationMenuProps {
   onCopy: () => void;
   onCopyLink: () => void;
   onCopyMarkdown: () => void;
-  onFork?: () => void;
+  onFork?: (target?: "worktree") => void;
   onDelete?: () => void;
   onHandoff: () => void;
   onArchive: () => void;
