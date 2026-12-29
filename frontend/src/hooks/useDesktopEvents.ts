@@ -1249,7 +1249,9 @@ export const useDesktopEvents = () => {
               id: transferredViewId, url: browserTarget.url, conversationId: owner, transferToken: browserTarget.transferToken,
             }).catch(() => null);
             if (page?.id === transferredViewId && page.conversationId === owner && stillSelected()) {
-              presentExistingBrowserPage(page);
+              // Restoring the last detached tab explicitly reopens its panel.
+              // Only a matching native transfer can override automatic reveal suppression.
+              presentExistingBrowserPage(page, "window");
             }
             return;
           }

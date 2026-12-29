@@ -37,6 +37,7 @@ import { currentFileWorkspaceOwner, fileWorkspaceScope } from "../protocol/file-
 import { chatFileIcon } from "../lib/chat-file-icons";
 import { workspaceFileTabMenuItems } from "./WorkspaceFileTabs";
 import { ContextMenu } from "../components/ContextMenu";
+import { MoveToWindowIcon } from "./DetachedWindowIcons";
 import { PanelTabStrip } from "./PanelTabStrip";
 import { PanelTabCloseButton, PanelTabContent, PanelTabRename, type PanelTabRenameState } from "./PanelTabContent";
 import { setCodeMainChatVisible } from "./code-main-chat";
@@ -1988,6 +1989,18 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
               : (isEn ? "Mute tab" : "将标签页静音"),
             onClick: () => { void browserPanelRef.current?.toggleMute?.(frame.nativeId!); },
           }] : []),
+          // 49173 oHIl.B places native workspace transfers before Close.
+          ...(browserPanelRef.current?.detach ? [
+            { label: "", separator: true },
+            {
+              label: isEn ? "Move to new window" : "移至新窗口",
+              icon: <MoveToWindowIcon aria-hidden="true" />,
+              disabled: !browserTabInfo?.canDetach,
+              onClick: () => {
+                if (tabScopeKeyRef.current === tabScopeKey) void browserPanelRef.current?.detach?.(frame.nativeId!);
+              },
+            },
+          ] : []),
           { label: "", separator: true },
           ...closeItems,
         ] : null;

@@ -631,6 +631,41 @@ test("modified navigation copies the native history next to its opener and Shift
   } finally { await fixture.close(); }
 });
 
+test("the tab menu moves a live page to a new window and returns its unsaved form", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/move");
+    const draft = guest.getByRole("textbox", { name: "Draft" });
+    await draft.fill("still editing");
+    const tab = page.getByRole("tab", { name: /Document \/move/ });
+    await tab.click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "标签页操作" });
+    const move = menu.getByRole("menuitem", { name: "移至新窗口" });
+    await expect(move).toBeEnabled();
+    await screenshot(page, info, "move-window-menu");
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await tab.press("Shift+F10");
+    await expect(move).toBeVisible();
+    const [detached] = await Promise.all([app.waitForEvent("window"), move.press("Enter")]);
+    const restore = detached.getByRole("button", { name: "还原到主窗口", exact: true });
+    await expect(restore).toBeEnabled({ timeout: 15_000 });
+    await expect(tab).toHaveCount(0);
+    await expect(draft).toHaveValue("still editing");
+    await screenshot(detached, info, "move-window-detached");
+    await restore.click();
+    await expect.poll(() => detached.isClosed(), { timeout: 15_000 }).toBe(true);
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(draft).toHaveValue("still editing");
+    expect(fixture.hits.filter(route => route === "/move")).toHaveLength(1);
+    await screenshot(page, info, "move-window-returned");
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("browser options preserve focus, menu geometry and the live guest across detaching and returning", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   try {

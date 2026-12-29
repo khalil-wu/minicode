@@ -526,12 +526,13 @@ const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): Brows
 export interface BrowserPanelHandle {
   activate: (id: string) => void;
   close: (id: string) => Promise<boolean>;
+  detach?: (id: string) => Promise<boolean>;
   toggleMute?: (id: string) => Promise<void>;
   duplicate?: (id: string) => string | undefined;
   newTabRight?: (id: string) => string | undefined;
   reload?: (id: string) => Promise<void>;
   rename?: (id: string, title: string) => void;
-  getTab?: (id: string) => { id: string; title: string; url: string; muted: boolean; isSuspended?: boolean } | null;
+  getTab?: (id: string) => { id: string; title: string; url: string; muted: boolean; isSuspended?: boolean; canDetach?: boolean } | null;
 }
 
 export interface BrowserPanelProps {
@@ -695,6 +696,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     setRenderedTabs(nextTabs);
   }, []);
   const createdIdsRef = useRef(new Set<string>());
+  const movingTabs = useRef(new Set<string>());
   const savedPagesToRestoreRef = useRef(new Set<string>());
   const visibleIdsRef = useRef(new Set<string>());
   const ownerRef = useRef(conversationId);
@@ -766,18 +768,17 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const pageKey = JSON.stringify([conversationId, activeId, activeTab.url]);
   const annotationDraft = annotationDrafts[pageKey] ?? EMPTY_ANNOTATION_DRAFT;
   const { open: annotationOpen, note: annotationNote, selector: annotationSelector, pickedElement } = annotationDraft;
-  const annotationOpenRef = useRef(annotationOpen);
-  annotationOpenRef.current = annotationOpen;
   const reloadLabel = formatMessage({ id: activeTab.loading ? "thread.browser.stop" : "thread.browser.reload" });
-  const activeTabUrlRef = useRef(activeTab.url);
-  activeTabUrlRef.current = activeTab.url;
   useEffect(() => {
+    if (!browserVisible || !activeTab.url) return;
     const onToggleAnnotation = () => {
-      if (!browserVisible || !activeTabUrlRef.current) return;
-      updateAnnotationDraft({ open: !annotationOpenRef.current });
+      // The shortcut may run after initial hydration or a tab switch.
+      setAnnotationDrafts(drafts => {
+        const draft = drafts[pageKey] ?? EMPTY_ANNOTATION_DRAFT;
+        return { ...drafts, [pageKey]: { ...draft, open: !draft.open } };
+      });
     };
     const onBookmarkPage = () => {
-      if (!browserVisible || !activeTabUrlRef.current) return;
       bookmarkButton.current?.open();
     };
     window.addEventListener("browser:toggle-annotation-mode", onToggleAnnotation);
@@ -786,7 +787,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       window.removeEventListener("browser:toggle-annotation-mode", onToggleAnnotation);
       window.removeEventListener("browser:bookmark-page", onBookmarkPage);
     };
-  }, [browserVisible]);
+  }, [browserVisible, pageKey, activeTab.url]);
   const pickedElements = annotationDraft.elements ?? (pickedElement ? [pickedElement] : []);
   const savedAnnotationPreview = savedAnnotationPreviews[pageKey] ?? null;
   const suggestedSites = useMemo(
@@ -2140,31 +2141,43 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     }
   }, [isTabAudioMuted, locale, setTabs]);
 
-  const detachTab = useCallback((tab: BrowserTab) => {
-    const controls = desktop()?.windowControls as {
-      detachTarget?: (payload: Record<string, unknown>) => Promise<{ transferred?: boolean; viewId?: string; detached?: boolean } | void>;
-    } | undefined;
-    const detach = controls?.detachTarget;
-    if (!detach || tab.isSuspended || !tab.url || !/^https?:\/\//i.test(tab.url)) return;
-    const workspaceRoot = useAppStore.getState().workingDirectory || "";
-    const remoteHostId = runtime()?.remoteHost?.id;
-    void Promise.resolve(detach({
-      kind: "browser",
-      url: tab.url,
-      workspaceRoot,
-      viewId: tab.id,
-      conversationId: ownerRef.current || undefined,
-      ...(remoteHostId ? { remoteHostId } : {}),
-    })).then((result) => {
-      if (result && typeof result === "object" && (result as { transferred?: boolean }).transferred === true) {
-        removeClosedTab(tab.id);
-      } else {
-        void closeTab(tab.id);
+  // Codex 49173, wEbk.windowTransfer.canTransfer and DWFW.moveTabToNewWindow.
+  // A real page can move once. A URL alone cannot recreate its live state.
+  const supportsDetach = Boolean(desktop()?.windowControls?.detachTarget && !isDetachedBrowserWindow() && !runtime()?.remoteHost?.id);
+  const canDetachTab = (tab: BrowserTab) => {
+    const owner = ownerRef.current;
+    const state = useAppStore.getState();
+    if (!supportsDetach || !owner || owner.startsWith("client-draft:") || browserOwnerId(state) !== owner
+      || state.pendingConversationSwitchId || tab.isSuspended || !/^https?:\/\//i.test(tab.url)
+      || !createdIdsRef.current.has(tab.id) || movingTabs.current.has(JSON.stringify([owner, tab.id]))) return false;
+    const page = JSON.stringify([owner, tab.id, tab.url]);
+    return !annotationDrafts[page]?.open && designModePage !== page;
+  };
+  const detachTab = async (id: string): Promise<boolean> => {
+    const tab = tabsRef.current.find(candidate => candidate.id === id);
+    const detach = desktop()?.windowControls?.detachTarget;
+    const owner = ownerRef.current;
+    if (!owner || !detach || !tab || !canDetachTab(tab)) return false;
+    const generation = ownerGenerationRef.current;
+    const key = JSON.stringify([owner, id]);
+    movingTabs.current.add(key);
+    try {
+      const result = await detach({
+        kind: "browser", url: tab.url, viewId: id, conversationId: owner,
+        workspaceRoot: useAppStore.getState().workingDirectory || "", requireTransfer: true,
+      });
+      if (!result?.transferred) return false;
+      if (ownerRef.current === owner && ownerGenerationRef.current === generation) removeClosedTab(id);
+      return true;
+    } catch (error) {
+      if (ownerRef.current === owner && ownerGenerationRef.current === generation) {
+        pushToast(error instanceof Error ? error.message : String(error), "error");
       }
-    }).catch((error) => {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
-    });
-  }, [closeTab, removeClosedTab]);
+      return false;
+    } finally {
+      movingTabs.current.delete(key);
+    }
+  };
 
   const restoreDetachedTab = useCallback(async (tab: BrowserTab) => {
     const restore = desktop()?.windowControls?.restoreDetachedTarget;
@@ -2176,6 +2189,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       url: tab.url,
       conversationId: owner || undefined,
       closeWindow: shouldCloseWindow,
+      ...(!runtime()?.remoteHost?.id && createdIdsRef.current.has(tab.id) ? { requireTransfer: true } : {}),
     });
     if (!result?.restored) return false;
     if (!shouldCloseWindow && owner === ownerRef.current) {
@@ -2220,6 +2234,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
 
   useImperativeHandle(ref, () => ({
     close: closeTab,
+    detach: supportsDetach ? detachTab : undefined,
     activate: id => { useAppStore.getState().setRightStackTab("browser"); setActiveId(id); },
     toggleMute: toggleTabAudioMute,
     // Codex 509236, ex / ek insert after the opener. Duplicating a page
@@ -2240,7 +2255,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     getTab: id => {
       const target = tabsRef.current.find(tab => tab.id === id);
       if (!target) return null;
-      return { id: target.id, title: target.title, url: target.url, muted: isTabAudioMuted(target), isSuspended: target.isSuspended };
+      return { id: target.id, title: target.title, url: target.url, muted: isTabAudioMuted(target),
+        isSuspended: target.isSuspended, ...(supportsDetach ? { canDetach: canDetachTab(target) } : {}) };
     },
   }));
 
@@ -2601,7 +2617,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       {!externalTabs && <div className="mc-browser-tabs" role="tablist" aria-label={t("浏览器标签页")} onKeyDown={navigateTabList}>
         <div className="mc-browser-tabs-scroll">
           {tabs.map(tab => {
-            const canDetach = Boolean(!tab.isSuspended && tab.url && /^https?:\/\//i.test(tab.url) && desktop()?.windowControls?.detachTarget);
+            const canDetach = canDetachTab(tab);
             const muted = isTabAudioMuted(tab);
             return (
               <BrowserTabFace
@@ -2620,7 +2636,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
                       || event.clientY < -margin
                       || event.clientY > window.innerHeight + margin
                     ) {
-                      detachTab(tab);
+                      void detachTab(tab.id);
                     }
                   },
                   onContextMenu: (event) => {
@@ -2641,7 +2657,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         const targetTab = tabs.find(item => item.id === tabMenu.id);
         if (!targetTab) return null;
         const detachedWindow = isDetachedBrowserWindow();
-        const canDetach = Boolean(!detachedWindow && !targetTab.isSuspended && targetTab.url && /^https?:\/\//i.test(targetTab.url) && desktop()?.windowControls?.detachTarget);
+        const canDetach = canDetachTab(targetTab);
         const canRestore = Boolean(detachedWindow && !targetTab.isSuspended && targetTab.url && desktop()?.windowControls?.restoreDetachedTarget);
         const targetMuted = isTabAudioMuted(targetTab);
         return (
@@ -2668,7 +2684,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
               }] : []),
               ...(canDetach ? [{
                 label: t("在新窗口中打开"),
-                onClick: () => { detachTab(targetTab); },
+                onClick: () => { void detachTab(targetTab.id); },
               }] : []),
               { label: t("关闭"), onClick: () => { void closeTab(targetTab.id); } },
             ]}
