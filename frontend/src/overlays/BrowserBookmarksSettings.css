@@ -33,7 +33,7 @@
 .bookmark-empty-copy { display:flex; flex-direction:column; gap:8px; width:100%; }
 .bookmark-empty-title { font-size:16px; line-height:24px; font-weight:var(--fw-medium); color:var(--text-primary); }
 .bookmark-readonly { padding:12px 16px; color:var(--text-secondary); }
-.bookmark-popover { position:fixed; z-index:1200; width:384px; max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); overflow-y:auto; display:flex; flex-direction:column; padding:4px; color:var(--text-primary); background:var(--bookmark-surface); border-radius:12px; box-shadow:0 0 0 .5px var(--bookmark-border),0 4px 8px -2px #0000001a; outline:0; font-size:13px; line-height:1.428571; }
+.bookmark-popover { position:fixed; z-index:1200; width:384px; max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); overflow-y:auto; display:flex; flex-direction:column; padding:4px; color:var(--text-primary); background:var(--codex-surface-elevated-secondary); border-radius:12px; box-shadow:0 0 0 .5px var(--bookmark-border),0 4px 8px -2px #0000001a; outline:0; font-size:13px; line-height:1.428571; }
 .bookmark-popover-title { font-weight:var(--fw-medium); }
 .bookmark-popover > .bookmark-popover-title { margin:0; }
 .bookmark-popover > .bookmark-folder-form { margin:0; }
@@ -72,12 +72,22 @@
 
 .settings-center-main:has(.settings-tab-pane:not([hidden]) .bookmark-manager) > .settings-page-header { display:none; }
 
-/* pKMN uses Y3Vu viewer actions; these have a 36px pill surface. */
-.bookmark-form-end > .bookmark-button { height:36px; border:0; border-radius:9999px; padding:0 12px; line-height:20px; position:relative; isolation:isolate; gap:8px; background:linear-gradient(light-dark(#ffffffb3,#181818),light-dark(#ffffffb3,#181818)); box-shadow:var(--bookmark-viewer-shadow); backdrop-filter:blur(24px); }
+/* Codex Desktop 49173, rUh1 and pKMN. The fields use the page surface,
+   while the popover and button foreground use the elevated surface. */
+.bookmark-popover {
+  --bookmark-border:light-dark(rgb(26 28 31 / 8%),rgb(255 255 255 / 8.2%));
+  --bookmark-viewer-shadow:0 0 0 1px rgb(26 28 31 / 4.7%),0 4px 16px rgb(0 0 0 / 5%);
+}
+[data-theme="dark"] .bookmark-popover {
+  --bookmark-viewer-shadow:0 0 0 .5px var(--bookmark-border),0 0 0 .5px var(--bookmark-border),var(--codex-shadow-xl);
+}
+:root:not([data-code-theme]) .bookmark-popover input::selection { background-color:light-dark(#e0f0ff,#0f2e4a); }
+.bookmark-form-end { --bookmark-control:var(--color-background-viewer-control,light-dark(rgb(255 255 255 / 96%),var(--codex-surface-elevated-secondary))); }
+.bookmark-form-end > .bookmark-button { height:36px; border:0; border-radius:9999px; padding:0 12px; line-height:20px; position:relative; isolation:isolate; gap:8px; background:linear-gradient(var(--bookmark-control),var(--bookmark-control)); box-shadow:var(--bookmark-viewer-shadow); backdrop-filter:blur(24px); }
 .bookmark-form-end > .bookmark-button::after { content:""; position:absolute; inset:0; z-index:-1; pointer-events:none; border-radius:inherit; }
 .bookmark-form-end > .bookmark-button:not(.primary):enabled:hover::after { background:var(--codex-background-secondary-ghost-hover); }
 .bookmark-form-end > .bookmark-button:not(.primary):enabled:active::after { background:var(--codex-background-ghost-active); }
-.bookmark-form-end > .bookmark-button.primary { background:var(--text-primary); color:var(--bookmark-surface); }
+.bookmark-form-end > .bookmark-button.primary { background:var(--text-primary); color:var(--codex-surface-elevated-secondary); }
 .bookmark-form-end > .bookmark-button.primary:enabled:hover { background:var(--codex-background-primary-solid-hover); }
 .bookmark-folder-trigger { gap:4px; line-height:20px; font-weight:400; }
 
