@@ -136,6 +136,9 @@ async function beforePack(context) {
   equal(buildEnvironment(), receipt.environment, "Frontend build environment");
   equal(frontendOutput(), receipt.output, "Frontend output");
   const captured = packageInputs(context.electronPlatformName, context.packager.config);
+  if (context.electronPlatformName === "win32" && context.packager.forceCodeSigning) {
+    require("./windows-release-signing").deferResourceSigning(context.packager, project, captured.inputs);
+  }
   const git = (...args) => execFileSync("git", args, { cwd: project });
   write(manifestPath, { schema: "minicode.release.identity", version: 1, ...captured,
     commit: git("rev-parse", "HEAD").toString().trim(), worktree_status_sha256: sha(git("status", "--porcelain=v1", "-z")),
@@ -167,6 +170,11 @@ async function afterPack(context) {
   }
   const packaged = JSON.parse(fs.readFileSync(path.join(resources, "release-identity.json"), "utf8"));
   equal(packaged, manifest, "Packaged identity");
+  if (context.electronPlatformName === "win32" && context.packager.forceCodeSigning) {
+    const payload = await require("./windows-release-signing").signPackagedRuntimes(context.packager, resources, manifest);
+    const signed = JSON.parse(fs.readFileSync(path.join(resources, "release-identity.json"), "utf8"));
+    equal(signed, { ...manifest, payload }, "Signed packaged identity");
+  }
   console.log(`Release source and payload identity verified: ${manifest.source_sha256}`);
 }
 module.exports = { beforePack, afterPack, equal, hashes, files, packageInputs, windowsUpdateMarker, verifyWindowsUpdateMarker };
