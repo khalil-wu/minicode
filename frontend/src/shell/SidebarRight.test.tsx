@@ -1451,6 +1451,10 @@ describe("SidebarRight activity", () => {
     getBrowserTabMock.mockReturnValue({ ...target, canDetach: false, isSuspended: true });
     up(400, 210);
     getBrowserTabMock.mockReturnValue(target);
+    down(); move(400, 210);
+    getBrowserTabMock.mockReturnValue({ ...target, url: "https://example.test/another-page" });
+    up(400, 210);
+    getBrowserTabMock.mockReturnValue(target);
     const original = Object.getOwnPropertyDescriptor(document, "elementsFromPoint");
     const session = document.createElement("button");
     session.dataset.sessionThreadId = "another";
