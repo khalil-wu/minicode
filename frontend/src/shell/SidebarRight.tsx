@@ -619,8 +619,13 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   useImperativeHandle(retainedTabRef, () => retainedTab, [retainedTab]);
   const sharedTabKeys = sharedTabs.map(tab => tab.key).join("\n");
   const tabMenuFrame = tabMenu ? orderedTabs.find(tab => tab.key === tabMenu.key) : undefined;
+  // A batch can receive several native close callbacks before onTabsChanged
+  // publishes the surviving tabs. Exclude confirmed closes during that gap.
+  const closedNativeKeys = useRef(new Set<string>());
+  useLayoutEffect(() => { closedNativeKeys.current.clear(); }, [tabScopeKey]);
   useEffect(() => {
     const live = new Set(sharedTabKeys ? sharedTabKeys.split("\n") : []);
+    for (const key of closedNativeKeys.current) if (!live.has(key)) closedNativeKeys.current.delete(key);
     const hasBrowserPanel = openTabIds.includes("browser");
     const hasTerminalPanel = openTabIds.includes("terminal");
     const hasSideChatPanel = openTabIds.includes("sidechat");
@@ -636,6 +641,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     });
   }, [tabScopeKey, sharedTabKeys, openTabIds]);
   const activateSharedTab = (key: string) => {
+    if (closedNativeKeys.current.has(key)) return;
     const state = useAppStore.getState();
     if (!tabFocusOwnerVisibleRef.current || state.pendingConversationSwitchId
       || state.settingsOpen || state.skillsMarketplaceOpen || state.projectsOpen
@@ -1130,13 +1136,17 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     return () => window.removeEventListener("goal:close-editor", close);
   }, [conversationId, closeGoalEditor]);
   const nativeTabClosed = (panel: "browser" | "terminal", id: string, wasActive: boolean) => {
+    if (tabScopeKey !== tabScopeKeyRef.current) return;
     const key = `${panel}:${id}`;
-    setTabOrderByScope(previous => removeScopedTabOrderKeys(previous, tabScopeKeyRef.current, [key]));
+    closedNativeKeys.current.add(key);
+    setTabOrderByScope(previous => removeScopedTabOrderKeys(previous, tabScopeKey, [key]));
     if (!wasActive || (initialTab === undefined ? useAppStore.getState().rightStackTab : activeTab) !== panel) return;
-    const index = orderedTabs.findIndex(tab => tab.key === key);
-    const remaining = orderedTabs.filter(tab => tab.key !== key);
-    if (remaining.length === 0) { closeOpenTab(panel); return; }
-    const adjacent = remaining[Math.min(index, remaining.length - 1)];
+    const tabs = orderedTabsRef.current;
+    const index = tabs.findIndex(tab => tab.key === key);
+    if (index < 0) return;
+    const live = (tab: SharedTab) => !closedNativeKeys.current.has(tab.key);
+    const adjacent = tabs.slice(index + 1).find(live) ?? tabs.slice(0, index).reverse().find(live);
+    if (!adjacent) { closeOpenTab(panel); return; }
     setActiveTab(adjacent.panel.id);
     scheduleTabActivation(adjacent.key, key);
   };
