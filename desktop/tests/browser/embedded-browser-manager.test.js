@@ -4854,6 +4854,36 @@ test("tab mute ends at teardown and a restored guest uses the current site sound
   }
 });
 
+test("restoring a saved address neither claims the live tab's navigation policy nor replaces a user action", async t => {
+  const { loadManager } = browserHistoryFixture();
+  const manager = loadManager();
+  t.after(() => manager.disposeAll());
+  const tab = { id: "persisted", conversationId: "owner", window_instance_id: "win-1" };
+  const restore = { automaticRestore: true, manualNavigation: false };
+  const local = "http://127.0.0.1:8100/";
+  await assert.rejects(manager.navigate({ ...tab, url: local }, restore), /cancelled/);
+  await assert.rejects(manager.navigate({ ...tab, url: local }, { ...restore, manualNavigation: true }), /cancelled/);
+  assert.equal(manager.listTargets("owner", "win-1").length, 0);
+  const loaded = await manager.navigate({ ...tab, url: "https://example.com/start" }, restore);
+  assert.equal(loaded.url, "https://example.com/start");
+  const live = await manager.navigate({ ...tab, url: local }, { manualNavigation: true });
+  assert.equal(live.url, local);
+  for (const url of [local, local + "different", "http://127.0.0.1:8200/"]) {
+    const result = await manager.navigate({ ...tab, url }, restore);
+    assert.equal(result.url, local);
+    assert.equal(result.navigationGeneration, live.navigationGeneration);
+  }
+  await assert.rejects(manager.navigate({ ...tab, conversationId: "another", url: local }, restore), /another conversation/);
+  await assert.rejects(manager.navigate({ ...tab, url: local, transferToken: "stale" }, restore), /cancelled/);
+  const pending = manager.navigate({ ...tab, url: local + "new" }, { manualNavigation: true });
+  await assert.rejects(manager.navigate({ ...tab, url: local + "queued" }, restore), /cancelled/);
+  assert.equal((await pending).url, local + "new");
+  const suspended = manager.suspendTab(tab);
+  assert.equal(manager.acknowledgeTeardown({ ...tab, ...suspended }).suspended, true);
+  await assert.rejects(manager.navigate({ ...tab, url: local }, restore), /cancelled/);
+  assert.equal(manager.listTargets("owner", "win-1")[0].isSuspended, true);
+});
+
 test("a second navigation still supersedes a browser history restore", async t => {
   const origin = "http://127.0.0.1:8100";
   const { loadManager } = browserHistoryFixture({ onRestore: wc => wc.loadURL(`${origin}/newer`) });
@@ -4866,6 +4896,7 @@ test("a second navigation still supersedes a browser history restore", async t =
   assert.equal(manager.acknowledgeTeardown({ ...target, ...request }).suspended, true);
   const result = await manager.restoreTab(target);
   assert.equal(result.restored, false);
+  assert.equal(result.superseded, true);
   assert.equal(result.target.url, `${origin}/newer`);
 });
 

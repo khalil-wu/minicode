@@ -251,6 +251,7 @@ export const restoreBrowserWorkbenchTab = async (
   tabId: string,
 ): Promise<{
   restored: boolean;
+  superseded?: boolean;
   usedNavigationHistory?: boolean;
   alreadyLive?: boolean;
   browserStorageId?: string;
@@ -269,6 +270,7 @@ export const restoreBrowserWorkbenchTab = async (
     ...(tab?.browserStorageId ? { browserStorageId: tab.browserStorageId } : {}),
   }) as {
     restored?: boolean;
+    superseded?: boolean;
     usedNavigationHistory?: boolean;
     alreadyLive?: boolean;
     browserStorageId?: string;

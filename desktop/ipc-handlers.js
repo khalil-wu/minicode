@@ -2665,7 +2665,15 @@ function registerIpcHandlers() {
     return embeddedBrowser?.setBounds(browserPayload(_event, payload)) ?? false;
   }));
   ipcMain.handle("minicode:embeddedBrowser:navigate", withMainSender("minicode:embeddedBrowser:navigate", async (_event, payload) => {
-    return embeddedBrowser?.navigate(browserPayload(_event, payload), { manualNavigation: true });
+    if (payload?.automaticRestore !== undefined && typeof payload.automaticRestore !== "boolean") {
+      throw new Error("Invalid browser restore mode.");
+    }
+    // A persisted address is not a user gesture. Only the normal, explicit
+    // renderer navigation path may use the manual address-bar policy.
+    const control = payload?.automaticRestore === true
+      ? { automaticRestore: true, manualNavigation: false }
+      : { manualNavigation: true };
+    return embeddedBrowser?.navigate(browserPayload(_event, payload), control);
   }));
   ipcMain.handle("minicode:embeddedBrowser:cloneTab", withMainSender("minicode:embeddedBrowser:cloneTab", (event, payload) =>
     embeddedBrowser.cloneTab(browserPayload(event, payload), { manualNavigation: true })));

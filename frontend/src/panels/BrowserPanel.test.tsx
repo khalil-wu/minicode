@@ -67,6 +67,7 @@ const runtimeMocks = vi.hoisted(() => ({
     canGoForward: false,
   })),
   activate: vi.fn(async () => true),
+  restoreTab: vi.fn<() => Promise<{ restored: boolean; superseded?: boolean }>>(),
   setBounds: vi.fn(async () => true),
   runAction: vi.fn(async () => true),
   getNavigationHistory: vi.fn(async () => [{ id: "native-entry", label: "Previous page", faviconUrl: null }]),
@@ -181,6 +182,7 @@ vi.mock("../desktop/runtime", async (importOriginal) => {
       commentOverlay: runtimeMocks.commentOverlay,
       designOverlay: runtimeMocks.designOverlay,
       recover: runtimeMocks.recover,
+      restoreTab: runtimeMocks.restoreTab,
       downloads: runtimeMocks.downloads,
       downloadAction: runtimeMocks.downloadAction,
       onDownloadsChanged: runtimeMocks.onDownloadsChanged,
@@ -833,6 +835,87 @@ describe("BrowserPanel", () => {
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "Local preview" });
     expect(screen.queryByRole("button", { name: /审阅本轮/ })).toBeNull();
+  });
+
+  const restoreOwner = "conv-browser";
+  const savedLocalTab = { id: "restored-origin", title: "Local page", url: "http://127.0.0.1:4173/annotation" };
+  const saveTab = (snapshot = true) => writeBrowserWorkbench(restoreOwner, {
+    activeId: savedLocalTab.id,
+    tabs: [{ ...savedLocalTab, draftUrl: savedLocalTab.url, ...(snapshot ? { browserStorageId: "stored-page" } : {}) }],
+  });
+
+  it.each(["cancelled", "rejected"])("keeps %s history restoration failed until an explicit request reopens the same page", async failure => {
+    saveTab();
+    const { id, url, title } = savedLocalTab;
+    if (failure === "cancelled") runtimeMocks.restoreTab.mockResolvedValueOnce({ restored: false });
+    else runtimeMocks.restoreTab.mockRejectedValueOnce(new Error("User declined the browser request"));
+    render(<BrowserPanel />);
+    await screen.findByRole("alert");
+    expect(runtimeMocks.restoreTab).toHaveBeenCalledWith({ id, conversationId: restoreOwner, browserStorageId: "stored-page" });
+    act(() => emitNative({ ...page(id, title, url), type: "restored", isSuspended: false }));
+    act(() => emitNative(page(id, title, url)));
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(runtimeMocks.restoreTab).toHaveBeenCalledTimes(1);
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+    act(() => {
+      returnToBrowserPage({ conversationId: restoreOwner, targetId: id, url });
+      returnToBrowserPage({ conversationId: restoreOwner, targetId: id, url });
+    });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(runtimeMocks.navigate).toHaveBeenCalledTimes(1);
+    expect(runtimeMocks.navigate).toHaveBeenCalledWith(restoreOwner, id, url);
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+  });
+
+  it("uses automatic authorization for persisted URLs with no snapshot and stops after rejection", async () => {
+    saveTab(false);
+    runtimeMocks.navigate.mockRejectedValueOnce(new Error("Local navigation was cancelled"));
+    render(<BrowserPanel />);
+    expect((await screen.findByRole("alert")).textContent).toContain("cancelled");
+    expect(runtimeMocks.restoreTab).not.toHaveBeenCalled();
+    expect(runtimeMocks.navigate).toHaveBeenCalledTimes(1);
+    expect(runtimeMocks.navigate).toHaveBeenCalledWith(restoreOwner, savedLocalTab.id, savedLocalTab.url, { automaticRestore: true });
+    const address = screen.getByRole("textbox", { name: "搜索或输入网址" });
+    fireEvent.submit(address.closest("form")!);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(runtimeMocks.navigate).toHaveBeenLastCalledWith(restoreOwner, savedLocalTab.id, savedLocalTab.url);
+    expect(runtimeMocks.navigate).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry or mark a newer same-tab navigation failed when an old restore completes", async () => {
+    saveTab();
+    const restore = pending<{ restored: boolean }>();
+    runtimeMocks.restoreTab.mockReturnValueOnce(restore.promise);
+    render(<BrowserPanel />);
+    await waitFor(() => expect(runtimeMocks.restoreTab).toHaveBeenCalledTimes(1));
+    const { id, url } = savedLocalTab;
+    act(() => returnToBrowserPage({ conversationId: restoreOwner, targetId: id, url }));
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+    const next = "https://example.com/new-page";
+    act(() => returnToBrowserPage({ conversationId: restoreOwner, targetId: id, url: next }));
+    await waitFor(() => expect(runtimeMocks.navigate).toHaveBeenCalledWith(restoreOwner, id, next));
+    await act(async () => restore.resolve({ restored: false }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(runtimeMocks.navigate).toHaveBeenCalledTimes(1);
+    expect(readBrowserWorkbench(restoreOwner)?.tabs[0].url).toBe(next);
+  });
+
+  it("ignores a superseded native restore and a late rejection after conversation switch", async () => {
+    saveTab();
+    const restore = pending<{ restored: boolean }>();
+    runtimeMocks.restoreTab.mockReturnValueOnce(restore.promise);
+    render(<BrowserPanel />);
+    await waitFor(() => expect(runtimeMocks.restoreTab).toHaveBeenCalledTimes(1));
+    act(() => useAppStore.setState({ conversationId: "another" }));
+    await waitFor(() => expect(runtimeMocks.list).toHaveBeenCalledWith("another"));
+    await act(async () => restore.reject(new Error("User declined the previous page")));
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    runtimeMocks.restoreTab.mockResolvedValueOnce({ restored: false, superseded: true });
+    act(() => useAppStore.setState({ conversationId: restoreOwner }));
+    await waitFor(() => expect(runtimeMocks.restoreTab).toHaveBeenCalledTimes(2));
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("returns to the saved page in its original tab after that tab navigated elsewhere", async () => {

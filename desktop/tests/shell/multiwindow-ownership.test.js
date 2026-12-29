@@ -187,7 +187,10 @@ test("IPC derives the actual secondary owner for controls, dialogs, resources an
   secondary.minimize = () => { secondary.minimized = true; };
   ipc.init({ getWindowForSender: manager.getWindowForSender, getWindowRecord: manager.getWindowRecord,
     getRuntimeConfig: (win) => manager.getWindowRecord(win),
-    embeddedBrowserManager: { create: (payload) => browserCalls.push(payload) },
+    embeddedBrowserManager: {
+      create: (payload) => browserCalls.push(payload),
+      navigate: (payload, control) => ({ payload, control }),
+    },
     ptyManager: { spawnSession: (...args) => terminalCalls.push(args) },
     updater: { updateActivity: (...args) => activityCalls.push(args) },
   });
@@ -202,6 +205,18 @@ test("IPC derives the actual secondary owner for controls, dialogs, resources an
   assert.equal(dialogs[0], secondary);
   await handlers.get("minicode:embeddedBrowser:create")(sender, { conversation_id: "same-conversation", window_instance_id: manager.getWindowRecord(primary).windowInstanceId });
   assert.equal(browserCalls[0].window_instance_id, instance);
+  const navigate = handlers.get("minicode:embeddedBrowser:navigate");
+  const target = { id: "page", window_instance_id: "wrong", conversationId: "owner", url: "https://example.com/" };
+  for (const mode of [undefined, false, true]) {
+    const result = await navigate(sender, { ...target, automaticRestore: mode });
+    assert.equal(result.payload.window_instance_id, instance);
+    assert.equal(result.control.manualNavigation, mode !== true);
+    assert.equal(result.control.automaticRestore, mode === true ? true : undefined);
+  }
+  for (const mode of [null, "true", 1]) {
+    await assert.rejects(navigate(sender, { ...target, automaticRestore: mode }), /Invalid browser restore mode/);
+  }
+  await assert.rejects(async () => navigate({ ...sender, senderFrame: {} }, { ...target, automaticRestore: true }));
   handlers.get("minicode:pty:spawn")(sender, "C:/workspace", "same-conversation");
   assert.equal(terminalCalls[0][2], instance);
   handlers.get("minicode:update:activity")(sender, { requestIds: ["foreign-request"] });
