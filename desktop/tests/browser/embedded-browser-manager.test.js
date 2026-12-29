@@ -2191,6 +2191,32 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
   assert.equal((await manager.commentOverlay({ ...target, action: "list" })).sessions.length, 0);
   await assert.rejects(manager.commentOverlay(submit, () => true), /session not found/);
 
+  const region = { rect: { x: 60, y: 70, width: 40, height: 30 }, viewportPoint: { x: 80, y: 85 }, viewportSize: { width: 400, height: 300 } };
+  const first = await manager.commentOverlay({
+    ...request,
+    primaryAnchor: { selector: ".hero", tagName: "button", rect: { x: 10, y: 20, width: 100, height: 50 } },
+    additionalAnchors: [region], text: "Keep the new target",
+  });
+  assert.equal(first.primaryAnchor.tagName, "button");
+  assert.ok(first.previewDataUrl);
+  const promote = { ...target, action: "remove-anchor", sessionId: first.sessionId, anchorId: first.primaryAnchor.id };
+  const duplicate = await manager.commentOverlay({
+    ...target, action: "add-anchor", sessionId: first.sessionId, anchor: { ...region, id: first.primaryAnchor.id },
+  });
+  assert.equal(duplicate.anchors.length, 2, "a duplicate id cannot replace the selected target");
+  const interrupted = manager.commentOverlay({ ...target, action: "capture-preview", sessionId: first.sessionId });
+  const promoted = await manager.commentOverlay(promote);
+  assert.equal((await interrupted).stale, true, "an in-flight retake belongs only to the original target");
+  assert.equal(promoted.text, first.text);
+  assert.equal(promoted.anchors.length, 1);
+  assert.equal(promoted.primaryAnchor.id, first.additionalAnchors[0].id);
+  assert.deepEqual({ ...promoted.primaryAnchor.viewportPoint }, region.viewportPoint);
+  assert.deepEqual({ ...promoted.primaryAnchor.viewportSize }, region.viewportSize);
+  assert.deepEqual([promoted.previewDataUrl, promoted.previewWidth, promoted.previewHeight], [null, 0, 0]);
+  const sole = await manager.commentOverlay({ ...promote, anchorId: promoted.primaryAnchor.id });
+  assert.deepEqual(sole.anchors, promoted.anchors, "the last remaining target cannot be removed");
+  await manager.commentOverlay({ ...target, action: "cancel", sessionId: first.sessionId });
+
   const session2 = await manager.commentOverlay({
     ...target,
     action: "open",

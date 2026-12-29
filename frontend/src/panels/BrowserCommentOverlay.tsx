@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { BrowserCommentEditor } from "./BrowserCommentEditor";
 import { ArrowUp, Crosshair, LoaderCircle, MessageSquarePlus, RefreshCw, Scan, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import {
@@ -13,6 +14,7 @@ import { pushToast } from "../overlays/ToastContainer";
 export interface BrowserCommentOverlayProps {
   conversationId: string;
   tabId: string;
+  stage: RefObject<HTMLElement | null>;
   url: string;
   canSubmitToChat: boolean;
   initialSelection?: {
@@ -29,6 +31,7 @@ export interface BrowserCommentOverlayProps {
 export function BrowserCommentOverlay({
   conversationId,
   tabId,
+  stage,
   url,
   canSubmitToChat,
   initialSelection,
@@ -37,7 +40,7 @@ export function BrowserCommentOverlay({
   onSubmitComment,
   onClose,
 }: BrowserCommentOverlayProps) {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const isEn = locale === "en-US";
   const [session, setSession] = useState<BrowserCommentOverlaySession | null>(null);
   const [savedComments, setSavedComments] = useState<BrowserSavedComment[]>([]);
@@ -241,7 +244,7 @@ export function BrowserCommentOverlay({
     }
   };
 
-  const handleCancelSession = async () => {
+  const handleCancelSession = async (close = false) => {
     if (!session) {
       onClose();
       return;
@@ -251,6 +254,7 @@ export function BrowserCommentOverlay({
       await callOverlay({ action: "cancel", sessionId: session.sessionId });
       setSession(null);
       setDraftText("");
+      if (close) onClose();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -296,145 +300,155 @@ export function BrowserCommentOverlay({
       role="region"
       aria-label={isEn ? "Page comment bubbles" : "页内评论气泡"}
       data-browser-comment-overlay="true"
+      data-comment-active={Boolean(session)}
+      data-guest-pick={busy === "region" || busy === "element" || busy === "preview"}
     >
-      <div className="mc-browser-comment-overlay-header">
-        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-          <MessageSquarePlus size={14} aria-hidden="true" />
-          <strong>{isEn ? "Comment Bubbles" : "页内评论气泡"}</strong>
-          {savedComments.length > 0 && (
-            <span className="mc-browser-comment-count" data-comment-count={savedComments.length}>
-              {savedComments.length}
-            </span>
-          )}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-          <button
-            type="button"
-            className="mc-browser-comment-btn"
-            disabled={busy !== null}
-            onClick={() => void openOrAddAnchor("element")}
-          >
-            {busy === "element" ? <LoaderCircle size={13} className="mc-browser-spin" /> : <Crosshair size={13} />}
-            <span>{session ? (isEn ? "Add element" : "追加元素") : (isEn ? "Pick element" : "选点评论")}</span>
-          </button>
-          <button
-            type="button"
-            className="mc-browser-comment-btn"
-            disabled={busy !== null}
-            onClick={() => void openOrAddAnchor("region")}
-          >
-            {busy === "region" ? <LoaderCircle size={13} className="mc-browser-spin" /> : <Scan size={13} />}
-            <span>{session ? (isEn ? "Add region" : "追加区域") : (isEn ? "Select region" : "框选区域")}</span>
-          </button>
-          <button
-            type="button"
-            className="mc-browser-comment-close"
-            aria-label={isEn ? "Close comment bubbles" : "关闭评论气泡"}
-            onClick={onClose}
-          >
-            <X size={14} />
-          </button>
-        </div>
-      </div>
-
       {error && <div className="mc-browser-comment-error" role="alert">{error}</div>}
-
-      <form
-        className="mc-browser-comment-selector-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void openFromManualSelector();
-        }}
-      >
-        <input
-          type="text"
-          value={manualSelector}
-          onChange={(event) => setManualSelector(event.target.value)}
-          placeholder={isEn ? "Add CSS selector anchor (e.g. .hero-cta)" : "输入 CSS 选择器添加锚点（例如 .hero-cta）"}
-          aria-label={isEn ? "Comment anchor selector" : "评论锚点选择器"}
-          spellCheck={false}
-        />
-        <button type="submit" disabled={!manualSelector.trim() || busy !== null}>
-          {session ? (isEn ? "Add anchor" : "添加锚点") : (isEn ? "Start bubble" : "创建气泡")}
-        </button>
-      </form>
-
       {session && (
-        <div className="mc-browser-comment-session" data-comment-session-id={session.sessionId}>
-          <div className="mc-browser-comment-anchors" role="list" aria-label={isEn ? "Comment anchors" : "评论锚点列表"}>
-            {anchors.map(({ item, primary }) => (
-              <span
-                key={item.id || item.selector}
-                role="listitem"
-                className="mc-browser-comment-anchor-chip"
-                data-primary-anchor={primary ? "true" : undefined}
-                onMouseEnter={() => handleHoverAnchor(item)}
-                onMouseLeave={() => handleHoverAnchor(null)}
-              >
-                <Crosshair size={11} aria-hidden="true" />
-                <span>{item.text || item.selector}</span>
-                {!primary && (
-                  <button
-                    type="button"
-                    aria-label={isEn ? `Remove anchor ${item.selector}` : `移除锚点 ${item.selector}`}
-                    onClick={() => void handleRemoveAnchor(item)}
-                  >
-                    <X size={11} />
-                  </button>
-                )}
+        <BrowserCommentEditor
+          key={session.sessionId}
+          session={session}
+          stage={stage}
+          value={draftText}
+          busy={busy !== null}
+          canSend={canSubmitToChat}
+          onChange={handleDraftChange}
+          onSubmit={handleFinalize}
+          onCancel={() => void handleCancelSession(true)}
+          onHover={handleHoverAnchor}
+          onRemove={handleRemoveAnchor}
+        />
+      )}
+      <details className="mc-browser-element-details" open={!session || undefined}>
+        <summary>{t("高级元素信息")}</summary>
+        <div className="mc-browser-comment-overlay-header">
+          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <MessageSquarePlus size={14} aria-hidden="true" />
+            <strong>{isEn ? "Comment Bubbles" : "页内评论气泡"}</strong>
+            {savedComments.length > 0 && (
+              <span className="mc-browser-comment-count" data-comment-count={savedComments.length}>
+                {savedComments.length}
               </span>
-            ))}
+            )}
           </div>
-
-          {session.previewDataUrl && (
-            <div className="mc-browser-comment-preview" data-comment-preview="true">
-              <img src={session.previewDataUrl} alt={isEn ? "Region preview" : "区域截图预览"} />
-              <button
-                type="button"
-                className="mc-browser-comment-btn"
-                disabled={busy !== null}
-                onClick={() => void handleRefreshPreview()}
-              >
-                <RefreshCw size={12} className={busy === "preview" ? "mc-browser-spin" : undefined} />
-                <span>{isEn ? "Retake preview" : "重新截图"}</span>
-              </button>
-            </div>
-          )}
-
-          <textarea
-            autoFocus
-            readOnly={busy === "save" || busy === "submit-direct"}
-            value={draftText}
-            onChange={(event) => handleDraftChange(event.target.value)}
-            placeholder={isEn ? "Describe the change or issue for this element…" : "描述此元素需要修改或确认的问题…"}
-            aria-label={isEn ? "Comment bubble draft" : "评论气泡内容"}
-            rows={2}
-          />
-
-          <div className="mc-browser-comment-session-actions">
-            <button type="button" className="mc-browser-comment-btn" disabled={busy !== null} onClick={() => void handleCancelSession()}>
-              {isEn ? "Cancel" : "取消"}
+          <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+            <button
+              type="button"
+              className="mc-browser-comment-btn"
+              disabled={busy !== null}
+              onClick={() => void openOrAddAnchor("element")}
+            >
+              {busy === "element" ? <LoaderCircle size={13} className="mc-browser-spin" /> : <Crosshair size={13} />}
+              <span>{session ? (isEn ? "Add element" : "追加元素") : (isEn ? "Pick element" : "选点评论")}</span>
             </button>
             <button
               type="button"
               className="mc-browser-comment-btn"
-              disabled={!draftText.trim() || busy !== null}
-              onClick={() => void handleFinalize("save")}
+              disabled={busy !== null}
+              onClick={() => void openOrAddAnchor("region")}
             >
-              {isEn ? "Pin bubble" : "保存气泡"}
+              {busy === "region" ? <LoaderCircle size={13} className="mc-browser-spin" /> : <Scan size={13} />}
+              <span>{session ? (isEn ? "Add region" : "追加区域") : (isEn ? "Select region" : "框选区域")}</span>
             </button>
             <button
               type="button"
-              className="mc-browser-comment-btn mc-browser-comment-btn-primary"
-              disabled={!draftText.trim() || !canSubmitToChat || busy !== null}
-              onClick={() => void handleFinalize("submit-direct")}
+              className="mc-browser-comment-close"
+              aria-label={isEn ? "Close comment bubbles" : "关闭评论气泡"}
+              onClick={onClose}
             >
-              <ArrowUp size={13} />
-              <span>{isEn ? "Send to chat" : "立即发送到聊天"}</span>
+              <X size={14} />
             </button>
           </div>
         </div>
-      )}
+
+        <form
+          className="mc-browser-comment-selector-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void openFromManualSelector();
+          }}
+        >
+          <input
+            type="text"
+            value={manualSelector}
+            onChange={(event) => setManualSelector(event.target.value)}
+            placeholder={isEn ? "Add CSS selector anchor (e.g. .hero-cta)" : "输入 CSS 选择器添加锚点（例如 .hero-cta）"}
+            aria-label={isEn ? "Comment anchor selector" : "评论锚点选择器"}
+            spellCheck={false}
+          />
+          <button type="submit" disabled={!manualSelector.trim() || busy !== null}>
+            {session ? (isEn ? "Add anchor" : "添加锚点") : (isEn ? "Start bubble" : "创建气泡")}
+          </button>
+        </form>
+
+        {session && (
+          <div className="mc-browser-comment-session" data-comment-session-id={session.sessionId}>
+            <div className="mc-browser-comment-anchors" role="list" aria-label={isEn ? "Comment anchors" : "评论锚点列表"}>
+              {anchors.map(({ item, primary }) => (
+                <span
+                  key={item.id || item.selector}
+                  role="listitem"
+                  className="mc-browser-comment-anchor-chip"
+                  data-primary-anchor={primary ? "true" : undefined}
+                  onMouseEnter={() => handleHoverAnchor(item)}
+                  onMouseLeave={() => handleHoverAnchor(null)}
+                >
+                  <Crosshair size={11} aria-hidden="true" />
+                  <span>{item.text || item.selector}</span>
+                  {!primary && (
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      aria-label={isEn ? `Remove anchor ${item.selector}` : `移除锚点 ${item.selector}`}
+                      onClick={() => void handleRemoveAnchor(item)}
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+
+            {(session.previewDataUrl || session.primaryAnchor.rect) && (
+              <div className="mc-browser-comment-preview" data-comment-preview="true">
+                {session.previewDataUrl && <img src={session.previewDataUrl} alt={isEn ? "Region preview" : "区域截图预览"} />}
+                <button
+                  type="button"
+                  className="mc-browser-comment-btn"
+                  disabled={busy !== null}
+                  onClick={() => void handleRefreshPreview()}
+                >
+                  <RefreshCw size={12} className={busy === "preview" ? "mc-browser-spin" : undefined} />
+                  <span>{isEn ? "Retake preview" : "重新截图"}</span>
+                </button>
+              </div>
+            )}
+
+            <div className="mc-browser-comment-session-actions">
+              <button type="button" className="mc-browser-comment-btn" disabled={busy !== null} onClick={() => void handleCancelSession()}>
+                {isEn ? "Cancel" : "取消"}
+              </button>
+              <button
+                type="button"
+                className="mc-browser-comment-btn"
+                disabled={!draftText.trim() || busy !== null}
+                onClick={() => void handleFinalize("save")}
+              >
+                {isEn ? "Pin bubble" : "保存气泡"}
+              </button>
+              <button
+                type="button"
+                className="mc-browser-comment-btn mc-browser-comment-btn-primary"
+                disabled={!draftText.trim() || !canSubmitToChat || busy !== null}
+                onClick={() => void handleFinalize("submit-direct")}
+              >
+                <ArrowUp size={13} />
+                <span>{isEn ? "Send to chat" : "立即发送到聊天"}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </details>
 
       {savedComments.length > 0 && (
         <div className="mc-browser-comment-saved-list" data-saved-comments="true">

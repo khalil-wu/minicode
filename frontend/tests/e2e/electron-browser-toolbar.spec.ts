@@ -888,7 +888,8 @@ test("annotation toolbar selects real guest elements and regions, suspends, canc
     await design.getByRole("button", { name: "关闭样式调优" }).click();
     await editor.getByRole("button", { name: "评论" }).click();
     const comments = page.getByRole("region", { name: "页内评论气泡" });
-    await expect(comments).toBeVisible();
+    await expect(comments.getByRole("textbox", { name: "添加评论…" })).toHaveValue("Keep this note on the original document");
+    await comments.locator("summary").click();
     await comments.getByRole("button", { name: "关闭评论气泡" }).click();
     await expect(note).toHaveValue("Keep this note on the original document");
     await editor.getByRole("button", { name: "收起" }).click();
@@ -923,6 +924,165 @@ test("annotation toolbar selects real guest elements and regions, suspends, canc
   }
 });
 
+test("browser comment cards follow the native target, move, expand, keep selections and obey keyboard submit", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  page.setDefaultTimeout(6000);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/annotation");
+    await expect(guest).toHaveTitle("Annotate fixture");
+    const picker = guest.locator("[data-minicode-picker=annotation]");
+    const note = "Remember this comment";
+    const editor = page.getByRole("region", { name: "页面批注" });
+    const comments = page.getByRole("region", { name: "页内评论气泡" });
+    const card = comments.getByRole("dialog", { name: "评论" });
+    const input = card.getByRole("textbox", { name: "添加评论…" });
+    const submit = card.getByRole("button", { name: "评论", exact: true });
+    const stage = page.locator(".mc-browser-native-stage");
+    const snapshot = stage.locator(".mc-browser-occluded-snapshot");
+    const samples: Record<string, unknown> = {};
+    const sample = async (theme: string, name: string, height: number) => {
+      await settle(page);
+      await expect(snapshot).toBeVisible();
+      await expect(card).toHaveCSS("border-radius", "22px");
+      await card.evaluate(node => Promise.allSettled(node.getAnimations({ subtree: true })
+        .filter(anim => Number.isFinite(anim.effect?.getComputedTiming().endTime)).map(anim => anim.finished.then(() => undefined))));
+      await expect(input).toHaveCSS("font-size", "13px");
+      await expect(input).toHaveCSS("box-shadow", "none");
+      await expect(input).toHaveCSS("color", theme === "light" ? "rgb(26, 28, 31)" : "rgb(223, 223, 223)");
+      const box = (await card.boundingBox())!;
+      const target = (await submit.boundingBox())!;
+      expect(box).toMatchObject({ width: 294, height });
+      expect(target).toEqual({ x: box.x + 258, y: box.y + height - 36, width: 28, height: 28 });
+      const text = (await input.boundingBox())!;
+      const data = await card.evaluate(node => [...node.querySelectorAll("textarea,button,[role=listitem],code")].map(el => {
+        const style = getComputedStyle(el);
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return { tag: el.tagName, label: el.ariaLabel, color: style.color, background: style.backgroundColor,
+          font: style.font, weight: style.fontWeight, radius: style.borderRadius, x, y, width, height };
+      }));
+      const key = theme + "-" + name;
+      samples[key] = { box, text, target, data };
+      await page.screenshot({ path: info.outputPath("card-" + key + ".png"), clip: {
+        x: box.x - 12, y: box.y - 10, width: box.width + 24, height: box.height + 20,
+      } });
+      return box;
+    };
+    await button(page, "提出修改要求").click();
+    await expect(picker).toBeVisible();
+    await guest.waitForLoadState("load");
+    await expect(guest.locator("#target")).toBeVisible();
+    await settle(guest);
+    const initialHeight = await guest.evaluate(() => innerHeight);
+    await guest.mouse.click(75, 80);
+    const commentEntry = editor.getByRole("button", { name: "评论", exact: true });
+    await expect(commentEntry).toBeVisible();
+    await expect(page.locator(".mc-tip-bubble")).toHaveCount(0);
+    const live = await guest.evaluate(() => ({ state: document.readyState, viewport: [innerWidth, innerHeight],
+      target: document.elementFromPoint(75, 80)?.id, visibility: document.visibilityState }));
+    expect(live).toMatchObject({ state: "complete", target: "target", visibility: "visible" });
+    await commentEntry.click();
+    await expect(input).toBeFocused();
+    await expect(snapshot).toBeVisible();
+    await settle(page);
+    const bounds = (await snapshot.boundingBox())!;
+    expect(bounds.x).toBe((await stage.boundingBox())!.x);
+    const at = (await card.boundingBox())!;
+    expect(at.x).toBe(Math.round(bounds.x + 100));
+    expect(at.y).toBe(Math.round(bounds.y) + Math.round(80 * bounds.height / initialHeight) - 22);
+    await screenshot(page, info, "card-position");
+    // Compare both themes against the same blank area of the guest.
+    await page.mouse.move(at.x + 24, at.y + 4);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 154, at.y + 166, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(() => card.boundingBox()).toMatchObject({ x: at.x + 130, y: at.y + 162 });
+    await page.mouse.move(16, 170);
+
+    const themes = ["light", "dark"] as const;
+    const theme = async (value: typeof themes[number]) => {
+      await page.evaluate(mode => (window as any).__zustandStore.getState().setThemeMode(mode), value);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", value);
+    };
+    for (const mode of themes) {
+      await theme(mode);
+      await input.fill("");
+      await expect(submit).toBeDisabled();
+      await sample(mode, "empty", 44);
+      await input.fill(note);
+      await expect(submit).toBeEnabled();
+      await sample(mode, "note", 44);
+      await input.press("End");
+      await input.press("Shift+Enter");
+      await input.pressSequentially("Second line");
+      await expect(input).toHaveValue(note + "\nSecond line");
+      await sample(mode, "lines", 108);
+      await input.fill(note);
+      const icon = submit.locator("path");
+      const original = await icon.getAttribute("d");
+      await page.keyboard.down("ControlOrMeta");
+      try {
+        await expect(icon).not.toHaveAttribute("d", original!);
+        await sample(mode, "modified", 44);
+      } finally {
+        await page.keyboard.up("ControlOrMeta");
+      }
+      await expect(icon).toHaveAttribute("d", original!);
+    }
+    const before = (await card.boundingBox())!;
+    await page.mouse.move(before.x + 24, before.y + 4);
+    await page.mouse.down();
+    await page.mouse.move(before.x + 28, before.y + 4);
+    expect(await card.boundingBox()).toEqual(before);
+    await page.mouse.move(before.x + 94, before.y + 44, { steps: 6 });
+    await page.mouse.up();
+    await expect.poll(() => card.boundingBox()).toMatchObject({ x: before.x + 70, y: before.y + 40 });
+    await comments.locator("summary").click();
+    await comments.getByRole("button", { name: "追加区域" }).click();
+    await expect(picker).toBeVisible();
+    await expect(snapshot).toHaveCount(0);
+    await guest.mouse.move(80, 55);
+    await guest.mouse.down();
+    await guest.mouse.move(201, 138, { steps: 5 });
+    await guest.mouse.up();
+    await expect(picker).toHaveCount(0);
+    const selection = card.getByRole("list", { name: "已选项目" });
+    await expect(selection.getByRole("listitem")).toHaveCount(2);
+    await expect(input).toHaveValue(note);
+    await comments.locator("summary").click();
+    await page.mouse.move(32, 230);
+    for (const mode of themes) {
+      await theme(mode);
+      await sample(mode, "multi", 76);
+    }
+    await selection.getByRole("button", { name: "从注释中移除 Point at this" }).click();
+    await expect(selection).toBeHidden();
+    await expect(input).toHaveValue(note);
+    await comments.locator("summary").click();
+    const preview = comments.getByRole("img", { name: "区域截图预览" });
+    await expect(preview).toHaveCount(0);
+    await comments.getByRole("button", { name: "重新截图" }).click();
+    await expect(preview).toBeVisible();
+    await expect.poll(() => preview.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight])).toEqual([290, 214]);
+    await input.press("Enter");
+    await expect(comments.locator("[data-saved-comments]")).toContainText(note);
+    await comments.getByRole("button", { name: "删除评论气泡" }).click();
+    await comments.getByRole("button", { name: "关闭评论气泡" }).click();
+    await editor.getByRole("button", { name: "评论", exact: true }).click();
+    await input.fill("Cancel this comment");
+    await input.press("Escape");
+    await expect(card).toHaveCount(0);
+    await expect(comments).toBeHidden();
+    await expect(editor).toBeVisible();
+    await expect(comments.locator("[data-saved-comments]")).toHaveCount(0);
+    await expect(snapshot).toHaveCount(0);
+    await expect(guest.locator("output")).toHaveText("0");
+    await writeFile(info.outputPath("panel.json"), JSON.stringify({ samples, bounds, before, initialHeight, live }));
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("page comments keep picked anchors, previews and drafts through the native session echo", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   try {
@@ -939,7 +1099,7 @@ test("page comments keep picked anchors, previews and drafts through the native 
     };
     const open = editor.getByRole("button", { name: "评论", exact: true });
     const comments = page.getByRole("region", { name: "页内评论气泡" });
-    const body = comments.getByRole("textbox", { name: "评论气泡内容" });
+    const body = comments.getByRole("textbox", { name: "添加评论…" });
     const selector = comments.getByRole("textbox", { name: "评论锚点选择器" });
     const anchors = comments.getByRole("list", { name: "评论锚点列表" }).getByRole("listitem");
     const list = () => page.evaluate(async url => {
@@ -962,6 +1122,7 @@ test("page comments keep picked anchors, previews and drafts through the native 
     await comments.getByRole("button", { name: "创建气泡" }).click();
     await expect.poll(list).toMatchObject({ sessions: [{ primaryAnchor: { selector: "#target" } }] });
     await expect(body).toBeVisible({ timeout: 3000 });
+    await comments.locator("summary").click();
     await comments.getByRole("button", { name: "取消" }).click();
     await expect.poll(list).toEqual({ sessions: [], comments: 0 });
     await comments.getByRole("button", { name: "关闭评论气泡" }).click();
@@ -970,8 +1131,9 @@ test("page comments keep picked anchors, previews and drafts through the native 
 
     await start();
     await open.click();
-    await expect(anchors).toHaveText(["Point at this"]);
     await expect(body).toBeFocused();
+    await comments.locator("summary").click();
+    await expect(anchors).toHaveText(["Point at this"]);
     await expect(comments.getByRole("img", { name: "区域截图预览" })).toBeVisible();
     const selected = await list();
     expect(selected.sessions).toMatchObject([{ primaryAnchor: { selector: "#target",
@@ -991,6 +1153,7 @@ test("page comments keep picked anchors, previews and drafts through the native 
     await expect(comments).toBeHidden();
     await open.click();
     await expect(body).toHaveValue("Remember this comment");
+    await comments.locator("summary").click();
     await expect(anchors).toHaveCount(2);
     const restored = await list();
     expect(restored.sessions).toHaveLength(1);
@@ -1024,7 +1187,7 @@ test("declined direct comments return to the owning draft once without overwriti
     const editor = page.getByRole("region", { name: "页面批注" });
     await editor.getByRole("button", { name: "评论", exact: true }).click();
     const comments = page.getByRole("region", { name: "页内评论气泡" });
-    const body = comments.getByRole("textbox", { name: "评论气泡内容" });
+    const body = comments.getByRole("textbox", { name: "添加评论…" });
     const text = "Retry only this comment";
     await body.fill(text);
     // A real sendChatMessage preflight blocks delivery while drafts are
@@ -1036,6 +1199,7 @@ test("declined direct comments return to the owning draft once without overwriti
       return { composerDraftsReady, count: messages.length, conversationId };
     });
     try {
+      await comments.locator("summary").click();
       const send = comments.getByRole("button", { name: "立即发送到聊天" });
       await send.evaluate((node: HTMLButtonElement) => { node.click(); node.click(); });
       const recovered = page.locator(".workbench-primary").getByRole("button", { name: "@Point at this", exact: true });
@@ -1101,15 +1265,16 @@ test("detached page comments go to their source only, including after a switch a
     await guest.mouse.click(75, 80);
     const editor = detached.getByRole("region", { name: "页面批注" });
     const comments = detached.getByRole("region", { name: "页内评论气泡" });
-    const body = comments.getByRole("textbox", { name: "评论气泡内容" });
+    const body = comments.getByRole("textbox", { name: "添加评论…" });
     const open = async (note: string) => {
       await editor.getByRole("button", { name: "评论", exact: true }).click();
       await body.fill(note, { timeout: 5000 });
     };
-    const send = comments.getByRole("button", { name: "立即发送到聊天" });
+    const send = () => body.press("ControlOrMeta+Enter");
+    const pin = comments.getByRole("button", { name: "评论", exact: true });
     const first = "Return to source draft";
     await open(first);
-    await send.click();
+    await send();
     await expect.poll(() => state(page), { timeout: 6000 }).toMatchObject({ currentCount: 1, notes: [first] });
     expect(await state(detached)).toMatchObject({ currentCount: 0, notes: [] });
     await expect(comments).toBeHidden();
@@ -1118,7 +1283,7 @@ test("detached page comments go to their source only, including after a switch a
 
     const saved = "Add this saved comment";
     await open(saved);
-    await comments.getByRole("button", { name: "保存气泡" }).click();
+    await pin.click();
     const attach = comments.getByRole("button", { name: "加入对话", exact: true });
     await attach.click();
     await expect.poll(() => state(page)).toMatchObject({ currentCount: 1, notes: [saved], draft: "[#target] " + saved });
@@ -1144,7 +1309,7 @@ test("detached page comments go to their source only, including after a switch a
     }, transfer.conversationId);
     await page.locator(".workbench-primary [data-composer-input]").fill("Leave this new chat alone");
     await blockAdmission(page);
-    await send.click();
+    await send();
     await expect.poll(() => state(page), { timeout: 6000 }).toMatchObject({
       draft: "Leave this new chat alone", currentCount: 0, notes: [second],
     });
@@ -1155,13 +1320,13 @@ test("detached page comments go to their source only, including after a switch a
     const sourceWindow = await app.browserWindow(page);
     try { await sourceWindow.evaluate(win => win.destroy()); } finally { await sourceWindow.dispose(); }
     await expect.poll(() => page.isClosed()).toBe(true);
-    await send.click();
+    await send();
     await expect(comments.getByRole("alert")).toBeVisible({ timeout: 6000 });
     await expect(body).toHaveValue(third);
     await expect(body).toBeEditable();
     expect(await state(detached)).toMatchObject({ currentCount: 0, notes: [] });
     await screenshot(detached, info, "comment-source-closed");
-    await comments.getByRole("button", { name: "保存气泡" }).click();
+    await pin.click();
     await expect(comments.locator("[data-saved-comments]")).toContainText(third);
     await writeFile(info.outputPath("actions.json"), JSON.stringify({ moved: true, recovered: first, saved, retainedByOwner: second, pinned: third }));
   } finally {

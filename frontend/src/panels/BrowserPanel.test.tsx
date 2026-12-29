@@ -3494,15 +3494,20 @@ describe("BrowserPanel", () => {
     const editor = within(await selectAnnotation());
     fireEvent.change(editor.getByRole("textbox", { name: "批注内容" }), { target: { value: "Existing annotation" } });
     fireEvent.click(editor.getByRole("button", { name: "评论" }));
-    const draft = await screen.findByRole("textbox", { name: "评论气泡内容" });
+    const draft = await screen.findByRole("textbox", { name: "添加评论…" });
     expect(runtimeMocks.inspect).toHaveBeenCalledTimes(1);
     expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
       id: target.id, conversationId: target.conversationId, expectedUrl: target.url, action: "open",
-      primaryAnchor: { selector: "#target", text: "Test target", rect: testSelection().value.rect },
+      primaryAnchor: { selector: "#target", text: "Test target", rect: testSelection().value.rect, viewportSize: { width: 800, height: 600 } },
       additionalAnchors: [], viewport: { width: 800, height: 600 }, text: "Existing annotation",
     }));
     expect(document.activeElement).toBe(draft);
     fireEvent.change(draft, { target: { value: "Unsent comment" } });
+    for (const key of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }, { repeat: true }]) {
+      fireEvent.keyDown(draft, { key: "Enter", ...key });
+    }
+    expect(runtimeMocks.commentOverlay).not.toHaveBeenCalledWith(expect.objectContaining({ action: "save" }));
+    expect(runtimeMocks.commentOverlay).not.toHaveBeenCalledWith(expect.objectContaining({ action: "submit-direct" }));
     const opened = { ...target, type: "comment-overlay-opened" as const, commentOverlay: {
       sessionId: "sess-1", url: target.url, text: "Unsent comment",
       primaryAnchor: { id: "active", selector: "#target" }, additionalAnchors: [], createdAt: 10, updatedAt: 11,
@@ -3511,8 +3516,9 @@ describe("BrowserPanel", () => {
     act(() => emitNative({ ...opened, url: "https://other.example/", commentOverlay: {
       ...opened.commentOverlay, url: "https://other.example/", text: "A stale page",
     } }));
-    expect(screen.getByRole("textbox", { name: "评论气泡内容" })).toBe(draft);
+    expect(screen.getByRole("textbox", { name: "添加评论…" })).toBe(draft);
     expect((draft as HTMLTextAreaElement).value).toBe("Unsent comment");
+    fireEvent.click(screen.getByRole("region", { name: "页内评论气泡" }).querySelector("summary")!);
     fireEvent.click(screen.getByRole("button", { name: "关闭评论气泡" }));
     act(() => emitNative(opened));
     expect(screen.queryByRole("region", { name: "页内评论气泡" })).toBeNull();
@@ -3545,8 +3551,9 @@ describe("BrowserPanel", () => {
     await screen.findByRole("tab", { name: "Source page" });
     const editor = within(await selectAnnotation());
     fireEvent.click(editor.getByRole("button", { name: "评论" }));
-    const body = await screen.findByRole("textbox", { name: "评论气泡内容" });
+    const body = await screen.findByRole("textbox", { name: "添加评论…" });
     fireEvent.change(body, { target: { value: "Do not lose this note" } });
+    fireEvent.click(screen.getByRole("region", { name: "页内评论气泡" }).querySelector("summary")!);
     return screen.getByRole("button", { name: "立即发送到聊天" });
   };
 
@@ -3595,7 +3602,7 @@ describe("BrowserPanel", () => {
     runtimeMocks.commentOverlay.mockRejectedValueOnce(new Error("temporarily unavailable"));
     fireEvent.click(send);
     expect((await screen.findByRole("alert")).textContent).toContain("temporarily unavailable");
-    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "评论气泡内容" }).value).toBe("Do not lose this note");
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "添加评论…" }).value).toBe("Do not lose this note");
     expect(feedbackMocks.send).not.toHaveBeenCalled();
     fireEvent.click(send);
     await waitFor(() => expect(feedbackMocks.send).toHaveBeenCalledTimes(1));
@@ -3627,6 +3634,7 @@ describe("BrowserPanel", () => {
       primaryAnchor: expect.objectContaining({ selector: ".hero-cta" }),
     })));
 
+    fireEvent.click(overlay.querySelector("summary")!);
     fireEvent.change(selectorInput, { target: { value: ".footer-link" } });
     fireEvent.submit(selectorInput.closest("form")!);
     await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
@@ -3635,7 +3643,7 @@ describe("BrowserPanel", () => {
       anchor: expect.objectContaining({ selector: ".footer-link" }),
     })));
 
-    const commentBox = within(overlay).getByRole("textbox", { name: "评论气泡内容" });
+    const commentBox = within(overlay).getByRole("textbox", { name: "添加评论…" });
     fireEvent.change(commentBox, { target: { value: "请把按钮间距调大 8px" } });
     fireEvent.click(within(overlay).getByRole("button", { name: /立即发送到聊天/ }));
     await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({

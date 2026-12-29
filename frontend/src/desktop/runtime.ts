@@ -326,6 +326,8 @@ export interface BrowserOverlayAnchor {
   selector: string;
   text?: string;
   tagName?: string;
+  viewportPoint?: { x: number; y: number };
+  viewportSize?: { width: number; height: number };
   rect?: { x: number; y: number; width: number; height: number };
   source?: { path: string; line: number; column?: number };
 }

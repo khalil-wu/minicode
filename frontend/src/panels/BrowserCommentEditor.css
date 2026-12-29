@@ -1,0 +1,170 @@
+/* Codex 49173 nFeD.s, source 7132d46ae795 and 9bb8457dc0e4. */
+.mc-browser-comment-editor {
+  position: absolute;
+  isolation: isolate;
+  z-index: 16;
+  width: 294px;
+  max-height: var(--editor-limit, 100%);
+  padding: 10px 44px 10px 16px;
+  margin: 0;
+  border: 0;
+  border-radius: 22px;
+  background: var(--codex-surface-elevated-secondary);
+  color: var(--text-primary);
+  font: 430 13px/24px -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro", "Segoe UI", sans-serif;
+  box-shadow: var(--codex-shadow-md);
+  user-select: none;
+  -webkit-app-region: no-drag;
+}
+
+/* The source has two rounded fills (surface-AyYLmv, content-Sj8_aX)
+   before the multiply outline. Keep both layers for dark surfaces. */
+.mc-browser-comment-editor::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: inherit;
+}
+
+.mc-browser-comment-editor::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  mix-blend-mode: multiply;
+  outline: 1px solid var(--codex-border-default);
+}
+
+#root .mc-browser-comment-editor textarea,
+.mc-browser-comment-editor .mc-comment-measure {
+  display: block;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  letter-spacing: normal;
+}
+
+.mc-browser-comment-editor textarea {
+  field-sizing: content;
+  resize: none;
+  width: 100%;
+  min-height: 24px;
+  max-height: max(24px, var(--editor-limit, 220px) - 60px - var(--tray, 0px));
+  overflow-wrap: anywhere;
+  outline: none;
+  box-shadow: none;
+  user-select: text;
+}
+
+#root .mc-browser-comment-editor textarea:focus-visible { box-shadow: none !important; }
+#root .mc-browser-comment-editor button { font: inherit; }
+#root .mc-browser-comment-editor [data-browser-comment-submit] { line-height: 18px; }
+.mc-browser-comment-editor textarea::placeholder { color: var(--codex-text-foreground-tertiary); opacity: .5; }
+.mc-browser-comment-editor .mc-comment-measure { position: absolute; left: 0; top: 0; white-space: pre; visibility: hidden; width: max-content; }
+.mc-browser-comment-editor[data-multi="true"] { --tray: 32px; padding-right: 52px; padding-top: 8px; }
+.mc-browser-comment-editor[data-expanded="true"] { padding-right: 16px; padding-bottom: 50px; }
+
+.mc-browser-comment-editor [data-browser-comment-submit] {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  color: var(--codex-surface-elevated-secondary);
+  background: var(--text-primary);
+  border: 1px solid var(--codex-border-default);
+  padding: 0;
+  cursor: var(--cursor-interaction, default);
+}
+
+.mc-browser-comment-editor [data-browser-comment-submit]:not(:disabled):hover { background: var(--codex-background-primary-solid-hover); }
+.mc-browser-comment-editor [data-browser-comment-submit]:disabled { opacity: .4; cursor: default; }
+.mc-browser-comment-editor button:focus-visible { outline: 2px solid var(--codex-ring-secondary); outline-offset: 0; }
+
+.mc-comment-selections {
+  --comment-selection: #0069fb;
+  display: flex;
+  gap: 6px;
+  margin: 0 -40px 6px -4px;
+  padding: 0 4px 4px 0;
+  height: 28px;
+  overflow: auto hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+.mc-browser-comment-editor[data-expanded="true"] .mc-comment-selections { margin-right: -4px; }
+.mc-comment-selections [role="listitem"] {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+  min-width: 0;
+  max-width: calc(100% - 3rem);
+  height: 24px;
+  padding: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--comment-selection) 42%, transparent);
+  background: color-mix(in srgb, var(--comment-selection) 8%, var(--codex-background-control));
+}
+
+.mc-comment-selections span > span,
+.mc-comment-selections code {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: color-mix(in srgb, var(--text-primary) 65%, transparent);
+}
+
+.mc-comment-selections code,
+.mc-comment-selections .mc-comment-area {
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+}
+
+.mc-comment-selections code {
+  border: 1px solid var(--codex-border-default);
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.mc-comment-selections .mc-comment-area { border: 1px dotted var(--comment-selection); }
+.mc-comment-selections button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--codex-text-foreground-tertiary);
+  border-radius: 8px;
+}
+
+.mc-comment-selections button:hover { background: var(--codex-background-secondary-ghost-hover); color: var(--text-primary); }
+
+/* Keep the existing manual anchor and screenshot actions under the
+   advanced disclosure while the native page is covered by the editor. */
+.mc-browser-annotation:has(+ [data-browser-comment-overlay="true"][data-comment-active="true"]) { display: none; }
+.mc-browser-comment-overlay[data-comment-active="true"] { padding-block: 4px; }
+.mc-browser-comment-overlay[data-guest-pick="true"] .mc-browser-comment-editor { display: none; }
+.mc-browser-comment-overlay .mc-browser-element-details[open] > * + * { margin-top: 8px; }

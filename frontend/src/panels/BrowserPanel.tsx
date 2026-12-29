@@ -362,6 +362,8 @@ interface BrowserDiagnosticItem {
 
 interface PickedElement {
   source?: { path: string; line: number; column?: number };
+  tagName?: string;
+  viewportPoint?: { x: number; y: number };
   selector: string;
   rect: { x: number; y: number; width: number; height: number };
   viewport: { width: number; height: number; devicePixelRatio?: number };
@@ -372,6 +374,9 @@ const commentAnchor = (value: PickedElement): Partial<BrowserOverlayAnchor> => (
   selector: value.selector,
   text: value.text || value.selector || translateApp("选中的区域"),
   rect: value.rect,
+  tagName: value.tagName,
+  viewportPoint: value.viewportPoint,
+  viewportSize: { width: value.viewport.width, height: value.viewport.height },
   source: value.source,
 });
 
@@ -2565,19 +2570,38 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     window.requestAnimationFrame(syncBounds);
   }, [designModeOpen, commentBubbleOpen, zoomBanner, activeTab.loadError, activeTab.crashed, aiViewportByTab, agentControlByTab, agentCursorVisible, syncBounds]);
 
+  const extraCommentPick = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => extraCommentPick.current?.(), [commentBubbleOpen, pageKey, browserVisible]);
+
   const pickAnchorForCommentOverlay = useCallback(async (kind: "element" | "region"): Promise<BrowserOverlayAnchor | null> => {
-    if (!activeTab?.url) return null;
+    if (!activeTab?.url || extraCommentPick.current) return null;
     const owner = ownerRef.current;
     const tabId = activeTab.id;
     const generation = pageGenerationRef.current;
-    const result = await embeddedBrowserInspect(owner, tabId, kind);
-    if (generation !== pageGenerationRef.current || owner !== ownerRef.current
-      || tabId !== activeIdRef.current || !browserVisibleRef.current) return null;
-    if (!result?.ok) throw new Error(result?.error || translateApp("页面目标选取失败。"));
-    const value = result.value as PickedElement | null | undefined;
-    if (!value) return null;
-    return { ...commentAnchor(value), id: crypto.randomUUID(), selector: value.selector };
-  }, [activeTab?.id, activeTab?.url]);
+    const request = { requestId: crypto.randomUUID(), expectedUrl: activeTab.url };
+    const cancel = () => {
+      extraCommentPick.current = null;
+      void embeddedBrowserInspect(owner, tabId, "cancel-annotation", request)?.catch(() => {});
+    };
+    extraCommentPick.current = cancel;
+    try {
+      // Let the editor's occlusion yield before the isolated picker takes focus.
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      if (extraCommentPick.current !== cancel) return null;
+      const result = await embeddedBrowserInspect(owner, tabId, "annotation", request);
+      if (extraCommentPick.current !== cancel || generation !== pageGenerationRef.current || owner !== ownerRef.current
+        || tabId !== activeIdRef.current || !browserVisibleRef.current) return null;
+      if (!result?.ok) throw new Error(translateApp("页面目标选取失败。"));
+      const value = result.value as PickedElement | null | undefined;
+      if (!value) return null;
+      if (!value.rect || !value.viewport || Boolean(value.selector) !== (kind === "element")) {
+        throw new Error(translateApp("页面目标选取失败。"));
+      }
+      return { ...commentAnchor(value), id: crypto.randomUUID(), selector: value.selector };
+    } finally {
+      if (extraCommentPick.current === cancel) extraCommentPick.current = null;
+    }
+  }, [activeTab.id, activeTab.url]);
 
   const handleSubmitCommentBubble = useCallback((comment: BrowserSavedComment, mode: "attach" | "send") =>
     submitBrowserComment({
@@ -3174,6 +3198,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       {annotationOpen && commentBubbleOpen && activeTab.url && annotationsEnabled && (
         <BrowserCommentOverlay
           key={pageKey}
+          stage={nativeStageRef}
           initialSelection={pickedElements.length ? {
             anchors: pickedElements.map(commentAnchor), viewport: pickedElements[0].viewport, text: annotationNote,
           } : undefined}

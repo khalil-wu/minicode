@@ -3639,7 +3639,7 @@ function pickAnnotation(requestId, expectedUrl, selectorFor) {
       const rect = rectangle(e);
       const viewport = { width: innerWidth, height: innerHeight, devicePixelRatio };
       if (Math.hypot(rect.width, rect.height) >= 4 && rect.width && rect.height) {
-        finish({ selector: "", rect, text: "", viewport });
+        finish({ selector: "", rect, text: "", viewport, viewportPoint: { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } });
         return;
       }
       const element = elementAt(e);
@@ -3647,6 +3647,7 @@ function pickAnnotation(requestId, expectedUrl, selectorFor) {
       const { x, y, width, height } = element.getBoundingClientRect();
       finish({
         selector: selectorFor(element), rect: { x, y, width, height }, viewport,
+        tagName: element.localName, viewportPoint: { x: e.clientX, y: e.clientY },
         text: String(element.innerText || element.textContent || "").trim().slice(0, 240),
       });
     });
@@ -3694,7 +3695,7 @@ const ELEMENT_PICKER_SCRIPT = `new Promise((resolve) => {
     while (fiber && !fiber._debugSource) fiber = fiber.return;
     const source = fiber?._debugSource;
     cleanup({
-      selector: selectorFor(target),
+      selector: selectorFor(target), tagName: target.localName, viewportPoint: { x: event.clientX, y: event.clientY },
       rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       viewport: { width: innerWidth, height: innerHeight, devicePixelRatio },
       text: String(target.innerText || target.textContent || '').trim().slice(0, 240),
@@ -7515,6 +7516,12 @@ function normalizeAnchorItem(anchor, fallbackIndex = 0) {
     selector,
     text,
     rect,
+    ...(typeof anchor.tagName === "string" ? { tagName: anchor.tagName.slice(0, 64) } : {}),
+    ...(Number.isFinite(anchor.viewportPoint?.x) && Number.isFinite(anchor.viewportPoint?.y)
+      ? { viewportPoint: { x: anchor.viewportPoint.x, y: anchor.viewportPoint.y } } : {}),
+    ...(Number.isFinite(anchor.viewportSize?.width) && Number.isFinite(anchor.viewportSize?.height)
+      && anchor.viewportSize.width > 0 && anchor.viewportSize.height > 0
+      ? { viewportSize: { width: anchor.viewportSize.width, height: anchor.viewportSize.height } } : {}),
     source: anchor.source && typeof anchor.source === "object" ? { ...anchor.source } : undefined,
   };
 }
@@ -7715,7 +7722,8 @@ async function commentOverlay(payload = {}, sendToSource) {
   if (action === "add-anchor") {
     const anchor = normalizeAnchorItem(payload.anchor, sessionRecord.additionalAnchors.length + 1);
     if (!anchor) throw new Error("Valid anchor is required.");
-    const exists = sessionRecord.primaryAnchor?.selector && anchor.selector === sessionRecord.primaryAnchor.selector
+    const exists = anchor.id === sessionRecord.primaryAnchor?.id
+      || sessionRecord.primaryAnchor?.selector && anchor.selector === sessionRecord.primaryAnchor.selector
       || sessionRecord.additionalAnchors.some(item => item.id === anchor.id || (anchor.selector && item.selector === anchor.selector));
     if (!exists) {
       sessionRecord.additionalAnchors.push(anchor);
@@ -7730,9 +7738,16 @@ async function commentOverlay(payload = {}, sendToSource) {
     const targetId = String(payload.anchorId || "").trim();
     const targetSelector = typeof payload.selector === "string" ? payload.selector.trim() : "";
     const before = sessionRecord.additionalAnchors.length;
-    sessionRecord.additionalAnchors = sessionRecord.additionalAnchors.filter(item =>
-      (targetId ? item.id !== targetId : true) && (targetSelector ? item.selector !== targetSelector : true)
-    );
+    const matches = item => targetId ? item.id === targetId : targetSelector && item.selector === targetSelector;
+    if (before && matches(sessionRecord.primaryAnchor)) {
+      // The first chip is removable too. A preview of the old primary must
+      // not travel with the promoted element, even after saving or reopening.
+      sessionRecord.primaryAnchor = sessionRecord.additionalAnchors.shift();
+      sessionRecord.previewDataUrl = null;
+      sessionRecord.previewWidth = sessionRecord.previewHeight = 0;
+    } else {
+      sessionRecord.additionalAnchors = sessionRecord.additionalAnchors.filter(item => !matches(item));
+    }
     if (sessionRecord.additionalAnchors.length !== before) sessionRecord.updatedAt = Date.now();
     const serialized = serializeCommentSession(sessionRecord);
     emit(entry, "comment-overlay-updated", { commentOverlay: serialized });
@@ -7746,8 +7761,10 @@ async function commentOverlay(payload = {}, sendToSource) {
   }
 
   if (action === "capture-preview") {
-    const preview = await captureOverlayPreview(entry, payload.rect || sessionRecord.primaryAnchor?.rect, payload.viewport);
-    if (stale() || entry.commentOverlaySessions.get(sessionId) !== sessionRecord) return staleResult();
+    const { primaryAnchor } = sessionRecord;
+    const preview = await captureOverlayPreview(entry, payload.rect || primaryAnchor?.rect, payload.viewport);
+    if (stale() || entry.commentOverlaySessions.get(sessionId) !== sessionRecord
+      || sessionRecord.primaryAnchor !== primaryAnchor) return staleResult();
     sessionRecord.previewDataUrl = preview.previewDataUrl;
     sessionRecord.previewWidth = preview.width;
     sessionRecord.previewHeight = preview.height;
