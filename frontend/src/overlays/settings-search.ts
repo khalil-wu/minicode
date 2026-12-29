@@ -14,6 +14,7 @@ export type SettingsOptionMeta = {
   enTitle?: string;
   enDescription?: string;
   titleId?: string;
+  titleValues?: Record<string, string>;
   descriptionId?: string;
   keywordsId?: TranslationKey;
   choices?: (platform?: string) => readonly { value: string; labelId: string }[];
@@ -87,6 +88,16 @@ export const PET_SETTINGS = {
 } as const satisfies Record<string, SettingsOption>;
 
 export const AVAILABLE_REASONING_SETTING_ID = "general-available-reasoning-efforts";
+// 49173, 950469.eu0d.H / 509236.EFBB.P. The product name stays untranslated.
+export const PERSISTENT_MODE_SETTING = {
+  tab: "general", settingId: "general-persistent-mode",
+  titleId: "composer.persistentTip.title.withNames", titleValues: { persistentName: "Persistent" },
+  title: "Persistent 模式", enTitle: "Persistent mode",
+  descriptionId: "settings.general.persistentMode.description",
+  description: "持续处理长时间运行的任务。你可能会更快达到使用限额。",
+  enDescription: "Keep working on long-running tasks. You may reach your usage limits sooner.",
+  keywords: "Persistent mode",
+} as const satisfies SettingsOption;
 // iV9M.cp and iV9M.dT identify the rows rendered by ZjnI via pO0d.GC.
 export const NOTIFICATION_SETTINGS = {
   turnMode: {
@@ -255,7 +266,7 @@ export function browserSectionForSearch(settingId?: string) {
 }
 
 export function translateSettingsOptionTitle(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
-  if (option.titleId) return formatMessage({ id: option.titleId, defaultMessage: locale === "zh-CN" ? option.title : option.enTitle });
+  if (option.titleId) return formatMessage({ id: option.titleId, defaultMessage: locale === "zh-CN" ? option.title : option.enTitle }, option.titleValues);
   return option.enTitle !== undefined ? (locale === "en-US" ? option.enTitle : option.title) : t(option.title as TranslationKey);
 }
 
@@ -300,6 +311,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
       enTitle: "Available reasoning levels",
       enDescription: "Choose which reasoning levels appear in the model picker. Availability varies by model.",
     }],
+    [PERSISTENT_MODE_SETTING.title, PERSISTENT_MODE_SETTING.description, PERSISTENT_MODE_SETTING.keywords, PERSISTENT_MODE_SETTING],
     ["打开源许可证", "捆绑依赖项的第三方声明", "open source licenses third party notices 开源 许可证 声明", {
       titleId: "settings.openSourceLicenses.rowLabel",
       descriptionId: "settings.openSourceLicenses.rowDescription",

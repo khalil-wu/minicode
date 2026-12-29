@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { browserSectionForSearch } from "./settings-search";
+import { browserSectionForSearch, PERSISTENT_MODE_SETTING, translateSettingsOptionTitle } from "./settings-search";
 import { browserSiteEntries, browserSitePageForRoute, browserSiteSearchCategory } from "./browser-site-navigation";
 import { AVAILABLE_REASONING_SETTING_ID, NOTIFICATION_SETTINGS, PERSONALIZATION_SETTING_IDS, SETTINGS_OPTIONS, isPersonalizationMemorySetting, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, translateSettingsOptionDescription, type SearchableSettingsOption, type SettingsSearchPanel } from "./settings-search";
 import { formatSourceMessage, formatSourceRichMessage, translate } from "../i18n";
@@ -296,6 +296,11 @@ describe("Native Settings search destinations", () => {
     expect(translateSettingsOptionDescription(plainText!, makeLanguage("en-US"))).toBe("Keep code, Markdown, and links as literal text when writing messages and viewing your MiniCode prompts");
     expect(translateSettingsOptionDescription(NOTIFICATION_SETTINGS.turnMode, makeLanguage("zh-CN"))).toBe("设置 MiniCode 完成后何时提醒你");
     expect(translateSettingsOptionDescription(NOTIFICATION_SETTINGS.turnMode, makeLanguage("en-US"))).toBe("Set when MiniCode alerts you that it's finished");
+    const persistent = catalog.find(entry => entry.settingId === PERSISTENT_MODE_SETTING.settingId)!;
+    expect(translateSettingsOptionTitle(persistent, makeLanguage("zh-CN"))).toBe("Persistent 模式");
+    expect(translateSettingsOptionTitle(persistent, makeLanguage("en-US"))).toBe("Persistent mode");
+    expect(translateSettingsOptionDescription(persistent, makeLanguage("zh-CN"))).toBe(PERSISTENT_MODE_SETTING.description);
+    expect(translateSettingsOptionDescription(persistent, makeLanguage("en-US"))).toBe(PERSISTENT_MODE_SETTING.enDescription);
     expect(translate("zh-CN", "录音已中断")).toBe("录音已中断");
     expect(translate("en-US", "录音已中断")).toBe("Recording interrupted");
 

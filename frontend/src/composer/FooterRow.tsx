@@ -553,6 +553,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       ? normalizeCapabilityEffortLevels(selectedOption.reasoningEffortLevels)
       : normalizeCapabilityEffortLevels(capabilities?.reasoning_effort_levels);
     const visibleLevels = selectedLevels.filter(level => preferences?.enabledReasoningEfforts === undefined
+      || (selectedOption && level === "persistent")
       || reasoningEffortEnabled(preferences.enabledReasoningEfforts, level));
     const effortMatchesVisible = visibleLevels.includes(current.effortLevel)
       || (current.effortLevel === "off" && visibleLevels.includes("none"))
@@ -815,6 +816,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
         )
       ) && modelEffortLevels.length > 0;
   const composerEffortLevels = activeTier ? modelEffortLevels : modelEffortLevels.filter(level => visibleReasoningEfforts === undefined
+    || (!activeOfficialBinding && selectedModelOption && level === "persistent")
     || reasoningEffortEnabled(visibleReasoningEfforts, level));
   const effortOptions = supportsReasoningEffort
     ? composerEffortLevels.map((level) => {

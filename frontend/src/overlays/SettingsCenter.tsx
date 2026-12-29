@@ -29,7 +29,7 @@ import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
 import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
 import { browserSitePageForRoute, browserSiteSearchCategory, type BrowserSitePage } from "./browser-site-navigation";
-import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, BROWSER_LINK_SETTINGS, BROWSER_PERMISSION_SETTINGS, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, browserSectionForSearch, browserToolbarSection, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
+import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, PERSISTENT_MODE_SETTING, BROWSER_LINK_SETTINGS, BROWSER_PERMISSION_SETTINGS, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, browserSectionForSearch, browserToolbarSection, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
 import { useAvailableReasoningEfforts } from "./useAvailableReasoningEfforts";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
 import { NUMBER_SHORTCUT_GROUPS, numberGroupSettingId } from "../lib/shortcut-navigation";
@@ -898,6 +898,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       if (option.settingId === SPEED_SETTING.settingId && !speedAvailable) return false;
       if (option.settingId === AVAILABLE_REASONING_SETTING_ID
         && !availableReasoningEfforts.some(level => level !== "persistent")) return false;
+      if (option.settingId === PERSISTENT_MODE_SETTING.settingId && !availableReasoningEfforts.includes("persistent")) return false;
       if (option.tab === "appshots" && option.title === "可见时使用 Mini" && appshots.state?.quickChatEnabled !== true) return false;
       if (option.featureFlag && !capabilityFeatureEnabled(runtimeCapabilities, option.featureFlag, true)) return false;
       if (option.platforms && currentPlatform && !option.platforms.includes(currentPlatform as "darwin" | "win32" | "linux")) return false;

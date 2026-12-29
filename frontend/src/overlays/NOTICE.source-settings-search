@@ -268,3 +268,17 @@ Spell check retains general-composer-spell-check in the appearance panel.
 182679.127b0c668f.js at 1519681 assigns id, data-settings-search-entry
 and tabIndex -1. 317020.5a3de4987d.js at 18106 centers and focuses that
 row. The existing SettingsCenter lookup handles these three anchors.
+
+Codex 26.1218.102019, build 49173, webview.asar (UTF-8 offsets, exclusive ends).
+webview/assets/async/950469.01942da596.js
+SHA-256 cc4be64bab2a37e2dfa44b0c7b14b697c4e1d19b9e13c9982c14b8f36b5362c4
+eu0d.v [176629,178542) derives separate local settings destinations.
+t4 [125400,127663) renders the ordinary effort count and a separate switch.
+wNHc.Q [194372,200994) supplies the Use default action.
+webview/assets/async/509236.6d399853fc.js
+SHA-256 66a58aafa69a606f34af3f361e1b30caac864d443b85c8a7e5eb3bae44de7ed2
+EFBB [7437333,7438821) fixes the Persistent product name. n4Hy.p
+[13726393,13728393) includes that level for local preferences without
+requiring a stored value. MiniCode applies this to models explicitly declaring
+Persistent. The separate managed preference requires a remote service and
+authenticated account, so the local visibility control is read-only.
