@@ -1154,6 +1154,40 @@ describe("SidebarLeft session status", () => {
     expect(row("新聊天").getAttribute("aria-current")).toBe("page");
   });
 
+  it("moves the project actions into the destination for a flat list and keeps keyboard focus", async () => {
+    render(<SidebarLeft />);
+    const nav = screen.getByRole("navigation", { name: "工作区导航" });
+    const trigger = () => screen.getByRole("button", { name: "项目侧边栏选项" });
+    const add = () => screen.getByRole("button", { name: "添加新项目" });
+    const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+    expect(nav.contains(trigger())).toBe(false);
+    fireEvent.keyDown(trigger(), { key: "ArrowDown" });
+    press("ArrowRight");
+    await screen.findByRole("menuitemradio", { name: "合并显示" });
+    press("End");
+    press("Enter");
+    await waitFor(() => expect(nav.contains(trigger())).toBe(true));
+    expect(document.activeElement).toBe(trigger());
+    expect(nav.contains(add())).toBe(true);
+    expect(localStorage.getItem("minicode.sidebar.organizeMode")).toBe("list");
+    press("ArrowUp");
+    const list = screen.getByRole("menuitemradio", { name: "合并显示" });
+    expect(document.activeElement).toBe(list);
+    expect(list.getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByRole("menuitem", { name: "整理侧边栏" })).toBeNull();
+    press("Escape");
+    expect(document.activeElement).toBe(trigger());
+    fireEvent.click(trigger());
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "按远程主机" }));
+    expect(screen.getByRole("button", { name: "连接侧边栏选项" })).toBeTruthy();
+    expect(nav.contains(add())).toBe(true);
+    fireEvent.keyDown(trigger(), { key: "ArrowDown" });
+    press("Enter");
+    await waitFor(() => expect(nav.contains(trigger())).toBe(false));
+    expect(document.activeElement).toBe(trigger());
+    expect(nav.contains(add())).toBe(false);
+  });
+
   it("keeps narrow stored widths as a full session sidebar", () => {
     useAppStore.setState({
       appMode: "cowork",

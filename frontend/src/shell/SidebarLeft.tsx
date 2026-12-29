@@ -106,6 +106,7 @@ export const SidebarLeft = ({
   const [profileMenu, setProfileMenu] = useState<{ x: number; y: number } | null>(null);
   const [automationsMenu, setAutomationsMenu] = useState<{ x: number; y: number } | null>(null);
   const [pinnedAppMenu, setPinnedAppMenu] = useState<{ x: number; y: number; server: string; toolName: string } | null>(null);
+  const [projectActionsHost, setProjectActionsHost] = useState<HTMLSpanElement | null>(null);
   const [catalogQuery, setCatalogQuery] = useState<string | null>(null);
   const catalogSearchTrigger = useRef<HTMLButtonElement>(null);
   const catalogSearchInput = useRef<HTMLInputElement>(null);
@@ -273,7 +274,10 @@ export const SidebarLeft = ({
           />
         )}
         <SidebarAction fadeLabel icon={<SidebarPluginsIcon />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />
-        <SidebarAction icon={<SidebarProjectsIcon />} label={tr("项目")} active={projectsOpen} onClick={() => navigate(() => visitNavigationRoot("projects"))} />
+        <div className="mc-sidebar-project-destination">
+          <SidebarAction icon={<SidebarProjectsIcon />} label={tr("项目")} active={projectsOpen} onClick={() => navigate(() => visitNavigationRoot("projects"))} />
+          <span ref={setProjectActionsHost} className="mc-sidebar-project-actions" />
+        </div>
         {pinnedMcpApps.map((pinned) => {
           const isCurrent = activeStandaloneRoute?.kind === "mcp-app"
             && activeStandaloneRoute.server === pinned.server
@@ -339,6 +343,7 @@ export const SidebarLeft = ({
             showRecent
             activityView={activityView}
             onAttentionChange={setNeedsAttention}
+            projectActionsHost={projectActionsHost}
           />
       </div>
 
