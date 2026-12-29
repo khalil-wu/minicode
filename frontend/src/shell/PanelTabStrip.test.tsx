@@ -40,7 +40,8 @@ beforeEach(() => {
     const style = actualStyle(element);
     if (element.classList.contains("mc-sidebar-right-tab-content")) return { ...style, width: `${containerWidth}px`, direction: "ltr" } as CSSStyleDeclaration;
     if (element.classList.contains("mc-sidebar-right-tab-actions")) return { ...style, width: "40px", columnGap: "0px" } as CSSStyleDeclaration;
-    if (element.classList.contains("mc-sidebar-right-tabs")) return { ...style, width: `${Math.min(containerWidth - 40, parseFloat((element as HTMLElement).style.width))}px` } as CSSStyleDeclaration;
+    if (element.classList.contains("mc-sidebar-right-tabs")) return { ...style, direction: style.direction, overflowX: style.overflowX,
+      lineHeight: style.lineHeight, fontSize: style.fontSize, width: `${Math.min(containerWidth - 40, parseFloat((element as HTMLElement).style.width))}px` } as CSSStyleDeclaration;
     if (element.classList.contains("mc-sidebar-right-tab-row")) return { ...style, paddingInlineStart: (element as HTMLElement).style.paddingInlineStart || "0px" } as CSSStyleDeclaration;
     return style;
   });
@@ -162,6 +163,48 @@ describe("shared panel tab presentation", () => {
     await waitFor(() => expect(slot("B").style.width).toBe("180px"));
     pressClose("B");
     expect(locked()).toBe(false);
+  });
+
+  it("routes only unmodified vertical wheel steps that can scroll, including line, page and RTL steps", async () => {
+    scrollWidth = 810;
+    const keys = Array.from({ length: 9 }, (_, index) => String(index));
+    const view = render(strip(keys));
+    const node = track();
+    const wheel = (props: WheelEventInit = {}) => fireEvent.wheel(node, { cancelable: true, deltaY: 37, ...props });
+    expect(wheel()).toBe(false);
+    expect(node.scrollLeft).toBe(37);
+    node.style.lineHeight = "18px";
+    expect(wheel({ deltaMode: WheelEvent.DOM_DELTA_LINE, deltaY: 2 })).toBe(false);
+    expect(node.scrollLeft).toBe(73);
+    node.style.lineHeight = "normal";
+    node.style.fontSize = "13px";
+    expect(wheel({ deltaMode: WheelEvent.DOM_DELTA_LINE, deltaY: -1 })).toBe(false);
+    expect(node.scrollLeft).toBe(60);
+    expect(wheel({ deltaMode: WheelEvent.DOM_DELTA_PAGE, deltaY: 1 })).toBe(false);
+    expect(node.scrollLeft).toBe(420);
+    expect(wheel()).toBe(false);
+    expect(node.scrollLeft).toBe(450);
+    expect(wheel()).toBe(true);
+    node.style.direction = "rtl";
+    node.scrollLeft = 0;
+    expect(wheel()).toBe(false);
+    expect(node.scrollLeft).toBe(-37);
+    for (const props of [{ ctrlKey: true }, { shiftKey: true }, { altKey: true }, { metaKey: true },
+      { deltaX: 2 }, { deltaY: 0 }, { cancelable: false }]) expect(wheel(props)).toBe(true);
+    node.style.overflowX = "clip";
+    expect(wheel()).toBe(true);
+    expect(node.scrollLeft).toBe(-37);
+    node.style.overflowX = "auto";
+    view.rerender(strip(keys, { dragging: true }));
+    expect(wheel()).toBe(true);
+    view.rerender(strip(["a", "b"]));
+    await waitFor(() => expect(node.hasAttribute("data-allows-scrolling")).toBe(false));
+    expect(wheel()).toBe(true);
+    expect(node.scrollLeft).toBe(-37);
+    view.rerender(strip(keys));
+    expect(wheel()).toBe(false);
+    view.unmount();
+    expect(wheel()).toBe(true);
   });
 
   it("retains scroll space while repeatedly closing the overflow tail", async () => {
