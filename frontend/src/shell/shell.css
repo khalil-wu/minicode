@@ -772,8 +772,11 @@ html[data-theme="dark"] .workbench-empty-state {
   background: var(--codex-titlebar-tint, transparent);
   -webkit-app-region: drag;
 }
+/* 49173 RSO8.lM, floating header uses the normal end inset and gap-1. */
 .mc-sidebar-left[data-app-shell-floating-left-panel] .mc-sidebar-heading {
   --sidebar-navigation-header-height: 36px;
+  padding-inline-end: 0;
+  margin-block-end: 4px;
 }
 
 /* Clip the moving viewport. The navigation rows keep their expanded
