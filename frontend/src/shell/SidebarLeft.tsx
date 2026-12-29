@@ -203,7 +203,7 @@ export const SidebarLeft = ({
 
   const navigationWidth = `${contentTotalWidth}px`;
   const ActivityIcon = !activityView && needsAttention ? ActivityFilterBadge : ActivityFilter;
-  const scheduledLabel = isEn ? "Scheduled" : tr("定时任务");
+  const scheduledLabel = formatMessage({ id: "sidebarElectron.inboxRouteNavLink" });
   const sidebarWidth = embedded ? "100%" : isOpen || floating ? navigationWidth : "0px";
 
   return (
@@ -302,7 +302,7 @@ export const SidebarLeft = ({
             onClose={() => setAutomationsMenu(null)}
             items={[
               {
-                label: tr("全部标记为已读"),
+                label: formatMessage({ id: "sidebarElectron.automationsMarkAllRead" }),
                 icon: <Check size={15} />,
                 disabled: !hasUnreadAutomations,
                 onClick: () => markAllAutomationsRead(Math.max(Date.now(), latestScheduledTaskRunMs)),
@@ -310,13 +310,13 @@ export const SidebarLeft = ({
             ]}
           />
         )}
-        <SidebarAction fadeLabel icon={<SidebarPluginsIcon />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />
+        <SidebarAction fadeLabel icon={<SidebarPluginsIcon />} label={formatMessage({ id: "sidebarElectron.skillsAppsRouteNavLink" })} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />
         <div className="mc-sidebar-project-destination">
-          {(appMode === "code" || projectNavigationVisible) && <SidebarAction icon={<SidebarProjectsIcon />} label={tr("项目")} active={projectsOpen} onClick={() => navigate(() => visitNavigationRoot("projects"))} />}
+          {(appMode === "code" || projectNavigationVisible) && <SidebarAction icon={<SidebarProjectsIcon />} label={formatMessage({ id: "sidebarElectron.projectsNavLink" })} active={projectsOpen} onClick={() => navigate(() => visitNavigationRoot("projects"))} />}
           <span ref={setProjectActionsHost} className="mc-sidebar-project-actions" />
         </div>
         {appMode === "cowork" && isOpen && !skillsMarketplaceOpen && <SidebarMoreMenu
-          label={isEn ? "More" : "更多"}
+          label={formatMessage({ id: "sidebarCustomization.moreDestinations" })}
           scheduledLabel={scheduledLabel}
           active={automationsOpen}
           unread={hasUnreadAutomations}
