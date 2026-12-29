@@ -37,7 +37,7 @@ import type {
 } from "./cells/cell-types";
 import { codeModeToolKind, isImageViewToolRecord, isToolCallAwaitingApproval, isToolCallExecuting, type ToolCallRecord } from "../lib/tool-call-reducer";
 import { shallow } from "zustand/shallow";
-import { getRecordOutputText, knownFilePathsForCell, recordInputTarget, recordOutcomeMeta, taskResultAgentIds } from "./cells/activity-cell-helpers";
+import { getRecordOutputText, isAgentSpawnTool, isAgentWaitTool, knownFilePathsForCell, recordInputTarget, recordOutcomeMeta, taskResultAgentIds } from "./cells/activity-cell-helpers";
 import { readableToolLabel } from "./tool-display-name";
 import { purifyToolErrorText } from "./error-messages";
 import { translateApp } from "../i18n";
@@ -684,8 +684,8 @@ const collaborationCells = (item: TurnActivityItem): CollaborationCellState[] =>
     // not a child identity or a successful start. ActivityCell retains its
     // original result in the same expandable action row.
     if (["failed", "blocked", "timeout", "partial", "cancelled"].includes(record.status)
-      && !(["task", "spawn_agent"].includes(name) && record.delegations?.some((delegation) => delegation.started_at > 0))) continue;
-    if (name === "send_message" || name === "followup_task") {
+      && !((name === "task" || isAgentSpawnTool(name)) && record.delegations?.some((delegation) => delegation.started_at > 0))) continue;
+    if (name === "send_message" || name === "send_input" || name === "followup_task") {
       if (record.status !== "success") continue;
       const requestedRecipient = stringArg(name === "followup_task" ? record.args?.target : record.args?.target ?? record.args?.recipient);
       const recipients = record.recipientId ? [record.recipientId]
@@ -706,9 +706,9 @@ const collaborationCells = (item: TurnActivityItem): CollaborationCellState[] =>
       })));
       continue;
     }
-    if (name === "task_stop" || name === "interrupt_agent") {
+    if (name === "task_stop" || name === "interrupt_agent" || name === "close_agent") {
       if (record.status !== "success") continue;
-      const requestedTarget = stringArg(name === "interrupt_agent" ? record.args?.target : record.args?.subagent_id);
+      const requestedTarget = stringArg(name === "task_stop" ? record.args?.subagent_id : record.args?.target);
       const target = record.recipientId || requestedTarget || translateApp("chatSurface.subagent");
       cells.push(collaborationCell(record, "closed", [{
         agentId: target,
@@ -720,7 +720,7 @@ const collaborationCells = (item: TurnActivityItem): CollaborationCellState[] =>
       }]));
       continue;
     }
-    if (name !== "task" && name !== "spawn_agent") continue;
+    if (name !== "task" && !isAgentSpawnTool(name)) continue;
     if (record.delegations) {
       const entries = record.delegations.filter(delegation => delegation.started_at > 0).map(delegation => ({
         agentId: delegation.agent_id, agentLabel: delegation.name,
@@ -735,7 +735,7 @@ const collaborationCells = (item: TurnActivityItem): CollaborationCellState[] =>
       if (entries.length) cells.push(collaborationCell(record, "delegated", entries));
       continue;
     }
-    if (record.status !== "success" || name === "spawn_agent") continue;
+    if (record.status !== "success" || isAgentSpawnTool(name)) continue;
     // TaskTool's actual triad-aligned batch field is ``parallel_tasks``.
     // ``subtasks`` never exists on the production schema and made the live
     // renderer miss successful parallel delegations despite unit tests passing.
@@ -1467,7 +1467,7 @@ function updateTurnCells(base: ChatTurnState, message: ChatMessage): ChatTurnSta
     } else if (kind === "progress" && block.type === "progress") {
       if (codeModeToolKind(block.toolName)) continue;
       // Several retry facts can project into one stable stream-error row.
-      if (isProviderStreamError(block) || block.toolName === "wait_agent") return null;
+      if (isProviderStreamError(block) || isAgentWaitTool(block.toolName)) return null;
       const index = positions.get(block.id);
       if (index === -1) return null;
       if (index === undefined && block.status === "failed" && block.errorMessage?.trim()) return null;
@@ -1477,7 +1477,7 @@ function updateTurnCells(base: ChatTurnState, message: ChatMessage): ChatTurnSta
         replaceCell(index, { ...activityCell(projectProgressBlock(block), message), segment: previous.segment, segmentClosed: previous.segmentClosed });
       }
     } else if ((kind === "tool_output" || kind === "tool") && block.type === "tool_call") {
-      if (codeModeToolKind(block.record) || block.record.name === "wait_agent") return null;
+      if (codeModeToolKind(block.record) || isAgentWaitTool(block.record.name)) return null;
       // The single-index path cannot update one-to-many action cells.
       if ((block.record.commandActions?.length ?? 0) > 1) return null;
       const index = positions.get(block.record.id);

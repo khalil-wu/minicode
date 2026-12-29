@@ -284,6 +284,18 @@ describe("InlineAgentPrompt control protocol responses", () => {
     expect(screen.getByRole("button", { name: "允许使用工具" })).toBeTruthy();
   });
 
+  it.each(["multi_agent_v1__spawn_agent", "send_input"])("renders %s approval text without exposing routing ids", toolName => {
+    const message = "Review the selected project.";
+    useAppStore.setState({ pendingApproval: { requestId: "v1-approval", conversationId: "conv-inline",
+      toolName, args: toolName === "send_input" ? { target: "subagent-1a2b3c4d", message } : { message, fork_context: false } },
+      subagents: [{ id: "subagent-1a2b3c4d", role: "worker", status: "running", displayName: "Review" }] });
+    const view = render(<InlineAgentPrompt />);
+    expect(view.container.textContent).toContain(message);
+    expect(view.container.textContent).not.toContain("subagent-1a2b3c4d");
+    expect(view.container.textContent).not.toContain(toolName);
+    expect(screen.getByRole("button", { name: "允许使用工具" })).toBeTruthy();
+  });
+
   it("uses permission shortcuts only outside editable text", () => {
     useAppStore.setState({ pendingApproval: { requestId: "keyboard-approval", conversationId: "conv-inline",
       toolName: "read_file", args: { path: "index.html" } } });

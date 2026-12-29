@@ -59,10 +59,11 @@ describe("real Source mailbox destination projection", () => {
     }
   });
 
-  it.each(["send_message", "followup_task", "interrupt_agent", "spawn_agent"])(
+  it.each(["send_message", "send_input", "followup_task", "interrupt_agent", "close_agent", "spawn_agent", "multi_agent_v1__spawn_agent"])(
     "keeps %s as a tool record until an actual success or start is known",
     (name) => {
-      const args = name === "spawn_agent" ? { task_name: "review", message: "Actual request" }
+      const args = name === "multi_agent_v1__spawn_agent" ? { message: "Actual request", fork_context: false }
+        : name === "spawn_agent" ? { task_name: "review", message: "Actual request" }
         : { target: "/root/review", message: "Actual request" };
       for (const status of ["pending", "running", "failed"] as const) {
         const record = { id: `${name}-${status}`, name, args, status, startedAt: 1,
@@ -81,9 +82,59 @@ describe("real Source mailbox destination projection", () => {
     },
   );
 
-  it("uses the resolved interrupt receiver in live and restored history", () => {
+  it.each(["multi_agent_v1__spawn_agent", "spawn_agent"])("requires a real child start receipt for %s in live and restored history", name => {
+    const record = { id: "start", name, args: { message: "Audit A" }, status: "success" as const, startedAt: 1, finishedAt: 3,
+      delegations: [{ agent_id: "child-id", name: "Review", agent_path: "run/child-id", started_at: 2, accepted_at: 1, status: "running" }] };
+    const original: ChatMessage = { id: "answer", role: "assistant", content: "", artifacts: [], timestamp: 1,
+      blocks: [{ type: "tool_call", record }] };
+    const restored = hydrateMessages([original as unknown as BackendTranscriptMessage]);
+    for (const messages of [[original], restored]) {
+      const [cell] = projectMessagesToTurns(messages, false)[0].committedCells;
+      expect(cell).toMatchObject({ kind: "collaboration", action: "delegated",
+        entries: [{ agentId: "child-id", agentLabel: "Review", agentStartedAt: 2 }] });
+      if (cell.kind !== "collaboration") throw new Error("Missing start fact");
+      const view = render(<CollaborationCell cell={cell} conversationId={captured.conversationId} />);
+      expect(screen.getByText("开始工作")).toBeTruthy();
+      view.unmount();
+    }
+    expect(record.name).toBe(name);
+  });
+
+  it.each(["multi_agent_v1__wait_agent", "wait_agent"])("hides successful %s receipts but keeps their errors visible", name => {
+    const record = { id: "wait", name, args: { targets: ["child-id"] }, startedAt: 2, finishedAt: 3 };
+    const original: ChatMessage = { id: "answer", role: "assistant", content: "", artifacts: [], timestamp: 1,
+      blocks: [{ type: "tool_call", record: { ...record, status: "success" } },
+        { type: "tool_call", record: { ...record, id: "failed", status: "failed", outputPreview: "Invalid timeout" } }] };
+    const restored = hydrateMessages([original as unknown as BackendTranscriptMessage]);
+    for (const messages of [[original], restored]) {
+      expect(projectMessagesToTurns(messages, false)[0].committedCells).toEqual([expect.objectContaining({
+        kind: "activity", toolCallRecords: [expect.objectContaining({ id: "failed", name, outputPreview: "Invalid timeout" })],
+      })]);
+    }
+  });
+
+  it("opens the V1 send_input receiver without leaking its internal id or message into the row", () => {
+    useAppStore.setState({ subagents: [{ id: "child-id", displayName: "Review", role: "subagent", status: "done" }] });
+    const record = { id: "input", name: "send_input", args: { target: "child-id", message: "Private follow-up" },
+      recipientId: "child-id", status: "success" as const, startedAt: 1, finishedAt: 2 };
+    const original: ChatMessage = { id: "answer", role: "assistant", content: "", artifacts: [], timestamp: 1,
+      blocks: [{ type: "tool_call", record }] };
+    const restored = hydrateMessages([original as unknown as BackendTranscriptMessage]);
+    for (const messages of [[original], restored]) {
+      const [cell] = projectMessagesToTurns(messages, false)[0].committedCells;
+      expect(cell).toMatchObject({ kind: "collaboration", action: "sent_message", entries: [{ agentId: "child-id" }] });
+      if (cell.kind !== "collaboration") throw new Error("Missing send_input receipt");
+      const view = render(<CollaborationCell cell={cell} conversationId={captured.conversationId} />);
+      expect(view.container.textContent).not.toMatch(/child-id|Private follow-up/);
+      fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Review" }));
+      expect(useAppStore.getState().focusedSubagentId).toBe("child-id");
+      view.unmount();
+    }
+  });
+
+  it.each(["interrupt_agent", "close_agent"])("uses the resolved %s receiver in live and restored history", name => {
     useAppStore.setState({ subagents: [{ id: "child-id", displayName: "Review", agentPath: "/root/review", role: "subagent", status: "running" }] });
-    const record = { id: "interrupt", name: "interrupt_agent", args: { target: "/root/review" },
+    const record = { id: "interrupt", name, args: { target: "/root/review" },
       recipientId: "child-id", status: "success" as const, startedAt: 1, finishedAt: 2 };
     const original: ChatMessage = { id: "answer", role: "assistant", content: "", artifacts: [], timestamp: 1,
       blocks: [{ type: "tool_call", record }] };
