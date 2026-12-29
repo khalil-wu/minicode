@@ -106,6 +106,40 @@ test("DTX-11: crash-reporter prunes stale minidumps, reads last crash report, re
   assert.equal(mainSrc.includes("windows_private_beta"), false, "main.js must not hardcode windows_private_beta");
 });
 
+test("startup IPC and incident snapshots keep error locations without disclosing provider fields", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const main = fs.readFileSync(path.join(desktopRoot, "main.js"), "utf8");
+  const incidents = [];
+  const logs = [];
+  const ctx = vm.createContext({
+    Error,
+    crashReporting,
+    recentDiagnosticIncidents: incidents,
+    appendDesktopLog: (text) => logs.push(text),
+    utils: { getDesktopLogPath: () => "desktop.log" },
+  });
+  for (const name of ["recordDiagnosticIncident", "serializeError"]) {
+    const start = main.indexOf("function " + name + "(");
+    assert.ok(start > 0);
+    vm.runInContext(main.slice(start, main.indexOf("\n}", start) + 2), ctx);
+  }
+  const error = new Error("setup failed api_key=error-only-fixture status=401");
+  error.stack = error.message + "\n  at startup (main.js:3:6)";
+  const state = ctx.serializeError(error);
+  assert.doesNotMatch(JSON.stringify(state), /only-fixture/);
+  assert.match(state.message, /status=401/);
+  assert.match(state.detail, /at startup \(main\.js:3:6\)/);
+  assert.equal(state.logsPath, "desktop.log");
+  const details = { secretAccessKey: "incident-only-fixture", message: error.message, code: "ECONNRESET" };
+  const incident = ctx.recordDiagnosticIncident("backend", details);
+  assert.equal(incidents[0], incident);
+  assert.equal(incident.details.code, "ECONNRESET");
+  assert.equal(details.secretAccessKey, "incident-only-fixture", "do not mutate the source error");
+  assert.doesNotMatch(JSON.stringify([incidents, logs]), /only-fixture/);
+});
+
 test("diagnostics mask provider credentials, authorization headers and cookies without losing ordinary details", () => {
   const fields = {
     api_key: "message-only-fixture",
