@@ -118,12 +118,24 @@ for (const decision of ["block", "allow-once", "allow", "dismiss"] as const) {
       await expect(guest.locator("body")).toHaveAttribute("data-result", granted ? "granted" : "denied");
       if (decision === "block") {
         const source = await app.browserWindow(page);
+        // offscreen-desktop.cjs prevents the real OS window from becoming
+        // visible. Observe the production show/focus calls on this exact owner.
+        const focusRequest = await source.evaluateHandle(win => {
+          const { show, focus } = win;
+          const calls: string[] = [];
+          win.show = () => { calls.push("show"); show.call(win); };
+          win.focus = () => { calls.push("focus"); focus.call(win); };
+          return { calls, reset: () => { win.show = show; win.focus = focus; } };
+        });
         try {
           await sourceChat.click();
-          await expect.poll(() => source.evaluate(win => win.isFocused())).toBe(true);
+          await expect.poll(() => focusRequest.evaluate(request => request.calls)).toEqual(["show", "focus"]);
+          if (await source.evaluate(win => win.isVisible())) await expect.poll(() => source.evaluate(win => win.isFocused())).toBe(true);
           await expect(page.getByRole("textbox", { name: "消息输入", exact: true })).toBeVisible();
           await expect(titlebar.locator('[role="status"]')).toHaveCount(0);
         } finally {
+          await focusRequest.evaluate(request => request.reset());
+          await focusRequest.dispose();
           await source.dispose();
         }
       }
