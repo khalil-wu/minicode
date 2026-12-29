@@ -155,8 +155,9 @@ export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabe
       if (before !== undefined) void commitMove(String(event.active.id), before);
     }}>
     <SortableContext items={identifiers} strategy={verticalListSortingStrategy}>
+      {/* Virtual geometry must commit immediately. Only the inner sortable row animates a drag. */}
       <div ref={listRef} role="list" aria-label={ariaLabel} className={`mc-sidebar-sortable-list ${scope === "pinned" ? "mc-pinned-sortable-list" : ""}`} data-sidebar-sort-list={scope}
-        style={virtual ? { height: virtualizer.getTotalSize() } : undefined}
+        style={virtual ? { height: virtualizer.getTotalSize(), transitionProperty: "none" } : undefined}
         onFocusCapture={event => setFocusedId((event.target as HTMLElement).closest<HTMLElement>("[data-sidebar-sort-id]")?.dataset.sidebarSortId ?? null)}
         onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocusedId(null); }}
         data-sidebar-drag-selection={threadDrag.batch?.length}
@@ -164,7 +165,7 @@ export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabe
         {rows.map(({ identifier, index, start }) => <div key={identifier} className="mc-pinned-slot" data-index={index}
           data-sidebar-thread-gap={scope !== "projects" && index + 1 < identifiers.length || undefined}
           ref={virtual ? virtualizer.measureElement : undefined}
-          style={virtual ? { position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${start}px)` } : undefined}>
+          style={virtual ? { position: "absolute", top: 0, left: 0, width: "100%", transitionProperty: "none", transform: `translateY(${start}px)` } : undefined}>
           {activeId && beforeId === identifier && <div className="mc-pinned-drop-line" aria-hidden="true" />}
           <SortableSidebarRow identifier={identifier} index={index} count={identifiers.length} dragging={activeId !== null} disabled={renamingId === identifier} reorderDisabled={reorderDisabled} scope={scope}
             renderRow={renderRow} onMove={(id, offset) => {

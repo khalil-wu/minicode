@@ -75,3 +75,46 @@ test("long chat navigation lands on measured prompts and restores bookmark focus
   await page.keyboard.press("Alt+ArrowDown");
   await checkPrompt(21);
 });
+
+test("pinned chat hit targets move with virtual slots during a reduced-motion reorder", async ({ desktop }) => {
+  test.setTimeout(60_000);
+  const { page } = desktop;
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+  await page.waitForFunction(() => (window as any).__zustandStore.getState().conversationId);
+  await page.evaluate(() => {
+    const store = (window as any).__zustandStore;
+    store.getState().setReducedMotion(true);
+    const conversations = Array.from({ length: 85 }, (_, index) => ({
+      id: `reorder-${index}`, title: `Pinned chat ${index}`, pinned: true,
+      updatedAt: new Date(Date.now() - index * 1000).toISOString(),
+    }));
+    store.setState({ conversations: [...conversations, ...store.getState().conversations], pinnedConversationSortMode: "manual", pinnedConversationIds: conversations.map(chat => chat.id) });
+  });
+  const list = page.locator('[data-sidebar-sort-list="pinned"]');
+  await expect(list.locator('[data-index="0"]')).toContainText("Pinned chat 0");
+  const result = await list.evaluate(async container => {
+    const store = (window as any).__zustandStore;
+    const ids: string[] = [...store.getState().pinnedConversationIds];
+    const before = container.getBoundingClientRect();
+    const hit = () => document.elementFromPoint(before.left + 38, before.top + 16)
+      ?.closest<HTMLElement>("[data-pinned-sortable-id]")?.dataset.pinnedSortableId;
+    const original = hit();
+    // Inspect the first commit. Waiting for the next paint would hide the old
+    // transform returned during the reduced-motion transition.
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { observer.disconnect(); reject(new Error("Missing pinned order update")); }, 2500);
+      const observer = new MutationObserver(() => {
+        const first = container.querySelector('[data-index="0"]');
+        if (!first?.querySelector('[data-pinned-sortable-id="reorder-1"]')) return;
+        clearTimeout(timer);
+        observer.disconnect();
+        resolve({ original, current: hit(), offset: first.getBoundingClientRect().top - container.getBoundingClientRect().top });
+      });
+      observer.observe(container, { attributes: true, childList: true, subtree: true, attributeFilter: ["data-index"] });
+      ids.splice(5, 0, ids.shift()!);
+      store.setState({ pinnedConversationIds: ids });
+    });
+  });
+  expect(result).toEqual({ original: "reorder-0", current: "reorder-1", offset: 0 });
+});
