@@ -2699,6 +2699,50 @@ for (const action of ["pick_element", "pick_region"]) test(`${action} gives Esca
   assert.equal(result.value, null);
 });
 
+test("annotation requests require the active UI owner, use an isolated world and reject a superseded page", async () => {
+  const { manager, views } = browserHarness();
+  const target = { id: "annotation", conversation_id: "A", window_instance_id: "fixture-window", url: "about:blank" };
+  await manager.create(target);
+  const command = { action: "pick_annotation", target_id: target.id, conversation_id: "A", window_instance_id: "fixture-window" };
+  const control = () => ({ annotationRequestId: "picker-1", expectedUrl: target.url });
+  const contents = views[0].webContents;
+  const scripts = [];
+  let selected;
+  contents.executeJavaScriptInIsolatedWorld = (id, [{ code }], userGesture) => {
+    scripts.push({ id, code, userGesture });
+    return new Promise(resolve => { selected = resolve; });
+  };
+  await assert.rejects(manager.executeControlCommand(command), /owned browser annotation/);
+  await assert.rejects(manager.executeControlCommand({ ...command, conversation_id: "B" }, control()), /another conversation/);
+  await assert.rejects(manager.executeControlCommand({ ...command, window_instance_id: "other-window" }, control()), /No embedded browser tab/);
+  await assert.rejects(manager.executeControlCommand(command, { ...control(), expectedUrl: "https://unowned.example" }), /页面已经变化/);
+  assert.deepEqual(scripts, []);
+  manager.setBounds({ ...target, x: 0, y: 0, width: 400, height: 320 });
+  manager.activate(target.id, target.conversation_id, target.window_instance_id);
+  const pending = manager.executeControlCommand(command, control());
+  assert.deepEqual(contents.pickerCalls, ["focus"]);
+  assert.equal(scripts[0].id, 1001);
+  assert.equal(scripts[0].userGesture, false);
+  assert.match(scripts[0].code, /picker-1/);
+  assert.match(scripts[0].code, /isTrusted/);
+  contents.mainFrame.frameToken += "-replacement";
+  selected({ selector: "#old" });
+  assert.equal((await pending).value, null);
+  const restart = manager.executeControlCommand(command, control());
+  const lateSelection = selected;
+  const dismiss = { ...command, action: "cancel_annotation" };
+  assert.equal((await manager.executeControlCommand(dismiss, { ...control(), annotationRequestId: "old" })).value, false);
+  assert.equal(scripts.length, 2);
+  const cancel = manager.executeControlCommand(dismiss, control());
+  assert.deepEqual(contents.pickerCalls, ["focus", "focus"]);
+  assert.equal(scripts[2].id, scripts[0].id);
+  assert.match(scripts[2].code, /requestId !== "picker-1"/);
+  selected(true);
+  lateSelection({ selector: "#too-late" });
+  assert.equal((await cancel).value, true);
+  assert.equal((await restart).value, null);
+});
+
 test("native guest address shortcut returns keyboard focus to its owner before invoking the registered menu command", async () => {
   for (const platform of ["darwin", "win32", "linux"]) {
     const calls = [];

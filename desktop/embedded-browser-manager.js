@@ -3478,6 +3478,136 @@ async function waitForSelector(entry, selector, timeoutMs, control = {}) {
   }
 }
 
+function pickerElementSelector(element) {
+  if (element.id) return '#' + CSS.escape(element.id);
+  const parts = [];
+  let current = element;
+  while (current && current.nodeType === 1 && parts.length < 7) {
+    let part = current.tagName.toLowerCase();
+    const classes = Array.from(current.classList || []).filter(Boolean).slice(0, 2);
+    if (classes.length) part += '.' + classes.map((value) => CSS.escape(value)).join('.');
+    const parent = current.parentElement;
+    if (parent) {
+      const siblings = Array.from(parent.children).filter((item) => item.tagName === current.tagName);
+      if (siblings.length > 1) part += ':nth-of-type(' + (siblings.indexOf(current) + 1) + ')';
+    }
+    parts.unshift(part);
+    current = parent;
+  }
+  return parts.join(' > ');
+}
+
+// Codex 49173 browser-page-preload.js. Pointer movement starts a drag at
+// four CSS pixels. Space temporarily returns control to the underlying page.
+// Run in a private isolated world so page code cannot replace the picker or
+// provide its own result. Only the originating UI request can dismiss it.
+const ANNOTATION_PICKER_WORLD = 1001;
+function pickAnnotation(requestId, expectedUrl, selectorFor) {
+  if (location.href !== expectedUrl) return null;
+  window.__minicodeAnnotation?.cancel();
+  return new Promise(resolve => {
+    const layer = document.createElement("div");
+    layer.setAttribute("data-minicode-picker", "annotation");
+    Object.assign(layer.style, {
+      position: "fixed", inset: "0", zIndex: "2147483647", cursor: "crosshair",
+      touchAction: "none", userSelect: "none", pointerEvents: "auto",
+    });
+    const mark = document.createElement("div");
+    Object.assign(mark.style, {
+      position: "fixed", pointerEvents: "none", display: "none", boxSizing: "border-box",
+      border: "2px solid #4f8cff", background: "rgba(79,140,255,.12)", borderRadius: "4px",
+    });
+    layer.attachShadow({ mode: "closed" }).appendChild(mark);
+    document.documentElement.appendChild(layer);
+    const subscriptions = new AbortController();
+    const observe = (target, type, fn) => target.addEventListener(type, fn, { capture: true, signal: subscriptions.signal });
+    let start = null;
+    let suspended = false;
+    const finish = value => {
+      if (subscriptions.signal.aborted) return;
+      subscriptions.abort();
+      layer.remove();
+      delete window.__minicodeAnnotation;
+      resolve(value);
+    };
+    const cancel = () => finish(null);
+    window.__minicodeAnnotation = { requestId, cancel };
+    const stop = event => { event.preventDefault(); event.stopImmediatePropagation(); };
+    const elementAt = event => {
+      layer.style.pointerEvents = "none";
+      const target = document.elementFromPoint(event.clientX, event.clientY);
+      layer.style.pointerEvents = "auto";
+      return target;
+    };
+    const rectangle = e => ({
+      x: Math.min(start.x, e.clientX),
+      y: Math.min(start.y, e.clientY),
+      width: Math.abs(start.x - e.clientX),
+      height: Math.abs(start.y - e.clientY),
+    });
+    const reset = () => { start = null; mark.style.display = "none"; };
+    const show = rect => {
+      if (!rect) { reset(); return; }
+      Object.assign(mark.style, {
+        display: "block", left: rect.x + "px", top: rect.y + "px",
+        width: rect.width + "px", height: rect.height + "px",
+      });
+    };
+    const suspend = next => {
+      if (suspended === next) return;
+      reset();
+      suspended = next;
+      layer.style.display = next ? "none" : "block";
+    };
+    const onKey = e => {
+      if (!e.isTrusted) return;
+      if (e.key === "Escape" && e.type === "keydown") {
+        stop(e);
+        cancel();
+      } else if (e.code === "Space" && (suspended || !(e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey))) {
+        if (!suspended && (e.target?.isContentEditable || e.target?.closest?.("input,textarea,select,[role='textbox']"))) return;
+        stop(e);
+        suspend(e.type === "keydown");
+      }
+    };
+    observe(window, "keydown", onKey);
+    observe(window, "keyup", onKey);
+    observe(window, "blur", () => { suspend(false); reset(); });
+    observe(window, "pagehide", cancel);
+    observe(window, "popstate", cancel);
+    observe(window, "hashchange", cancel);
+    observe(layer, "pointercancel", reset);
+    observe(layer, "pointerdown", e => {
+      if (!e.isTrusted || e.button !== 0 || !e.isPrimary || suspended) return;
+      stop(e);
+      start = { x: e.clientX, y: e.clientY, id: e.pointerId };
+      layer.setPointerCapture(e.pointerId);
+    });
+    observe(layer, "pointermove", e => {
+      if (!e.isTrusted || !e.isPrimary || suspended) return;
+      if (start && (e.buttons & 1) === 0) reset();
+      show(start ? rectangle(e) : elementAt(e)?.getBoundingClientRect());
+    });
+    observe(layer, "pointerup", e => {
+      if (!e.isTrusted || e.button !== 0 || start?.id !== e.pointerId || suspended) return;
+      stop(e);
+      const rect = rectangle(e);
+      const viewport = { width: innerWidth, height: innerHeight, devicePixelRatio };
+      if (Math.hypot(rect.width, rect.height) >= 4 && rect.width && rect.height) {
+        finish({ selector: "", rect, text: "", viewport });
+        return;
+      }
+      const element = elementAt(e);
+      if (!element || element === layer) { reset(); return; }
+      const { x, y, width, height } = element.getBoundingClientRect();
+      finish({
+        selector: selectorFor(element), rect: { x, y, width, height }, viewport,
+        text: String(element.innerText || element.textContent || "").trim().slice(0, 240),
+      });
+    });
+  });
+}
+
 const ELEMENT_PICKER_SCRIPT = `new Promise((resolve) => {
   if (window.__minicodeElementPickerCancel) window.__minicodeElementPickerCancel();
   const overlay = document.createElement('div');
@@ -3490,24 +3620,7 @@ const ELEMENT_PICKER_SCRIPT = `new Promise((resolve) => {
   document.documentElement.appendChild(overlay);
   let target = null;
   let timer = 0;
-  const selectorFor = (element) => {
-    if (element.id) return '#' + CSS.escape(element.id);
-    const parts = [];
-    let current = element;
-    while (current && current.nodeType === 1 && parts.length < 7) {
-      let part = current.tagName.toLowerCase();
-      const classes = Array.from(current.classList || []).filter(Boolean).slice(0, 2);
-      if (classes.length) part += '.' + classes.map((value) => CSS.escape(value)).join('.');
-      const parent = current.parentElement;
-      if (parent) {
-        const siblings = Array.from(parent.children).filter((item) => item.tagName === current.tagName);
-        if (siblings.length > 1) part += ':nth-of-type(' + (siblings.indexOf(current) + 1) + ')';
-      }
-      parts.unshift(part);
-      current = parent;
-    }
-    return parts.join(' > ');
-  };
+  const selectorFor = ${pickerElementSelector};
   const cleanup = (value) => {
     clearTimeout(timer);
     document.removeEventListener('mousemove', move, true);
@@ -4983,6 +5096,7 @@ function attachViewEvents(entry) {
     dismissGuestPermissions(entry);
     if (entry.blobDownload && normalizeOrigin(url) !== entry.blobDownload.origin) entry.blobDownload = null;
     entry.navigationVersion++;
+    entry.annotationPicker?.cancel();
     const decision = assessNavigationTarget(url, entry.conversationId, entry);
     if (!decision.allowed) {
       emit(entry, "error", { error: decision.reason || "已阻止不安全的页面跳转。" });
@@ -6099,7 +6213,10 @@ async function capture(payload) {
 function invalidateBrowserUsePolicy() {
   browserUsePolicyRevision++;
   browserUseSessionGrants.clear();
-  for (const entry of views.values()) clearAgentDownloadGrants(entry);
+  for (const entry of views.values()) {
+    clearAgentDownloadGrants(entry);
+    entry.annotationPicker?.cancel();
+  }
 }
 
 function browserUseGrantKey(capture, subject) {
@@ -6749,6 +6866,48 @@ async function dispatchControlCommand(payload = {}, control = {}) {
   }
   if (action === "get_console_logs") return { ok: true, action, target: targetState(entry), value: recentLogsWithin(entry.consoleLogs, payload.max_chars) };
   if (action === "get_network_logs") return { ok: true, action, target: targetState(entry), value: recentLogsWithin(entry.networkLogs, payload.max_chars) };
+  if (action === "pick_annotation" || action === "cancel_annotation") {
+    const id = control.annotationRequestId;
+    if (control.agentControl || typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)
+      || !payload.target_id || payload.target_id !== entry.id) {
+      throw new Error("An owned browser annotation request is required.");
+    }
+    const evaluate = code => webContents.executeJavaScriptInIsolatedWorld(ANNOTATION_PICKER_WORLD, [{ code }], false);
+    if (action === "cancel_annotation") {
+      const value = entry.annotationPicker?.id === id && await entry.annotationPicker.cancel();
+      return { ok: true, action, value };
+    }
+    const page = browserPageSnapshot(entry);
+    const active = () => views.get(entry.key) === entry && entry.conversationId === conversationId
+      && activeViewIds.get(windowInstanceId) === entry.id && !entry.deepLinkHandoff && !entry.pendingTeardown
+      && entry.view?.webContents === webContents && !webContents.isDestroyed()
+      && canonicalJson(browserPageSnapshot(entry)) === canonicalJson(page);
+    if (!active() || !page.url || page.url !== control.expectedUrl) {
+      throw new Error("浏览器页面已经变化，请重新选择批注位置。");
+    }
+    const picker = {
+      id,
+      cancel() {
+        if (entry.annotationPicker !== picker) return false;
+        entry.annotationPicker = null;
+        if (webContents.isDestroyed()) return false;
+        return evaluate(`(() => {
+          const picker = window.__minicodeAnnotation;
+          if (picker?.requestId !== ${scriptValue(id)}) return false;
+          picker.cancel();
+          return true;
+        })()`).catch(() => false);
+      },
+    };
+    entry.annotationPicker = picker;
+    try {
+      webContents.focus();
+      const value = await evaluate(`(${pickAnnotation})(${scriptValue(id)}, ${scriptValue(page.url)}, ${pickerElementSelector})`);
+      return { ok: true, action, value: entry.annotationPicker === picker && active() && browserSettings.browserEnabled ? value : null };
+    } finally {
+      if (entry.annotationPicker === picker) entry.annotationPicker = null;
+    }
+  }
   if (action === "pick_element" || action === "pick_region") {
     webContents.focus();
     const value = await evaluateInEntry(entry, action === "pick_element" ? ELEMENT_PICKER_SCRIPT : REGION_PICKER_SCRIPT, control);
@@ -8033,6 +8192,7 @@ function transferOwner(fromOwner, toOwner, windowInstanceId) {
   for (const entry of views.values()) {
     if (entry.windowInstanceId !== windowInstanceId || entry.conversationId !== source) continue;
     pauseGuestPermission(entry);
+    entry.annotationPicker?.cancel();
     entry.conversationId = target;
     entry.ownershipVersion = (entry.ownershipVersion ?? 0) + 1;
     clearAgentDownloadGrants(entry);
@@ -8125,6 +8285,7 @@ function transferViewToWindow({
     if (expectedConversationId) pending.conversationId = expectedConversationId;
     pendingNavigations.set(nextKey, pending);
   }
+  entry.annotationPicker?.cancel();
   entry.originalViewId = entry.originalViewId || entry.id;
   entry.id = targetEntryId;
   entry.windowInstanceId = toWindowInstanceId;

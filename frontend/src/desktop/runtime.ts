@@ -553,6 +553,9 @@ export interface EmbeddedBrowserBounds {
   height: number;
 }
 
+type BrowserInspectionKind = "console" | "network" | "element" | "region" | "annotation" | "cancel-annotation";
+type BrowserAnnotationRequest = { requestId: string; expectedUrl: string };
+
 export interface EmbeddedBrowserInspectionResult {
   ok: boolean;
   action?: string;
@@ -2198,7 +2201,7 @@ export interface MiniCodeDesktop {
     goToHistoryEntry(payload: { id: string; conversationId: string; entryId: string }): Promise<boolean>;
     openLocalHtml(payload: { id: string; conversationId: string; url: string }): Promise<boolean>;
     runAction(payload: { id: string; conversationId: string; action: "back" | "forward" | "reload" | "stop" | "focus"; ignoreCache?: boolean }): Promise<boolean>;
-    inspect(payload: { id: string; conversationId: string; kind: "console" | "network" | "element" | "region" }): Promise<EmbeddedBrowserInspectionResult>;
+    inspect(payload: { id: string; conversationId: string; kind: BrowserInspectionKind; annotation?: BrowserAnnotationRequest }): Promise<EmbeddedBrowserInspectionResult>;
     getSettings(payload: { url: string }): Promise<EmbeddedBrowserSettings>;
     setSettings(payload: EmbeddedBrowserSettingsPatch): Promise<EmbeddedBrowserSettings>;
     validateBrowserUseOrigin(origin: string): Promise<string | null>;
@@ -2949,8 +2952,8 @@ export const embeddedBrowserRunAction = (
   action: "back" | "forward" | "reload" | "stop" | "focus",
   ignoreCache = false,
 ) => desktop()?.embeddedBrowser.runAction({ id, action, conversationId, ...(ignoreCache ? { ignoreCache } : {}) });
-export const embeddedBrowserInspect = (conversationId: string, id: string, kind: "console" | "network" | "element" | "region") =>
-  desktop()?.embeddedBrowser.inspect({ id, kind, conversationId });
+export const embeddedBrowserInspect = (conversationId: string, id: string, kind: BrowserInspectionKind, annotation?: BrowserAnnotationRequest) =>
+  desktop()?.embeddedBrowser.inspect({ id, kind, conversationId, ...(annotation && { annotation }) });
 export const embeddedBrowserGetSettings = (url: string) => desktop()?.embeddedBrowser.getSettings({ url });
 export const embeddedBrowserFileUrl = (path: string) => desktop()!.embeddedBrowser.fileUrl(path);
 export const onEmbeddedBrowserSettingsChanged = (callback: (settings: EmbeddedBrowserSettingsSnapshot) => void) =>
