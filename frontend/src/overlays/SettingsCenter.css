@@ -672,7 +672,19 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   color: var(--text-primary);
 }
 
-/* 圆角与 svg 尺寸由 ui-polish 接管；.settings-toggle 与 .settings-action-button 已迁至 styles/shared-controls.css。 */
+/* 49173 fbbA.l uses the same 150ms ease-out on the track and thumb.
+   Keep shared-controls.css in charge of the reduced-motion override. */
+.settings-center-main .settings-toggle,
+.settings-center-main .settings-toggle > span {
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-out);
+}
+
+#root .settings-center-main .settings-toggle:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
 .settings-icon-button {
   width: 32px;
   height: 32px;
