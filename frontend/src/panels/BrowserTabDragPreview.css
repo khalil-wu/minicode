@@ -82,6 +82,6 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-reduced-motion="true"]) .mc-browser-tab-drag:not([data-target="strip"]) > * {
-    transition: width .15s cubic-bezier(.23, 1, .32, 1), height .15s cubic-bezier(.23, 1, .32, 1);
+    transition: width var(--duration-fast) var(--easing-enter-snappy), height var(--duration-fast) var(--easing-enter-snappy);
   }
 }

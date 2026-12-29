@@ -79,7 +79,7 @@
   height: 2px;
   color: var(--codex-text-foreground-tertiary);
   opacity: var(--marker-opacity);
-  transition: color 80ms ease-out, opacity 80ms ease-out;
+  transition: color var(--duration-thread-navigation-marker) var(--easing-standard-out), opacity var(--duration-thread-navigation-marker) var(--easing-standard-out);
 }
 
 .thread-navigation-marker::before {

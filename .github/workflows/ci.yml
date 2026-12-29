@@ -7,6 +7,7 @@ on:
       - "prototypes/cef-sidebar/**"
       - ".github/workflows/cef-sidebar-probe.yml"
   pull_request:
+  workflow_dispatch:
   workflow_call:
 
 permissions:
@@ -456,6 +457,9 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
+      - name: Check out the pinned workbench without rewriting source bytes
+        working-directory: ${{ github.workspace }}
+        run: git -c core.autocrlf=false -c core.longpaths=true submodule update --init --depth 1 -- vendor/vscode
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -482,6 +486,9 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4
+      - name: Check out the pinned workbench without rewriting source bytes
+        working-directory: ${{ github.workspace }}
+        run: git -c core.autocrlf=false -c core.longpaths=true submodule update --init --depth 1 -- vendor/vscode
       - uses: actions/download-artifact@v4
         with:
           name: native-execpolicy-linux-x64
@@ -535,6 +542,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Check out the pinned workbench without rewriting source bytes
+        run: git -c core.autocrlf=false -c core.longpaths=true submodule update --init --depth 1 -- vendor/vscode
       - uses: actions/download-artifact@v4
         with:
           name: native-execpolicy-linux-x64
@@ -607,6 +616,8 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - name: Check out the pinned workbench without rewriting source bytes
+        run: git -c core.autocrlf=false -c core.longpaths=true submodule update --init --depth 1 -- vendor/vscode
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
