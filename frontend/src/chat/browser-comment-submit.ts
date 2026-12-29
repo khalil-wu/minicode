@@ -2,7 +2,8 @@ import { desktop, type BrowserSavedComment, type EmbeddedBrowserState } from "..
 import { translateApp } from "../i18n";
 import { captureSteerTurnId } from "../lib/steer-command";
 import { useAppStore } from "../stores";
-import { isComposerConversationDeleted } from "../stores/composer-drafts";
+import { emptyComposerDraft, isComposerConversationDeleted } from "../stores/composer-drafts";
+import { browserOwnerId, currentBrowserOwnerId, draftBrowserOwnerId } from "../stores/browser-workbench";
 import type { BrowserAnnotationContextRef } from "../stores/types";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 import { sendChatMessage } from "./send-chat-message";
@@ -15,16 +16,65 @@ export async function claimBrowserComment(event: EmbeddedBrowserState) {
     action: "claim-submission", transferId, id: event.id, conversationId: owner, expectedUrl: event.url,
     decline: isComposerConversationDeleted(owner),
   }).catch(() => null);
-  if (!result?.ok || !result.comment || (result.mode !== "attach" && result.mode !== "send")) return;
+  if (!result?.ok || !result.comment ||
+    (result.mode !== "attach" && result.mode !== "send" && result.mode !== "sync" && result.mode !== "remove")) return;
   const comment = result.comment as BrowserSavedComment;
   if (comment.url !== event.url) return;
-  await submitBrowserComment({ owner, comment, mode: result.mode });
+  const batch = result.mode === "sync" || result.mode === "remove";
+  await submitBrowserComment({ owner, comment, mode: result.mode, tabId: batch ? event.id : undefined });
+}
+
+// 49173 webview 88952 ep8H.F / 446058 zi5V.Pi: the draft owns one
+// reference per saved comment, linked to its tab. Editing the reference
+// cannot replace typed text, rich editor history or pending uploads.
+export type BrowserCommentDelivery = "attach" | "send" | "sync" | "remove";
+
+function syncBrowserComment(owner: string, tabId: string, comment: BrowserSavedComment, remove: boolean) {
+  if (comment.annotationFlow !== "batch" || !tabId || !comment.id) return;
+  owner = currentBrowserOwnerId(owner);
+  const path = `browser-comment:batch:${encodeURIComponent(tabId)}:${encodeURIComponent(comment.id)}`;
+  const anchor = comment.primaryAnchor;
+  const { rect, viewportSize } = anchor;
+  const selector = [anchor, ...comment.additionalAnchors].map(item => item.selector).filter(Boolean).join(", ");
+  const ref: BrowserAnnotationContextRef = {
+    kind: "browser_annotation", path, targetId: tabId, url: comment.url, note: comment.text,
+    name: anchor.text || selector || translateApp("页面评论"), selector: selector || undefined,
+    ...(rect && viewportSize && viewportSize.width > 0 && viewportSize.height > 0 ? {
+      xPercent: (rect.x + rect.width / 2) / viewportSize.width,
+      yPercent: (rect.y + rect.height / 2) / viewportSize.height,
+      widthPercent: rect.width / viewportSize.width, heightPercent: rect.height / viewportSize.height,
+      viewportWidth: viewportSize.width, viewportHeight: viewportSize.height,
+    } : {}),
+  };
+  if (!owner || isComposerConversationDeleted(owner)) return;
+  useAppStore.setState(state => {
+    const current = browserOwnerId(state) === owner;
+    const local = !current && owner.startsWith("client-draft:");
+    const draftId = local ? Object.keys(state.conversationDrafts).find(id => draftBrowserOwnerId(id) === owner) : undefined;
+    if (local && !draftId) return state;
+    const draft = current ? state : draftId ? state.workspaceComposerDrafts[draftId] : state.conversationWorkbenchStates[owner];
+    const mentions = draft?.selectedMentions ?? [];
+    const matches = (item: typeof mentions[number]) => item.kind === ref.kind && item.path === path && item.url === ref.url;
+    const present = mentions.some(matches);
+    if (remove && !present) return state;
+    const selectedMentions = remove ? mentions.filter(item => !matches(item))
+      : present ? mentions.map(item => matches(item) ? ref : item) : [...mentions, ref];
+    if (current) return { selectedMentions };
+    if (draftId) return { workspaceComposerDrafts: {
+      ...state.workspaceComposerDrafts,
+      [draftId]: { ...(state.workspaceComposerDrafts[draftId] ?? emptyComposerDraft()), selectedMentions },
+    } };
+    return { conversationWorkbenchStates: {
+      ...state.conversationWorkbenchStates,
+      [owner]: { ...(state.conversationWorkbenchStates[owner] ?? emptyConversationWorkbenchState()), selectedMentions },
+    } };
+  });
 }
 
 interface BrowserCommentSubmission {
   owner: string;
   comment: BrowserSavedComment;
-  mode: "attach" | "send";
+  mode: BrowserCommentDelivery;
   tabId?: string;
   busyBehavior?: "queue" | "steer";
   pageActive?: () => boolean;
@@ -36,6 +86,7 @@ export async function submitBrowserComment({
   owner, comment, mode, tabId, busyBehavior = "queue", pageActive,
 }: BrowserCommentSubmission) {
   if (!owner || !comment.id || !comment.text.trim() || isComposerConversationDeleted(owner)) return;
+  if (mode === "sync" || mode === "remove") return syncBrowserComment(owner, tabId ?? "", comment, mode === "remove");
   const anchors = comment.anchors?.length ? comment.anchors : [comment.primaryAnchor, ...(comment.additionalAnchors ?? [])].filter(Boolean);
   const selectors = anchors.map(anchor => anchor.selector).filter(Boolean).join(", ");
   const content = selectors ? `[${selectors}] ${comment.text}` : comment.text;

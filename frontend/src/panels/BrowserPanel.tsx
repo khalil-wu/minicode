@@ -80,7 +80,7 @@ import { openArtifactPreview, openAttachmentPreview, openWorkspaceFilePreview } 
 import { openNewSideChat } from "../chat/open-side-chat";
 import { NewTabRecents, type NewTabRecentArtifact } from "./NewTabRecents";
 import { sendChatMessage } from "../chat/send-chat-message";
-import { submitBrowserComment } from "../chat/browser-comment-submit";
+import { submitBrowserComment, type BrowserCommentDelivery } from "../chat/browser-comment-submit";
 import { captureSteerTurnId } from "../lib/steer-command";
 import {
   acknowledgeBrowserRequest,
@@ -2657,12 +2657,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     }
   }, [activeTab.id, activeTab.url]);
 
-  const handleSubmitCommentBubble = useCallback((comment: BrowserSavedComment, mode: "attach" | "send") =>
+  const handleSubmitCommentBubble = useCallback((comment: BrowserSavedComment, mode: BrowserCommentDelivery) =>
     submitBrowserComment({
-      owner: serverConversationId, tabId: activeTab.id, comment, mode, busyBehavior: feedbackBusyBehavior,
+      owner: mode === "sync" || mode === "remove" ? conversationId : serverConversationId,
+      tabId: activeTab.id, comment, mode, busyBehavior: feedbackBusyBehavior,
       pageActive: () => ownerRef.current === serverConversationId && activeIdRef.current === activeTab.id
         && tabsRef.current.some(tab => tab.id === activeTab.id && tab.url === comment.url),
-    }), [activeTab.id, feedbackBusyBehavior, serverConversationId]);
+    }), [activeTab.id, conversationId, feedbackBusyBehavior, serverConversationId]);
 
   const handleSendDesignDiff = useCallback((snippet: string) => {
     const owner = serverConversationId;

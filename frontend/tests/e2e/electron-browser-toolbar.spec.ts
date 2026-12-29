@@ -1632,6 +1632,79 @@ test("page comments keep picked anchors, previews and drafts through the native 
   }
 });
 
+test("batch comments replace one linked reference and preserve text, undo history and failed uploads", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  page.setDefaultTimeout(6000);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/annotation");
+    await expect(guest).toHaveTitle("Annotate fixture");
+    const draft = page.locator(".workbench-primary [data-composer-input]");
+    const original = "Keep this existing text";
+    await draft.fill(original);
+    const baseline = await page.evaluate(() => {
+      const store = (window as any).__zustandStore;
+      const { attachments, messages, conversationId } = store.getState();
+      const failed = { id: "failed-test-upload", name: "note.txt", type: "text/plain", size: 38,
+        status: "error", error: "Fixture upload unavailable", conversationId };
+      store.setState({ attachments: [...attachments, failed] });
+      return { messages: messages.length, attachments: [...attachments, failed] };
+    });
+    const state = () => page.evaluate(() => {
+      const { draft, selectedMentions, attachments, messages } = (window as any).__zustandStore.getState();
+      return { draft, notes: selectedMentions.filter((item: any) => item.kind === "browser_annotation").map((m: any) => m.note),
+        attachments, messages: messages.length };
+    });
+    const trigger = button(page, "提出修改要求");
+    const picker = guest.locator("[data-minicode-picker=annotation]");
+    const card = page.getByRole("dialog", { name: "评论" });
+    const body = card.getByRole("textbox", { name: "添加评论…" });
+    const chip = page.locator(".workbench-primary").getByRole("button", { name: "@Point at this", exact: true });
+    const first = "Saved on this tab";
+    await trigger.click();
+    await expect(picker).toBeVisible();
+    await guest.mouse.click(75, 80);
+    await body.fill(first);
+    await body.press("Enter");
+    await expect(picker).toBeVisible();
+    await expect(chip).toHaveCount(1);
+    await expect(chip).toHaveAttribute("title", fixture.origin + "/annotation\n" + first);
+    await expect.poll(state).toEqual({ ...baseline, draft: original, notes: [first] });
+    await draft.press("End");
+    await draft.pressSequentially("!");
+    await expect(draft).toHaveText(original + "!");
+    const edit = async (note: string) => {
+      await expect.poll(() => guest.evaluate(() => document.elementFromPoint(86, 67)?.hasAttribute("data-minicode-browser-annotation-root"))).toBe(true);
+      await guest.mouse.click(86, 67);
+      await expect(body).toHaveValue(note);
+    };
+    await edit(first);
+    const revised = "Revised on this tab";
+    await body.fill(revised);
+    await card.getByRole("button", { name: "保存" }).click();
+    await expect.poll(state).toEqual({ ...baseline, draft: original + "!", notes: [revised] });
+    await expect(chip).toHaveCount(1);
+    await expect(chip).toHaveAttribute("title", fixture.origin + "/annotation\n" + revised);
+    await draft.press("ControlOrMeta+z");
+    await expect(draft).toHaveText(original);
+    await draft.press("ControlOrMeta+Shift+z");
+    await expect(draft).toHaveText(original + "!");
+    await screenshot(page, info, "batch-linked");
+    await trigger.click();
+    await expect(trigger).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(state).toEqual({ ...baseline, draft: original + "!", notes: [revised] });
+    await trigger.click();
+    await expect(picker).toBeVisible();
+    await edit(revised);
+    await card.getByRole("button", { name: "删除" }).click();
+    await expect(chip).toHaveCount(0);
+    await expect.poll(state).toEqual({ ...baseline, draft: original + "!", notes: [] });
+    await writeFile(info.outputPath("actions.json"), JSON.stringify({ original, edited: original + "!", first, revised, final: await state() }));
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("declined direct comments return to the owning draft once without overwriting or sending it", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   try {
@@ -1720,7 +1793,29 @@ test("detached page comments go to their source only, including after a switch a
     }, transfer.conversationId);
     await blockAdmission(page);
     await blockAdmission(detached);
-    await button(detached, "提出修改要求").click({ button: "right" });
+    const trigger = button(detached, "提出修改要求");
+    const pick = guest.locator("[data-minicode-picker=annotation]");
+    const inline = detached.getByRole("dialog", { name: "评论" });
+    const input = inline.getByRole("textbox", { name: "添加评论…" });
+    const batch = async (note: string) => {
+      const before = (await state(page)).draft;
+      await trigger.click();
+      await expect(pick).toBeVisible();
+      await guest.mouse.click(75, 80);
+      await input.fill(note);
+      await input.press("Enter");
+      await expect(pick).toBeVisible();
+      await expect.poll(() => state(page)).toMatchObject({ draft: before, notes: [note] });
+      expect(await state(detached)).toMatchObject({ currentCount: 0, notes: [] });
+      await guest.mouse.click(86, 67);
+      await expect(input).toHaveValue(note);
+      await inline.getByRole("button", { name: "删除" }).click();
+      await expect.poll(() => state(page)).toMatchObject({ draft: before, notes: [] });
+      await expect(pick).toBeVisible();
+      await trigger.click();
+    };
+    await batch("Saved in a separate window");
+    await trigger.click({ button: "right" });
     await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
     await guest.mouse.click(75, 80);
     const editor = detached.getByRole("region", { name: "页面批注" });

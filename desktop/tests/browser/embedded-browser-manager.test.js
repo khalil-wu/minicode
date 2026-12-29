@@ -2348,6 +2348,24 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
   assert.equal(guestSends.at(-1).payload.markersVisible, false);
   refused();
 
+  const batch = await manager.commentOverlay({ ...request, capturePreview: false });
+  const link = { ...target, expectedUrl, action: "save", annotationFlow: "batch", sessionId: batch.sessionId, text: "Keep my draft" };
+  assert.equal((await manager.commentOverlay(link, () => false)).sourceUnavailable, true);
+  assert.equal((await manager.commentOverlay({ ...target, action: "list" })).sessions[0].text, link.text);
+  const synced = await manager.commentOverlay(link, ({ active, mode, comment }) => {
+    assert.equal(mode, "sync");
+    assert.equal(comment.annotationFlow, "batch");
+    return active();
+  });
+  assert.equal(synced.routedToSource, true);
+  const remove = { ...target, action: "delete-comment", commentId: synced.comment.id };
+  assert.equal((await manager.commentOverlay(remove, () => false)).sourceUnavailable, true);
+  assert.ok((await manager.commentOverlay({ ...target, action: "list" })).comments.some(item => item.id === synced.comment.id));
+  const removedBatch = await manager.commentOverlay(remove, ({ active, mode }) => mode === "remove" && active());
+  assert.equal(removedBatch.routedToSource, true);
+  assert.equal(removedBatch.deleted, true);
+  assert.equal((await manager.commentOverlay(remove, () => assert.fail("A duplicate removal must not transfer"))).deleted, false);
+
   const retry = await manager.commentOverlay({ ...request, capturePreview: false });
   const submit = { ...target, expectedUrl, action: "submit-direct", sessionId: retry.sessionId, text: "Recover after failure" };
   let pendingClaim;

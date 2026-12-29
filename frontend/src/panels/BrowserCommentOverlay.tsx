@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { BrowserCommentEditor } from "./BrowserCommentEditor";
 import { BrowserDesignPanel } from "./BrowserDesignPanel";
+import type { BrowserCommentDelivery } from "../chat/browser-comment-submit";
 import { ArrowUp, Crosshair, LoaderCircle, MessageSquarePlus, RefreshCw, Scan, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import {
@@ -29,7 +30,7 @@ export interface BrowserCommentOverlayProps {
   };
   onPickElement: () => Promise<BrowserOverlayAnchor | null>;
   onPickRegion: () => Promise<BrowserOverlayAnchor | null>;
-  onSubmitComment: (comment: BrowserSavedComment, mode: "attach" | "send") => Promise<void> | void;
+  onSubmitComment: (comment: BrowserSavedComment, mode: BrowserCommentDelivery) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -232,6 +233,7 @@ export function BrowserCommentOverlay({
         sessionId: session.sessionId,
         text,
         submitDirectly: mode === "submit-direct",
+        ...(inline && mode === "save" ? { annotationFlow: "batch" as const } : {}),
       });
       const comment = result.comment as BrowserSavedComment | undefined;
       if (Array.isArray(result.comments)) {
@@ -244,6 +246,7 @@ export function BrowserCommentOverlay({
           onClose();
           if (!result.routedToSource) await onSubmitComment(comment, "send");
         } else {
+          if (comment.annotationFlow === "batch" && !result.routedToSource) await onSubmitComment(comment, "sync");
           if (inline || session.editCommentId) onClose();
           else pushToast(isEn ? "Comment pinned on page." : "已在页面中固定评论气泡。", "success");
         }
@@ -311,6 +314,7 @@ export function BrowserCommentOverlay({
     try {
       const res = await callOverlay({ action: "delete-comment", commentId });
       if (Array.isArray(res.comments)) setSavedComments(res.comments as BrowserSavedComment[]);
+      if (res.deleted && res.comment && !res.routedToSource) await onSubmitComment(res.comment as BrowserSavedComment, "remove");
       if (session?.editCommentId === commentId) onClose();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
