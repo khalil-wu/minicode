@@ -111,8 +111,35 @@ _ALWAYS_STRIPPED_HOST_ENV_NAMES = frozenset(_NON_INHERITABLE_ENV_NAMES) | frozen
         "AWS_BEARER_TOKEN_BEDROCK",
         "OLLAMA_API_KEY",
         "LMSTUDIO_API_KEY",
+        "LLM_PROVIDER",
+        "MINICODE_SMALL_FAST_MODEL",
+        "MINICODE_OAUTH_TOKEN",
+        "MINICODE_STATIC_PREVIEW_TOKEN",
+        "ANTHROPIC_FOUNDRY_API_KEY",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "AZURE_OPENAI_API_KEY",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_SECURITY_TOKEN",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "CHATGPT_ACCESS_TOKEN",
+        "CODEX_API_KEY",
+        "CODEX_HOME",
+        "CODEX_CONNECTORS_TOKEN",
+        "CODEX_WS_AUTH_TOKEN",
     }
+) | frozenset(
+    f"{provider}_{field}"
+    for provider in ("OPENAI", "ANTHROPIC", "CUSTOM")
+    for field in ("BASE_URL", "MODEL", "SMALL_FAST_MODEL", "WIRE_API", "REASONING_EFFORT", "IMAGE_BASE_URL")
 )
+# These CLIs explicitly support ambient authentication. Only pass their
+# respective variables to that CLI, never to an unrelated agent or SDK.
+_HOST_AUTH_OWNERS = {
+    name: provider for provider, meta in PROVIDERS.items() for name in meta.get("default_env_vars", ())
+}
+_HOST_AUTH_OWNERS["XAI_API_KEY"] = "grok"
 _ALWAYS_STRIPPED_HOST_ENV_PREFIXES = (
     "MINICODE_PROFILE_",
     "MINICODE_OPENAI_API_KEY",
@@ -129,10 +156,11 @@ _ALWAYS_STRIPPED_HOST_ENV_PREFIXES = (
 )
 
 
-def _is_stripped_host_env_key(key: str, provider_removed: set[str]) -> bool:
+def _is_stripped_host_env_key(key: str, provider: str, provider_removed: set[str]) -> bool:
     upper = key.upper()
     return (
         upper in _ALWAYS_STRIPPED_HOST_ENV_NAMES
+        or _HOST_AUTH_OWNERS.get(upper, provider) != provider
         or upper in provider_removed
         or upper.startswith(_ALWAYS_STRIPPED_HOST_ENV_PREFIXES)
     )
@@ -1035,7 +1063,7 @@ class OfficialAgentsService:
         environment = {
             key: value
             for key, value in os.environ.items()
-            if not _is_stripped_host_env_key(key, removed)
+            if not _is_stripped_host_env_key(key, row["provider"], removed)
         }
         for secret_key, secret_value in self._read_env_secrets(connection_id).items():
             upper_secret = secret_key.upper()
