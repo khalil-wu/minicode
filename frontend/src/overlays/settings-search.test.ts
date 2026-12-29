@@ -115,6 +115,11 @@ describe("Native Settings search destinations", () => {
     expect(entry?.descriptionId).toBe("settings.agent.modelFeatures.reasoningEfforts.description");
   });
 
+  it("anchors inactive chat auto-archive separately from the archive page", () => {
+    const [result] = rankSettingsSearchResults(panels, catalog, "自动归档不活跃的聊天");
+    expect(result).toMatchObject({ tab: "general", target: { settingId: "general-auto-archive" } });
+  });
+
   it.each([
     ["跟进行为", "后续消息处理方式"], ["纯文本输入", "纯文本编辑器"], ["任务运行时防止睡眠", "运行时防止系统休眠"], ["发送快捷键", "发送消息"],
   ])("keeps the old General label %s as a search alias for %s", (query, title) => {

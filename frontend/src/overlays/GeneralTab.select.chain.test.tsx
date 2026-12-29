@@ -60,7 +60,7 @@ it.each(["发送消息", "默认文件打开位置", "集成终端 Shell", "应�
     const name = new RegExp(`^${label}，当前：`);
     const initialLabel = screen.getByRole("button", { name }).textContent;
     fireEvent.click(screen.getByRole("button", { name }));
-    const role = label === "发送消息" ? "menu" : "listbox";
+    const role = label === "发送消息" || label === "自动归档不活跃的聊天" ? "menu" : "listbox";
     expect(screen.getByRole(role, { name: label })).toBeTruthy();
     view.rerender(<GeneralTab active={false} />);
     expect(screen.queryByRole(role)).toBeNull();
@@ -246,9 +246,12 @@ it("persists real maintenance choices in GeneralTab and a native sound selection
   const generalView = render(<GeneralTab />);
   await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: "自动归档不活跃的聊天，当前：永不" }));
-  expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["永不", "1 天", "7 天", "14 天", "30 天", "90 天"]);
-  fireEvent.click(screen.getByRole("option", { name: "14 天" }));
-  expect(native.update).toHaveBeenLastCalledWith({ autoArchiveAfterDays: 14 });
+  const menu = screen.getByRole("menu", { name: "自动归档不活跃的聊天" });
+  expect(within(menu).getAllByRole("menuitemradio").map(option => option.textContent)).toEqual(["永不", "1 天", "7 天", "14 天", "30 天", "90 天"]);
+  expect(within(menu).getByRole("menuitemradio", { name: "永不" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(within(menu).getByRole("menuitemradio", { name: "14 天" }));
+  expect(native.update).toHaveBeenLastCalledWith({ autoArchiveAfterDays: 14 }, { optimistic: true, silent: true });
+  expect(menu.isConnected).toBe(false);
   fireEvent.click(screen.getByRole("switch", { name: "压缩本地保存的聊天历史记录" }));
   expect(native.update).toHaveBeenLastCalledWith({ localHistoryCompression: true });
   generalView.unmount();

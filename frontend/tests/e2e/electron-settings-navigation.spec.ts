@@ -130,6 +130,52 @@ async function checkBrowserPages(pane: Locator) {
 
 test.describe.configure({ timeout: 240_000 });
 
+test("auto-archive settings keep the keyboard choice through restart and restore Never", async ({ desktop }) => {
+  const title = "自动归档不活跃的聊天";
+  const open = async (page: Page) => {
+    await page.keyboard.press("ControlOrMeta+,");
+    const sidebar = page.locator(".settings-workspace-sidebar");
+    await sidebar.getByRole("searchbox").fill(title);
+    await sidebar.getByRole("button", { name: `${title}，常规`, exact: true }).click();
+    const row = page.locator("#general-auto-archive");
+    await expect(row).toBeInViewport();
+    await expect(row).toBeFocused();
+    return { sidebar, trigger: row.getByRole("button"), menu: page.getByRole("menu", { name: title }) };
+  };
+  const savedDays = async () => JSON.parse(await readFile(path.join(desktop.profile, "desktop-preferences.json"), "utf8")).autoArchiveAfterDays;
+  const { page } = desktop;
+  const first = await open(page);
+  await expect(first.trigger).toHaveText("永不");
+  await first.trigger.press("ArrowDown");
+  const choices = first.menu.getByRole("menuitemradio");
+  await expect(choices).toHaveText(["永不", "1 天", "7 天", "14 天", "30 天", "90 天"]);
+  await expect(choices.first()).toBeFocused();
+  await expect(choices.first()).toBeChecked();
+  await page.keyboard.press("End");
+  await expect(choices.last()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(first.trigger).toBeFocused();
+  await expect(first.trigger).toHaveText("永不");
+  await first.trigger.press("ArrowDown");
+  await expect(choices.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(choices.nth(2)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(first.trigger).toHaveText("7 天");
+  await expect.poll(savedDays).toBe(7);
+  await first.sidebar.locator(".settings-back-button").click();
+
+  const restored = await open(await desktop.restart());
+  await expect(restored.trigger).toHaveText("7 天");
+  await restored.trigger.click();
+  await expect(restored.menu.getByRole("menuitemradio", { name: "7 天" })).toBeChecked();
+  await restored.menu.getByRole("menuitemradio", { name: "永不" }).click();
+  await expect(restored.trigger).toHaveText("永不");
+  await expect.poll(savedDays).toBe(0);
+  await restored.sidebar.locator(".settings-back-button").click();
+});
+
 test("desktop settings reserves navigation fill for selection and keyboard search", async ({ desktop: { page } }) => {
   await page.keyboard.press("ControlOrMeta+,");
   const sidebar = page.locator(".settings-workspace-sidebar");

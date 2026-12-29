@@ -29,7 +29,7 @@ import { useAvailableReasoningEfforts } from "./useAvailableReasoningEfforts";
 import "./GeneralTab.css";
 import { setPluginsFeatureEnabled, usePluginsFeature } from "../hooks/usePluginsFeature";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
-import { AVAILABLE_REASONING_SETTING_ID, PERSISTENT_MODE_SETTING, SPEED_SETTING, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settings-search";
+import { AUTO_ARCHIVE_SETTING_ID, AVAILABLE_REASONING_SETTING_ID, PERSISTENT_MODE_SETTING, SPEED_SETTING, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settings-search";
 
 // These source permission descriptions name the current app literally. Keep
 // their original catalogs and rich links; adapt only this consumer's app name.
@@ -488,9 +488,17 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
           aria-checked={preferences.preventSleepWhileRunning} data-active={preferences.preventSleepWhileRunning}
           onClick={() => void update({ preventSleepWhileRunning: !preferences.preventSleepWhileRunning })}><span /></button>
       </SettingsRow>}
-      <SettingsRow title={formatMessage({ id: "settings.general.autoArchive.label" })} description={formatMessage({ id: "settings.general.autoArchive.description" }) }>
+      <SettingsRow title={formatMessage({ id: "settings.general.autoArchive.label" })} description={formatMessage({ id: "settings.general.autoArchive.description" })}
+        searchAnchor={AUTO_ARCHIVE_SETTING_ID}>
         <SelectMenu ariaLabel={formatMessage({ id: "settings.general.autoArchive.label" })} className="settings-select settings-select-regular" align="end" disabled={!active}
-          value={String(preferences.autoArchiveAfterDays)} onValueChange={value => void update({ autoArchiveAfterDays: Number(value) as typeof preferences.autoArchiveAfterDays })}>
+          itemRole="menuitemradio" triggerChevron="regular" popoverClassName="settings-general-radio-menu"
+          popoverMargin={1} sideOffset={4} menuMaxHeight="viewport"
+          value={String(preferences.autoArchiveAfterDays)} onValueChange={async value => {
+            // 49173 tP uses the shared optimistic settings writer U8qn.P.
+            const saved = await update({ autoArchiveAfterDays: Number(value) as typeof preferences.autoArchiveAfterDays },
+              { optimistic: true, silent: true });
+            if (saved === false) pushToast(formatMessage({ id: "settings.general.autoArchive.saveError" }), "error");
+          }}>
           {[0, 1, 7, 14, 30, 90].map(days => <option key={days} value={days}>{days === 0 ? formatMessage({ id: "settings.general.autoArchive.never" }) : formatMessage({ id: "settings.general.autoArchive.days" }, { days })}</option>)}
         </SelectMenu>
       </SettingsRow>

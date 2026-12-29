@@ -240,6 +240,40 @@ it("keeps Windows Alt+F4 wording in confirm-before-close description on win32", 
   expect(await within(row).findByText("选择何时在关闭窗口前显示警告。只有设置为“始终”时，按 Alt+F4 或点击关闭按钮才会显示警告。")).toBeTruthy();
 });
 
+it("rolls back a failed optimistic auto-archive choice, preserves the latest choice and supports retry", async () => {
+  const native = bindDesktopLanguage("zh-CN", "darwin");
+  const { pushToast } = await import("./ToastContainer");
+  vi.mocked(pushToast).mockClear();
+  render(<DesktopLanguageProvider><GeneralTab /></DesktopLanguageProvider>);
+  const trigger = await screen.findByRole("button", { name: "自动归档不活跃的聊天，当前：永不" });
+  expect(trigger.closest(".settings-row")?.id).toBe("general-auto-archive");
+  const select = (name: string) => {
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitemradio", { name }));
+  };
+  let rejectFirst!: (reason: Error) => void;
+  native.set.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }));
+  select("14 天");
+  expect(trigger.textContent).toBe("14 天");
+  expect(native.set).toHaveBeenCalledExactlyOnceWith({ autoArchiveAfterDays: 14 });
+  await act(async () => rejectFirst(new Error("private host failure")));
+  expect(trigger.textContent).toBe("永不");
+  expect(pushToast).toHaveBeenCalledExactlyOnceWith("未能保存自动归档设置", "error");
+
+  let rejectRetry!: (reason: Error) => void;
+  native.set.mockImplementationOnce(() => new Promise((_, reject) => { rejectRetry = reject; }));
+  select("14 天");
+  select("7 天");
+  await waitFor(() => expect(trigger.textContent).toBe("7 天"));
+  await act(async () => rejectRetry(new Error("earlier write failed")));
+  expect(trigger.textContent).toBe("7 天");
+  expect(native.set).toHaveBeenCalledTimes(3);
+  expect(native.set).toHaveBeenLastCalledWith({ autoArchiveAfterDays: 7 });
+  expect(pushToast).toHaveBeenCalledTimes(2);
+  expect(pushToast).toHaveBeenLastCalledWith("未能保存自动归档设置", "error");
+  expect(useAppStore.getState().draft).toBe("原始未发送草稿 $skill @文件");
+});
+
 it("uses the native macOS menu-bar aria label and save-error message while retaining the committed preference", async () => {
   const native = bindDesktopLanguage("en-US", "darwin");
   const { pushToast } = await import("./ToastContainer");

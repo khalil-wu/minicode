@@ -88,6 +88,7 @@ export const PET_SETTINGS = {
 } as const satisfies Record<string, SettingsOption>;
 
 export const AVAILABLE_REASONING_SETTING_ID = "general-available-reasoning-efforts";
+export const AUTO_ARCHIVE_SETTING_ID = "general-auto-archive";
 // 49173, 950469.eu0d.H / 509236.EFBB.P. The product name stays untranslated.
 export const PERSISTENT_MODE_SETTING = {
   tab: "general", settingId: "general-persistent-mode",
@@ -302,7 +303,11 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["底部面板", "在应用顶部显示底部面板入口。", "bottom panel toggle header 底部 面板"],
     ["默认终端位置", "选择终端快捷键和环境动作打开终端标签页的位置。", "terminal location bottom right 终端 底部 右侧 快捷键", { requiresBottomPanel: true }],
     ["运行时防止系统休眠", "MiniCode 执行任务时保持电脑唤醒。", "prevent sleep awake power 任务运行时防止睡眠 保持唤醒 电源 睡眠 休眠 运行", { platforms: ["darwin", "linux"] }],
-    ["自动归档不活跃的聊天", "将一段时间未活动的本地聊天归档", "auto archive inactive chats days 自动 归档 聊天 不活跃"],
+    ["自动归档不活跃的聊天", "将一段时间未活动的本地聊天归档", "auto archive inactive chats days 自动 归档 聊天 不活跃", {
+      settingId: AUTO_ARCHIVE_SETTING_ID,
+      titleId: "settings.general.autoArchive.label", descriptionId: "settings.general.autoArchive.description",
+      enTitle: "Automatically archive inactive chats", enDescription: "Archive local chats after a period of inactivity",
+    }],
     ["压缩本地保存的聊天历史记录", "压缩较早的本地聊天历史以节省磁盘空间。重启 MiniCode 后生效。", "compress local history storage 压缩 历史 记录"],
     ["可用推理级别", "选择要在模型选择器中显示的推理级别。可用级别因模型而异。", "reasoning effort levels low medium high xhigh 可用推理强度 推理 强度 级别", {
       settingId: AVAILABLE_REASONING_SETTING_ID,

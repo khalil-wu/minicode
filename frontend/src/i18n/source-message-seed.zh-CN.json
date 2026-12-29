@@ -1051,6 +1051,7 @@
   "settings.general.appearance.usePointerCursors.saveError": "未能保存指针光标偏好设置",
   "settings.general.autoArchive.description": "将一段时间未活动的本地聊天归档",
   "settings.general.autoArchive.label": "自动归档不活跃的聊天",
+  "settings.general.autoArchive.saveError": "未能保存自动归档设置",
   "settings.general.composer.groupTitle": "编辑器",
   "settings.general.composer.plainTextMode.label": "纯文本编辑器",
   "settings.general.composer.plainTextMode.saveError": "无法保存纯文本偏好设置",
