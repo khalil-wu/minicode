@@ -713,19 +713,27 @@ test("browser options preserve focus, menu geometry and the live guest across de
       }, guest.url()),
     ]);
     expect(transfer.transferred).toBe(true);
-    await expect(button(detached, "移回侧栏")).toBeVisible({ timeout: 15_000 });
+    const titlebar = detached.locator("[data-window-titlebar]");
+    const restore = titlebar.getByRole("button", { name: "还原到主窗口", exact: true });
+    const pin = titlebar.getByRole("button", { name: "保持窗口置顶", exact: true });
+    await expect(restore).toBeEnabled({ timeout: 15_000 });
+    await expect(titlebar.locator("[data-browser-focus-source]")).toBeVisible();
+    await expect(detached.locator(".mc-desktop-shell, .mc-browser-tabs")).toHaveCount(0);
     const floating = await observeMenu(detached, "window");
     const owner = await app.browserWindow(detached);
     try {
       expect(await owner.evaluate(window => window.isAlwaysOnTop())).toBe(false);
-      await button(detached, "窗口置顶").click();
+      await expect(pin).toHaveAttribute("aria-pressed", "false");
+      await pin.click();
       await expect.poll(() => owner.evaluate(window => window.isAlwaysOnTop())).toBe(true);
-      await button(detached, "取消窗口置顶").click();
+      await expect(pin).toHaveAttribute("aria-pressed", "true");
+      await pin.click();
       await expect.poll(() => owner.evaluate(window => window.isAlwaysOnTop())).toBe(false);
+      await expect(pin).toHaveAttribute("aria-pressed", "false");
     } finally {
       await owner.dispose();
     }
-    await button(detached, "移回侧栏").click();
+    await restore.click();
     await expect.poll(() => detached.isClosed(), { timeout: 15_000 }).toBe(true);
     await expect(button(page, "浏览器选项")).toBeVisible();
     await expect(guest).toHaveURL(fixture.origin + "/");
