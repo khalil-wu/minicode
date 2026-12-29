@@ -16,6 +16,36 @@ const reference = require("../../source-app-server-runtime.json");
 const { build } = require("../../package.json");
 const { desktopRoot } = require("../support/desktop");
 
+test("each package inventory rechecks changed bytes beyond the first read buffer", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "identity-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const scripts = path.join(root, "scripts");
+  const native = path.join(root, "native");
+  fs.mkdirSync(scripts);
+  fs.mkdirSync(native);
+  const resource = { from: "native", to: "bin", filter: ["**/*", "!*.tmp"] };
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ build: { files: [], extraResources: [resource] } }));
+  fs.writeFileSync(path.join(root, "package-lock.json"), "{}");
+  fs.writeFileSync(path.join(native, ".empty"), "");
+  fs.writeFileSync(path.join(native, "ignore.tmp"), "ignored");
+  const script = path.join(desktopRoot, "scripts", "release-identity.js");
+  const box = { exports: {} };
+  require("node:vm").runInNewContext(fs.readFileSync(script, "utf8"), {
+    module: box, __dirname: scripts, process, Buffer, require: require("node:module").createRequire(script),
+  });
+  const binary = Buffer.alloc(1024 * 1024 + 1);
+  for (const last of [0, 1]) {
+    binary[binary.length - 1] = last;
+    fs.writeFileSync(path.join(native, "host"), binary);
+    const { inputs, payload } = box.exports.packageInputs();
+    const digest = require("node:crypto").createHash("sha256").update(binary).digest("hex");
+    assert.deepEqual(Object.keys(payload).sort(), ["resources/bin/.empty", "resources/bin/host"]);
+    assert.equal(payload["resources/bin/.empty"], require("node:crypto").createHash("sha256").digest("hex"));
+    assert.equal(payload["resources/bin/host"], digest);
+    assert.equal(Object.entries(inputs).find(([name]) => name.endsWith("/native/host"))[1], digest);
+  }
+});
+
 test("the release packages only its own verified native app-server files and platform helpers", () => {
   const mac = [...build.extraResources, ...build.mac.extraResources];
   const win = [...build.extraResources, ...build.win.extraResources];

@@ -2,8 +2,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { minimatch } = require("minimatch");
+const { Minimatch } = require("minimatch");
 const { execFileSync } = require("node:child_process");
+const { sha256 } = require("./prepare-app-server-runtime");
 const desktop = path.resolve(__dirname, "..");
 const project = path.resolve(desktop, "..");
 const receiptPath = path.join(desktop, ".tmp", "frontend-build-identity.json");
@@ -15,7 +16,7 @@ function files(directory, allow = () => true) {
     return entry.isDirectory() ? files(file, allow) : allow(file) ? [file] : [];
   }).sort();
 }
-const hashes = (paths) => Object.fromEntries(paths.map(file => [path.relative(project, file).replaceAll("\\", "/"), sha(fs.readFileSync(file))]));
+const hashes = (paths, digest = sha256) => Object.fromEntries(paths.map(file => [path.relative(project, file).replaceAll("\\", "/"), digest(file)]));
 const frontendInputs = () => hashes([
   ...files(path.join(project, "frontend", "src")),
   ...files(path.join(project, "frontend", "public")),
@@ -24,11 +25,12 @@ const frontendInputs = () => hashes([
 ]);
 const buildEnvironment = () => Object.fromEntries(Object.keys(process.env).filter(key => key.startsWith("VITE_") || ["NODE_ENV", "VITEST", "MINICODE_API_BASE_URL", "MINICODE_WS_BASE_URL"].includes(key)).sort().map(key => [key, sha(Buffer.from(process.env[key]))]));
 function selectedFiles(directory, patterns) {
-  const include = patterns.filter(pattern => !pattern.startsWith("!"));
-  const exclude = patterns.filter(pattern => pattern.startsWith("!")).map(pattern => pattern.slice(1));
+  const compile = pattern => new Minimatch(pattern, { dot: true });
+  const include = patterns.filter(pattern => !pattern.startsWith("!")).map(compile);
+  const exclude = patterns.filter(pattern => pattern.startsWith("!")).map(pattern => compile(pattern.slice(1)));
   return files(directory, file => {
     const relative = path.relative(directory, file).replaceAll("\\", "/");
-    return include.some(pattern => minimatch(relative, pattern, { dot: true })) && !exclude.some(pattern => minimatch(relative, pattern, { dot: true }));
+    return include.some(pattern => pattern.match(relative)) && !exclude.some(pattern => pattern.match(relative));
   });
 }
 const frontendOutput = () => hashes(files(path.join(project, "frontend", ".tmp", "desktop-release")));
@@ -78,6 +80,13 @@ function verifyWindowsUpdateMarker(resources, config) {
   }
 }
 function packageInputs(platform, config) {
+  // Share reads between the input and payload inventories within this pass only.
+  // afterPack must always measure the current bytes again.
+  const measured = new Map();
+  const capture = file => {
+    if (!measured.has(file)) measured.set(file, sha256(file));
+    return measured.get(file);
+  };
   const pkg = JSON.parse(fs.readFileSync(path.join(desktop, "package.json"), "utf8"));
   const desktopFiles = pkg.build.files.filter(name => !name.includes("*") && !name.startsWith("!") && name !== "package.json");
   const inputPaths = [...desktopFiles.map(name => path.join(desktop, name)), path.join(desktop, "package.json"), path.join(desktop, "package-lock.json"),
@@ -87,7 +96,7 @@ function packageInputs(platform, config) {
     inputPaths.push(...["release-build.config.cjs", "unsigned-build.config.cjs", "build/installer.nsh"].map(name => path.join(desktop, name)));
   }
   const payload = {}, resourceDirectories = [];
-  for (const name of desktopFiles) payload["asar/" + name] = sha(fs.readFileSync(path.join(desktop, name)));
+  for (const name of desktopFiles) payload["asar/" + name] = capture(path.join(desktop, name));
   const isWindowsOnlyResource = (resource) => {
     const from = (typeof resource === "string" ? resource : String(resource?.from || "")).replace(/\\/g, "/");
     const to = (typeof resource === "string" ? "" : String(resource?.to || "")).replace(/\\/g, "/");
@@ -122,12 +131,12 @@ function packageInputs(platform, config) {
     for (const file of selected) {
       inputPaths.push(file);
       const target = "resources/" + resource.to.replaceAll("\\", "/") + (isDirectory ? "/" + path.relative(source, file).replaceAll("\\", "/") : "");
-      const digest = sha(fs.readFileSync(file));
+      const digest = capture(file);
       if (payload[target] !== undefined && payload[target] !== digest) throw new Error(`Conflicting release resource target: ${target}`);
       payload[target] = digest;
     }
   }
-  return { package_version: pkg.version, inputs: hashes([...new Set(inputPaths)].sort()), payload, resourceDirectories: [...new Set(resourceDirectories)].sort() };
+  return { package_version: pkg.version, inputs: hashes([...new Set(inputPaths)].sort(), capture), payload, resourceDirectories: [...new Set(resourceDirectories)].sort() };
 }
 async function beforePack(context) {
   await require("./verify-windows-sandbox-runtime")(context);
@@ -159,8 +168,8 @@ async function afterPack(context) {
   if (context.electronPlatformName === "win32") verifyWindowsUpdateMarker(resources, context.packager.config);
   const asar = require("@electron/asar");
   for (const [file, digest] of Object.entries(manifest.payload)) {
-    const bytes = file.startsWith("asar/") ? asar.extractFile(archive, file.slice(5)) : fs.readFileSync(path.join(resources, file.slice("resources/".length)));
-    if (sha(bytes) !== digest) throw new Error(`Packaged bytes differ from source: ${file}`);
+    const actual = file.startsWith("asar/") ? sha(asar.extractFile(archive, file.slice(5))) : sha256(path.join(resources, file.slice("resources/".length)));
+    if (actual !== digest) throw new Error(`Packaged bytes differ from source: ${file}`);
   }
   for (const directory of manifest.resourceDirectories) {
     const prefix = "resources/" + directory + "/";
