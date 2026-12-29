@@ -20,3 +20,10 @@ Modified navigation follows oh from webview/assets/async/853387.958d54e856.js
 and cloneTab in early-bootstrap-601-25fd1694ab86a9a9.js (build 49173).
 The stock Electron host uses navigationHistory.restore in a fresh view
 instead of Owl's native clone API. History state stays in the main process.
+
+The address bookmark button and edit flow follow c5vc.A, RoXY.G,
+rUh1.y in 175306.92d5634262.js and v7Vm.em in 853387.958d54e856.js.
+The star and open glyphs use zeOu.WA from 860372.ef7d37dcc3.js and
+nydA.v, ySmE.J from 226176.2d3c9fe3ee.js. Bookmark shortcut labels
+follow 210604.3d30f3a878.js. MiniCode reuses its native bookmark
+library actions and shared editor to handle changes from other windows.

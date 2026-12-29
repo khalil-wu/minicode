@@ -7,9 +7,9 @@ import { useI18n } from "../i18n";
 import { openWebInBrowser } from "../chat/open-web-in-browser";
 import { openRightPanelFromSettings } from "../lib/settings-navigation";
 import {
-  browserBookmarkLibraryAction, browserBookmarkLibraryGet, onDesktopBrowserBookmarkLibraryChanged,
-  type BrowserBookmarkLibrary, type BrowserBookmarkLibraryAction, type BrowserBookmarkTreeNode,
+  browserBookmarkLibraryAction, type BrowserBookmarkLibraryAction, type BrowserBookmarkTreeNode,
 } from "../desktop/runtime";
+import { useBrowserBookmarkLibrary } from "../panels/useBrowserBookmarkLibrary";
 import { bookmarkUrl, BookmarkEditor, BookmarkFolderEditor, BookmarkPopover } from "./BrowserBookmarkForms";
 import { BookmarkDragProvider, BookmarkDragRow, BookmarkDropFolder } from "./BrowserBookmarkDrag";
 import "./BrowserBookmarksSettings.css";
@@ -35,8 +35,7 @@ function EmptyState({ title, description }: { title: string; description: ReactN
 export function BrowserBookmarksSettings({ active = true, onBack }: { active?: boolean; onBack?: () => void }) {
   const { locale } = useI18n();
   const text = (en: string, zh: string) => locale === "en-US" ? en : zh;
-  const [library, setLibrary] = useState<BrowserBookmarkLibrary | null>(null);
-  const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
+  const { library, status } = useBrowserBookmarkLibrary(active);
   const [params, setParams] = useState(() => new URLSearchParams(location.search));
   const [popover, setPopover] = useState<{ id: string; anchor: HTMLButtonElement } | null>(null);
   const [pending, setPending] = useState(false);
@@ -55,16 +54,6 @@ export function BrowserBookmarksSettings({ active = true, onBack }: { active?: b
     ? library.bookmarks.filter(entry => entry.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) || entry.url.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).flatMap(entry => nodes.get(entry.id) ?? [])
     : folderId == null ? library.tree.flatMap(node => node.folderType === "root" ? node.children ?? [] : [node]) : nodes.get(folderId)?.children ?? [];
   const restoreFocus = () => search.current?.focus();
-  useEffect(() => {
-    if (!active) return;
-    let alive = true;
-    let revision = 0;
-    const accept = (next: BrowserBookmarkLibrary | null) => { if (alive) { setLibrary(next); setStatus(next ? "ready" : "unavailable"); } };
-    const off = onDesktopBrowserBookmarkLibraryChanged(next => { revision++; accept(next); });
-    const requested = revision;
-    void browserBookmarkLibraryGet().then(next => { if (revision === requested) accept(next); }).catch(() => { if (revision === requested) accept(null); });
-    return () => { alive = false; off(); };
-  }, [active]);
   useEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [folderId, searching]);
   useEffect(() => {
     const sync = () => setParams(new URLSearchParams(location.search));

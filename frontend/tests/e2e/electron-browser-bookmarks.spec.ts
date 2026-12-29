@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "./fixtures/desktop-session";
+import { createServer } from "node:http";
 
 test.describe.configure({ timeout: 90_000 });
 const button = (root: Page | Locator, name: string) => root.getByRole("button", { name, exact: true });
@@ -54,7 +55,7 @@ test("bookmark editor validates URL, saves a title, URL and folder together and 
   await page.screenshot({ path: info.outputPath("bookmark-invalid.png") });
   await url.fill(revised);
   await expect(popup.getByRole("alert")).toHaveCount(0);
-  await button(popup, "取消对书签所做的更改").click();
+  await button(popup, "取消对书签的更改").click();
   await expect(popup).toBeHidden();
   await button(panel, "管理 Guide").click();
   await expect(url).toHaveValue(original);
@@ -116,6 +117,75 @@ test("a concurrent URL change cannot be overwritten or deleted by a stale bookma
     await expect(button(popup, "保存对书签所做的更改")).toBeDisabled();
     expect((await library(page)).bookmarks).toMatchObject([{ id, url: other, title: "Guide" }]);
     await page.screenshot({ path: info.outputPath(other === revised ? "bookmark-stale-update.png" : "bookmark-stale-delete.png") });
-    await button(popup, "取消对书签所做的更改").click();
+    await button(popup, "取消对书签的更改").click();
+  }
+});
+
+test("the address star and Cmd/Ctrl+D edit one saved page until explicit removal", async ({ desktop }, info) => {
+  const { page, app } = desktop;
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    response.end("<!doctype html><title>Permission fixture</title><body style='background:white'></body>");
+  });
+  try {
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const url = "http://127.0.0.1:" + (server.address() as { port: number }).port + "/";
+    await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+    await page.waitForFunction(() => (window as any).__zustandStore.getState().conversationId);
+    await page.keyboard.press("ControlOrMeta+t");
+    const address = page.getByRole("textbox", { name: "搜索或输入网址", exact: true });
+    await address.fill(url);
+    await address.press("Enter");
+    await expect(page.getByRole("tab", { name: /Permission fixture/ })).toBeVisible();
+    const guest = app.context().pages().find(candidate => candidate.url() === url);
+    expect(guest).toBeTruthy();
+    const add = button(page, "将此页面加入书签");
+    const edit = button(page, "编辑书签");
+    const popup = page.getByRole("dialog", { name: "编辑书签", exact: true });
+    const title = popup.getByRole("textbox", { name: "名称" });
+    const stored = async () => (await library(page)).bookmarks.filter(row => row.url === url);
+    await add.click();
+    await expect(title).toHaveValue("Permission fixture");
+    await expect(popup.getByRole("textbox", { name: "URL" })).toHaveValue(url);
+    await expect(title).toBeFocused();
+    const [created] = await stored();
+    expect(created).toBeDefined();
+    await expect(edit).toHaveAttribute("aria-expanded", "true");
+    await page.screenshot({ path: info.outputPath("bookmark-star-open.png") });
+    await title.fill("Unsaved changes");
+    await edit.click();
+    await expect(title).toBeFocused();
+    await expect(title).toHaveValue("Unsaved changes");
+    await popup.getByRole("button", { name: /文件夹/ }).click();
+    await page.getByRole("menuitem", { name: "新建文件夹", exact: true }).click();
+    await popup.getByRole("textbox", { name: "文件夹名称" }).fill("Not committed");
+    await page.keyboard.press("Escape");
+    await expect(popup.getByRole("textbox", { name: "文件夹名称" })).toHaveCount(0);
+    await expect(title).toHaveValue("Unsaved changes");
+    await button(popup, "取消对书签的更改").click();
+    await expect(popup).toBeHidden();
+    await expect(edit).toBeFocused();
+    expect(await stored()).toEqual([created]);
+    expect((await library(page)).folders.some(row => row.title === "Not committed")).toBe(false);
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect(title).toHaveValue(created.title);
+    await title.fill("Revised title");
+    await title.press("Enter");
+    await expect(popup).toBeHidden();
+    await expect.poll(stored).toMatchObject([{ id: created.id, title: "Revised title", url }]);
+    await expect(guest!).toHaveURL(url);
+    await edit.click();
+    await expect(title).toHaveValue("Revised title");
+    await page.keyboard.press("Escape");
+    await expect(edit).toHaveAttribute("aria-expanded", "false");
+    await edit.click();
+    await button(popup, "移除").click();
+    await expect(add).toBeVisible();
+    await expect(popup).toBeHidden();
+    await expect.poll(stored).toEqual([]);
+    await expect(guest!).toHaveURL(url);
+  } finally {
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });

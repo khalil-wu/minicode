@@ -2,6 +2,18 @@ import { createSourceIconElementFactory, createSourceIconFactory } from "./sourc
 
 // Static monochrome artwork from the desktop reference, in its original viewBox.
 const artwork = {
+  "star-shape-light-16": {
+    "viewBox": "0 0 16 16",
+    "body": "<path fill=\"none\" d=\"M8 3.5L9.50667 7.01333L13.42 7.32L10.44 9.79333L11.34667 13.5L8 11.51333L4.65333 13.5L5.56 9.79333L2.58 7.32L6.49333 7.01333L8 3.5Z\" stroke=\"currentColor\" stroke-width=\"1.05\" stroke-linecap=\"round\" stroke-linejoin=\"round\" />"
+  },
+  "star-fill-light-16": {
+    "viewBox": "0 0 16 16",
+    "body": "<path d=\"M7.075 1.4125c0.4-0.725 1.45-0.725 1.85 0l1.8625 3.3c0 0.0125 0.0125 0.0125 0.0125 0.0125l3.725 0.75c0.8125 0.1625 1.1375 1.15 0.575 1.7625l-2.575 2.8c0 0 0 0 0 0l0.4375 3.775c0.0875 0.825-0.75 1.4375-1.5 1.0875l-3.4625-1.575c0 0 0 0 0 0l-3.4625 1.575c-0.75 0.35-1.5875-0.2625-1.5-1.0875l0.4375-3.775c0 0 0 0 0 0l-2.575-2.8c-0.5625-0.6125-0.2375-1.6 0.575-1.7625l3.725-0.75c0 0 0 0 0.0125-0.0125l1.8625-3.3z\" fill=\"currentColor\"/>"
+  },
+  "arrow-up-right-lg-light-16": {
+    "viewBox": "0 0 16 16",
+    "body": "<path d=\"M11.95 3.475c0.15-0.0125 0.3 0.0375 0.425 0.15 0.1125 0.1125 0.1625 0.275 0.15 0.425 0 0.0125 0 0.0375 0 0.05v6.5625c0 0.3-0.2375 0.525-0.525 0.525-0.2875 0-0.525-0.225-0.525-0.525v-5.4l-7.1 7.1125c-0.2125 0.2-0.5375 0.2-0.75 0-0.2-0.2-0.2-0.5375 0-0.7375l7.1125-7.1125h-5.4c-0.3 0-0.525-0.2375-0.525-0.525 0-0.2875 0.225-0.525 0.525-0.525h6.5625c0.0125 0 0.0375 0 0.05 0z\" fill=\"currentColor\"/>"
+  },
   "filter-light-16": {
     "viewBox": "0 0 16 16",
     "body": "<path d=\"M10 11.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-4c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h4z\" fill=\"currentColor\"/> <path d=\"M12 7.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-8c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h8z\" fill=\"currentColor\"/> <path d=\"M14 3.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-12c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h12z\" fill=\"currentColor\"/>",
@@ -618,6 +630,9 @@ export const ShortcutChecked = sourceIcon(["shortcut-checked-16"], false, false)
 export const ShortcutUnchecked = sourceIcon(["shortcut-unchecked-20"], false, false);
 export const RotateCounterclockwise = sourceIcon(["arrow-rotate-counterclockwise-light-16"], false, false);
 export const EraserBadge = sourceIcon(["eraser-badge-light-16"], false, false);
+export const BookmarkStar = sourceIcon(["star-shape-light-16"], false, false);
+export const BookmarkStarFilled = sourceIcon(["star-fill-light-16"], false, false);
+export const OpenExternalArrow = sourceIcon(["arrow-up-right-lg-light-16"], false, false);
 export const Sliders = sourceIcon(["sliders-light-16"], false, false);
 export const ActivityFilter = sourceIcon(["filter-light-16"], false, false);
 export const ActivityFilterBadge = sourceIcon(["filter-badge-light-16"], false, false);
