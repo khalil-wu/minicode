@@ -7,6 +7,7 @@ const { atomicWriteTextSync } = require("./utils");
 const CONTACT_FIELDS = ["fullName", "organization", "addressLine1", "addressLine2", "city", "region", "postalCode", "country", "email", "phone"];
 const CONTACT_SUMMARY_ORDER = ["fullName", "email", "addressLine1", "phone", "organization", "addressLine2", "city", "region", "postalCode", "country"];
 const PASSWORD_NOTE_MAX_LENGTH = 1000;
+const STORAGE_UNAVAILABLE = "The operating system's secure storage is unavailable.";
 const CONTACT_EMAIL_RE = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
 
 function contactSummaryLabel(contact) {
@@ -41,6 +42,16 @@ function passwordOrigin(value) {
   return parsed.origin;
 }
 
+function parsePersonalData(text) {
+  // JSON syntax errors can include a fragment of the decrypted input. Only
+  // return application-owned error text to IPC callers and diagnostics.
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("Invalid browser personal data.");
+  }
+}
+
 function createBrowserPersonalData({ filePath, safeStorage }) {
   let data;
   let passwordRevision = 0;
@@ -65,24 +76,36 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     }
     if (storageUnavailable) {
       if (optional) return null;
-      throw new Error("The operating system's secure storage is unavailable.");
+      throw new Error(STORAGE_UNAVAILABLE);
     }
     if (data !== undefined) return data;
     if (!hasStore()) {
       data = { passwordAutofillEnabled: true, contactAutofillEnabled: true, passwords: [], contacts: [] };
       return data;
     }
-    const stored = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    if (stored.version !== 1 || typeof stored.encrypted !== "string") throw new Error("Unsupported browser personal data file.");
-    const decoded = JSON.parse(safeStorage.decryptString(Buffer.from(stored.encrypted, "base64")));
-    if (!Array.isArray(decoded.passwords) || !Array.isArray(decoded.contacts)
+    const stored = parsePersonalData(fs.readFileSync(filePath, "utf8"));
+    if (stored?.version !== 1 || typeof stored.encrypted !== "string") throw new Error("Unsupported browser personal data file.");
+    let plaintext;
+    try {
+      plaintext = safeStorage.decryptString(Buffer.from(stored.encrypted, "base64"));
+    } catch {
+      throw new Error(STORAGE_UNAVAILABLE);
+    }
+    const decoded = parsePersonalData(plaintext);
+    if (!Array.isArray(decoded?.passwords) || !Array.isArray(decoded.contacts)
       || typeof decoded.passwordAutofillEnabled !== "boolean" || typeof decoded.contactAutofillEnabled !== "boolean") throw new Error("Invalid browser personal data.");
     data = decoded;
     return data;
   }
   function commit(next) {
-    const encrypted = safeStorage.encryptString(JSON.stringify(next)).toString("base64");
-    atomicWriteTextSync(filePath, JSON.stringify({ version: 1, encrypted }));
+    let encrypted;
+    try {
+      encrypted = safeStorage.encryptString(JSON.stringify(next));
+    } catch {
+      throw new Error(STORAGE_UNAVAILABLE);
+    }
+    if (!Buffer.isBuffer(encrypted) || !encrypted.length) throw new Error(STORAGE_UNAVAILABLE);
+    atomicWriteTextSync(filePath, JSON.stringify({ version: 1, encrypted: encrypted.toString("base64") }));
     if (next.passwords !== data.passwords || next.passwordAutofillEnabled !== data.passwordAutofillEnabled) passwordRevision++;
     if (next.contacts !== data.contacts || next.contactAutofillEnabled !== data.contactAutofillEnabled) contactRevision++;
     data = next;
