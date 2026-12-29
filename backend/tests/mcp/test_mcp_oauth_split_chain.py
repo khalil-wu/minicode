@@ -22,6 +22,7 @@ from backend.ws.handlers.mcp import handle_mcp_oauth_login
 @pytest.fixture(autouse=True)
 def isolated_credentials(monkeypatch):
     values = {}
+    monkeypatch.setattr("keyring.get_keyring", lambda: SimpleNamespace())
     monkeypatch.setattr("keyring.get_password", lambda service, name: values.get((service, name)))
     monkeypatch.setattr("keyring.set_password", lambda service, name, value: values.__setitem__((service, name), value))
     monkeypatch.setattr("keyring.delete_password", lambda service, name: values.pop((service, name), None))

@@ -1771,8 +1771,15 @@ class SandboxRunner:
         protected_names = {".git", ".agents", ".codex", ".aws", *DEFAULT_PROTECTED_METADATA_NAMES}
         protected_names.update(name for writable in resolved.writable_roots for name in writable.protected_metadata_names)
         overrides = {}
+        denied_roots = [
+            path.expanduser().absolute()
+            for path, access in _resolved_path_events(resolved)
+            if access is FileSystemAccessMode.DENY
+        ]
         for path, access in _resolved_path_events(resolved):
             if access is FileSystemAccessMode.WRITE:
+                continue
+            if access is FileSystemAccessMode.DENY and _deepest_masking_anchor(path.expanduser().absolute(), denied_roots) is not None:
                 continue
             writable_symlink = _first_writable_symlink_component(path, resolved)
             if writable_symlink is not None:
@@ -1809,8 +1816,15 @@ class SandboxRunner:
             for root in resolved.writable_roots
             for name in root.protected_metadata_names
         }
+        denied_roots = [
+            path.expanduser().absolute()
+            for path, access in _resolved_path_events(resolved)
+            if access is FileSystemAccessMode.DENY
+        ]
         for path, access in _resolved_path_events(resolved):
             if access is FileSystemAccessMode.WRITE:
+                continue
+            if access is FileSystemAccessMode.DENY and _deepest_masking_anchor(path.expanduser().absolute(), denied_roots) is not None:
                 continue
             writable_symlink = _first_writable_symlink_component(path, resolved)
             if writable_symlink is not None:
@@ -2648,6 +2662,7 @@ def _bubblewrap_command(
             target,
             access,
             denied_roots=denied_roots,
+            resolved=resolved,
         )
         if access in {FileSystemAccessMode.READ, FileSystemAccessMode.WRITE} and target.exists():
             try:
@@ -3851,6 +3866,7 @@ def _append_bwrap_path_event(
     access: FileSystemAccessMode,
     *,
     denied_roots: list[Path] | None = None,
+    resolved: ResolvedSandboxPolicy | None = None,
 ) -> None:
     candidate = path.expanduser().absolute()
     if access is FileSystemAccessMode.WRITE:
@@ -3868,12 +3884,17 @@ def _append_bwrap_path_event(
             args.extend(("--ro-bind", str(candidate), str(candidate)))
             return
         missing = _first_missing_component(candidate)
-        if missing is not None:
+        if missing is not None and (resolved is None or _policy_path_is_writable(resolved, missing.parent)):
             args.extend(("--perms", "555", "--tmpfs", str(missing), "--remount-ro", str(missing)))
         return
 
+    if _deepest_masking_anchor(candidate, denied_roots) is not None:
+        return
     if not candidate.exists():
-        candidate = _first_missing_component(candidate) or candidate
+        missing = _first_missing_component(candidate)
+        if missing is None or (resolved is not None and not _policy_path_is_writable(resolved, missing.parent)):
+            return
+        candidate = missing
     if candidate.is_file():
         args.extend(("--ro-bind", "/dev/null", str(candidate)))
     else:

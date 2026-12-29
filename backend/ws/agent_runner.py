@@ -6722,7 +6722,7 @@ class SessionAgentRunnerMixin:
             reason = str(payload.get("terminal_reason") or "").strip()
             return status, reason
 
-        async def _send_done_once(turn_error: dict[str, Any] | None) -> bool:
+        async def _send_done_once(turn_error: dict[str, Any] | None = None) -> bool:
             nonlocal done_event_sent
             if not _owns_query_claim():
                 return False

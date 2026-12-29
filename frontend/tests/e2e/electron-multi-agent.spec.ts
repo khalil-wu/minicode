@@ -430,7 +430,7 @@ async function captureDesktop(app: ElectronApplication, filePath: string) {
 }
 
 async function openAgentsPanel(window: Page) {
-  const agentsTab = window.getByRole("tab", { name: "打开子智能体", exact: true });
+  const agentsTab = window.getByRole("tab", { name: /^打开\s*子智能体$/ });
   if (await agentsTab.isVisible()) {
     await agentsTab.click();
     return;

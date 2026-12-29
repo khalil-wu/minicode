@@ -18,6 +18,7 @@ class RuntimeSkillRoots:
         self._owner_covered_parents: dict[str, Path] = {}
         self._scheduled_paths: tuple[Path, ...] = ()
         self._watches: dict[Path, object] = {}
+        self._parent_watches: dict[Path, object] = {}
         self.revision = 0
         self._on_changed = on_changed
         self._throttle_seconds = throttle_seconds
@@ -117,6 +118,7 @@ class RuntimeSkillRoots:
             if self._observer is not None:
                 self._observer.unschedule_all()
             self._watches.clear()
+            self._parent_watches.clear()
             self._scheduled_paths = ()
             return
 
@@ -167,6 +169,7 @@ class RuntimeSkillRoots:
             self._observer.unschedule_all()
             stale_watches.clear()
             dead_same_path_watches.clear()
+            self._parent_watches.clear()
 
         for watch in dead_same_path_watches:
             with contextlib.suppress(KeyError, RuntimeError):
@@ -182,6 +185,23 @@ class RuntimeSkillRoots:
                 if fallback.is_dir() and fallback not in keep:
                     keep[fallback] = self._observer.schedule(Handler(), str(fallback), recursive=True)
 
+        desired_parents = {
+            path.parent
+            for path in keep
+            if path.parent != path and path.parent not in keep and path.parent.is_dir()
+        }
+        next_parent_watches: dict[Path, object] = {}
+        for parent_path, watch in self._parent_watches.items():
+            if parent_path in desired_parents and self._is_watch_alive(watch):
+                next_parent_watches[parent_path] = watch
+            else:
+                with contextlib.suppress(KeyError, RuntimeError):
+                    self._observer.unschedule(watch)
+        for parent_path in desired_parents:
+            if parent_path not in next_parent_watches:
+                with contextlib.suppress(OSError):
+                    next_parent_watches[parent_path] = self._observer.schedule(Handler(), str(parent_path), recursive=False)
+
         if not self._observer.is_alive():
             self._observer.start()
 
@@ -190,6 +210,7 @@ class RuntimeSkillRoots:
                 self._observer.unschedule(watch)
 
         self._watches = keep
+        self._parent_watches = next_parent_watches
         self._scheduled_paths = tuple(path for path in targets if path in keep)
 
     def set_watched_roots(
@@ -300,6 +321,7 @@ class RuntimeSkillRoots:
         self._owner_watched_roots.clear()
         self._owner_covered_parents.clear()
         self._watches.clear()
+        self._parent_watches.clear()
         self._scheduled_paths = ()
         if self._pending is not None:
             self._pending.cancel()

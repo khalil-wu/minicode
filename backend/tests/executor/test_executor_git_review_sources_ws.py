@@ -446,7 +446,7 @@ async def test_hunk_stage_unstage_revert_and_stale_conflict_guards(editor_server
     async with capture_workspace_execution(server.session, server.params["conversation_id"],
             environment_id=server.params["environment_id"]) as context:
         async with ExecutorWorkspaceService(context) as service:
-            merge_proc = await service.run(["git", "merge", "side-conflict"])
+            merge_proc = await service.run(["git", "-c", "user.name=MiniCode", "-c", "user.email=test@example.invalid", "merge", "side-conflict"])
             assert merge_proc.returncode == 1
 
     stage_before = await git(server, "ls-files", "--stage", "--", "conflict.txt")

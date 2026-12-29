@@ -23,6 +23,9 @@ async def commit(service, message):
 
 async def repository(service):
     await git(service, "init", "-b", "main")
+    await git(service, "config", "user.name", "Files Test")
+    await git(service, "config", "user.email", "files@test.invalid")
+    await git(service, "config", "commit.gpgsign", "false")
     await service.write_bytes(".gitignore", b".minicode/\n")
     await service.write_bytes("tracked.txt", b"base content\r\n")
     await service.write_bytes("removed.txt", b"deleted original\r\n")

@@ -350,8 +350,10 @@ def test_seatbelt_unreadable_root_nested_symlink_emits_dual_denies(tmp_path: Pat
             FileSystemSandboxEntry(FileSystemPath.path(link_secret), FileSystemAccessMode.DENY),
         ),
     )
+    from backend.sandbox.runner import _normalize_top_level_system_alias
+
     profile = _seatbelt_profile(policy, daemon_socket_dirs=())
-    logical = str(link_secret)
+    logical = str(_normalize_top_level_system_alias(link_secret))
     resolved = str(real_secret.resolve())
     assert (
         f'(deny file-read* file-read-metadata file-write* (literal "{logical}") (subpath "{logical}"))'
@@ -362,7 +364,7 @@ def test_seatbelt_unreadable_root_nested_symlink_emits_dual_denies(tmp_path: Pat
         in profile
     )
     assert (
-        f'(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal "{sub}")))'
+        f'(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal "{_normalize_top_level_system_alias(sub)}")))'
         in profile
     )
 

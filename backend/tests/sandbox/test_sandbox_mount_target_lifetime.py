@@ -395,7 +395,10 @@ print("ACTUAL_BIND_DATA_MASKS_OK", flush=True)
                     await asyncio.sleep(.01)
             await asyncio.wait_for(wait_started(), 15)
             targets = runner._bubblewrap_mount_targets
-            assert targets is not None and len(targets.preserved_fds) == 12 and max(targets.preserved_fds) >= 10
+            from backend.sandbox.seccomp_bpf import build_linux_seccomp_bpf, seccomp_mode_for_policy
+            seccomp_mode, allow_all_unix = seccomp_mode_for_policy(policy.resolve(cwd=root), proxy_routing_active=False)
+            expected_fds = 12 + (1 if seccomp_mode is not None and build_linux_seccomp_bpf(seccomp_mode, allow_all_unix_sockets=allow_all_unix) else 0)
+            assert targets is not None and len(targets.preserved_fds) == expected_fds and max(targets.preserved_fds) >= 10
             assert runner._sandbox_ready_file.exists()
             assert (root / ".gitmodules").is_dir() and all(path.is_file() for path in missing)
             child = runner.process

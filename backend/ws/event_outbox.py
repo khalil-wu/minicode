@@ -460,10 +460,8 @@ class EventOutbox:
             delivered = False
             try:
                 if self._can_send(generation):
-                    await asyncio.wait_for(
-                        self.websocket.send_json(payload),
-                        timeout=self._send_timeout_seconds,
-                    )
+                    async with asyncio.timeout(self._send_timeout_seconds):
+                        await self.websocket.send_json(payload)
                     delivered = True
             except TimeoutError:
                 if generation == self.connection_generation:

@@ -38,6 +38,7 @@ def credential_profile(monkeypatch, tmp_path):
     monkeypatch.setattr("backend.vault.EnvVault", lambda: vault)
     values = {}
     control = SimpleNamespace(fail_delete="")
+    monkeypatch.setattr("keyring.get_keyring", lambda: SimpleNamespace())
     monkeypatch.setattr("keyring.get_password", lambda service, name: values.get(name))
     monkeypatch.setattr("keyring.set_password", lambda service, name, value: values.__setitem__(name, value))
 

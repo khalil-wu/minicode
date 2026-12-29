@@ -57,7 +57,12 @@ async def test_real_extension_exec_uses_canonical_factory_shell_and_child_owner(
     import sys
 
     child = tmp_path / "child"
-    command_text = shlex.join([sys.executable, "-c", "from pathlib import Path; Path('native-marker.txt').write_text('canonical child'); print('native extension done')"])
+    script = "from pathlib import Path; Path('native-marker.txt').write_text('canonical child'); print('native extension done')"
+    command_text = (
+        "& '" + sys.executable.replace("'", "''") + "' -c '" + script.replace("'", "''") + "'"
+        if sys.platform == "win32"
+        else shlex.join([sys.executable, "-c", script])
+    )
     results = []
     def factory(api):
         async def body(params, ctx):

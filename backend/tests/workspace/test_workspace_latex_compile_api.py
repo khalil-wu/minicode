@@ -71,6 +71,11 @@ def test_latex_compile_valid_json_body_compiles_and_returns_pdf(
         "create_subprocess_exec",
         AsyncMock(return_value=_FakeProc()),
     )
+    monkeypatch.setattr(
+        asyncio,
+        "create_subprocess_shell",
+        AsyncMock(return_value=_FakeProc()),
+    )
 
     client = TestClient(_make_app())
     response = client.post(
@@ -109,6 +114,7 @@ def test_latex_compile_error_log_and_missing_compiler_return_structured_diagnost
             return 1
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=_FailProc()))
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", AsyncMock(return_value=_FailProc()))
 
     client = TestClient(_make_app())
     failed = client.post(

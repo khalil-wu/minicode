@@ -188,7 +188,7 @@ async def test_real_serial_approval_persists_original_array_then_executes_and_ne
     from backend.ws.turn_wait_state import TurnWaitState
     host = setup(tmp_path)
     command, prefix = output_command("SOURCE_NATIVE_COMMAND")
-    call, auth = (await authorize(host, command=command, prefix=prefix, justification="SOURCE_NATIVE_PUBLIC_REASON"))
+    call, auth = (await authorize(host, command=command, prefix=prefix, sandbox_permissions="require_escalated", justification="SOURCE_NATIVE_PUBLIC_REASON"))
     builder = ContextBuilder()
     builder.bind_tool_context(host.context)
     runtime = SessionApprovalRuntimeMixin()
