@@ -68,7 +68,7 @@ test("release receipts reject changes to each Vite desktop renderer entry during
   for (const directory of ["src", "public", ".tmp/desktop-release"]) {
     fs.mkdirSync(path.join(frontend, directory), { recursive: true });
   }
-  const entries = ["index.html", "dictation-setup.html", "mini-quick-chat.html"];
+  const entries = ["index.html", "dictation-setup.html", "mini-quick-chat.html", "browser-comment-editor.html"];
   for (const name of [...entries, "package.json", "package-lock.json", "vite.config.ts", "postcss.config.js",
     "tailwind.config.js", "tsconfig.json", "unrelated.html"]) {
     fs.writeFileSync(path.join(frontend, name), name);
@@ -98,7 +98,7 @@ test("desktop release identity and packaging exclude stale renderer leftovers an
   for (const directory of ["src", "public", ".tmp/desktop-release"]) {
     fs.mkdirSync(path.join(frontend, directory), { recursive: true });
   }
-  const entries = ["index.html", "dictation-setup.html", "mini-quick-chat.html"];
+  const entries = ["index.html", "dictation-setup.html", "mini-quick-chat.html", "browser-comment-editor.html"];
   for (const name of [...entries, "package.json", "package-lock.json", "vite.config.ts", "postcss.config.js",
     "tailwind.config.js", "tsconfig.json"]) {
     fs.writeFileSync(path.join(frontend, name), name);

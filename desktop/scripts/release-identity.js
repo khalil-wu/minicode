@@ -97,7 +97,7 @@ const hashes = (paths, digest = sha256) => Object.fromEntries(paths.map(file => 
 const frontendInputs = () => hashes([
   ...selectedFiles(path.join(project, "frontend", "src"), ["**/*", ...sourceFiles]),
   ...selectedFiles(path.join(project, "frontend", "public"), ["**/*", ...sourceFiles]),
-  ...["index.html", "dictation-setup.html", "mini-quick-chat.html", "package.json", "package-lock.json",
+  ...["index.html", "dictation-setup.html", "mini-quick-chat.html", "browser-comment-editor.html", "package.json", "package-lock.json",
     "vite.config.ts", "postcss.config.js", "tailwind.config.js", "tsconfig.json"].map(name => path.join(project, "frontend", name)),
   ...[".env", ".env.local", ".env.desktop-release", ".env.desktop-release.local"].map(name => path.join(project, "frontend", name)).filter(file => fs.existsSync(file)),
 ]);

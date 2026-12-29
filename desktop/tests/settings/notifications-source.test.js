@@ -14,7 +14,7 @@ const windowStates = vm.runInNewContext(
   windowManagerSource.match(/function windowButtonPosition\(zoomFactor\) \{[\s\S]*?\n\}/)[0] + "\n" +
   windowManagerSource.match(/function getWindowState\(win\) \{[\s\S]*?\n\}/)[0] + "\n" +
   windowManagerSource.match(/function publishWindowState\(win\) \{[\s\S]*?\n\}/)[0] + "\n" +
-  "({ getWindowState, publishWindowState });", { process }
+  "({ getWindowState, publishWindowState });", { process, mainWindows: new Map() }
 );
 
 function service({ focused = true, otherFocused = false, settings = {}, platform = "linux", prepareSound } = {}) {
@@ -268,7 +268,7 @@ test("existing native focus and blur publish their actual owner state", () => {
   owner.webContents = new EventEmitter();
   owner.webContents.getZoomFactor = () => 1;
   owner.webContents.send = (channel, state) => observed.push([channel, state]);
-  vm.runInNewContext(source.slice(start, end), { mainWindow: owner, publishWindowState: windowStates.publishWindowState });
+  vm.runInNewContext(source.slice(start, end), { mainWindow: owner, publishWindowState: windowStates.publishWindowState, detachedBrowser: false });
   focused = true; owner.emit("focus");
   focused = false; owner.emit("blur");
   assert.deepEqual(observed.map(([channel, state]) => [channel, state.isFocused]), [["minicode:window:state", true], ["minicode:window:state", false]]);
