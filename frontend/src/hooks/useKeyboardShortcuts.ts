@@ -128,7 +128,8 @@ export const useKeyboardShortcuts = () => {
       const match = (action: ShortcutActionId) => (s.appMode === "code" || !isCodeShortcut(action))
         && (completedAction !== undefined ? completedAction === action
           : s.shortcutBindings[action].some(binding => matchesShortcut(e, binding) && shortcutBindingAllowedInContext(e, binding, action)));
-      if (e.repeat && !match("previousConversation") && !match("nextConversation")) return;
+      if (e.repeat && !match("previousConversation") && !match("nextConversation")
+        && !match("previousTab") && !match("nextTab")) return;
       const editorFocused = isEditorTextFocused();
       // Monaco owns Code's chord prefix and Delete Line.
       if (!completedAction && s.appMode === "code" && editorFocused

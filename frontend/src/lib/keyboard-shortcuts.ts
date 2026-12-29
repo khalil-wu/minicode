@@ -254,7 +254,6 @@ export const translateShortcutDescription = (
 const SECONDARY_SHORTCUTS: Partial<Record<ShortcutActionId, string[]>> = {
   newConversation: ["Mod+Shift+O"], leftSidebar: ["Mod+B"], closeTab: ["Mod+F4"],
   previousConversation: ["Mod+Alt+ArrowLeft"], nextConversation: ["Mod+Alt+ArrowRight"],
-  previousTab: ["Mod+PageUp"], nextTab: ["Mod+PageDown"],
   zoomIn: ["Mod+Equal"],
 };
 const isMacNavigatorPlatform = () => typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
@@ -271,6 +270,10 @@ export const getDefaultShortcutBindings = (): ShortcutBindings => Object.fromEnt
       : definition.id === "editorNavigateBack" && isMacNavigatorPlatform() ? ["Ctrl+Minus"]
       : definition.id === "browserBack" ? [defaultBrowserBackBinding()]
       : definition.id === "browserForward" ? [defaultBrowserForwardBinding()]
+      // Codex 49173, 182679.3d3ec8027c.js (cbxg). Tab uses physical Control
+      // even on macOS, where only the bracket keys use Command.
+      : definition.id === "previousTab" ? [definition.defaultBinding, ...(isMacNavigatorPlatform() ? [] : ["Ctrl+PageUp"]), "Ctrl+Shift+Tab"]
+      : definition.id === "nextTab" ? [definition.defaultBinding, ...(isMacNavigatorPlatform() ? [] : ["Ctrl+PageDown"]), "Ctrl+Tab"]
       : [...(definition.defaultBinding ? [definition.defaultBinding] : []), ...(SECONDARY_SHORTCUTS[definition.id] || [])]]),
 ) as ShortcutBindings;
 

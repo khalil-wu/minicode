@@ -95,6 +95,45 @@ const titles = (items) => visible(items).map(item => item.type === "separator" ?
 const submenu = (harness, key) => harness.menu.find(item => item.id === "minicode-menu-" + key).submenu;
 
 for (const platform of ["darwin", "win32", "linux"]) {
+  test(platform + " registers adjacent-tab aliases once and releases them when the owner changes its keys", () => {
+    const h = applicationMenuHarness("zh-CN", platform);
+    const entries = () => [...submenu(h, "view"), ...submenu(h, "file")];
+    const byKey = key => entries().filter(item => item.accelerator === key);
+    const mac = platform === "darwin";
+    const bindings = {
+      previousTab: ["CommandOrControl+Shift+[", ...(mac ? [] : ["Ctrl+PageUp"]), "Ctrl+Shift+Tab"],
+      nextTab: ["CommandOrControl+Shift+]", ...(mac ? [] : ["Ctrl+PageDown"]), "Ctrl+Tab"],
+    };
+    for (const synced of [false, true]) {
+      if (synced) h.setApplicationMenuState(h.owner, {
+        accelerators: { previousTab: bindings.previousTab[0], nextTab: bindings.nextTab[0] },
+        acceleratorBindings: bindings,
+      });
+      for (const [action, key, page, alias, event] of [
+        ["previousTab", "[", "PageUp", "Ctrl+Shift+Tab", "previous-tab"],
+        ["nextTab", "]", "PageDown", "Ctrl+Tab", "next-tab"],
+      ]) {
+        const main = entries().find(item => item.id === "minicode-shortcut-" + action);
+        assert.equal(main.accelerator, synced ? bindings[action][0] : (mac ? "Command" : "Ctrl") + "+Shift+" + key);
+        assert.equal(byKey("Ctrl+" + page).length, mac ? 0 : 1);
+        const matches = byKey(alias);
+        assert.equal(matches.length, 1);
+        assert.equal(matches[0].visible, false);
+        assert.equal(matches[0].acceleratorWorksWhenHidden, true);
+        matches[0].click();
+        assert.equal(h.events.at(-1).channel, "minicode:menu:" + event);
+        assert.equal(h.events.at(-1).window, h.owner);
+      }
+    }
+    h.setApplicationMenuState(h.owner, {
+      accelerators: { previousTab: "Alt+F8", nextTab: null },
+      acceleratorBindings: { previousTab: ["Alt+F8"], nextTab: [] },
+      shortcutOverrides: ["previousTab", "nextTab"],
+    });
+    assert.equal(byKey("Alt+F8").length, 1);
+    for (const key of [...bindings.previousTab, ...bindings.nextTab]) assert.equal(byKey(key).length, 0);
+  });
+
   test(platform + " binds both sidebar commands to their own window before and after the first keymap", () => {
     const h = applicationMenuHarness("zh-CN", platform);
     const view = () => submenu(h, "view");
