@@ -1,0 +1,177 @@
+import { _electron, expect, test, type Locator, type Page } from "@playwright/test";
+import { createRequire } from "node:module";
+import { createServer } from "node:net";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { electronFrontendEnv, pythonExecutable } from "./fixtures/electron";
+
+const root = path.resolve(import.meta.dirname, "../../..");
+const electron = createRequire(path.join(root, "desktop/package.json"))("electron") as string;
+const navigation = "button[data-settings-panel]";
+const sections = [
+  "general", "appearance", "notifications", "voice", "config", "personalization", "pets", "shortcuts",
+  "import", "archived", "storage", "plugins", "computerUse", "browser", "hooks", "connections",
+  "codeReview", "workspaceGit", "advanced", "worktrees",
+];
+
+async function openSection(page: Page, id: string) {
+  const button = page.locator(`button[data-settings-panel="${id}"]`);
+  await button.click();
+  await expect(button).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(navigation + '[aria-current="page"]')).toHaveCount(1);
+  const content = page.locator(".settings-center-main");
+  await expect(content).toHaveAttribute("data-settings-panel", id);
+  await expect(content.locator("[data-settings-tab]:visible")).toHaveCount(1);
+  const pane = content.locator(`[data-settings-tab="${id}"]`);
+  await expect(pane).toBeVisible();
+  await expect(pane).toContainText(/\S/);
+  return pane;
+}
+
+async function checkMenus(page: Page, pane: Locator) {
+  const triggers = pane.locator("button.mc-select-trigger:visible:enabled");
+  for (const trigger of await triggers.all()) {
+    const label = await trigger.getAttribute("aria-label");
+    const role = await trigger.getAttribute("aria-haspopup");
+    await test.step(`Open and dismiss ${label}`, async () => {
+      expect(["menu", "listbox", "dialog"]).toContain(role);
+      const popup = page.locator(`[role="${role}"]:visible`);
+      await expect(trigger).toHaveAttribute("aria-expanded", "false");
+      await trigger.click();
+      await expect(trigger).toHaveAttribute("aria-expanded", "true");
+      await expect(popup).toBeVisible();
+      if (role === "dialog") await expect(popup.getByRole("listbox")).toBeVisible();
+      await expect(popup.locator(role === "menu" ? '[role^="menuitem"]' : '[role="option"]').first()).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(popup).toHaveCount(0);
+      await expect(trigger).toHaveAttribute("aria-expanded", "false");
+      await expect(trigger).toHaveAttribute("aria-label", label!);
+    });
+  }
+}
+
+async function checkShortcutRows(page: Page, pane: Locator) {
+  const rows = pane.locator(".settings-shortcut-row[data-shortcut-id]");
+  await expect(rows.locator(".settings-shortcut-edit").first()).toBeVisible();
+  const ids = await rows.evaluateAll(elements => elements.map(row => row.getAttribute("data-shortcut-id")));
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids).toEqual(expect.arrayContaining(["newConversation", "composerSubmit"]));
+  for (const category of ["聊天", "语音", "导航", "浏览器", "编程", "其他", "全部"]) {
+    const button = pane.locator(".settings-shortcut-category-pills").getByText(category, { exact: true });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    if (category === "全部") await expect(rows).toHaveCount(ids.length);
+    else {
+      expect(await rows.count()).toBeGreaterThan(0);
+      expect(await rows.count()).toBeLessThan(ids.length);
+    }
+  }
+  const search = pane.getByRole("textbox", { name: "搜索键盘快捷键" });
+  await search.fill("new-key-that-does-not-exist");
+  await expect(rows).toHaveCount(0);
+  await pane.locator(".settings-shortcut-clear").click();
+  await expect(rows).toHaveCount(ids.length);
+  await pane.getByRole("button", { name: "按键搜索" }).click();
+  await expect(pane.getByRole("textbox", { name: "捕获搜索快捷键" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveValue("");
+
+  for (const id of ids) await test.step(`Shortcut ${id}`, async () => {
+    const row = pane.locator(`.settings-shortcut-row[data-shortcut-id="${id}"]`);
+    const keys = row.locator("kbd");
+    const original = await keys.allTextContents();
+    const slots = row.locator(".settings-shortcut-slot");
+    expect(original.length).toBeGreaterThan(0);
+    for (const [index, slot] of (await slots.all()).entries()) {
+      const edit = slot.locator(".settings-shortcut-edit button").first();
+      const capture = row.locator('input[data-shortcut-recording="true"]');
+      await edit.click();
+      await expect(capture).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(capture).toHaveCount(0);
+      await expect(keys).toHaveText(original);
+      if (await slot.locator('kbd[data-unassigned="true"]').count()) continue;
+      await edit.hover();
+      await slot.locator(".settings-shortcut-append").click();
+      await expect(capture).toBeFocused();
+      await expect(slots).toHaveCount(original.length + 1);
+      await row.locator(".settings-shortcut-cancel").click();
+      await expect(capture).toHaveCount(0);
+      await expect(keys).toHaveText(original);
+      // Only exercise deletion in this disposable, uncustomized profile.
+      await slot.locator(".settings-shortcut-delete").click();
+      await expect(row.locator('kbd:not([data-unassigned="true"])')).toHaveText(original.filter((_, i) => i !== index));
+      const reset = row.locator('.settings-shortcut-slot-actions button[title="恢复默认快捷键"]');
+      await reset.click();
+      await expect(reset).toHaveCount(0);
+      await expect(keys).toHaveText(original);
+    }
+  });
+}
+
+async function checkBrowserPages(pane: Locator) {
+  for (const [name, heading] of [
+    ["管理书签", "书签"], ["管理浏览历史", "浏览历史"], ["管理下载历史记录", "下载记录"],
+    ["管理扩展程序", "扩展程序"], ["管理 联系信息", "联系信息"], ["管理网站设置", "网站"],
+  ]) await test.step(name, async () => {
+    const entry = pane.getByRole("button", { name, exact: true });
+    await entry.click();
+    await expect(entry).toBeHidden();
+    await expect(pane).toContainText(heading);
+    await pane.getByRole("button", { name: name === "管理书签" ? "返回" : "返回浏览器设置", exact: true }).click();
+    await expect(entry).toBeVisible();
+  });
+}
+
+test("desktop settings navigation, menus, browser subpages and shortcut bindings", async ({}, info) => {
+  test.setTimeout(240_000);
+  const profile = await mkdtemp(path.join(tmpdir(), "mc-settings-"));
+  try {
+    const socket = createServer();
+    await new Promise<void>((resolve, reject) => socket.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const port = (socket.address() as { port: number }).port;
+    await new Promise<void>(resolve => socket.close(() => resolve()));
+    await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({
+      localeOverride: "zh-CN", defaultTaskDirectory: profile, confirmBeforeClose: "never", miniQuickChatEnabled: false,
+    }));
+    const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
+    const app = await _electron.launch({
+      executablePath: electron, args: [path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs")],
+      cwd: path.join(root, "desktop"),
+      env: { ...environment, ...electronFrontendEnv(), MINICODE_PYTHON: pythonExecutable(),
+        MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(port), MINICODE_CONFIG_DIR: path.join(profile, "config"),
+        MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "requirements.toml"),
+        MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_MODEL: "", CUSTOM_BASE_URL: "",
+        CUSTOM_API_KEY: "", OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "" },
+    });
+    try {
+      const page = await app.firstWindow();
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.waitForFunction(() => (window as any).__zustandStore?.getState().isConnected, null, { timeout: 45_000 });
+      await page.keyboard.press("ControlOrMeta+,");
+      await expect(page.locator("main.settings-center")).toBeVisible();
+      const tabs = await page.locator(navigation + ":visible").evaluateAll(buttons => buttons.map(b => b.getAttribute("data-settings-panel")!));
+      expect(new Set(tabs).size).toBe(tabs.length);
+      expect(tabs).toEqual(expect.arrayContaining(sections));
+      for (const tab of tabs) await test.step(tab, async () => {
+        const pane = await openSection(page, tab);
+        await checkMenus(page, pane);
+        if (tab === "browser") await checkBrowserPages(pane);
+        if (tab === "shortcuts") await checkShortcutRows(page, pane);
+      });
+      await page.locator(".settings-back-button").click();
+      await expect(page.locator("main.settings-center")).toBeHidden();
+      await expect(page.getByRole("textbox", { name: "消息输入" })).toBeVisible();
+      expect(errors).toEqual([]);
+    } catch (error) {
+      await app.windows()[0]?.screenshot({ path: info.outputPath("settings-failure.png"), timeout: 3000 }).catch(() => {});
+      throw error;
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await rm(profile, { recursive: true, force: true });
+  }
+});
