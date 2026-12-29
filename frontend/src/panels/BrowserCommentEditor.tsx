@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
-import type { BrowserCommentOverlaySession, BrowserOverlayAnchor } from "../desktop/runtime";
+import type { BrowserCommentOverlaySession, BrowserDesignEdits, BrowserOverlayAnchor, BrowserSavedComment } from "../desktop/runtime";
 import { useI18n } from "../i18n";
 import { ArrowUpMedium } from "../lib/codex-source-icons";
 import { ResourceRawCloseIcon } from "../lib/conversation-resource-icons";
@@ -24,13 +24,23 @@ interface Props {
   adjustments?: ReactNode;
   changed?: boolean;
   blocked?: boolean;
+  inline?: boolean;
+  edits?: BrowserDesignEdits;
+  saved?: BrowserSavedComment;
+}
+
+function sameEdits(current?: BrowserDesignEdits, saved?: BrowserDesignEdits) {
+  const previous = saved?.declarations ?? [];
+  const next = current?.declarations ?? [];
+  return current?.text?.value === saved?.text?.value && previous.length === next.length
+    && previous.every((entry, index) => entry.property === next[index].property && entry.value === next[index].value);
 }
 
 // Codex 26.1218.102019 (49173), webview 80172 nFeD.s / t3, k, O.VJ.
 // Browser selection and admission stay with the existing native overlay.
 export function BrowserCommentEditor({
   session, stage, value, busy, canSend, onChange, onSubmit, onCancel, onDelete, onHover, onRemove, onAdjust, adjustments,
-  changed = false, blocked = false,
+  changed = false, blocked = false, inline = false, edits, saved,
 }: Props) {
   const { formatMessage } = useI18n();
   const card = useRef<HTMLFormElement>(null);
@@ -48,6 +58,33 @@ export function BrowserCommentEditor({
   const placeholder = formatMessage({ id: adjusting
     ? "browserSidebarCommentOverlay.tweaksPlaceholder" : "browserSidebarCommentOverlay.placeholder" });
   const ready = !busy && !blocked && (!!value.trim() || changed);
+  // 49173 zaJQ.K, kwrZ.c and b1Cg.E. A first light dismissal only
+  // refocuses a dirty editor. Another change disarms that dismissal.
+  const [initialText] = useState(() => session.text);
+  const baseline = editing ? saved?.designChange?.comment ?? saved?.text ?? initialText : "";
+  const dirty = value.trim() !== baseline.trim() || blocked || !sameEdits(edits, saved?.designChange);
+  const armed = useRef(false);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const pressedOutside = useRef(false);
+  const shakeFrame = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    armed.current = false;
+    return () => {
+      if (shakeFrame.current !== undefined) cancelAnimationFrame(shakeFrame.current);
+    };
+  }, [value, edits, blocked, baseline]);
+  const dismiss = () => {
+    if (busy) return;
+    if (!inline || !dirty || armed.current) { onCancel(); return; }
+    armed.current = true;
+    const node = card.current;
+    if (!node) return;
+    node.style.removeProperty("animation");
+    node.querySelector("textarea")?.focus({ preventScroll: true });
+    shakeFrame.current = requestAnimationFrame(() => {
+      if (card.current === node) node.style.animation = "mc-browser-comment-shake 900ms linear both";
+    });
+  };
   const modifier = (event: { metaKey: boolean; ctrlKey: boolean }) => isMacShortcutPlatform() ? event.metaKey : event.ctrlKey;
 
   const offset = useRef({ x: 0, y: 0 });
@@ -59,7 +96,7 @@ export function BrowserCommentEditor({
       x: clampBrowserCommentDrag(x, area.x, area.width, area.cardWidth),
       y: clampBrowserCommentDrag(y, area.y, area.height, area.cardHeight),
     };
-    if (card.current) card.current.style.transform = `translate(${offset.current.x}px, ${offset.current.y}px)`;
+    if (card.current) card.current.style.translate = `${offset.current.x}px ${offset.current.y}px`;
   };
 
   useLayoutEffect(() => {
@@ -71,6 +108,20 @@ export function BrowserCommentEditor({
       const bounds = frame.getBoundingClientRect();
       const parent = node.offsetParent?.getBoundingClientRect();
       if (!bounds.width || !bounds.height || !parent) return;
+      if (backdrop.current) {
+        // 49173 edc / edh keeps the remaining app controls and each
+        // outer window resize edge available to their normal consumers.
+        const left = bounds.left <= 0 ? 8 : 0;
+        const top = bounds.top <= 0 ? 8 : 0;
+        const right = bounds.right >= innerWidth ? 8 : 0;
+        const bottom = bounds.bottom >= innerHeight ? 8 : 0;
+        Object.assign(backdrop.current.style, {
+          left: bounds.left + left - parent.left + "px",
+          top: bounds.top + top - parent.top + "px",
+          width: Math.max(1, bounds.width - left - right) + "px",
+          height: Math.max(1, bounds.height - top - bottom) + "px",
+        });
+      }
       const width = Math.max(1, Math.min(adjusting ? 344 : 294, Math.floor(bounds.width) - 32));
       const height = Math.max(44, Math.floor(bounds.height) - 32);
       node.style.width = width + "px";
@@ -78,7 +129,7 @@ export function BrowserCommentEditor({
       const textWidth = measure.current?.getBoundingClientRect().width ?? 0;
       const padding = adjustable ? 92 : multi ? 68 : 60;
       node.dataset.expanded = String(editing || adjusting || /\r?\n/.test(measure.current?.textContent ?? "") || textWidth + 4 > width - padding);
-      const size = node.getBoundingClientRect();
+      const size = node.style.animation ? { width: node.offsetWidth, height: node.offsetHeight } : node.getBoundingClientRect();
       const pos = browserCommentPlacement(bounds, size, focus);
       placement.current = { ...pos, width: bounds.width, height: bounds.height, cardWidth: size.width, cardHeight: size.height };
       node.style.left = Math.round(bounds.left + pos.x) - parent.left + "px";
@@ -95,7 +146,7 @@ export function BrowserCommentEditor({
     const children = new MutationObserver(update);
     children.observe(surface, { childList: true });
     return () => { reflow.current = null; observer.disconnect(); children.disconnect(); };
-  }, [stage, focus, editing, multi, adjustable, adjusting]);
+  }, [stage, focus, editing, multi, adjustable, adjusting, inline]);
   useLayoutEffect(() => { reflow.current?.(); }, [value]);
 
   const release = (e: PointerEvent<HTMLFormElement>) => {
@@ -109,8 +160,21 @@ export function BrowserCommentEditor({
   const direct = canSend && modified;
   let area = 0;
   return (
+    <>
+    {inline && <div ref={backdrop} className="mc-browser-comment-backdrop" role="presentation"
+      onPointerCancel={() => { pressedOutside.current = false; }}
+      onPointerDown={event => {
+        pressedOutside.current = !event.defaultPrevented && !document.querySelector(".mc-tweak-popover");
+      }}
+      onMouseDown={event => { event.preventDefault(); }}
+      onMouseUp={event => {
+        event.preventDefault();
+        if (pressedOutside.current) dismiss();
+        pressedOutside.current = false;
+      }} />}
     <form
       ref={card}
+      onAnimationEnd={event => { if (event.target === event.currentTarget) event.currentTarget.style.removeProperty("animation"); }}
       role="dialog"
       aria-label={label}
       aria-busy={busy}
@@ -143,7 +207,7 @@ export function BrowserCommentEditor({
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          if (!busy) onCancel();
+          if (!event.repeat) dismiss();
           return;
         }
         if (!(event.target instanceof HTMLTextAreaElement)) return;
@@ -229,5 +293,6 @@ export function BrowserCommentEditor({
         </button>
       )}
     </form>
+    </>
   );
 }

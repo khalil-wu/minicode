@@ -97,6 +97,9 @@ export function BrowserAdjustmentPopover({ anchor, label, property, value, onCha
     };
     const outside = (event: Event) => {
       if (!(event.target instanceof Node) || node.contains(event.target) || anchor.contains(event.target)) return;
+      // A click outside a nested control closes that control, not the editor.
+      if (event.type === "pointerdown" && event.target instanceof Element
+        && event.target.closest(".mc-browser-comment-backdrop")) event.preventDefault();
       close.current();
     };
     place();
