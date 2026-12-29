@@ -42,6 +42,7 @@ export interface ContextMenuItem {
 
 interface ContextMenuProps {
   items: ContextMenuItem[];
+  submenuIcon?: React.ReactNode;
   position: { x: number; y: number };
   onClose: () => void;
   onEscape?: () => void;
@@ -67,7 +68,7 @@ interface ContextMenuProps {
 
 type MenuSurfaces = Map<HTMLElement, (() => void) | undefined>;
 
-export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align, alignOffset = 0, focusFirst = false, initialFocus = focusFirst ? "first" : undefined, escapeBehavior = "dismiss", compactDropdown, pointAnchor, loopTab = false }: ContextMenuProps) => {
+export const ContextMenu = ({ items, submenuIcon, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align, alignOffset = 0, focusFirst = false, initialFocus = focusFirst ? "first" : undefined, escapeBehavior = "dismiss", compactDropdown, pointAnchor, loopTab = false }: ContextMenuProps) => {
   const resolvedAlign = align ?? (compactDropdown ? "start" : "end");
   const visible = usePanelVisible();
   const surfaces = useRef<MenuSurfaces>(new Map());
@@ -162,7 +163,7 @@ export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel,
     if (item.closeOnSelect === false) { item.onClick?.(event); return; }
     if (restoreOnSelect.current ? dismiss() : closeMenu()) item.onClick?.(event);
   };
-  return visible ? createPortal(<MenuSurface items={items} position={position} surfaces={surfaces.current} onDismiss={escapeMenu} onSelect={select}
+  return visible ? createPortal(<MenuSurface items={items} submenuIcon={submenuIcon} position={position} surfaces={surfaces.current} onDismiss={escapeMenu} onSelect={select}
     id={id} ariaLabel={ariaLabel} className={className} style={style} itemFontSize={itemFontSize} trigger={anchor} side={side} align={resolvedAlign} alignOffset={alignOffset} initialFocus={initialFocus} compactDropdown={!!compactDropdown} pointAnchor={pointAnchor} loopTab={loopTab} surfaceRef={surfaceRef} />, document.body) : null;
 };
 
@@ -237,8 +238,9 @@ function placePointMenu(point: Point, parent: DOMRect | undefined, width: number
   };
 }
 
-function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointAnchor, side, align = "end", alignOffset = 0, initialFocus, loopTab = false, surfaces, onDismiss, onSelect, onBack, id, ariaLabel, className, style, itemFontSize, maxHeight, alignToParentBottom, surfaceRef }: {
+function MenuSurface({ items, submenuIcon, position, anchor, trigger, compactDropdown, pointAnchor, side, align = "end", alignOffset = 0, initialFocus, loopTab = false, surfaces, onDismiss, onSelect, onBack, id, ariaLabel, className, style, itemFontSize, maxHeight, alignToParentBottom, surfaceRef }: {
   items: ContextMenuItem[];
+  submenuIcon?: React.ReactNode;
   position: { x: number; y: number };
   anchor?: HTMLButtonElement;
   trigger?: HTMLElement;
@@ -861,13 +863,13 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
             {item.rightIcon && (item.rightIconTooltip
               ? <Tip content={item.rightIconTooltip}><span className="shrink-0" aria-hidden="true">{item.rightIcon}</span></Tip>
               : <span className="shrink-0" aria-hidden="true">{item.rightIcon}</span>)}
-            {item.submenu && (pointAnchor ? <ChevronRightCompact size={16} data-menu-source-icon="submenu" data-rtl-flip="" />
-              : compactDropdown ? <SidebarSortSourceIcon kind="dropdown-chevron" /> : <MenuSourceIcon kind="submenu" />)}
+            {item.submenu && (submenuIcon ?? (pointAnchor ? <ChevronRightCompact size={16} data-menu-source-icon="submenu" data-rtl-flip="" />
+              : compactDropdown ? <SidebarSortSourceIcon kind="dropdown-chevron" /> : <MenuSourceIcon kind="submenu" />))}
           </button>
         ),
       )}
     </div>
-    {submenu && submenuEntry && !submenuEntry.item.disabled && submenuEntry.item.submenu && createPortal(<MenuSurface items={submenuEntry.item.submenu} position={{ x: 0, y: 0 }} anchor={submenu.anchor}
+    {submenu && submenuEntry && !submenuEntry.item.disabled && submenuEntry.item.submenu && createPortal(<MenuSurface items={submenuEntry.item.submenu} submenuIcon={submenuIcon} position={{ x: 0, y: 0 }} anchor={submenu.anchor}
       className={[compactDropdown || pointAnchor ? className : className?.split(/\s+/).includes("mc-editor-menu-surface") ? "mc-editor-menu-surface" : "", submenuEntry.item.submenuClassName].filter(Boolean).join(" ") || undefined}
       ariaLabel={typeof submenuEntry.item.label === "string" ? submenuEntry.item.label : undefined}
       initialFocus={submenu.focusFirst ? "first" : undefined} surfaces={surfaces} onDismiss={onDismiss} onSelect={onSelect}

@@ -643,6 +643,8 @@ test("browser options preserve focus, menu geometry and the live guest across de
       await expect(menu.getByRole("menuitemcheckbox", { name: "页面诊断" })).toBeHidden();
       await expect(menu.getByRole("menuitem", { name: "静音标签页" })).toBeHidden();
       await expect(menu.getByRole("menuitem", { name: "浏览器设置" })).toBeVisible();
+      await expect(menu).toHaveCSS("border-radius", "16px");
+      await expect(menu.getByRole("menuitem", { name: "在页面中查找" })).toHaveCSS("border-radius", "12px");
       await screenshot(owner, info, "options-" + name);
       if (name === "window") {
         // Preload can paint the preceding mode after a shared preference change.
@@ -682,6 +684,8 @@ test("browser options preserve focus, menu geometry and the live guest across de
       expect(metrics.map(item => item.width)).toEqual([24, 44, 24, 24]);
       expect(metrics.every(item => item.hit)).toBe(true);
       const device = menu.getByRole("menuitem", { name: "设备工具栏" });
+      await expect(device.locator('svg[data-source-icon="chevron-right-md-light-16"]')).toBeVisible();
+      await expect(zoom.getByRole("button", { name: "重置" })).toHaveCSS("opacity", "0.4");
       await device.focus();
       await owner.keyboard.press("ArrowRight");
       await expect(owner.getByRole("menuitem", { name: "显示设备工具栏" })).toBeFocused();

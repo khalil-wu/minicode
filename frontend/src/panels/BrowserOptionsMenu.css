@@ -1,5 +1,12 @@
 /* Codex Desktop 49173 LTJV.l → lwCJ.y. The menu itself supplies the zoom group role. */
-.mc-browser-options-menu .mc-menu-item { border-radius: var(--radius-lg); }
+.context-menu-surface.mc-browser-options-menu[role="menu"] {
+  border-radius: var(--radius-2xl);
+  corner-shape: var(--codex-corner-shape);
+}
+.context-menu-surface.mc-browser-options-menu[role="menu"] .mc-menu-item {
+  border-radius: var(--radius-xl);
+  corner-shape: var(--codex-corner-shape);
+}
 .mc-browser-zoom-row {
   display: flex;
   align-items: center;
@@ -21,14 +28,14 @@
   flex-shrink: 0;
   overflow: hidden;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-default);
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  border: 1px solid var(--codex-border-default);
+  background: color-mix(in oklab, var(--text-primary) 5%, transparent);
   font-size: var(--text-xs);
 }
 .mc-browser-zoom-value {
   box-sizing: border-box;
   width: 44px;
-  border-inline: 1px solid var(--border-default);
+  border-inline: 1px solid var(--codex-border-default);
   padding-block: 2px;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -43,9 +50,21 @@
   padding: 0;
   background: transparent;
   border: 0;
-  color: inherit;
+  gap: 4px;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  color: var(--codex-text-foreground-tertiary);
   outline-offset: -2px;
 }
-.mc-browser-zoom-row .mc-browser-zoom-reset { border-radius: var(--radius-sm); }
-.mc-browser-zoom-row button:disabled { opacity: 0.5; }
-.mc-browser-zoom-row button:hover:not(:disabled) { background: var(--surface-hover); }
+.mc-browser-zoom-row .mc-browser-zoom-reset {
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+}
+.mc-browser-zoom-row button:disabled { opacity: 0.4; }
+.mc-browser-zoom-row button:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }
+.mc-browser-zoom-row button:active:not(:disabled) {
+  background: color-mix(in oklab, var(--text-primary) 12%, transparent);
+}
+[data-theme="dark"] .mc-browser-zoom-row button:active:not(:disabled) {
+  background: color-mix(in oklab, var(--text-primary) 16%, transparent);
+}
