@@ -2,7 +2,7 @@ import { useI18n } from "../i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent, ReactNode } from "react";
 import { AppearanceDisclosureDown } from "../lib/appearance-disclosure-source-icons";
-import { ActivityFilter, ActivityFilterBadge, CalendarCheck, CalendarCheckFill, Folder, Plugin, PluginFill } from "../lib/codex-source-icons";
+import { ActivityFilter, ActivityFilterBadge, Plugin } from "../lib/codex-source-icons";
 import { Check, Layers, Pin, Search, Settings, X } from "../lib/icons";
 import { CustomizePluginsIcon, CustomizeSkillsIcon } from "../lib/customize-source-icons";
 import { useAppStore } from "../stores";
@@ -27,6 +27,7 @@ import { desktop, type DesktopPetState } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
 import { SettingsSourceIcon } from "../overlays/SettingsSourceIcon";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
+import { SidebarPluginsIcon, SidebarProjectsIcon, SidebarScheduledIcon } from "./SidebarDestinationIcons";
 import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
 import { HeaderShortcutTip } from "./HeaderShortcutTip";
 import { SidebarSearchIcon } from "./SidebarSearchIcon";
@@ -171,8 +172,7 @@ export const SidebarLeft = ({
 
   const navigationWidth = `${contentTotalWidth}px`;
   const ActivityIcon = !activityView && needsAttention ? ActivityFilterBadge : ActivityFilter;
-  const AutomationsIcon = automationsOpen ? CalendarCheckFill : CalendarCheck;
-  const PluginsIcon = skillsMarketplaceOpen ? PluginFill : Plugin;
+  const scheduledLabel = isEn ? "Scheduled" : tr("定时任务");
   const sidebarWidth = embedded ? "100%" : isOpen ? navigationWidth : "0px";
 
   return (
@@ -238,13 +238,14 @@ export const SidebarLeft = ({
         {catalogQuery.length > 0 && <button type="button" className="mc-sidebar-catalog-search-clear" aria-label={tr("清除搜索")} onClick={() => { catalogSearchInput.current?.focus(); setCatalogQuery(""); }}><X size={16} aria-hidden="true" /></button>}
       </label>}
 
-      <nav hidden={skillsMarketplaceOpen} className="mc-sidebar-nav" aria-label={tr("工作区导航")} style={skillsMarketplaceOpen ? { display: "none" } : { display: "grid" }}>
+      <nav hidden={skillsMarketplaceOpen} className="mc-sidebar-nav" aria-label={tr("工作区导航")} style={{ display: skillsMarketplaceOpen ? "none" : "flex" }}>
         <div className="mc-sidebar-primary-actions">
           <SidebarAction excludeFromNavigation active={newChatActive} icon={<SidebarNewChatIcon />} label={tr("新聊天")} onClick={startSession} />
         </div>
         <SidebarAction
-          icon={<AutomationsIcon size={16} />}
-          label={tr("定时任务")}
+          icon={<SidebarScheduledIcon />}
+          label={scheduledLabel}
+          fadeLabel
           active={automationsOpen}
           unread={hasUnreadAutomations}
           badge={hasUnreadAutomations ? <span className="mc-sidebar-unread-dot" aria-hidden="true" /> : undefined}
@@ -258,12 +259,12 @@ export const SidebarLeft = ({
         />
         {isOpen && automationsMenu && (
           <ContextMenu
-            ariaLabel={tr("定时任务")}
+            ariaLabel={scheduledLabel}
             position={automationsMenu}
             onClose={() => setAutomationsMenu(null)}
             items={[
               {
-                label: isEn ? "Mark all as read" : "全部标为已读",
+                label: tr("全部标记为已读"),
                 icon: <Check size={15} />,
                 disabled: !hasUnreadAutomations,
                 onClick: () => markAllAutomationsRead(Math.max(Date.now(), latestScheduledTaskRunMs)),
@@ -271,8 +272,8 @@ export const SidebarLeft = ({
             ]}
           />
         )}
-        <SidebarAction icon={<PluginsIcon size={16} />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />
-        <SidebarAction icon={<Folder size={16} />} label={tr("项目")} active={projectsOpen} onClick={() => navigate(() => visitNavigationRoot("projects"))} />
+        <SidebarAction fadeLabel icon={<SidebarPluginsIcon />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />
+        <SidebarAction icon={<SidebarProjectsIcon />} label={tr("项目")} active={projectsOpen} onClick={() => navigate(() => visitNavigationRoot("projects"))} />
         {pinnedMcpApps.map((pinned) => {
           const isCurrent = activeStandaloneRoute?.kind === "mcp-app"
             && activeStandaloneRoute.server === pinned.server
@@ -429,6 +430,7 @@ const SidebarAction = ({
   label,
   active = false,
   unread = false,
+  fadeLabel = false,
   badge,
   title,
   testId,
@@ -440,6 +442,7 @@ const SidebarAction = ({
   label: string;
   active?: boolean;
   unread?: boolean;
+  fadeLabel?: boolean;
   badge?: ReactNode;
   title?: string;
   testId?: string;
@@ -460,7 +463,7 @@ const SidebarAction = ({
     onContextMenu={onContextMenu}
   >
     <span className="mc-sidebar-action-icon" aria-hidden="true">{icon}</span>
-    <SidebarMarqueeText>{label}</SidebarMarqueeText>
+    {fadeLabel ? <span className="mc-sidebar-action-label">{label}</span> : <SidebarMarqueeText>{label}</SidebarMarqueeText>}
     {badge}
   </button>
 );

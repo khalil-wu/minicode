@@ -246,15 +246,18 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   overflow: hidden;
 }
 
-/* 26.1218.51550 w3cH.c → mnoz.E: gap-nav-row-gap is 1px at every desktop width. */
+/* 26.1218.102019 w3cH.c → mnoz.E: gap-nav-row-gap is 1px at every desktop width. */
 .mc-sidebar-nav {
+  flex-direction: column;
   gap: 1px;
   padding: 0 0 4px;
 }
 
 /* w3cH.j and mnoz.P use the navigation row height and inset focus ring. */
 .mc-sidebar-action {
+  position: relative;
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   width: 100%;
   min-height: var(--mc-sidebar-row-height);
@@ -267,17 +270,33 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   overflow: hidden;
   background: transparent;
   color: var(--mc-sidebar-nav-text);
-  font-size: calc(13px * var(--app-text-scale));
-  line-height: 1.5;
+  font-size: var(--text-sm);
+  line-height: 1.4285714286;
   font-weight: inherit;
   letter-spacing: 0;
   text-align: start;
   touch-action: manipulation;
 }
 
-.mc-sidebar-action > .mc-sidebar-marquee {
-  font-size: calc(14px * var(--app-text-scale));
+.mc-sidebar-action > .mc-sidebar-marquee,
+.mc-sidebar-action > .mc-sidebar-action-label {
+  font-size: var(--text-base);
   line-height: 1.5;
+}
+
+/* w3cH.S masks composite labels. Only plain labels get a marquee. */
+.mc-sidebar-action-label {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: clip;
+  white-space: nowrap;
+  mask-image: linear-gradient(to right, #000 calc(100% - 1rem), transparent);
+}
+
+.mc-sidebar-action-label:dir(rtl) {
+  mask-image: linear-gradient(to left, #000 calc(100% - 1rem), transparent);
 }
 
 .mc-sidebar-action[aria-current="page"] {
@@ -285,8 +304,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 }
 
 .mc-sidebar-action[aria-current="page"],
-.mc-sidebar-catalog .mc-sidebar-action:hover,
-.mc-sidebar-nav > .mc-sidebar-action:hover {
+.mc-sidebar-catalog .mc-sidebar-action:hover {
   background: var(--codex-background-secondary-ghost-hover);
 }
 
