@@ -174,23 +174,32 @@ describe("ChatPane search shortcuts", () => {
     act(() => useAppStore.setState({ pendingConversationSwitchId: "conv-next" }));
     expect(container.querySelector(".chat-pane")?.getAttribute("data-switching")).toBe("true");
     const messages = screen.getByText("messages");
+    expect(messages.closest(".chat-pane-layout")?.hasAttribute("inert")).toBe(true);
     expect(messages.closest<HTMLElement>(".chat-pane-layout")?.style.visibility).toBe("hidden");
     expect(screen.queryByRole("textbox", { name: "composer" })).toBeNull();
     expect(screen.getByRole("textbox", { hidden: true })).toBe(composer);
     expect(container.querySelector<HTMLElement>(".chat-pane-layout")?.style.visibility).toBe("hidden");
     expect(container.querySelector("aside")?.closest<HTMLElement>(".chat-pane-layout")?.style.visibility).toBe("hidden");
     const opening = screen.getByRole("status");
-    expect(opening.textContent).toContain("正在打开会话");
+    expect(opening.textContent).toContain("正在加载聊天");
     expect(opening.className).toBe("chat-pane-switch-status");
     expect(opening.parentElement?.classList.contains("chat-pane")).toBe(true);
-    expect(opening.querySelector("svg.animate-spin")?.getAttribute("aria-hidden")).toBe("true");
+    expect(opening.hasAttribute("data-thread-opening-pending")).toBe(true);
+    expect(opening.querySelector("svg.animate-spin")).toBeNull();
+    const placeholder = container.querySelector("[data-thread-opening-composer]");
+    expect(placeholder?.getAttribute("aria-hidden")).toBe("true");
+    expect(placeholder?.hasAttribute("inert")).toBe(true);
+    expect(placeholder?.querySelectorAll("button, input, [contenteditable]")).toHaveLength(0);
+    expect(placeholder?.textContent).toContain("和 MiniCode 一起工作");
     expect(useAppStore.getState().draft).toBe("Unsent prompt");
 
     act(() => useAppStore.setState({ pendingConversationSwitchId: null }));
     expect(screen.getByRole("textbox", { name: "composer" })).toBe(composer);
+    expect(messages.closest(".chat-pane-layout")?.hasAttribute("inert")).toBe(false);
     expect((composer as HTMLTextAreaElement).value).toBe("Unsent prompt");
     expect(screen.getByText("messages")).toBe(messages);
-    expect(screen.queryByText("正在打开会话…")).toBeNull();
+    expect(screen.queryByText("正在加载聊天…")).toBeNull();
+    expect(document.querySelector("[data-thread-opening-composer]")).toBeNull();
     expect(useAppStore.getState().draft).toBe("Unsent prompt");
   });
 
@@ -203,6 +212,7 @@ describe("ChatPane search shortcuts", () => {
     act(() => useAppStore.setState({ pendingConversationSwitchId: "conv-next" }));
     expect(container.querySelector<HTMLElement>(".chat-pane-layout")?.style.visibility).not.toBe("hidden");
     expect(container.querySelector(".chat-pane-switch-status")?.getAttribute("data-preview")).toBe("true");
+    expect(container.querySelector("[data-thread-opening-composer]")).toBeNull();
     expect(container.querySelector<HTMLElement>(".chat-pane-composer-region")?.inert).toBe(true);
     expect(screen.queryByRole("textbox", { name: "composer" })).toBeNull();
     expect(useAppStore.getState().conversationId).toBe("conv-chat-pane");
@@ -241,7 +251,7 @@ describe("ChatPane search shortcuts", () => {
     expect(screen.getByRole("textbox", { name: "composer" })).toBe(composer);
     expect((composer as HTMLTextAreaElement).value).toBe("未发送的草稿");
     act(() => useAppStore.setState({ pendingConversationSwitchId: "other" }));
-    expect(screen.getByRole("status").textContent).toContain("正在打开会话");
+    expect(screen.getByRole("status").textContent).toContain("正在加载聊天");
   });
 
   it.each([undefined, 7])("does not treat a missing page as empty with %s reported messages", (messageCount) => {
@@ -252,20 +262,23 @@ describe("ChatPane search shortcuts", () => {
       conversationMessages: { [id]: [] },
     });
     render(<ChatPane />);
-    expect(screen.getByRole("status").textContent).toContain("正在打开会话");
+    expect(screen.getByRole("status").textContent).toContain("正在加载聊天");
     expect(screen.queryByRole("textbox", { name: "composer" })).toBeNull();
   });
 
-  it("centers cold-loading progress in the entire chat pane while its retained composer is hidden", () => {
+  it("announces cold loading and keeps the actual composer hidden behind an inert placeholder", () => {
     useAppStore.setState({ conversationHydration: { "conv-chat-pane": { isHydrating: true, updatedAt: 1 } } });
     render(<ChatPane />);
     expect(screen.getByText("messages").closest<HTMLElement>(".chat-pane-layout")?.style.visibility).toBe("hidden");
-    expect(screen.getByRole("status").querySelector(".animate-spin")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("正在加载聊天…");
+    expect(screen.getByRole("status").querySelector(".animate-spin")).toBeNull();
+    expect(document.querySelector("[data-thread-opening-composer]")?.hasAttribute("inert")).toBe(true);
     expect(screen.queryByRole("textbox", { name: "composer" })).toBeNull();
     expect(screen.getByRole("textbox", { hidden: true })).toBeTruthy();
     act(() => useAppStore.setState({ conversationHydration: {} }));
     expect(screen.getByText("messages")).toBeTruthy();
-    expect(screen.queryByText("正在打开会话…")).toBeNull();
+    expect(screen.queryByText("正在加载聊天…")).toBeNull();
+    expect(document.querySelector("[data-thread-opening-composer]")).toBeNull();
   });
 
   it("never mounts home empty-state background particles across theme, motion, and conversation return transitions", () => {

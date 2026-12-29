@@ -66,6 +66,10 @@ const artwork = {
     "viewBox": "0 0 16 16",
     "body": "<path d=\"M6.96231 2.96214C7.16727 2.7574 7.49953 2.75742 7.7045 2.96214C7.90913 3.16712 7.9092 3.49939 7.7045 3.70433L3.93301 7.47483H13.3334C13.6232 7.47501 13.8578 7.71038 13.8578 8.00022C13.8577 8.28999 13.6232 8.52544 13.3334 8.52562H3.93301L7.7045 12.2951C7.90924 12.5001 7.90909 12.8323 7.7045 13.0373C7.49953 13.2423 7.16735 13.2422 6.96231 13.0373L2.53067 8.60667L2.47208 8.54124C2.21571 8.22666 2.21566 7.77279 2.47208 7.45823L2.53067 7.3928L6.96231 2.96214Z\" fill=\"currentColor\"/>"
   },
+  "arrow-up-md-light-16": {
+    "viewBox": "0 0 16 16",
+    "body": "<path d=\"M7.3875 3.8625c0.3375-0.3375 0.8875-0.3375 1.225 0l3.0875 3.1c0.2125 0.2 0.2125 0.5375 0 0.7375-0.2 0.2125-0.5375 0.2125-0.7375 0l-2.4375-2.4375v6.7375c0 0.2875-0.2375 0.525-0.525 0.525-0.2875 0-0.525-0.2375-0.525-0.525v-6.7375l-2.4375 2.4375c-0.2 0.2125-0.5375 0.2125-0.7375 0-0.2125-0.2-0.2125-0.5375 0-0.7375l3.0875-3.1z\" fill=\"currentColor\"/>",
+  },
   "arrow-up-lg-light-16": {
     "viewBox": "0 0 16 16",
     "body": "<path d=\"M7.45819 2.4721C7.77271 2.21556 8.22656 2.2158 8.5412 2.4721L8.60663 2.53069L13.0373 6.96233C13.2423 7.16736 13.2423 7.49949 13.0373 7.70452C12.8322 7.90905 12.5 7.90938 12.2951 7.70452L8.52557 3.93401V13.3334C8.5254 13.6232 8.29002 13.8578 8.00018 13.8578C7.71034 13.8578 7.47497 13.6232 7.47479 13.3334V3.93206L3.70429 7.70452C3.49929 7.90915 3.16702 7.90927 2.9621 7.70452C2.75738 7.49959 2.75747 7.16732 2.9621 6.96233L7.39276 2.53069L7.45819 2.4721Z\" fill=\"currentColor\"/>"
@@ -620,6 +624,7 @@ export const codexSourceIconElement = createSourceIconElementFactory(artwork);
 
 export const ArrowLeft = sourceIcon(["arrow-left-lg-light-16"], false, false);
 export const ArrowRight = sourceIcon(["arrow-left-lg-light-16"], true, false);
+export const ArrowUpMedium = sourceIcon(["arrow-up-md-light-16"], false, false);
 export const ArrowUp = sourceIcon(["arrow-up-lg-light-16", "arrow-up-lg-light-20"], false, false);
 export const ArrowDown = sourceIcon(["arrow-up-lg-light-16", "arrow-up-lg-light-20"], false, true);
 export const ArrowDownLg20 = sourceIcon(["arrow-down-lg-light-20"], false, false);

@@ -498,6 +498,7 @@
   "localConversation.forkFromOlderTurnDialog.title": "从此处创建聊天分支",
   "localConversation.forkFromOlderTurnDialog.worktree.description": "新聊天将拥有独立的工作目录",
   "localConversation.forkFromOlderTurnDialog.worktree.label": "创建新工作树",
+  "localConversation.loadingTask": "正在加载聊天…",
   "localConversation.sideChat.empty.description": "这里继续提问，不会打断主聊天",
   "localConversation.sideChat.empty.title": "侧边聊天",
   "localConversation.agentActivity.completed": "已完成",
