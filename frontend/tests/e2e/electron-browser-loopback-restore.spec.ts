@@ -6,16 +6,13 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { test as desktopTest } from "./fixtures/desktop-session";
 import { electronFrontendEnv, pythonExecutable } from "./fixtures/electron";
 
 const desktop = path.resolve(import.meta.dirname, "../../../desktop");
 const electron = createRequire(path.join(desktop, "package.json"))("electron") as string;
 
-test("a suspended manual loopback tab reaches the first restored document and reloads", async ({}, info) => {
-  test.setTimeout(90_000);
-  const profile = await mkdtemp(path.join(tmpdir(), "mc-resume-"));
-  let app: ChildProcess | undefined;
-  let browser: Browser | undefined;
+async function openLoopbackFixtures() {
   const visits = [0, 0];
   const servers = ["Restore fixture", "Sibling fixture"].map((title, index) =>
     createServer((request, response) => {
@@ -29,6 +26,28 @@ test("a suspended manual loopback tab reaches the first restored document and re
       await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
       urls.push("http://127.0.0.1:" + (server.address() as { port: number }).port + "/app");
     }
+    return { urls, visits, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+
+  async function close() {
+    for (const server of servers) {
+      server.closeAllConnections();
+      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
+}
+
+test("a suspended manual loopback tab reaches the first restored document and reloads", async ({}, info) => {
+  test.setTimeout(90_000);
+  let app: ChildProcess | undefined;
+  let browser: Browser | undefined;
+  const { urls, visits, close } = await openLoopbackFixtures();
+  let profile: string | undefined;
+  try {
+    profile = await mkdtemp(path.join(tmpdir(), "mc-resume-"));
     await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({
       localeOverride: "zh-CN", defaultTaskDirectory: profile, confirmBeforeClose: "never", miniQuickChatEnabled: false,
     }));
@@ -110,10 +129,60 @@ test("a suspended manual loopback tab reaches the first restored document and re
       app.kill("SIGTERM");
       await exited.finally(() => clearTimeout(timer));
     }
-    for (const server of servers) {
-      server.closeAllConnections();
-      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
-    }
-    await rm(profile, { recursive: true, force: true });
+    await close();
+    if (profile) await rm(profile, { recursive: true, force: true });
+  }
+});
+
+desktopTest("manual loopback history follows toolbar and menu choices between distinct origins", async ({ desktop }, info) => {
+  desktopTest.setTimeout(90_000);
+  const { app, page } = desktop;
+  const { urls, visits, close } = await openLoopbackFixtures();
+  try {
+    await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+    await page.waitForFunction(() => (window as any).__zustandStore.getState().conversationId);
+    await page.evaluate(() => (window as any).__zustandStore.getState().setRightStackTab("browser"));
+    const address = page.getByRole("textbox", { name: "搜索或输入网址", exact: true });
+    const navigation = page.getByRole("group", { name: "导航", exact: true });
+    const back = navigation.getByRole("button", { name: "返回", exact: true });
+    const forward = navigation.getByRole("button", { name: "前进", exact: true });
+    await address.fill(urls[0]);
+    await address.press("Enter");
+    await expect(page.getByRole("tab", { name: /Restore fixture/ })).toBeVisible();
+    const guest = app.context().pages().find(candidate => candidate.url() === urls[0])!;
+    const heading = guest.getByRole("heading");
+    await expect(heading).toHaveText("Restore fixture 1");
+    const documents: number[] = [];
+    guest.on("response", response => {
+      if (response.request().isNavigationRequest()) documents.push(response.status());
+    });
+    await address.fill(urls[1]);
+    await address.press("Enter");
+    await expect(heading).toHaveText("Sibling fixture 1");
+    await back.click();
+    await expect(heading).toHaveText(/^Restore fixture /);
+    const reloadedVisit = visits[0] + 1;
+    await navigation.getByRole("button", { name: "重新加载页面", exact: true }).click();
+    await expect(heading).toHaveText(`Restore fixture ${reloadedVisit}`);
+    await forward.click();
+    await expect(heading).toHaveText(/^Sibling fixture /);
+    await back.click({ button: "right" });
+    const item = page.getByRole("menuitem", { name: /Restore fixture/ });
+    await expect(item).toBeVisible();
+    await page.screenshot({ path: info.outputPath("loopback-history-menu.png") });
+    await item.click();
+    await expect(heading).toHaveText(/^Restore fixture /);
+    await forward.press("ArrowDown");
+    await page.getByRole("menuitem", { name: /Sibling fixture/ }).click();
+    await expect(heading).toHaveText(/^Sibling fixture /);
+    await expect(guest).toHaveURL(urls[1]);
+    await expect(address).toHaveValue(urls[1].slice("http://".length));
+    // A history traversal can be served from the back-forward cache. The
+    // initial navigation and explicit reload must both reach the server.
+    expect(documents.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(documents)).toEqual(new Set([200]));
+    await page.screenshot({ path: info.outputPath("loopback-history.png") });
+  } finally {
+    await close();
   }
 });
