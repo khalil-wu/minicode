@@ -21,6 +21,28 @@ def _content_text(block):
     return f"[{block.get('type', 'content')}]"
 
 
+def _permission_outcome(response, options):
+    # MiniCode may remember a decision for this session. That never authorizes
+    # an agent to store an allow/deny rule across sessions.
+    cancelled = {"outcome": "cancelled"}
+    action = response.get("action") if isinstance(response, dict) else None
+    if action in ("approve", "allow", "approve_once"):
+        kind = "allow_once"
+    elif action in ("reject", "deny", "reject_once"):
+        kind = "reject_once"
+    else:
+        return cancelled
+    if not isinstance(options, list):
+        return cancelled
+    choices = [option for option in options if isinstance(option, dict)]
+    matching = [option.get("optionId") for option in choices if option.get("kind") == kind]
+    if len(matching) != 1 or not isinstance(matching[0], str) or not matching[0].strip():
+        return cancelled
+    if sum(option.get("optionId") == matching[0] for option in choices) != 1:
+        return cancelled
+    return {"outcome": "selected", "optionId": matching[0]}
+
+
 async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_session):
     async with open_official_agent(spec) as client:
         if spec.get("provider") == "antigravity":
@@ -135,6 +157,10 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
             method, params = message.get("method"), message.get("params") or {}
             if method == "_transport/closed":
                 raise AgentProtocolError("Official ACP agent exited during the turn")
+            if ("id" in message and method == "session/request_permission"
+                    and (not session_id or params.get("sessionId") != session_id)):
+                await client.respond(message["id"], {"outcome": {"outcome": "cancelled"}})
+                return
             if params.get("sessionId", session_id) != session_id:
                 return
             if "id" in message:
@@ -143,14 +169,7 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
                     response = await await_client_response(client,
                         approve(str(tool.get("title") or tool.get("kind") or "agent_tool"),
                                 {"tool": tool, "options": params.get("options", [])}), terminal=prompt_task)
-                    allowed = response.get("action") in {"approve", "allow", "approve_once"}
-                    options = params.get("options") or []
-                    preferred_kinds = ("allow_once", "allow_always") if allowed else ("reject_once", "reject_always")
-                    option = next(
-                        (o for kind in preferred_kinds for o in options if isinstance(o, dict) and o.get("kind") == kind),
-                        None,
-                    )
-                    outcome = {"outcome": "selected", "optionId": option["optionId"]} if option else {"outcome": "cancelled"}
+                    outcome = _permission_outcome(response, params.get("options"))
                     await client.respond(message["id"], {"outcome": outcome})
                 else:
                     await client.respond(message["id"], error={"code": -32601, "message": "Client capability not advertised"})
