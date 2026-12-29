@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from runpy import run_path
 import tomllib
 
 from packaging.markers import default_environment
@@ -44,6 +45,18 @@ def test_desktop_package_includes_required_shell_modules_and_sidecar() -> None:
         assert required in build_files
 
     assert "crash-reporter.test.js" in package_json.get("scripts", {}).get("test:unit", "")
+
+
+def test_macos_backend_preflight_checks_the_selected_interpreter_and_active_dependencies() -> None:
+    verify = run_path("desktop/scripts/verify-macos-backend.py")["dependency_errors"]
+    assert not verify({"requires-python": ">=3.11", "dependencies": [
+        "packaging", "minicode-missing-fixture; sys_platform == 'unused'",
+    ]})
+    errors = verify({"requires-python": ">=999", "dependencies": ["packaging>=999", "minicode-missing-fixture"]})
+    assert len(errors) == 3
+    assert errors[0].startswith("Python >=999 (found ")
+    assert errors[1].startswith("packaging>=999 (found ")
+    assert errors[2] == "minicode-missing-fixture (missing)"
 
 
 def test_embedded_python_lock_covers_declared_windows_runtime_dependencies() -> None:

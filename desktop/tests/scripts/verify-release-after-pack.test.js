@@ -70,10 +70,13 @@ test("electron-builder and the release receipt omit local credentials and retain
     // electron-builder skips node_modules at the root of each copy source.
     "vscode-workbench/node_modules": ["@vscode/vsce-sign/package.json", "@vscode/vsce-sign/bin/vsce-sign.exe", "@vscode/vsce-sign/LICENSE.txt"],
   };
-  const resources = build.extraResources.filter(r => Object.hasOwn(keep, r.to));
+  const common = build.extraResources.filter(r => Object.hasOwn(keep, r.to));
+  const win = build.win.extraResources.filter(r => Object.hasOwn(keep, r.to));
+  const resources = [...common, ...win];
   const identity = releaseInventory(desktop, resources);
-  const config = doMergeConfigs([{ extraResources: structuredClone(resources) }]);
+  const config = doMergeConfigs([{ extraResources: structuredClone(common), win: { extraResources: structuredClone(win) } }]);
   identity.excludeLocalResources(config.extraResources);
+  identity.excludeLocalResources(config.win.extraResources);
   const privateFiles = [".env.local", "nested/.ENV", "agent/.codex/auth.json", ".minicode/state.db", ".git/config",
     "draft/config.local.toml", "nested/.npmrc", "id_ed25519", "signing/cert.PFX", "private.PEM", "user.sqlite-wal"];
   for (const { from, to } of resources) {
@@ -88,7 +91,7 @@ test("electron-builder and the release receipt omit local credentials and retain
   assert.deepEqual(Object.keys(payload).map(name => name.slice("resources/".length)).sort(), expected);
   assert.equal(Object.keys(inputs).length, expected.length + 2);
   await copyFiles(getFileMatchers(config, "extraResources", out, {
-    defaultSrc: desktop, customBuildOptions: {}, macroExpander: x => x, globalOutDir: path.join(root, "release"),
+    defaultSrc: desktop, customBuildOptions: config.win, macroExpander: x => x, globalOutDir: path.join(root, "release"),
   }));
   const copied = fs.readdirSync(out, { recursive: true }).filter(name => fs.statSync(path.join(out, name)).isFile());
   assert.deepEqual(copied.map(name => name.replaceAll("\\", "/")).sort(), expected);
@@ -96,6 +99,23 @@ test("electron-builder and the release receipt omit local credentials and retain
     const hash = require("node:crypto").createHash("sha256").update(fs.readFileSync(path.join(out, name))).digest("hex");
     assert.equal(payload["resources/" + name], hash);
   }
+});
+
+test("macOS packages do not require or copy the Windows Python and GitHub CLI distributions", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "platform-resources-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = doMergeConfigs([structuredClone(build)]);
+  const desktop = path.join(root, "desktop");
+  const output = path.join(root, "resources");
+  const names = ["github-runtime", "python-runtime"];
+  const selected = platform => getFileMatchers(config, "extraResources", output, {
+    defaultSrc: desktop, customBuildOptions: config[platform], macroExpander: x => x, globalOutDir: output,
+  }).map(item => path.basename(item.to)).filter(name => names.includes(name)).sort();
+  assert.deepEqual(selected("win"), names);
+  assert.deepEqual(selected("mac"), []);
+  const identity = releaseInventory(desktop, build.extraResources.filter(r => names.includes(r.to)));
+  fs.mkdirSync(path.join(desktop, "native"));
+  assert.deepEqual(Object.keys(identity.packageInputs("darwin").payload), []);
 });
 
 test("release inventory rejects aliases of excluded or external files", { skip: process.platform === "win32" }, t => {
