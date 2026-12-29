@@ -75,8 +75,31 @@ test("the address centers independently, reveals commands on hover and opens the
     await address.fill(host + "/draft");
     await external.hover();
     await expect(page.getByRole("tooltip")).toHaveText("在外部浏览器中打开");
-    await external.click();
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    // Renderer screenshots alone cannot show the native compositor's z-order.
+    // A tooltip crossing the toolbar boundary must remain readable over the
+    // live page, without changing the page identity or editing the draft.
+    const owner = await app.browserWindow(page);
+    const native = () => owner.evaluate((window, url) => {
+      const guest = window.contentView.children.find((child: Electron.View): child is Electron.WebContentsView =>
+        "webContents" in child && (child as Electron.WebContentsView).webContents.getURL() === url);
+      if (!guest) throw new Error("Missing browser page");
+      return { id: guest.webContents.id, visible: guest.getVisible(), ...guest.getBounds() };
+    }, url);
+    try {
+      const hint = await page.getByRole("tooltip").boundingBox();
+      const surface = await page.locator(".mc-browser-surface").boundingBox();
+      expect(hint!.y + hint!.height).toBeGreaterThan(surface!.y);
+      const snapshot = page.locator(".mc-browser-occluded-snapshot");
+      await expect(snapshot).toBeVisible();
+      await expect.poll(native).toMatchObject({ visible: false, width: 0, height: 0 });
+      const { id } = await native();
+      await external.click();
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await expect(snapshot).toHaveCount(0);
+      await expect.poll(native).toMatchObject({ id, visible: true });
+    } finally {
+      await owner.dispose();
+    }
     await expect(address).toBeFocused();
     await expect.poll(() => probe.evaluate(state => state.calls)).toEqual([url, url + "draft"]);
     await expect(guest).toHaveURL(url);

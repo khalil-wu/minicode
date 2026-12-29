@@ -231,7 +231,9 @@ function formatBrowserAnnotationCaptureError(error: unknown): string {
   return stripped;
 }
 
-const RENDERER_OVERLAYS = '[role="menu"], [role="listbox"], [role="dialog"], .toast-container, .mc-browser-diagnostic-page, .mc-browser-zoom-banner, .mc-browser-download-peek, .mc-browser-cua-pip-popover';
+// Only a painted tooltip can obscure the guest. Accessible descriptions
+// with role="tooltip" alone must not trigger an offscreen capture.
+const RENDERER_OVERLAYS = '[role="menu"], [role="listbox"], [role="dialog"], .mc-tip-bubble, .toast-container, .mc-browser-diagnostic-page, .mc-browser-zoom-banner, .mc-browser-download-peek, .mc-browser-cua-pip-popover';
 const COMPOSER_REGION = ".chat-pane-composer-region";
 const FLOATING_COMPOSER = `.workbench-primary[data-floating="true"] ${COMPOSER_REGION}`;
 const SIDEBAR_RESIZE_TARGET = ".mc-sidebar-right-resize-target";

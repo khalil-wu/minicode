@@ -2188,6 +2188,31 @@ describe("BrowserPanel", () => {
     expect(runtimeMocks.create).not.toHaveBeenCalled();
   });
 
+  it("only yields the guest to a painted hint that actually overlaps the surface", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("mc-tip-bubble")) {
+        return new DOMRect(700, this.dataset.overlap ? 136 : 120, 120, 30);
+      }
+      return new DOMRect(700, 150, 300, 600);
+    });
+    runtimeMocks.list.mockResolvedValueOnce([page("hint-page", "Target page", "https://example.com/", true)]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Target page" });
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ width: 300, height: 600 })));
+    const outside = render(<span role="tooltip" className="mc-tip-bubble">Outside</span>);
+    await act(async () => {});
+    expect(runtimeMocks.capture).not.toHaveBeenCalled();
+    outside.unmount();
+    const inside = render(<span role="tooltip" className="mc-tip-bubble" data-overlap="yes">Inside</span>);
+    await waitFor(() => expect(runtimeMocks.capture).toHaveBeenCalledExactlyOnceWith({
+      id: "hint-page", conversationId: "conv-browser", expectedUrl: "https://example.com/", purpose: "occlusion",
+    }));
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ width: 0, height: 0 })));
+    inside.unmount();
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ width: 300, height: 600 })));
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+  });
+
   it("does not occlude or capture the native view when only a tooltip renders", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(700, 150, 300, 600));
     runtimeMocks.list.mockResolvedValueOnce([page("tooltip-owner", "Tooltip page", "https://example.com/", true)]);
