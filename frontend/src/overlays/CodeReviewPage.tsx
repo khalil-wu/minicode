@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -214,7 +214,8 @@ export function CodeReviewPage({
   const [selectedNumber, setSelectedNumber] = useState<number | null>(
     route.initialNumber ?? route.prRef?.number ?? null,
   );
-  const [detail, setDetail] = useState<WorkspacePullRequestDetail | null>(null);
+  const [loadedDetail, setDetail] = useState<WorkspacePullRequestDetail | null>(null);
+  const [loadedIdentity, setLoadedIdentity] = useState<string>();
   const [observedHeadSha, setObservedHeadSha] = useState<string | undefined>(undefined);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
@@ -270,6 +271,13 @@ export function CodeReviewPage({
   const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pageRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  // App retains this route to preserve edits. A completed mutation can still
+  // invoke a refresh callback from the previous render after the user leaves.
+  const visibleRef = useRef(route.open);
+  useLayoutEffect(() => {
+    visibleRef.current = route.open;
+    return () => { visibleRef.current = false; };
+  }, [route.open]);
 
   // Sync incoming route updates (essential when CodeReviewPage stays mounted across open/close in App.tsx)
   useEffect(() => {
@@ -371,6 +379,12 @@ export function CodeReviewPage({
     return undefined;
   }, [provider, gitlabHost, matchingNavigationRef, selectedNumber]);
 
+  // The retained page can change workspace while hidden. Never bind a
+  // previous workspace's review or linked transcript to that new identity.
+  const detailIdentitySig = JSON.stringify([provider, requestDetailTarget?.host, requestDetailTarget?.owner,
+    requestDetailTarget?.repo, workingDirectory, selectedNumber]);
+  const detail = loadedIdentity === detailIdentitySig ? loadedDetail : null;
+
   // Locked target identity derived from the verified loaded detail (used for ALL write mutations)
   const lockedDetailTarget = useMemo<PullRequestTargetIdentity | undefined>(() => {
     if (!detail || detail.verifiedRemote === false) return undefined;
@@ -460,10 +474,12 @@ export function CodeReviewPage({
   );
 
   const loadList = useCallback(async () => {
+    if (!visibleRef.current) return;
     listAbortRef.current?.abort();
     const requestSeq = ++listSeqRef.current;
     const hasExplicitTarget = Boolean(listTarget?.owner && listTarget?.repo);
     if (!workingDirectory && !hasExplicitTarget) {
+      setListLoading(false);
       setItems([]);
       setListError("");
       setEmptyReason(tr("请先选择或打开一个工作区目录"));
@@ -509,12 +525,14 @@ export function CodeReviewPage({
   }, [workingDirectory, stateFilter, listTarget, provider, gitlabHost, isEn, tr, route.initialNumber]);
 
   useEffect(() => {
+    if (!route.open) return;
     void loadList();
     return () => { listAbortRef.current?.abort(); };
-  }, [loadList]);
+  }, [route.open, loadList]);
 
   const loadDetail = useCallback(
     async (options?: { preserveObservedHead?: boolean; resetCurrent?: boolean }) => {
+      if (!visibleRef.current) return;
       detailAbortRef.current?.abort();
       const requestSeq = ++detailSeqRef.current;
       const hasExplicitTarget = Boolean(requestDetailTarget?.owner && requestDetailTarget?.repo);
@@ -601,6 +619,7 @@ export function CodeReviewPage({
         const effectivePendingNodeId = remotePending?.nodeId ?? storedPending?.nodeId ?? null;
         const effectiveSummary = storedPending?.summary || remotePending?.body || "";
 
+        setLoadedIdentity(detailIdentitySig);
         setDetail(res);
         setObservedHeadSha((prev) => {
           if (options?.preserveObservedHead && prev) return prev;
@@ -622,16 +641,21 @@ export function CodeReviewPage({
         setDetailLoading(false);
       }
     },
-    [workingDirectory, selectedNumber, provider, requestDetailTarget, isEn, editingDescription],
+    [workingDirectory, selectedNumber, provider, requestDetailTarget, isEn, editingDescription, detailIdentitySig],
   );
 
   // Reload detail whenever target identity changes
-  const detailIdentitySig = `${provider}:${requestDetailTarget?.host ?? ""}:${requestDetailTarget?.owner ?? ""}:${requestDetailTarget?.repo ?? ""}:${workingDirectory}:${selectedNumber ?? ""}`;
   useEffect(() => {
-    void loadDetail({ preserveObservedHead: false, resetCurrent: true });
+    if (!route.open) return;
+    const sameTarget = loadedIdentity === detailIdentitySig;
+    // Resume an interrupted read, but keep an already loaded review and its
+    // unsent edits when returning to the same pull request.
+    if (!detail || detailLoading) {
+      void loadDetail({ preserveObservedHead: sameTarget, resetCurrent: !sameTarget });
+    }
     return () => { detailAbortRef.current?.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detailIdentitySig]);
+  }, [route.open, detailIdentitySig]);
 
   const handleRefreshAll = useCallback(async () => {
     await Promise.all([
@@ -695,7 +719,7 @@ export function CodeReviewPage({
 
   // Resolve persisted linked review thread per PR identity (FE-023)
   const associatedThreads = useMemo(() => {
-    if (!detail) return [];
+    if (!route.open || !detail) return [];
     const numPrefix = provider === "gitlab" ? "!" : "#";
     const numToken = `${numPrefix}${detail.number}`;
     const resourceIdentity = buildPullRequestResourceIdentity(effectiveTargetForKey, detail.number, workingDirectory);
@@ -715,9 +739,10 @@ export function CodeReviewPage({
       .slice(0, 8)
       .map((c) => ({ id: c.id, title: c.title || c.id }));
     return matched;
-  }, [conversations, detail, provider, effectiveTargetForKey, workingDirectory, linkedThreadId]);
+  }, [route.open, conversations, detail, provider, effectiveTargetForKey, workingDirectory, linkedThreadId]);
 
   useEffect(() => {
+    if (!route.open) return;
     if (!prKey || !detail) {
       setLinkedThreadId(null);
       return;
@@ -743,17 +768,17 @@ export function CodeReviewPage({
       }
     }
     setLinkedThreadId(null);
-  }, [prKey, detail, conversations, effectiveTargetForKey, workingDirectory]);
+  }, [route.open, prKey, detail, conversations, effectiveTargetForKey, workingDirectory]);
 
   // Live subscription to the real linked conversation transcript & streaming status (FE-023)
   const linkedThreadMessages: ChatMessage[] = useAppStore((s) => {
-    if (!linkedThreadId) return EMPTY_MESSAGES;
+    if (!route.open || !linkedThreadId) return EMPTY_MESSAGES;
     return s.conversationId === linkedThreadId
       ? s.messages
       : (s.conversationMessages[linkedThreadId] ?? EMPTY_MESSAGES);
   });
   const linkedThreadStreaming = useAppStore((s) => {
-    if (!linkedThreadId) return false;
+    if (!route.open || !linkedThreadId) return false;
     return s.conversationId === linkedThreadId
       ? s.isStreaming
       : Boolean(s.conversationStreaming[linkedThreadId]);
@@ -765,7 +790,10 @@ export function CodeReviewPage({
 
   // Hydrate existing linked thread messages when switching back to a previously bound PR thread
   useEffect(() => {
-    if (!linkedThreadId) return;
+    if (!route.open || !prKey || !linkedThreadId) {
+      setLoadingLinkedTranscript(false);
+      return;
+    }
     const state = useAppStore.getState();
     const existing = state.conversationId === linkedThreadId
       ? state.messages
@@ -788,7 +816,7 @@ export function CodeReviewPage({
         if (!controller.signal.aborted) setLoadingLinkedTranscript(false);
       });
     return () => { controller.abort(); };
-  }, [linkedThreadId]);
+  }, [route.open, prKey, linkedThreadId]);
 
   const buildLinkedChatBackendPrompt = useCallback((trimmedPrompt: string): string => {
     const numPrefix = effectiveTargetForKey.provider === "gitlab" ? "!" : "#";
