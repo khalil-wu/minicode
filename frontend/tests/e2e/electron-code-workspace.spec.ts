@@ -70,6 +70,9 @@ test("native Code workspace opens the selected folder, saves, undoes and closes 
     await writeFile(info.outputPath(name + ".png"), Buffer.from(png, "base64"));
   };
   const readme = '.explorer-folders-view .monaco-list-row[aria-label="README.md"]';
+  await expect.poll(() => inspect(() => !!document.querySelector('.explorer-folders-view [role="tree"], .explorer-folders-view [role="treegrid"]'))).toBe(true);
+  const composer = page.getByRole("textbox", { name: "消息输入", exact: true });
+  await composer.fill("Keep the chat visible after closing code.");
   await snapshot("explorer");
   await click(readme);
   const editor = await sourceEditor(app, page, file);
@@ -91,6 +94,7 @@ test("native Code workspace opens the selected folder, saves, undoes and closes 
     await snapshot("saved");
     const tabs = () => inspect(() => document.querySelectorAll(".part.editor .tab").length);
     await expect.poll(tabs).toBe(1);
+    await expect.poll(() => inspect(() => document.querySelector(".part.editor .tab.active .label-name")?.textContent)).toBe("README.md");
     await click(".part.editor .tab.active .tab-actions .action-label");
     await expect.poll(tabs).toBe(0);
     await expect.poll(() => page.evaluate(() => {
@@ -98,7 +102,10 @@ test("native Code workspace opens the selected folder, saves, undoes and closes 
       return { focused: state.panelSlots.find((slot: any) => slot.focused)?.kind,
         tabs: state.editorTabs.length, conversation: state.conversationId, mode: state.appMode };
     })).toEqual({ focused: "chat", tabs: 0, conversation, mode: "code" });
-    await expect(page.getByRole("textbox", { name: "消息输入" })).toBeVisible();
+    await expect(composer).toBeVisible();
+    await expect(composer).toHaveText("Keep the chat visible after closing code.");
+    await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().panelSlots
+      .map((slot: any) => slot.kind))).toEqual(["chat", "editor"]);
     await page.screenshot({ path: info.outputPath("last-close.png") });
     await click(readme);
     await expect.poll(content, { timeout: 15_000 }).toBe(saved.trimEnd());

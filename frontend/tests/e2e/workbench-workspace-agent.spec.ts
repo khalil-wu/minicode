@@ -491,7 +491,17 @@ test.describe("Workbench workspace and chat continuity", () => {
       const state = (window as any).__zustandStore.getState();
       return { root: state.conversations.find((item: any) => item.id === "conv-workbench")?.workspaceRoot, history: state.conversationMessages["conv-workbench"]?.[0]?.content, count: state.messages.length };
     })).toEqual({ root: "C:/Alpha", history: "Keep Alpha history", count: 0 });
-    await expect(page.getByRole("tree", { name: "文件资源管理器" })).toBeVisible();
+    // Explorer lives in a child WebContentsView. The real tree and its file click are exercised
+    // in electron-code-workspace.spec.ts. This web fixture has no native VS Code bridge.
+    const host = page.locator('[data-source-workbench="vscode"]');
+    await expect(host).toBeVisible();
+    await expect(host).toHaveAttribute("data-source-status", "unavailable");
+    await expect(host.getByRole("status")).toContainText("完整 VS Code 工作台尚未准备就绪");
+    await page.getByRole("button", { name: "切换工作模式", exact: true }).click();
+    const menu = page.getByRole("menu", { name: "工作模式" });
+    await expect(menu.getByRole("menuitem", { name: "Code", exact: true })).toHaveAttribute("aria-current", "true");
+    await menu.getByRole("menuitem", { name: "MiniCode", exact: true }).click();
+    await expect(host).toHaveCount(0);
 
     await page.getByRole("list", { name: "最近聊天", exact: true })
       .getByRole("button", { name: "New chat", exact: true }).click();
@@ -500,7 +510,9 @@ test.describe("Workbench workspace and chat continuity", () => {
     await page.getByRole("button", { name: "新聊天", exact: true }).click();
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore.getState().activeConversationDraftId))).toBe(true);
     const composer = page.locator(".composer-input-region").getByRole("textbox", { name: "消息输入", exact: true });
+    await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().currentModel)).toBe("gpt-5");
     await composer.fill("Update the README for private beta.");
+    await expect(page.getByRole("button", { name: "发送", exact: true })).toBeEnabled();
     await composer.press("Enter");
 
     await expect(page.getByRole("region", { name: "助手回复" })).toContainText(
@@ -586,30 +598,12 @@ test.describe("Workbench workspace and chat continuity", () => {
     expect(mobileComposerBox!.width).toBeLessThanOrEqual(390 - 24);
   });
 
-  test("closing the last code tab returns to chat instead of blanking the conversation UI", async ({ page }) => {
-    await page.evaluate(({ workspacePath, readmePath }) => {
+  test("Code without a native workbench keeps chat and drafts across retry and sidebar toggles", async ({ page }, info) => {
+    await page.evaluate(workspacePath => {
       const store = (window as any).__zustandStore;
       store.setState({
         appMode: "code",
         workingDirectory: workspacePath,
-        panelSlots: [
-          { id: "main-chat", kind: "chat", label: "Chat", size: 1, focused: false, maximized: false },
-          { id: "editor-test", kind: "editor", label: "README.md", size: 1, focused: true, maximized: false },
-        ],
-        editorTabs: [
-          {
-            path: "README.md",
-            content: "# MiniCode\n",
-            original: "# MiniCode\n",
-            contentHash: "readme-hash",
-            loading: false,
-            error: null,
-            largeFile: false,
-            loadWarning: null,
-          },
-        ],
-        activeTabPath: "README.md",
-        activeEditorPath: "README.md",
         messages: [
           {
             id: "user-before-editor",
@@ -621,22 +615,24 @@ test.describe("Workbench workspace and chat continuity", () => {
         ],
         isStreaming: false,
       });
-    }, { workspacePath, readmePath });
+    }, workspacePath);
 
-    const closeTab = page.getByRole("button", { name: "关闭 README.md", exact: true });
-    await expect(closeTab).toBeVisible({ timeout: 5000 });
-    await closeTab.click();
-
-    await expect.poll(() =>
-      page.evaluate(() => (window as any).__zustandStore?.getState().panelSlots.map((slot: any) => slot.kind)),
-    ).toEqual(["chat", "editor"]);
-    await expect.poll(() => page.evaluate(() => {
-      const state = (window as any).__zustandStore?.getState();
-      return {
-        active: state.panelSlots.find((slot: any) => slot.focused)?.kind,
-        tabs: state.editorTabs.length,
-      };
-    })).toEqual({ active: "chat", tabs: 0 });
+    const host = page.locator('[data-source-workbench="vscode"]');
+    const chat = page.getByRole("complementary", { name: "MiniCode" });
+    const input = chat.getByRole("textbox", { name: "消息输入", exact: true });
+    await expect(host).toHaveAttribute("data-source-status", "unavailable");
+    await expect(chat).toContainText("Keep the chat visible after closing code.");
+    await input.fill("Unsent workbench draft");
+    await host.getByRole("button", { name: "重试" }).click();
+    await expect(host.getByRole("status")).toContainText("完整 VS Code 工作台尚未准备就绪");
+    await expect(input).toHaveText("Unsent workbench draft");
+    await page.getByRole("button", { name: "关闭右侧栏", exact: true }).click();
+    await expect(chat).toBeHidden();
+    await expect(host).toBeVisible();
+    await page.getByRole("button", { name: "打开右侧栏", exact: true }).click();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveText("Unsent workbench draft");
+    await page.screenshot({ path: info.outputPath("workbench-restored-chat.png") });
     await expect(page.getByText("Keep the chat visible after closing code.")).toBeVisible();
     await expect(page.locator(".composer-input-region").getByRole("textbox", { name: "消息输入", exact: true })).toBeVisible();
   });
