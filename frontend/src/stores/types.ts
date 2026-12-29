@@ -519,7 +519,7 @@ export interface UISlice {
   settingsTab: SettingsTab;
   modelsOpen: boolean;
   modelsSearchTarget: string | null;
-  browserSettingsSection: "general" | "history" | "downloads" | "passwords" | "contacts" | "sites" | "extensions";
+  browserSettingsSection: "general" | "link-destinations" | "history" | "downloads" | "passwords" | "contacts" | "sites" | "extensions";
   setBrowserSettingsSection: (section: UISlice["browserSettingsSection"]) => void;
   shortcutsHelpOpen: boolean;
   quickOpenVisible: boolean;

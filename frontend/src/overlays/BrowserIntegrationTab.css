@@ -105,8 +105,8 @@
 
 /* hVgX.P → yq7A.J wraps P5rv.s in the sticky area above yPHX.X.Header. */
 .settings-center .settings-browser-history { display: flex; flex-direction: column; gap: 0; min-width: 0; }
-.settings-browser-history > header.settings-page-heading { padding-bottom: 32px; }
-.settings-browser-history .settings-page-heading h1 { margin: 0; }
+:is(.settings-browser-history, .settings-browser-destinations) > header.settings-page-heading { margin: 0; padding-bottom: 32px; }
+:is(.settings-browser-history, .settings-browser-destinations) .settings-page-heading h1 { margin: 0; }
 .settings-history-sticky {
   position: sticky;
   top: calc(-1 * var(--padding-panel));

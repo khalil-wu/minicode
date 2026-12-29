@@ -531,15 +531,17 @@ it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: localizes all 4 browser prefe
 
     // 1. urlOpenTarget (zh-CN)
     fireEvent.click(screen.getByRole("button", { name: /^网页 URL 和链接打开位置/ }));
-    fireEvent.click(screen.getByRole("option", { name: "MiniCode" }));
-    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存网页 URL 打开位置", "error"));
+    fireEvent.click(screen.getByRole("button", { name: /^Default/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "MiniCode" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存网页链接的打开位置设置", "error"));
     expect(preferenceUpdate).toHaveBeenLastCalledWith({ urlOpenTarget: "in-app-browser" }, { silent: true, rethrow: true });
+    fireEvent.click(screen.getByRole("button", { name: "返回", exact: true }));
 
     // 2. localUrlOpenTarget (zh-CN)
     expect(screen.getByText("本地开发站点默认打开位置")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^本地 URL 打开位置/ }));
-    fireEvent.click(screen.getByRole("option", { name: "默认浏览器" }));
-    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存本地 URL 打开位置", "error"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "默认浏览器" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存本地 URL 的打开位置设置", "error"));
 
     // 3. showFullUrl (zh-CN)
     expect(screen.getByText("在地址栏中显示路径、查询参数和片段")).toBeTruthy();
@@ -566,11 +568,13 @@ it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: localizes all 4 browser prefe
     view.rerender(<LanguageProvider locale="en-US"><BrowserIntegrationTab /></LanguageProvider>);
 
     fireEvent.click(screen.getByRole("button", { name: /^Web URL and link open destination/ }));
-    fireEvent.click(screen.getByRole("option", { name: "MiniCode" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Default/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "MiniCode" }));
     await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("Could not save web URL open destination", "error"));
+    fireEvent.click(screen.getByRole("button", { name: "Back", exact: true }));
 
     fireEvent.click(screen.getByRole("button", { name: /^Local URL open destination/ }));
-    fireEvent.click(screen.getByRole("option", { name: "Default browser" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Default browser" }));
     await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("Could not save local URL open destination", "error"));
 
     fireEvent.click(screen.getByRole("switch", { name: "Show full URL" }));
@@ -634,12 +638,14 @@ it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: re-selecting the already-sele
 
     // 1. Re-select already-selected urlOpenTarget ("Default browser" / external-browser)
     fireEvent.click(screen.getByRole("button", { name: /^Web URL and link open destination/ }));
-    fireEvent.click(screen.getByRole("option", { name: "Default browser" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Default/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Default browser" }));
     expect(preferenceUpdate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Back", exact: true }));
 
     // 2. Re-select already-selected localUrlOpenTarget ("MiniCode" / in-app-browser)
     fireEvent.click(screen.getByRole("button", { name: /^Local URL open destination/ }));
-    fireEvent.click(screen.getByRole("option", { name: "MiniCode" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "MiniCode" }));
     expect(preferenceUpdate).not.toHaveBeenCalled();
 
     // 3. Re-select already-selected annotationScreenshotsMode ("Always include" / always)
@@ -651,7 +657,8 @@ it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: re-selecting the already-sele
     // 4. Selecting a different value still persists normally.
     preferenceUpdate.mockResolvedValueOnce({ ...preferenceState.current, urlOpenTarget: "in-app-browser" });
     fireEvent.click(screen.getByRole("button", { name: /^Web URL and link open destination/ }));
-    fireEvent.click(screen.getByRole("option", { name: "MiniCode" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Default/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "MiniCode" }));
     await waitFor(() => expect(preferenceUpdate).toHaveBeenCalledExactlyOnceWith({ urlOpenTarget: "in-app-browser" }, { silent: true, rethrow: true }));
   } finally {
     toastSpy.mockRestore();

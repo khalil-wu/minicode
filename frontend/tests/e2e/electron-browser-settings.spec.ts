@@ -79,3 +79,86 @@ test("browser settings search reveals and focuses the matching download row", as
   await page.keyboard.press("Escape");
   await expect(manage).toBeVisible();
 });
+
+test("link destinations, local URLs, address display and the external shortcut persist independently", async ({ desktop }) => {
+  test.setTimeout(90_000);
+  const page = desktop.page;
+  const file = path.join(desktop.profile, "desktop-preferences.json");
+  const readPreferences = async () => JSON.parse(await readFile(file, "utf8"));
+  const settings = await openBrowserSettings(page);
+  const manage = settings.getByRole("button", { name: /^网页 URL 和链接打开位置/ });
+  const local = settings.getByRole("button", { name: /^本地 URL 打开位置/ });
+  const showFull = settings.getByRole("switch", { name: "显示完整 URL" });
+  await expect(local).toHaveText("MiniCode");
+  await expect(showFull).not.toBeChecked();
+  await manage.click();
+  const child = page.getByRole("region", { name: "Link open destinations" });
+  const web = child.getByRole("button", { name: /^Default/ });
+  await expect(web).toHaveText("默认浏览器");
+  await web.click();
+  await expect(page.getByRole("menuitem")).toHaveText(["MiniCode", "默认浏览器"]);
+  await page.keyboard.press("Escape");
+  await expect(web).toBeFocused();
+  await expect(web).toHaveText("默认浏览器");
+  await web.press("ArrowDown");
+  await page.keyboard.press("Home");
+  await expect(page.getByRole("menuitem", { name: "MiniCode" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(web).toHaveText("MiniCode");
+  await expect.poll(readPreferences).toMatchObject({ urlOpenTarget: "in-app-browser" });
+  await page.keyboard.press("Escape");
+  await expect(manage).toBeVisible();
+  await local.click();
+  await page.getByRole("menuitem", { name: "默认浏览器" }).click();
+  await expect(local).toHaveText("默认浏览器");
+  await showFull.click();
+  await expect(showFull).toBeChecked();
+  const sidebar = page.locator(".settings-workspace-sidebar");
+  const search = sidebar.getByRole("searchbox");
+  await search.fill("网页 URL 和链接打开位置");
+  await sidebar.locator(".settings-search-result").filter({ hasText: "网页 URL 和链接打开位置" }).click();
+  await expect(child.getByRole("heading", { name: "Link open destinations" })).toBeFocused();
+  await expect(web).toHaveText("MiniCode");
+  await page.getByRole("navigation", { name: "面包屑导航" }).getByRole("button", { name: "浏览器" }).click();
+  await expect(local).toHaveText("默认浏览器");
+  await search.fill("在默认浏览器中打开网页链接");
+  await sidebar.locator(".settings-search-result").filter({ hasText: "在默认浏览器中打开网页链接" }).click();
+  const shortcut = page.locator("#keyboard-shortcut-external-browser-link");
+  await expect(shortcut).toBeFocused();
+  await shortcut.getByRole("button").click();
+  await page.getByRole("menuitemradio", { name: /^(⌥|Alt)\+单击$/ }).click();
+  await expect.poll(readPreferences).toMatchObject({
+    urlOpenTarget: "in-app-browser", localUrlOpenTarget: "external-browser",
+    showFullUrl: true, externalBrowserLinkShortcut: "alt",
+  });
+
+  const reopened = await desktop.restart();
+  const restored = await openBrowserSettings(reopened);
+  await expect(restored.getByRole("button", { name: /^本地 URL 打开位置/ })).toHaveText("默认浏览器");
+  await expect(restored.getByRole("switch", { name: "显示完整 URL" })).toBeChecked();
+  await restored.getByRole("button", { name: /^网页 URL 和链接打开位置/ }).click();
+  await expect(reopened.locator("#browser-web-default button")).toHaveText("MiniCode");
+  await reopened.locator(".settings-panel-toolbar").getByRole("button", { name: "返回", exact: true }).click();
+  await expect(restored).toBeVisible();
+  await reopened.locator('button[data-settings-panel="shortcuts"]').click();
+  await expect(reopened.locator("#keyboard-shortcut-external-browser-link button")).toHaveText(/^(⌥|Alt)\+单击$/);
+});
+
+test("browser deep links switch between the default and local URL rows without duplicate landmarks", async ({ desktop: { page } }) => {
+  const open = async (path: string) => {
+    const accepted = await page.evaluate(path =>
+      (window as any).__MINICODE_RUNTIME__.desktop.openDeepLink("minicode://settings/browser-use" + path), path);
+    expect(accepted).toBe(true);
+  };
+  await open("/link-destinations#browser-web-default");
+  await expect(page.locator("#browser-web-default")).toBeFocused();
+  await expect(page.getByRole("region", { name: "Link open destinations" })).toHaveCount(1);
+  await open("#browser-local-url-target");
+  await expect(page.locator("#browser-local-url-target")).toBeFocused();
+  await page.getByRole("button", { name: "管理浏览历史", exact: true }).click();
+  await expect(page.getByRole("region", { name: "浏览历史记录", exact: true })).toHaveCount(1);
+  await open("/link-destinations");
+  await expect(page.locator("#browser-web-default button")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#browser-local-url-target")).toBeVisible();
+});

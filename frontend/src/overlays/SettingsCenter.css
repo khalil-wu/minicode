@@ -374,7 +374,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 .settings-page-heading-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .settings-page-header .settings-page-heading-actions { min-height: 60px; padding-block: 12px; box-sizing: border-box; }
 .settings-page-heading-actions:empty { display: none; }
-.settings-center-main:has(.settings-tab-pane:not([hidden]) :is(.settings-browser-history, .settings-browser-personal-data)) > .settings-page-header { display: none; }
+.settings-center-main:has(.settings-tab-pane:not([hidden]) :is(.settings-browser-history, .settings-browser-destinations, .settings-browser-personal-data)) > .settings-page-header { display: none; }
 .settings-center-main:has(.settings-tab-pane:not([hidden]) .personalization-instructions-page) > .settings-page-header { display: none; }
 .settings-browser-history { display: grid; gap: 22px; }
 .settings-browser-history .settings-page-heading { margin: 0; }

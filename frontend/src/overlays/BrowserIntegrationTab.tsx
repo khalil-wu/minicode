@@ -7,6 +7,7 @@ import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { BrowserHistorySettings, BrowserDownloadHistory } from "./BrowserHistorySettings";
+import { BrowserLinkDestinations, BrowserLinkRows } from "./BrowserLinkSettings";
 import { clearBrowserData } from "../lib/browser-data";
 import {
   BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
@@ -96,8 +97,8 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
     return t("无法保存浏览器设置。");
   };
   const formatPreferenceSaveError = (patch: DesktopPreferencesPatch): string => {
-    if ("urlOpenTarget" in patch) return t("无法保存网页 URL 打开位置");
-    if ("localUrlOpenTarget" in patch) return t("无法保存本地 URL 打开位置");
+    if ("urlOpenTarget" in patch) return formatMessage({ id: "settings.general.openLinkInTargetPreference.saveError" });
+    if ("localUrlOpenTarget" in patch) return formatMessage({ id: "settings.browserUse.localUrlOpenTarget.saveError" });
     if ("annotationScreenshotsMode" in patch) return t("无法保存批注截图偏好");
     if ("showFullUrl" in patch) return t("无法保存完整网址设置");
     return t("无法保存浏览器设置。");
@@ -163,6 +164,10 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
       </Suspense>
     );
   }
+  if (section === "link-destinations") return <BrowserLinkDestinations
+    active={active} preferences={preferences} error={preferencesError} update={updatePreference}
+    panelToolbar={panelToolbar} onBack={() => setSection("general")}
+  />;
   if (section === "history") return <BrowserHistorySettings active={active} panelToolbar={panelToolbar} onBack={() => setSection("general")} onClear={clearBrowserData} />;
   if (section === "downloads") return <BrowserDownloadHistory active={active} panelToolbar={panelToolbar} onBack={() => setSection("general")} />;
   if (section === "extensions") return <BrowserExtensionsSettings onBack={() => setSection("general")} />;
@@ -188,7 +193,7 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
       </div>
       <div className="settings-card">
         {preferences && <>
-          {([['urlOpenTarget', t("网页 URL 和链接打开位置"), undefined], ['localUrlOpenTarget', t("本地 URL 打开位置"), t("本地开发站点默认打开位置")]] as const).map(([key, label, description]) => <div key={key} className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{label}</div>{description && <div className="settings-row-description">{description}</div>}{key === "urlOpenTarget" && <div className="settings-row-description"><span>{locale === "en-US" ? "Pull request and review links can be configured in " : "PR 与代码评审链接打开偏好可在 "}</span><button type="button" className="settings-inline-link" onClick={() => useAppStore.getState().setSettingsTab("codeReview")}>{locale === "en-US" ? "Code Review settings" : "代码评审设置"}</button>{locale === "en-US" ? "." : " 中调整。"}</div>}</div><SelectMenu ariaLabel={label} className="settings-select settings-select-regular" align="end" value={preferences[key]} onValueChange={value => updatePreference({ [key]: value as typeof preferences[typeof key] })}><option value="external-browser">{t("默认浏览器")}</option><option value="in-app-browser">MiniCode</option></SelectMenu></div>)}
+          <BrowserLinkRows preferences={preferences} update={updatePreference} onManage={() => setSection("link-destinations")} />
           <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("显示完整 URL")}</div><div className="settings-row-description">{t("在地址栏中显示路径、查询参数和片段")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("显示完整 URL")} aria-checked={preferences.showFullUrl} data-active={preferences.showFullUrl} onClick={() => updatePreference({ showFullUrl: !preferences.showFullUrl })}><span /></button></div>
         </>}
         <div className="settings-row">

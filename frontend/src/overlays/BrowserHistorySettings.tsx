@@ -55,7 +55,7 @@ function toggleDay(days: Set<string> | null, day: string, first?: string) {
 }
 
 // T0yn.I → XYv8.u + fcHg.V. Both enabled controls return to the browser page.
-function HistoryToolbar({ active, panelToolbar, onBack, current }: Navigation & { current: string }) {
+export function BrowserSettingsToolbar({ active, panelToolbar, onBack, current }: Navigation & { current: string }) {
   const { t, formatMessage } = useI18n();
   if (!active) return null;
   const back = formatMessage({ id: "settings.browserUse.browserSettings.navigation.back" });
@@ -96,7 +96,7 @@ function HistoryPage({
   const searchLabel = message("search");
   const emptyKey = search.length > 0 ? "noResults" : downloads ? "empty" : "emptyBySource";
   return <section className={downloads ? "settings-browser-history settings-browser-download-history" : "settings-browser-history"} aria-label={title}>
-    <HistoryToolbar {...navigation} current={message("breadcrumb.current")} />
+    <BrowserSettingsToolbar {...navigation} current={message("breadcrumb.current")} />
     <header className="settings-page-heading">
       <div className="settings-page-heading-copy">
         <h1 id="browser-history-title">{title}</h1>

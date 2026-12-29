@@ -27,7 +27,7 @@ import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
 import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
-import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
+import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isBrowserLinkDestination, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
 import { NUMBER_SHORTCUT_GROUPS, numberGroupSettingId } from "../lib/shortcut-navigation";
@@ -469,6 +469,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
         setSearchTarget(null);
         setInstructionsRequest(seq => seq + 1);
         return;
+      } else if (intent.section === "browser" && subpath === "link-destinations") {
+        setExtraSection(null);
+        useAppStore.getState().setBrowserSettingsSection("link-destinations");
       } else if (intent.section === "browser" && subpath === "bookmarks") {
         setExtraSection(null);
         setBrowserBookmarksDeepLinkSeq((seq) => seq + 1);
@@ -507,6 +510,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
         }
         const entry = intent.hash && SETTINGS_OPTIONS.find(option => option.tab === intent.section && option.settingId === anchor);
         if (entry) {
+          if (entry.tab === "browser") {
+            useAppStore.getState().setBrowserSettingsSection(isBrowserLinkDestination(anchor) ? "link-destinations" : "general");
+          }
           if (!isRemoteSettingsHost || anchor !== STORAGE_SETTINGS.cleanup.settingId) {
             if (entry.tab === "shortcuts") setShortcutNavigationKey(key => key + 1);
             setSearchTarget({ tab: entry.tab, title: entry.title, sourceTitle: entry.title, settingId: anchor });
@@ -537,10 +543,12 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const [pluginImportRequest, setPluginImportRequest] = useState<{ seq: number; mode: "folder" | "archive" } | null>(null);
   const [mcpEditorRequest, setMcpEditorRequest] = useState(0);
   const pagePositions = useRef(new Map<Tab, number>());
-  const historySubpage = activeTab === "browser" && (browserSettingsSection === "history" || browserSettingsSection === "downloads");
+  const browserSubpage = activeTab === "browser" && (
+    browserSettingsSection === "history" || browserSettingsSection === "downloads" || browserSettingsSection === "link-destinations"
+  );
   useLayoutEffect(() => {
-    if (contentRef.current) contentRef.current.scrollTop = historySubpage ? 0 : pagePositions.current.get(activeTab) || 0;
-  }, [activeTab, historySubpage]);
+    if (contentRef.current) contentRef.current.scrollTop = browserSubpage ? 0 : pagePositions.current.get(activeTab) || 0;
+  }, [activeTab, browserSubpage]);
   const [visitedTabs, setVisitedTabs] = useState<Tab[]>([activeTab]);
   useEffect(() => {
     if (!settingsOpen) return;
@@ -918,7 +926,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       return;
     }
     dismissModelsOverlayIfOpen();
-    if (option.tab === "browser") useAppStore.getState().setBrowserSettingsSection("general");
+    if (option.tab === "browser") {
+      useAppStore.getState().setBrowserSettingsSection(isBrowserLinkDestination(option.target?.settingId) ? "link-destinations" : "general");
+    }
     if (option.tab === "plugins" && (option.target?.sourceTitle === "插件来源" || option.target?.sourceTitle === "添加插件市场")) {
       setMarketplaceRequest(request => request + 1);
     }
@@ -1119,8 +1129,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       </aside>
 
       <div className="settings-panel-frame">
-        <div className="settings-panel-toolbar" ref={setPanelToolbar} aria-hidden={historySubpage ? undefined : true} />
-        <section className="settings-center-main" data-settings-panel={effectiveExtraSection ? effectiveExtraSection.kind : activeTab} ref={contentRef} onScroll={(event) => { if (!historySubpage && !(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby={historySubpage ? "browser-history-title" : "settings-page-title"}>
+        <div className="settings-panel-toolbar" ref={setPanelToolbar} aria-hidden={browserSubpage ? undefined : true} />
+        <section className="settings-center-main" data-settings-panel={effectiveExtraSection ? effectiveExtraSection.kind : activeTab} ref={contentRef} onScroll={(event) => { if (!browserSubpage && !(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby={browserSubpage ? undefined : "settings-page-title"}>
             {!(activeTab === "general" && licensesOpen) && <div className="settings-page-header"><header className="settings-page-heading">
               <div className="settings-page-heading-copy">
               <div className="settings-page-heading-title-row">
