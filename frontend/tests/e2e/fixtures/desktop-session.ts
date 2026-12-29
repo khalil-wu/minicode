@@ -1,4 +1,4 @@
-import { _electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
+import { _electron, expect, test as base, type Dialog, type ElectronApplication, type Page } from "@playwright/test";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -66,7 +66,16 @@ export const test = base.extend<{ desktop: Desktop }>({
       let running = true;
       const close = async () => {
         if (!running) return;
-        await app.close();
+        // Electron resumes the close after it has committed pending drafts.
+        // Playwright's automatic beforeunload response races that acknowledgement.
+        const context = app.context();
+        const observeUnload = (dialog: Dialog) => { expect(dialog.type()).toBe("beforeunload"); };
+        context.on("dialog", observeUnload);
+        try {
+          await app.close();
+        } finally {
+          context.off("dialog", observeUnload);
+        }
         running = false;
       };
       try {

@@ -1,8 +1,29 @@
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "./fixtures/desktop-session";
+
+test("new chat restores an unsent workspace draft on immediate restart and remembers clearing it", async ({ desktop }, info) => {
+  test.setTimeout(90_000);
+  const textbox = async (page: Page) => {
+    await page.waitForFunction(() => {
+      const store = (window as Window & { __zustandStore?: { getState(): { composerDraftsReady: boolean } } }).__zustandStore;
+      return store?.getState().composerDraftsReady;
+    });
+    return page.getByRole("textbox", { name: "消息输入", exact: true });
+  };
+  const draft = "保留这条未发送的消息";
+  const initial = await textbox(desktop.page);
+  await expect(initial).toHaveText("");
+  // Restart before the debounced write. The native close barrier owns the flush.
+  await initial.fill(draft);
+  const restored = await textbox(await desktop.restart());
+  await expect(restored).toHaveText(draft);
+  await restored.screenshot({ path: info.outputPath("workspace-draft.png") });
+  await restored.fill("");
+  await expect(await textbox(await desktop.restart())).toHaveText("");
+});
 
 test("new chat switches registered projects from the hero and composer while preserving each unsent draft", async ({ desktop: { app, page, profile } }, info) => {
   test.setTimeout(90_000);
