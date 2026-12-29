@@ -1,16 +1,11 @@
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures/desktop-session";
 
-test("long chat navigation lands on measured prompts and restores bookmark focus with reduced motion", async ({ desktop }) => {
-  test.setTimeout(75_000);
-  const { page } = desktop;
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
-  await page.waitForFunction(() => (window as any).__zustandStore.getState().conversationId);
-  await page.evaluate(() => {
+async function setUserMessageCount(page: Page, count: number) {
+  await page.evaluate((count) => {
     const store = (window as any).__zustandStore;
     const { conversationId } = store.getState();
-    const messages = Array.from({ length: 100 }, (_, i) => {
+    const messages = Array.from({ length: count }, (_, i) => {
       const content = `Reply ${i + 1} for the selected turn.`;
       const turnId = `turn-${i}`;
       return [
@@ -23,7 +18,45 @@ test("long chat navigation lands on measured prompts and restores bookmark focus
       messages, conversationMessages: { [conversationId]: messages }, reducedMotion: true,
       rightPanelOpen: false, rightPanelExpanded: false, isStreaming: false,
     });
-  });
+  }, count);
+}
+
+test("the collapsed sidebar leaves short chats empty and restores saved markers on the fourth message", async ({ desktop }) => {
+  const { page } = desktop;
+  await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+  await page.waitForFunction(() => (window as any).__zustandStore.getState().conversationId);
+  await page.evaluate(() => (window as any).__zustandStore.getState().setLeftSidebarWidth(0));
+  const rail = page.locator(".thread-navigation-rail");
+  const first = page.locator('[data-thread-user-message-navigation-item-id="user-0"]');
+  let saved = false;
+  for (const count of [1, 2, 3, 4, 3, 4]) {
+    await setUserMessageCount(page, count);
+    await expect(page.locator('[data-message-id="user-' + (count - 1) + '"]')).toBeAttached();
+    await expect(rail).toHaveCount(count < 4 ? 0 : 1);
+    await expect(page.locator(".thread-topic-rail-trigger")).toHaveCount(0);
+    if (count === 4) {
+      await expect(rail.locator("button")).toHaveCount(4);
+      await first.focus();
+      await page.keyboard.press("ArrowRight");
+      const toggle = page.locator("[data-thread-user-message-navigation-tooltip-preview] button[aria-pressed]");
+      await expect(toggle).toBeFocused();
+      await expect(toggle).toHaveAttribute("aria-pressed", String(saved));
+      if (!saved) await page.keyboard.press("Enter");
+      saved = true;
+      await expect(toggle).toHaveAttribute("aria-pressed", "true");
+      await page.keyboard.press("Escape");
+      await expect(first).toBeFocused();
+    }
+  }
+});
+
+test("long chat navigation lands on measured prompts and restores bookmark focus with reduced motion", async ({ desktop }) => {
+  test.setTimeout(75_000);
+  const { page } = desktop;
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+  await page.waitForFunction(() => (window as any).__zustandStore.getState().conversationId);
+  await setUserMessageCount(page, 100);
 
   const scroll = page.getByTestId("message-list-scroll");
   const marker = (index: number) => page.locator(`[data-thread-user-message-navigation-item-id="user-${index}"]`);

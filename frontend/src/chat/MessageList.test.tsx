@@ -189,12 +189,23 @@ describe("MessageList cell UI", () => {
     });
     const select = (owner: string, temporary: boolean, message: string) => act(() => useAppStore.setState({
       conversationId: owner, conversations: [{ id: owner, title: "Fixture", ephemeral: temporary }],
-      messages: [{ ...conversationMessages[0], id: message }, conversationMessages[1]],
+      messages: Array.from({ length: 4 }, (_, i) => {
+        const id = i ? "filler-" + i : message;
+        return [
+          { ...conversationMessages[0], id, turnId: id, timestamp: 2 * i + 1 },
+          { ...conversationMessages[1], id: id + "-reply", turnId: id, timestamp: 2 * i + 2, blocks: [] },
+        ];
+      }).flat(),
     }));
     const markButton = async () => {
-      const trigger = await screen.findByTestId("thread-topic-rail-trigger");
-      if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
-      return screen.getByTestId("thread-topic-rail").querySelector<HTMLButtonElement>(".thread-topic-rail-bookmark-btn")!;
+      const marker = await waitFor(() => {
+        const first = document.querySelector<HTMLButtonElement>("[data-thread-user-message-navigation-item-id]");
+        expect(first).toBeTruthy();
+        return first!;
+      });
+      act(() => marker.focus());
+      fireEvent.keyDown(marker, { key: "ArrowRight" });
+      return screen.getByRole("dialog").querySelector<HTMLButtonElement>("button[aria-pressed]")!;
     };
     resetThreadBookmarksForTests();
     try {

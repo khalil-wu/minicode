@@ -529,106 +529,46 @@ describe("ThreadNavigation native behavior chain", () => {
     expect(incoming.rows[0].scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "start", behavior: "smooth" });
   });
 
-  it("W11UI-01: opens the Topic Rail, toggles bookmarks via onBookmarkChange, and filters bookmarked turns", () => {
+  it("keeps the gutter empty below four messages and retains each loaded bookmark in the preview", () => {
     const onBookmarkChange = vi.fn();
-    const items: ThreadNavigationItem[] = [
-      { id: "u0", turnKey: "t0", isLoaded: true, isHeartbeat: false, bookmarkId: "u0", isBookmarked: true,
-        getLabel: () => "Build authentication flow", getPreview: () => ({ response: "Added OAuth", outputs: [] }) },
-      { id: "u1", turnKey: "t1", isLoaded: true, isHeartbeat: false, bookmarkId: "u1", isBookmarked: false,
-        getLabel: () => "Fix test coverage", getPreview: () => ({ response: "Added vitest", outputs: [] }) },
-      { id: "u2", turnKey: "t2", isLoaded: true, isHeartbeat: false, bookmarkId: "u2", isBookmarked: false,
-        getLabel: () => "Optimize git diff rendering", getPreview: () => ({ response: "Batched updates", outputs: [] }) },
-      { id: "u3", turnKey: "t3", isLoaded: true, isHeartbeat: false, bookmarkId: "u3", isBookmarked: false,
-        getLabel: () => "Deploy desktop package", getPreview: () => ({ response: "Built app", outputs: [] }) },
-    ];
-    const fixture = transcript(items);
-    render(
-      <ThreadNavigation
-        getScrollElement={fixture.getScrollElement}
-        items={items}
-        reducedMotion={false}
-        onBeforeScroll={() => {}}
-        onRevealItem={async () => {}}
-        onBookmarkChange={onBookmarkChange}
-        hasPartialCoverage
-      />,
-    );
-    flushFrames();
-
-    fireEvent.click(screen.getByTestId("thread-topic-rail-trigger"));
-    const rail = screen.getByTestId("thread-topic-rail");
-    expect(rail.textContent).toContain("Build authentication flow");
-    expect(rail.textContent).toContain("仅涵盖当前已加载回合");
-
-    // Toggle bookmark on u1
-    const bookmarkBtn = rail.querySelectorAll<HTMLButtonElement>(".thread-topic-rail-bookmark-btn")[1];
-    fireEvent.click(bookmarkBtn);
-    expect(onBookmarkChange).toHaveBeenCalledWith(items[1], true);
-
-    // Filter to bookmarked turns only -> only u0 remains visible in the turn list
-    fireEvent.click(screen.getByTestId("thread-bookmark-filter-toggle"));
-    const filteredList = rail.querySelector(".thread-topic-rail-items")!;
-    expect(filteredList.textContent).toContain("Build authentication flow");
-    expect(filteredList.textContent).not.toContain("Fix test coverage");
-  });
-
-  it("W10FW2-10 (W11UI-01): anchors Topic Rail inside chat pane (no body portal), keeps >8 topics, and supports 1-3 turn bookmark trigger", () => {
-    const onBookmarkChange = vi.fn();
-    const shortItems: ThreadNavigationItem[] = [
-      { id: "s0", turnKey: "t0", isLoaded: true, isHeartbeat: false, bookmarkId: "s0", isBookmarked: false,
-        getLabel: () => "Short turn topic", getPreview: () => ({ response: "Done", outputs: [] }) },
-      { id: "s1", turnKey: "t1", isLoaded: true, isHeartbeat: false, bookmarkId: "s1", isBookmarked: true,
-        getLabel: () => "Second turn topic", getPreview: () => ({ response: "Ok", outputs: [] }) },
-    ];
-    const shortFixture = transcript(shortItems);
-    const shortView = render(
-      <ThreadNavigation
-        getScrollElement={shortFixture.getScrollElement}
-        items={shortItems}
-        reducedMotion={false}
-        onBeforeScroll={() => {}}
-        onRevealItem={async () => {}}
-        onBookmarkChange={onBookmarkChange}
-      />,
-    );
-    flushFrames();
-    expect(screen.queryByRole("navigation")).toBeNull();
-    const shortTrigger = screen.getByTestId("thread-topic-rail-trigger");
-    fireEvent.click(shortTrigger);
-    const shortPanel = screen.getByTestId("thread-topic-rail");
-    expect(shortPanel.parentElement).not.toBe(document.body);
-    expect(shortPanel.closest(".thread-navigation-rail")).toBeTruthy();
-    shortView.unmount();
-
-    const topics = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa"];
-    const manyItems: ThreadNavigationItem[] = topics.map((word, index) => ({
-      id: `m${index}`,
-      turnKey: `mt${index}`,
-      isLoaded: true,
-      isHeartbeat: false,
-      bookmarkId: `m${index}`,
-      isBookmarked: false,
-      getLabel: () => `${word}module task`,
-      getPreview: () => ({ response: "ok", outputs: [] }),
+    const items = navigationItems(10).map((item, index) => ({
+      ...item, bookmarkId: item.id, isBookmarked: index === 0,
+      getLabel: () => ["Build authentication flow", "Fix test coverage"][index] ?? item.getLabel(),
     }));
-    const manyFixture = transcript(manyItems);
-    const manyView = render(
-      <ThreadNavigation
-        getScrollElement={manyFixture.getScrollElement}
-        items={manyItems}
-        reducedMotion={false}
-        onBeforeScroll={() => {}}
-        onRevealItem={async () => {}}
-        onBookmarkChange={onBookmarkChange}
-      />,
+    const fixture = transcript(items);
+    const viewFor = (count: number) => (
+      <ThreadNavigation getScrollElement={() => fixture.scroll} items={items.slice(0, count)}
+        reducedMotion onBeforeScroll={() => {}} onRevealItem={async () => {}} onBookmarkChange={onBookmarkChange} />
     );
-    flushFrames();
-    fireEvent.click(screen.getByTestId("thread-topic-rail-trigger"));
-    const manyPanel = screen.getByTestId("thread-topic-rail");
-    expect(manyPanel.parentElement).not.toBe(document.body);
-    expect(manyPanel.closest(".thread-navigation-rail")).toBeTruthy();
-    expect(manyPanel.querySelectorAll(".thread-topic-rail-chip").length).toBeGreaterThanOrEqual(10);
-    manyView.unmount();
+    const view = render(viewFor(0));
+    for (const count of [0, 1, 2, 3, 4, 10, 3]) {
+      view.rerender(viewFor(count));
+      flushFrames();
+      expect(document.querySelector(".thread-topic-rail-trigger")).toBeNull();
+      if (count < 4) {
+        expect(document.querySelector(".thread-navigation-rail")).toBeNull();
+        expect(screen.queryByRole("navigation")).toBeNull();
+        continue;
+      }
+      const rail = screen.getByRole("navigation");
+      expect(rail.parentElement).toBe(fixture.scroll.parentElement);
+      expect(rail.querySelectorAll("button")).toHaveLength(count);
+      for (const index of [0, 1, count - 1]) {
+        const target = marker(items[index].id);
+        act(() => target.focus());
+        fireEvent.keyDown(target, { key: "ArrowRight" });
+        const dialog = screen.getByRole("dialog");
+        expect(dialog.textContent).toContain(items[index].getLabel());
+        const toggle = dialog.querySelector("button")!;
+        expect(toggle.getAttribute("aria-pressed")).toBe(String(index === 0));
+        fireEvent.click(toggle);
+        expect(onBookmarkChange).toHaveBeenLastCalledWith(items[index], index !== 0);
+        fireEvent.keyDown(toggle, { key: "Escape" });
+        expect(document.activeElement).toBe(target);
+        expect(screen.queryByRole("dialog")).toBeNull();
+      }
+    }
+    expect(onBookmarkChange).toHaveBeenCalledTimes(6);
   });
 
   it("W5FE1-05: guards Alt+ArrowUp/Down inside Monaco/ProseMirror/open modals & menus, and waits via rAF after onRevealItem", async () => {
