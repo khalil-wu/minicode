@@ -264,16 +264,21 @@ def test_seatbelt_policy_supported_and_profile_shape_for_nested_reopen(
     )
     resolved = nested_deny_policy.resolve(cwd=ws)
     assert _seatbelt_policy_supported(resolved) is True
+    from backend.sandbox.runner import _normalize_top_level_system_alias
+
+    parent_lit = _normalize_top_level_system_alias(parent)
+    child_lit = _normalize_top_level_system_alias(child)
+    secret_lit = _normalize_top_level_system_alias(secret)
     sbpl = _seatbelt_profile(nested_deny_policy, daemon_socket_dirs=())
     assert "(allow file-write*\n(require-all " in sbpl
-    assert f'(require-not (literal "{parent}"))' in sbpl
-    assert f'(require-not (subpath "{parent}"))' in sbpl
-    assert f'(require-not (literal "{secret}"))' in sbpl
-    assert f'(require-not (subpath "{secret}"))' in sbpl
+    assert f'(require-not (literal "{parent_lit}"))' in sbpl
+    assert f'(require-not (subpath "{parent_lit}"))' in sbpl
+    assert f'(require-not (literal "{secret_lit}"))' in sbpl
+    assert f'(require-not (subpath "{secret_lit}"))' in sbpl
     # Depth-ordered: parent deny precedes child reopen, grandchild deny follows child reopen.
-    idx_deny_parent = sbpl.index(f'(deny file-read* file-read-metadata (literal "{parent}")')
-    idx_allow_child = sbpl.index(f'(allow file-read* file-read-metadata\n(require-all (literal "{child}")')
-    idx_deny_secret = sbpl.index(f'(deny file-read* file-read-metadata (literal "{secret}")')
+    idx_deny_parent = sbpl.index(f'(deny file-read* file-read-metadata (literal "{parent_lit}")')
+    idx_allow_child = sbpl.index(f'(allow file-read* file-read-metadata\n(require-all (literal "{child_lit}")')
+    idx_deny_secret = sbpl.index(f'(deny file-read* file-read-metadata (literal "{secret_lit}")')
     assert idx_deny_parent < idx_allow_child < idx_deny_secret
 
     # Nested symlink writable root stays rejected.

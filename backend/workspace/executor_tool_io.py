@@ -169,24 +169,44 @@ async def _current_text(service, path) -> str | None:
 
 
 async def executor_write_file(tool, args: dict, context) -> ToolResult:
+    import os
     from backend.environments.manager import LocalEnvironment
 
     try:
         async with ExecutorWorkspaceService(context) as service:
             path = service.resolve(args.get("file_path") or args.get("path") or "")
             content = args["content"]
+            local_plan_target = None
             if isinstance(service.environment, LocalEnvironment):
                 from backend.agent.plans import is_current_plan_file
 
                 local_target = Path(path.native)
                 if not local_target.is_symlink() and is_current_plan_file(local_target, context):
                     local_target.parent.mkdir(parents=True, exist_ok=True)
+                    local_plan_target = local_target
             async with service.mutate([path]):
                 raw = None if await service.metadata(path) is None else await service.read_bytes(path)
                 previous = None if raw is None else normalize_text_newlines(raw.decode("utf-8"))
                 validate_text_hash(previous, args.get("expected_hash"))
                 written = preserve_text_line_endings(content, raw) if raw is not None else content
-                await service.write_bytes(path, written.encode("utf-8"))
+                created_placeholder = False
+                if local_plan_target is not None and raw is None and not local_plan_target.exists():
+                    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                    if hasattr(os, "O_NOFOLLOW"):
+                        flags |= os.O_NOFOLLOW
+                    try:
+                        fd = os.open(local_plan_target, flags, 0o600)
+                    except FileExistsError:
+                        pass
+                    else:
+                        os.close(fd)
+                        created_placeholder = True
+                try:
+                    await service.write_bytes(path, written.encode("utf-8"))
+                except BaseException:
+                    if created_placeholder:
+                        local_plan_target.unlink(missing_ok=True)
+                    raise
                 record_executor_file_hash(context, path.uri, text_hash(content))
             plan = ExecutorChange(ChangeKind.ADD if previous is None else ChangeKind.UPDATE, path, path, previous, content)
             await emit_executor_change(service, plan)

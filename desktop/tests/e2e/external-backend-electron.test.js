@@ -17,7 +17,7 @@ function oraclePage(workspace) {
     const runtime = window.__MINICODE_RUNTIME__;
     const events = [], waiting = new Set();
     const result = { windowOwnerId:runtime.windowOwnerId, windowInstanceId:runtime.windowInstanceId,
-      runtimeFields:Object.keys(runtime), nodeIntegrationBlocked:typeof window.require === 'undefined', nativeApprovals:[] };
+      runtimeFields:Object.keys(runtime), nodeIntegrationBlocked:typeof window.require === 'undefined', nativeApprovals:[], mcpStatus:[] };
     let socket;
     const report = async () => {
       await fetch('/oracle/report', { method:'POST', headers:{'content-type':'application/json', 'x-minicode-token':runtime.runtimeToken}, body:JSON.stringify(result) });
@@ -41,6 +41,13 @@ function oraclePage(workspace) {
       };
       socket.addEventListener('message', message => {
         const event = JSON.parse(message.data); events.push(event);
+        if (event.type === 'mcp_status' && Array.isArray(event.servers)) {
+          for (const server of event.servers) {
+            if (server?.name === 'cua_repl') {
+              result.mcpStatus.push({ server: server.name, status: server.status, error: server.error, tools_count: server.tools_count });
+            }
+          }
+        }
         if (event.type === 'control_request') {
           const request = event.request;
           const originalRun = events.find(item => item.type === 'agent.run.started');
@@ -139,7 +146,7 @@ test("external FastAPI attests its native host and runs real WS, browser and LSP
   const profile = path.join(root, "desktop"), state = path.join(root, "backend"), workspace = path.join(root, "workspace"), managed = path.join(root, "managed");
   for (const directory of [profile, path.join(state, "data"), workspace, managed]) fs.mkdirSync(directory, {recursive:true});
   fs.writeFileSync(path.join(workspace, "a.py"), "value = 41\nvalue\n", "utf8");
-  fs.writeFileSync(path.join(state, "settings.json"), JSON.stringify({agent:{code_mode_only:false}, llm:{provider:"openai", openai:{base_url:"https://fixture.invalid/v1", model:"fixture", auth_header:false}}}), "utf8");
+  fs.writeFileSync(path.join(state, "settings.json"), JSON.stringify({mcp_optional_startup_grace_ms:0, agent:{code_mode_only:false}, llm:{provider:"openai", openai:{base_url:"https://fixture.invalid/v1", model:"fixture", auth_header:false}}}), "utf8");
   fs.mkdirSync(path.join(state, ".minicode"));
   fs.writeFileSync(path.join(state, ".minicode", "models.json"), JSON.stringify({providers:{openai:{
     api:"openai-responses", base_url:"https://fixture.invalid/v1", auth_header:false,

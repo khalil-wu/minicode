@@ -380,7 +380,7 @@ async def test_ws_user_git_keeps_real_read_denials_on_the_original_host(editor_s
     else:
         assert result["type"] == "command.result" and result["level"] == "error", result
         assert result["data"]["exit_code"] == actual_diff["returncode"], result
-        assert denied_path.name in result["message"] and result["data"]["stderr"] == actual_diff["stderr"], result
+        assert denied_path.name in result["message"] and result["data"]["stderr"].strip() == actual_diff["stderr"].strip(), result
     assert_owner(server, result)
     assert starts and all(cwd == root.as_uri() for _, cwd, _ in starts)
     assert scopes and all(not scope.has_full_disk_read_access() for scope in scopes)

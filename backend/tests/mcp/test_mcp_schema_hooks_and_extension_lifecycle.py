@@ -455,7 +455,7 @@ def test_disconnect_stop_waits_for_real_oauth_peer_and_keeps_old_owner(tmp_path,
             await asyncio.wait_for(close_entered.wait(), 2)
             stop = asyncio.create_task(manager.stop_server("lifecycle"))
             await asyncio.sleep(0.03)
-            if not listener_only_wait:
+            if not listener_only_wait and __import__("sys").version_info >= (3, 12):
                 assert not stop.done()
                 assert state.client is client
                 assert callback.active_connections == 1

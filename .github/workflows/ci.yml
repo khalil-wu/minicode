@@ -231,7 +231,9 @@ jobs:
     needs: repository
     name: Build pinned Source runtimes (macOS arm64 + x64)
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -362,8 +364,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: backend
-            test_path: backend/tests
+          - suite: backend-1
+            test_path: backend/tests/app_server backend/tests/checkpoint backend/tests/commands backend/tests/context backend/tests/desktop backend/tests/evals backend/tests/files backend/tests/guardian backend/tests/preview backend/tests/responses backend/tests/runtime backend/tests/sandbox backend/tests/skills backend/tests/workspace
+          - suite: backend-2
+            test_path: backend/tests/agents backend/tests/api backend/tests/browser backend/tests/compaction backend/tests/conversations backend/tests/editor backend/tests/environments backend/tests/extensions backend/tests/media backend/tests/memory backend/tests/models backend/tests/packaging backend/tests/plugins backend/tests/scheduler backend/tests/tools backend/tests/ws
+          - suite: backend-3
+            test_path: backend/tests/code_execution backend/tests/config backend/tests/executor backend/tests/git backend/tests/harness backend/tests/hooks backend/tests/mcp backend/tests/network backend/tests/official_agents backend/tests/permissions backend/tests/prompting backend/tests/protocol backend/tests/providers backend/tests/turns backend/tests/web
           - suite: root
             test_path: tests
     steps:
@@ -402,7 +408,9 @@ jobs:
       - name: Compile Python
         run: python -m compileall -q backend scripts
       - name: Collect backend and root tests
-        run: python -m pytest "${{ matrix.test_path }}" --collect-only -q
+        run: |
+          read -r -a test_paths <<< "${{ matrix.test_path }}"
+          python -m pytest "${test_paths[@]}" --collect-only -q
       - name: Lint backend for undefined names and syntax errors
         run: python -m ruff check backend scripts --exclude backend/tests --select E9,F63,F7,F82
       - name: Run backend and root tests
@@ -412,7 +420,8 @@ jobs:
           uname -a
           git --version
           bwrap --version
-          python -m pytest "${{ matrix.test_path }}" -vv -o faulthandler_timeout=60 -o junit_logging=system-out --tb=short --junitxml="pytest-${{ matrix.suite }}.xml" > "pytest-${{ matrix.suite }}.log" 2>&1 || { rc=$?; tail -n 120 "pytest-${{ matrix.suite }}.log"; exit $rc; }
+          read -r -a test_paths <<< "${{ matrix.test_path }}"
+          python -m pytest "${test_paths[@]}" -vv -o faulthandler_timeout=60 -o junit_logging=system-out --tb=short --junitxml="pytest-${{ matrix.suite }}.xml" > "pytest-${{ matrix.suite }}.log" 2>&1 || { rc=$?; tail -n 120 "pytest-${{ matrix.suite }}.log"; exit $rc; }
           tail -n 60 "pytest-${{ matrix.suite }}.log"
       - name: Surface backend test failure
         if: failure() && steps.backend_tests.outcome == 'failure'
@@ -533,6 +542,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y git build-essential ripgrep clangd bubblewrap
       - name: Verify Linux sandbox namespaces
         run: bash ../scripts/platform/prepare-ci-linux-sandbox.sh
+      - name: Stage the pinned Code Mode host for Linux tests
+        working-directory: ${{ github.workspace }}
+        run: python scripts/platform/prepare_linux_code_mode.py backend/agent/code_mode_resources
       - name: Install backend for the real FastAPI and native ownership test
         working-directory: ${{ github.workspace }}
         run: python -m pip install -e ".[dev]"

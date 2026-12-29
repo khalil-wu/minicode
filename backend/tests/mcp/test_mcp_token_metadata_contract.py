@@ -19,6 +19,7 @@ from backend.services.mcp_service import logout_mcp_server
 @pytest.fixture
 def credentials(monkeypatch):
     values = {}
+    monkeypatch.setattr("keyring.get_keyring", lambda: SimpleNamespace())
     monkeypatch.setattr("keyring.get_password", lambda service, name: values.get((service, name)))
     monkeypatch.setattr("keyring.set_password", lambda service, name, value: values.__setitem__((service, name), value))
 
@@ -97,6 +98,7 @@ async def test_native_store_read_failure_never_returns_missing(monkeypatch, tmp_
             raise pywintypes.error(5, "CredRead", "injected OS denial")
         raise KeyringError("injected OS denial")
 
+    monkeypatch.setattr("keyring.get_keyring", lambda: SimpleNamespace())
     monkeypatch.setattr("keyring.get_password", unreadable)
     with pytest.raises(MCPTokenStoreError):
         if consumer == "legacy":

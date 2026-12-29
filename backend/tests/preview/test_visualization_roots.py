@@ -49,7 +49,7 @@ async def local_turn(tmp_path, monkeypatch):
         context_snapshot={"owned": "original"})
     backend = LocalExecutionEnvironmentBackend()
     manager = EnvironmentManager(tmp_path / "executor-config", local_backend=backend, environ={})
-    stack = ConfigLayerStack((ConfigLayer(ConfigLayerSource("user", file=str(tmp_path / "config.toml")), {}),))
+    stack = ConfigLayerStack((ConfigLayer(ConfigLayerSource("user", file=str(tmp_path / "config.toml")), {"sandbox_workspace_write": {"exclude_tmpdir_env_var": True, "exclude_slash_tmp": True}}),))
     permission = PermissionContext(mode="confirm", sandbox_mode="workspace-write",
         conversation_id=record.id, workspace_root=workspace)
     run = RunContext(environment_manager=manager, conversation_repository=repository,

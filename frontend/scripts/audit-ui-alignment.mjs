@@ -977,7 +977,7 @@ async function exercise(audit) {
   checks.push("Theme nested menu and invalid/valid import admission; dismissal retains the default palette before the later actual custom imports");
 
   // Current-build page baselines, separate from Source visual acceptance.
-  const settingsPages = await page.locator(".settings-center-tab").evaluateAll(elements => elements.map(element => element.getAttribute("aria-label")));
+  const settingsPages = await page.locator(".settings-center-tabs .settings-center-tab").evaluateAll(elements => elements.map(element => (element.getAttribute("aria-label") || element.textContent || "").trim()));
   for (const [index, label] of settingsPages.entries()) {
     await page.locator(".settings-center-tabs").getByRole("button", { name: label, exact: true }).click();
     if (label === "已归档的聊天") {

@@ -133,18 +133,22 @@ def test_root_write_nested_reopen_deduplicates_root_and_excludes_metadata(
     assert resolved.root_write_baseline is True
     assert _seatbelt_policy_supported(resolved) is True
 
+    from backend.sandbox.runner import _normalize_top_level_system_alias
+
+    parent_lit = _normalize_top_level_system_alias(parent)
+    child_lit = _normalize_top_level_system_alias(child)
     sbpl = _seatbelt_profile(policy, daemon_socket_dirs=())
     ws_block = _write_section(sbpl)
     # Exactly one Path("/") component so narrower writable roots' exclusions
     # cannot be bypassed by a duplicate root rule.
     assert ws_block.count('(subpath "/")') == 1
-    assert f'(require-not (literal "{parent}"))' in ws_block
-    assert f'(require-not (subpath "{parent}"))' in ws_block
+    assert f'(require-not (literal "{parent_lit}"))' in ws_block
+    assert f'(require-not (subpath "{parent_lit}"))' in ws_block
     # Both existing (.git) and not-yet-existing protected metadata names are
     # excluded from the Path("/") component itself.
-    root_comp = ws_block.split('(subpath "/")', 1)[1].split(f'(literal "{child}")', 1)[0]
+    root_comp = ws_block.split('(subpath "/")', 1)[1].split(f'(literal "{child_lit}")', 1)[0]
     for name in DEFAULT_PROTECTED_METADATA_NAMES:
-        meta = child / name
+        meta = child_lit / name
         assert f'(require-not (literal "{meta}"))' in root_comp
         assert f'(require-not (subpath "{meta}"))' in root_comp
 
@@ -166,8 +170,8 @@ def test_root_write_nested_reopen_deduplicates_root_and_excludes_metadata(
     direct_ws = _write_section(_seatbelt_profile(direct, daemon_socket_dirs=()))
     assert direct_ws.count('(subpath "/")') == 1
     assert r'(require-not (regex #"^/\.git(/.*)?$"))' in direct_ws
-    assert f'(require-not (literal "{child / ".git"}"))' in direct_ws
-    assert f'(require-not (subpath "{child / ".git"}"))' in direct_ws
+    assert f'(require-not (literal "{child_lit / ".git"}"))' in direct_ws
+    assert f'(require-not (subpath "{child_lit / ".git"}"))' in direct_ws
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Seatbelt enforcement test")
