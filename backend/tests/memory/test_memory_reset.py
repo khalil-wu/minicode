@@ -4,6 +4,8 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 from backend.conversations.repository import ConversationRepository
 from backend.memory.file_memory import FileMemory
 from backend.memory.manager import MemoryManager
@@ -150,3 +152,19 @@ def test_memory_reset_handler_clears_memory_and_refreshes_active_context(tmp_pat
     assert session.emit_command_result.await_args.args[0] == "memory.reset"
     assert session.emit_command_result.await_args.kwargs["level"] == "success"
     assert session.emit_command_result.await_args.kwargs["data"]["conversations_reset"] == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_memory_reset_acquisition_releases_the_existing_barrier(monkeypatch):
+    from backend.memory import generation
+    entered = asyncio.Event()
+    async def drain(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+    monkeypatch.setattr(generation, "cancel_and_drain", drain)
+    generation.end_memory_reset()
+    task = asyncio.create_task(generation.begin_memory_reset())
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError): await task
+    assert not generation.memory_reset_in_progress()

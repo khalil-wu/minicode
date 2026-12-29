@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from backend.memory import generation
 from backend.memory.file_memory import FileMemory
 from backend.memory.job_store import MemoryJobStore
 from backend.memory.local_backend import LocalMemoryBackend
@@ -97,3 +99,36 @@ def test_memory_normal_completion_returns_after_actual_append(tmp_path: Path) ->
     assert result.content == "{}"
     target = memory.memory_dir / "extensions" / "ad_hoc" / "notes" / filename
     assert target.read_text(encoding="utf-8") == "FINITE NORMAL MEMORY NOTE"
+
+
+def test_new_memory_input_keeps_running_owner_and_queues_next_revision(tmp_path):
+    store = MemoryJobStore(tmp_path / "memory.sqlite3")
+    store.enqueue_phase2(now=100)
+    args = {"lease_seconds": 60, "retry_limit": 3, "success_cooldown_seconds": 0}
+    first = store.claim_phase2(worker_id="one", now=100, **args)
+    store.enqueue_phase2(now=101)
+    assert store.owns_phase2(first)
+    assert store.claim_phase2(worker_id="two", now=101, **args) is None
+    assert store.complete_phase2(first, [], now=102)
+    second = store.claim_phase2(worker_id="two", now=103, **args)
+    assert second.input_revision > first.input_revision
+    assert not store.owns_phase2(first)
+    assert store.complete_phase2(second, [], now=104)
+
+
+@pytest.mark.asyncio
+async def test_phase2_lease_loss_cancels_the_actual_writer(monkeypatch):
+    coordinator = object.__new__(generation.MemoryGenerationCoordinator)
+    coordinator.store = SimpleNamespace(heartbeat_phase2=lambda *args, **kwargs: False)
+    monkeypatch.setattr(generation, "PHASE2_HEARTBEAT_SECONDS", 0)
+    entered = asyncio.Event()
+
+    async def writer():
+        entered.set()
+        await asyncio.Future()
+
+    owner = asyncio.create_task(writer())
+    await entered.wait()
+    await coordinator._heartbeat_phase2(object(), owner)
+    with pytest.raises(asyncio.CancelledError):
+        await owner

@@ -19,7 +19,7 @@ from backend.mcp.registry import MCPToolProxy, MCPToolRegistry
 from backend.sdk import FunctionTool
 from backend.services import mcp_service
 from backend.tests.code_execution.test_code_execution import FixtureTool, ScriptModel, run_model
-from backend.tests.harness.test_harness_mcp_services_regressions import MCPPeer, manager_fixture
+from backend.tests.support.mcp_peer import MCPPeer, manager_fixture
 from backend.tests.mcp.test_mcp_settings_management import _Manager, _install_memory_config, _noop_hook
 from backend.tools.code_execution import ToolExecTool, ToolWaitTool
 from backend.tools.contracts import ToolSpec

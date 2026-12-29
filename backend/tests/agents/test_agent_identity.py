@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
-from backend.agent.agent_identity import AgentPath, MailboxEpoch
+from backend.agent.agent_identity import AgentPath, MailboxEpoch, coordination_agent_id
+from backend.agent.rollout_budget import RolloutBudget
 from backend.agent.runtime import AgentRuntime
+from backend.agent.turn_budget_runtime import TurnBudgetRuntime
+from backend.llm.base import UsageInfo
 
 
 def test_agent_path_is_stable_and_composable() -> None:
@@ -124,3 +128,14 @@ def test_subagent_terminal_updates_require_complete_incarnation_fence(tmp_path: 
         agent_path=record.agent_path,
         mailbox_epoch=record.mailbox_epoch,
     ) is not None
+
+
+def test_rollout_counts_each_child_turn_once_with_stable_agent_identity():
+    budget = RolloutBudget(token_limit=10000)
+    contexts = [{"agent_id": "child", "run_id": run, "agent_path": "root/child", "mailbox_epoch": 1} for run in ("turn-one", "turn-two")]
+    for metadata, usage in zip(contexts, [UsageInfo(input_tokens=100, output_tokens=20), UsageInfo(input_tokens=80, output_tokens=10)]):
+        runtime = TurnBudgetRuntime(state=None, tool_context=SimpleNamespace(metadata=metadata), usage=lambda: usage, rollout_budget=budget, deadlines=None, controller=None, termination=None)
+        runtime.record_provider_usage_total(usage)
+        runtime.record_provider_usage_total(usage)
+        assert coordination_agent_id(metadata) == "child"
+    assert budget.tokens_used() == 210

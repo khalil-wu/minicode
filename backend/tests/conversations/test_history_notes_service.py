@@ -30,7 +30,7 @@ from backend.permissions.context import PermissionContext, ToolCallSource, ToolE
 from backend.permissions.checker import PermissionChecker, evaluate_permission_decision
 from backend.config import PermissionSettings
 from backend.tests.models.test_model_runtime import _FakeAuthStorage
-from backend.tests.harness.test_harness_mcp_services_regressions import manager_fixture
+from backend.tests.support.mcp_peer import manager_fixture
 from backend.tools.base import validate_tool_input
 from backend.tools.history_notes import history_notes_actions, history_notes_model_output
 from backend.tools.registry import ToolRegistry

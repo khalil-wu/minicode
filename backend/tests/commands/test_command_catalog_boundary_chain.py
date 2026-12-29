@@ -5,11 +5,14 @@ import threading
 
 import pytest
 
+from backend.commands import catalog, slash_commands
 from backend.commands.catalog import _parse_file_command
+from backend.commands.registry import CommandRegistry
 from backend.commands.slash_commands import _substitute_command_arguments
 from backend.feature_flags import load_feature_flags
 from backend.tests.protocol.test_user_input_presentation_chain import session_for
 from backend.agent.message import UserCommand
+from backend.ws.handlers import conversation as conversation_handlers
 
 
 @pytest.mark.asyncio
@@ -399,3 +402,20 @@ async def test_fast_owner_selection_survives_reconnect_and_next_provider_request
             await adapter.aclose()
             runtime.retire()
             await session.session_lifecycle.shutdown(reason="fast-restored-request")
+
+
+@pytest.mark.asyncio
+async def test_slash_archive_does_not_announce_success_after_real_handler_refuses(monkeypatch):
+    from backend.tasks import scheduler as scheduler_module
+    outcomes = []
+    async def emit(command, message, **kwargs): outcomes.append((command, message, kwargs))
+    ws = SimpleNamespace(active_conversation_id="conv", ws_manager=None, cleanup_tasks=set(), command_registry=CommandRegistry(), emit_command_result=emit,
+                         conversation_repo=SimpleNamespace(get_conversation_summary=lambda _: SimpleNamespace(id="conv")))
+    ws.command_registry.register("conversation.archive", lambda payload: conversation_handlers.handle_conversation_archive(ws, payload))
+    monkeypatch.setattr(scheduler_module, "scheduler_for_archive", lambda _: None)
+    monkeypatch.setattr(conversation_handlers, "_stop_conversation_run", AsyncMock(return_value=False))
+    await slash_commands._handle_archive(ws, "", None)
+    assert len(outcomes) == 1 and outcomes[0][2]["level"] == "error"
+    memory = next(entry for entry in catalog._COMPOSER_COMMAND_CATALOG if entry["command"] == "memory")
+    assert slash_commands._normalize_memory_mode(memory["template"].split()[1]) == "enabled"
+    assert "args" not in next(entry for entry in catalog._COMPOSER_COMMAND_CATALOG if entry["command"] == "new")

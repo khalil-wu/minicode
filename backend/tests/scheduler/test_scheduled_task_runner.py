@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 
 from backend.agent.message import AgentEvent
+from backend.config import AppConfig, LLMSettings
 from backend.conversations.repository import ConversationRepository
 from backend.services import scheduled_task_runner as runner
 from backend.tasks.scheduler import ScheduledTaskRun
@@ -327,3 +332,53 @@ def test_scheduled_runner_rejects_busy_conversation_before_side_effects(monkeypa
     assert "active turn" in result["error"]
     assert repository.messages == []
     assert repository.snapshots == []
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_reads_and_persists_its_existing_model_context(tmp_path, monkeypatch):
+    from backend.agent.runtime import AgentRuntime
+    from backend.conversations.repository import ConversationRepository
+    from backend.services import chat_api_service as chat, scheduled_task_runner as scheduled
+    repository = ConversationRepository(base_dir=tmp_path / "conversations")
+    conversation = repository.create_conversation(workspace_root=str(tmp_path))
+    repository.append_transcript_message(conversation.id, {"id": "prior-user", "role": "user", "content": "prior task context"})
+    runtime = AgentRuntime(metrics_file=tmp_path / "metrics.jsonl", enable_lease_heartbeat=False)
+    artifact_store = SimpleNamespace(aclose=AsyncMock(return_value=None))
+    class Engine:
+        def submit(self, submission):
+            assert submission.session.artifact_store is artifact_store
+            assert submission.session.owns_artifact_store is True
+            artifact_store.aclose.assert_not_awaited()
+            context = submission.session.context_builder
+            assert context is not None
+            assert "prior task context" in json.dumps(context.export_snapshot())
+            context.append_user_context("new heartbeat checkpoint")
+            async def events():
+                yield AgentEvent(type="done", data={"status": "completed"})
+            return events()
+    original_run = chat.run_owned_rest_chat
+    async def run(**kwargs):
+        kwargs["query_engine"] = Engine()
+        return await original_run(**kwargs)
+    monkeypatch.setattr(scheduled, "ConversationRepository", lambda: repository)
+    monkeypatch.setattr(scheduled, "main_worktree_root", lambda root: Path(root).resolve())
+    monkeypatch.setattr(scheduled, "run_owned_rest_chat", run)
+    config = AppConfig(llm=LLMSettings(api_key="", model="heartbeat-test"))
+    monkeypatch.setattr(chat, "load_config", lambda **kwargs: config)
+    monkeypatch.setattr(chat, "ArtifactStore", lambda: artifact_store)
+    monkeypatch.setattr(chat, "default_runtime", lambda: runtime)
+    monkeypatch.setattr(scheduled, "default_runtime", lambda: runtime)
+    bootstrap = SimpleNamespace(create_tool_registry=lambda *args, **kwargs: object(),
+        create_permission_checker=lambda **kwargs: object(), create_llm=lambda **kwargs: object(), mcp_manager=None)
+    from backend.tasks.scheduler import ScheduledTask, ScheduledTaskRun
+
+    task = ScheduledTask(id="schedule", name="heartbeat", prompt="Continue", conversation_id=conversation.id,
+        workspace_root=str(tmp_path), permission_mode="confirm", isolation="workspace")
+    try:
+        result = await scheduled.run_scheduled_task(task, ScheduledTaskRun(id="heartbeat-run"), bootstrap=bootstrap)
+    finally:
+        runtime.close()
+    conversation = repository.get_conversation(conversation.id)
+    assert result["status"] == "completed"
+    assert "new heartbeat checkpoint" in json.dumps(conversation.context_snapshot)
+    artifact_store.aclose.assert_awaited_once_with()
