@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createPortServer } from "node:net";
-import { constants, tmpdir } from "node:os";
+import { constants, devNull, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -90,13 +90,59 @@ function identity(directory) {
   return `${stats.dev}:${stats.ino}`;
 }
 
-async function verifyOwned({ directory, id, repository }) {
+// The bundled app-server materializes this local cache even with network
+// transports disabled. Only the fresh home created by this audit owns it.
+function verifyPluginCache(cache, repository) {
+  const directory = path.join(cache.directory, ".tmp", "plugins");
+  const stamp = directory + ".sha";
+  const marker = lstatSync(stamp, { throwIfNoEntry: false });
+  if (repository !== path.join(directory, ".git")
+    || !marker?.isFile() || marker.size > 66 || realpathSync(stamp) !== stamp
+    || ["worktrees", "commondir", "modules", "objects/info/alternates"].some(name =>
+      lstatSync(path.join(repository, name), { throwIfNoEntry: false }))) {
+    throw new Error(`Unexpected repository in ${cache.directory}`);
+  }
+  const id = identity(repository);
+  const head = readFileSync(stamp, "utf8").trim();
+  const git = (...args) => {
+    const result = spawnSync("git", ["--git-dir=" + repository, "--work-tree=" + directory,
+      "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + devNull, ...args], {
+      cwd: directory, timeout: 5000, encoding: "utf8",
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TMPDIR: tmpdir(), TEMP: tmpdir(), TMP: tmpdir(),
+        GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0", GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0" },
+    });
+    if (result.status !== 0) throw new Error(`Cannot verify plugin cache in ${directory}`);
+    return result.stdout.trim();
+  };
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)
+    || (cache.repository && (cache.repository !== id || cache.head !== head))
+    || git("rev-parse", "HEAD") !== head
+    || git("status", "--porcelain=v1", "--untracked-files=all", "--ignored")) {
+    throw new Error(`Modified plugin cache in ${directory}`);
+  }
+  // Pin the exact clean repository across worker shutdown and supervision.
+  cache.repository = id;
+  cache.head = head;
+}
+
+async function verifyOwned({ directory, id, repository, cache }) {
   if (identity(directory) !== id) throw new Error(`Replaced audit directory: ${directory}`);
+  if (cache && identity(cache.directory) !== cache.id) throw new Error(`Replaced Codex home in ${directory}`);
+  const plugins = cache && path.join(cache.directory, ".tmp", "plugins");
+  let cacheRepository;
   for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
-    if (entry.name === ".git" && (entry.parentPath !== directory || identity(path.join(directory, ".git")) !== repository)) {
+    const file = path.join(entry.parentPath, entry.name);
+    if (plugins && entry.isSymbolicLink() && (file === path.dirname(plugins) || file === plugins || file.startsWith(plugins + path.sep))) {
+      throw new Error(`Linked plugin cache in ${directory}`);
+    }
+    if (entry.name !== ".git") continue;
+    if (plugins && entry.parentPath === plugins && entry.isDirectory()) cacheRepository = file;
+    else if (entry.parentPath !== directory || identity(file) !== repository) {
       throw new Error(`Unexpected repository in ${directory}`);
     }
   }
+  if (cacheRepository) verifyPluginCache(cache, cacheRepository);
+  else if (plugins && (cache.repository || existsSync(plugins))) throw new Error(`Incomplete plugin cache in ${directory}`);
 }
 
 async function listen(server, port = 0) {
@@ -129,9 +175,9 @@ async function waitForBackendStop(port) {
   }
 }
 
-async function closeDesktop(app) {
-  if (!app) return;
-  const child = app.process();
+async function closeDesktop(launch) {
+  if (!launch) return;
+  const { app, child } = launch;
   if (child.exitCode != null || child.signalCode != null) return;
   const exited = once(child, "exit");
   let timer;
@@ -205,10 +251,17 @@ export async function runAudit(entry, { evidence, externalProfile, setup, exerci
         // Do not inherit a developer's Codex home. A runner may instead supply
         // a validated directory inside its own explicit isolation root.
         const root = env.MINICODE_E2E_ISOLATION_ROOT;
+        const provided = root === undefined ? undefined : env.CODEX_HOME;
+        const owner = owned.find(record => home === record.directory || home.startsWith(record.directory + path.sep));
+        if (!owner || identity(owner.directory) !== owner.id || realpathSync(home) !== home
+          || (provided === undefined && lstatSync(path.join(home, ".codex"), { throwIfNoEntry: false }))) {
+          throw new Error("Expected a fresh audit home");
+        }
         Object.assign(env, isolatedCredentialEnv({
-          ...env, MINICODE_E2E_ISOLATION_ROOT: root ?? realpathSync(temporary),
-          CODEX_HOME: root === undefined ? undefined : env.CODEX_HOME,
+          ...env, MINICODE_E2E_ISOLATION_ROOT: root ?? realpathSync(temporary), CODEX_HOME: provided,
         }));
+        if (process.platform === "darwin") env.MAC_CHROMIUM_TMPDIR = temporary;
+        if (provided === undefined) owner.cache = { directory: env.CODEX_HOME, id: identity(env.CODEX_HOME) };
       }
       return env;
     },
@@ -232,12 +285,21 @@ export async function runAudit(entry, { evidence, externalProfile, setup, exerci
       desktop = Promise.resolve(desktop).then(async previous => {
         await closeDesktop(previous);
         if (interruption) throw interruption;
-        launched = await start();
+        // Playwright disposes the Electron dispatcher when the app closes.
+        // Keep the original process handle for both shutdown and verification.
+        launched = { app: await start() };
+        try {
+          launched.child = launched.app.process();
+          if (!launched.child) throw new Error("Missing desktop child process");
+        } catch (error) {
+          await launched.app.close();
+          throw error;
+        }
         return launched;
       });
-      const app = await desktop;
+      const launch = await desktop;
       if (interruption) throw interruption;
-      return app;
+      return launch.app;
     },
   };
 
@@ -251,14 +313,14 @@ export async function runAudit(entry, { evidence, externalProfile, setup, exerci
     if (diagnose) await attempt(() => Promise.race([diagnose(failures[0], Boolean(interruption)), cancelled]));
     clearTimeout(deadline);
     await attempt(async () => {
-      const app = await desktop?.catch(() => undefined);
-      await closeDesktop(app);
-      closed = Boolean(app);
+      const launch = await desktop?.catch(() => undefined);
+      await closeDesktop(launch);
+      closed = Boolean(launch);
     });
     await attempt(() => closeServer(provider));
     const releasable = [];
     await attempt(async () => {
-      const child = launched?.process();
+      const child = launched?.child;
       if (launched && child?.exitCode == null && child?.signalCode == null) {
         closed = false;
         throw new Error(`Desktop exit unconfirmed. Retaining ${owned.map(record => record.directory).join(", ")}`);

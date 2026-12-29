@@ -48,7 +48,7 @@ async function setup(audit) {
   const environment = await audit.launchEnvironment(profile, sourceHome);
   launchOptions = {
     executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
-    args: isolatedElectronArgs(path.join(root, "desktop/main.js"), profile), cwd: path.join(root, "desktop"),
+    args: isolatedElectronArgs(path.join(root, "desktop/tests/support/audit-desktop.cjs"), profile), cwd: path.join(root, "desktop"),
     env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(backendPort), MINICODE_FRONTEND_URL: "",
       MINICODE_DISABLE_HARDWARE_ACCELERATION: "1", MINICODE_DISABLE_CHROMIUM_SANDBOX: "1",
       MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent-system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "absent-requirements.toml"),
