@@ -20,6 +20,19 @@ const GITHUB_ISSUES_BASE_URL = "https://github.com/minicode-ai/minicode/issues";
 
 type FeedbackCategory = "bug" | "performance" | "ui" | "other";
 
+// Codex 26.1218.102019 (49173), app.asar early-bootstrap-601 Qd.
+// A prefilled issue title and body both leave the app in the external URL.
+// Keep the editable summary intact and redact before truncating its title.
+function issueSummary(text: string): string {
+  return text.trim()
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "[redacted private key]")
+    .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, "[url-redacted]")
+    .replace(/\b(?:Basic|Bearer)[ \t]+[^\s,;]+/gi, "[redacted]")
+    .replace(/(authorization|cookie)(?:\\?["'])?[ \t]*[:=][ \t]*[^\r\n]*/gi, "$1=[redacted]")
+    .replace(/(api[_-]?key|access[_-]?key(?:[_-]?id)?|token(?:[_-]?bedrock)?|password|passwd|secret(?:[_-]?(?:key|value))?|credential(?:s?[_-]?(?:path|id)|s)?|signature)(?:\\?["'])?[ \t]*[:=][ \t]*(?:"(?:\\.|[^"\\])*"|\\"(?:(?!\\")[\s\S])*\\"|'(?:\\.|[^'\\])*'|[^\s,;{}]+)/gi, "$1=[redacted]")
+    .replace(/\b(?:sk[-_][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|tskey-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g, "[redacted]");
+}
+
 function formatArchiveBytes(bytes?: number): string {
   if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return "";
   if (bytes < 1024) return `${bytes} B`;
@@ -114,12 +127,13 @@ export function FeedbackDiagnosticsModal({
   };
 
   const buildGitHubNewIssueUrl = () => {
-    const title = summary.trim()
-      ? `[${category}] ${summary.trim().split("\n")[0].slice(0, 72)}`
+    const safeSummary = issueSummary(summary);
+    const title = safeSummary
+      ? `[${category}] ${safeSummary.split("\n")[0].slice(0, 72)}`
       : `[${category}] MiniCode feedback`;
     const bodyLines = [
       "### Summary",
-      summary.trim() || "(Describe what happened)",
+      safeSummary || "(Describe what happened)",
       "",
       "### Diagnostics",
       `- Report ID: ${archive?.reportId || "not generated"}`,
