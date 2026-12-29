@@ -1628,6 +1628,10 @@ export type InitialSettingsTarget =
 
 export interface MiniCodeDesktop {
   appHost?: {
+    tabDragPreview?(payload:
+      | { action: "snapshot"; id: string; bounds: { x: number; y: number; width: number; height: number }; grabOffset: { x: number; y: number } }
+      | { action: "cancel"; id: string }
+    ): Promise<{ visible: boolean }>;
     setUnsentReviewComments?(payload: { count: number; conversationId: string }): Promise<unknown>;
   };
   startup?: {

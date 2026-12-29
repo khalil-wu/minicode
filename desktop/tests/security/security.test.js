@@ -1564,17 +1564,8 @@ test("B36-W7: main.js BrowserWindow webPreferences enforce explicit isolation ma
   onOpenLinkInNewWindow({ id: "owner" }, "https://allowed.example/page");
 
   // 3. tabDragPreviewWindow
-  const previewStart = mainSource.indexOf("function hideTabDragPreview()");
-  const previewEnd = mainSource.indexOf("let keyboardLayoutRevision = 0;");
-  const previewSrc = mainSource.slice(previewStart, previewEnd);
-  const previewCtx = {
-    BrowserWindow: MockBrowserWindow,
-    tabDragPreviewWindow: null,
-    lastTabDragPreviewKey: "",
-    tabDragPreviewState: { visible: false, title: "", subtitle: "", x: 0, y: 0, width: 240, height: 48 },
-    encodeURIComponent,
-  };
-  vm.runInNewContext(`${previewSrc}\nupdateTabDragPreview({ title: "Tab A", x: 10, y: 20 });`, previewCtx);
+  const preview = require("../../tab-drag-preview").createTabDragPreview({ BrowserWindow: MockBrowserWindow });
+  preview.updateTabDragPreview({ title: "Tab A", x: 10, y: 20 });
 
   assert.equal(createdWindows.length, 3);
   const [startupWin, popupWin, dragWin] = createdWindows;
@@ -1591,6 +1582,8 @@ test("B36-W7: main.js BrowserWindow webPreferences enforce explicit isolation ma
   assert.equal(popupWin.opts.webPreferences.plugins, false);
   assert.equal(popupWin.opts.webPreferences.partition, "persist:minicode-browser");
   assert.equal(dragWin.opts.webPreferences.javascript, false);
+  assert.equal(dragWin.opts.focusable, false);
+  assert.equal(dragWin.opts.webPreferences.partition, "minicode-tab-drag");
 
   assert.deepEqual(structuredClone(startupWin.windowOpenHandler()), { action: "deny" });
   assert.deepEqual(structuredClone(dragWin.windowOpenHandler()), { action: "deny" });

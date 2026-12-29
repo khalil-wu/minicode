@@ -3214,8 +3214,10 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:menu:showContextMenu", withMainSender("minicode:menu:showContextMenu", (event, items, position) => {
     return showContextMenu(Menu, items, position, getWin(event), process.platform === "darwin" ? nativeImage : undefined);
   }));
-  ipcMain.handle("minicode:host:tabDragPreview", withMainSender("minicode:host:tabDragPreview", (_event, payload) => {
-    return ctx.updateTabDragPreview?.(payload) ?? { visible: false };
+  ipcMain.handle("minicode:host:tabDragPreview", withMainSender("minicode:host:tabDragPreview", (event, payload) => {
+    const owner = getWin(event);
+    if (!owner || owner.isDestroyed() || owner.webContents !== event.sender) return { visible: false };
+    return ctx.updateTabDragPreview?.(payload, owner) ?? { visible: false };
   }));
   ipcMain.handle("minicode:host:getKeyboardLayout", withMainSender("minicode:host:getKeyboardLayout", () => {
     return ctx.getKeyboardLayoutInfo?.() ?? { platform: process.platform, locale: app.getLocale?.() || "en-US", layout: "default", revision: 0 };

@@ -99,9 +99,8 @@ let generalMaintenance = null;
 let orphanExecReaper = null;
 let lastOrphanReclamationSummary = null;
 const childProcessCrashTracker = createChildProcessCrashTracker();
-let tabDragPreviewWindow = null;
-let tabDragPreviewState = { visible: false, title: "", subtitle: "", x: 0, y: 0, width: 240, height: 48 };
-let lastTabDragPreviewKey = "";
+const { hideTabDragPreview, disposeTabDragPreview, updateTabDragPreview } =
+  require("./tab-drag-preview").createTabDragPreview({ BrowserWindow, screen });
 let keyboardLayoutSubscriptionId = null;
 let lastKeyboardLayoutSignature = "";
 let cachedRosettaTranslated = null;
@@ -2272,9 +2271,12 @@ windowManager.init({
       }
       buildApplicationMenu(mainWindow);
     });
-    mainWindow.on("blur", () => hideTabDragPreview());
+    mainWindow.on("blur", () => hideTabDragPreview(mainWindow));
     mainWindow.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
-      if (isMainFrame && !isInPlace) dictationHotkeys.releaseWindow(record.dictationSenderId);
+      if (isMainFrame && !isInPlace) {
+        hideTabDragPreview(mainWindow);
+        dictationHotkeys.releaseWindow(record.dictationSenderId);
+      }
     });
     mainWindow.webContents.on("did-navigate", () => {
       taskPresence.releaseOwner(record.dictationSenderId);
@@ -2292,12 +2294,12 @@ windowManager.init({
       updater.invalidateActivity(record.windowInstanceId, "activity.renderer_gone");
       petActionBridge.release(record.windowInstanceId);
       windowManager.setUnsentReviewComments(mainWindow, { count: 0 });
-      hideTabDragPreview();
+      hideTabDragPreview(mainWindow);
     });
   },
   onMainWindowClosed: (_mainWindow, record) => {
     void vscodeWorkbenchHost.dispose(_mainWindow);
-    hideTabDragPreview();
+    hideTabDragPreview(_mainWindow);
     windowManager.closePresentationSlideshowsForOwner?.(_mainWindow);
     if (typeof codexAppPipe !== "undefined" && typeof codexAppPipe?.cancelRelaysForWindow === "function") {
       codexAppPipe.cancelRelaysForWindow(record.windowInstanceId);
@@ -3126,93 +3128,6 @@ function applyGlobalManagedSessionPolicy(createdSession) {
   };
   managedSessionRequestHandlers.set(createdSession, requestHandler);
   createdSession.webRequest.onBeforeRequest(requestHandler);
-}
-
-function hideTabDragPreview() {
-  if (tabDragPreviewWindow && !tabDragPreviewWindow.isDestroyed?.()) {
-    try { tabDragPreviewWindow.hide(); } catch {}
-  }
-  tabDragPreviewState = { ...tabDragPreviewState, visible: false };
-  return { ...tabDragPreviewState };
-}
-
-function disposeTabDragPreview() {
-  lastTabDragPreviewKey = "";
-  tabDragPreviewState = { visible: false, title: "", subtitle: "", x: 0, y: 0, width: 240, height: 48 };
-  if (tabDragPreviewWindow && !tabDragPreviewWindow.isDestroyed?.()) {
-    try { tabDragPreviewWindow.destroy(); } catch {}
-  }
-  tabDragPreviewWindow = null;
-}
-
-function updateTabDragPreview(payload = {}) {
-  const action = typeof payload?.action === "string" ? payload.action : (payload?.visible === false ? "hide" : "show");
-  if (action === "hide" || payload?.visible === false) {
-    return hideTabDragPreview();
-  }
-  const title = payload?.title !== undefined
-    ? (typeof payload.title === "string" ? payload.title.trim().slice(0, 120) : "")
-    : tabDragPreviewState.title;
-  const subtitle = payload?.subtitle !== undefined
-    ? (typeof payload.subtitle === "string" ? payload.subtitle.trim().slice(0, 160) : "")
-    : tabDragPreviewState.subtitle;
-  const width = Math.max(140, Math.min(480, Math.round(Number(payload?.width) || tabDragPreviewState.width || 240)));
-  const height = Math.max(36, Math.min(160, Math.round(Number(payload?.height) || tabDragPreviewState.height || 48)));
-  const x = Number.isFinite(Number(payload?.x)) ? Math.round(Number(payload?.x)) : tabDragPreviewState.x;
-  const y = Number.isFinite(Number(payload?.y)) ? Math.round(Number(payload?.y)) : tabDragPreviewState.y;
-  tabDragPreviewState = { visible: true, title, subtitle, x, y, width, height };
-  try {
-    let newlyCreated = false;
-    if (!tabDragPreviewWindow || tabDragPreviewWindow.isDestroyed?.()) {
-      newlyCreated = true;
-      tabDragPreviewWindow = new BrowserWindow({
-        width,
-        height,
-        x,
-        y,
-        frame: false,
-        transparent: true,
-        resizable: false,
-        movable: false,
-        focusable: false,
-        skipTaskbar: true,
-        alwaysOnTop: true,
-        hasShadow: true,
-        show: false,
-        webPreferences: {
-          contextIsolation: true,
-          nodeIntegration: false,
-          nodeIntegrationInSubFrames: false,
-          sandbox: true,
-          webSecurity: true,
-          javascript: false,
-          webviewTag: false,
-          allowRunningInsecureContent: false,
-        },
-      });
-      tabDragPreviewWindow.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
-      tabDragPreviewWindow.webContents?.on?.("will-navigate", (event) => event.preventDefault());
-      tabDragPreviewWindow.webContents?.on?.("will-redirect", (event) => event.preventDefault());
-      tabDragPreviewWindow.setIgnoreMouseEvents?.(true);
-      tabDragPreviewWindow.on("closed", () => {
-        tabDragPreviewWindow = null;
-        lastTabDragPreviewKey = "";
-      });
-    }
-    const contentKey = `${title}\0${subtitle}`;
-    if (newlyCreated || contentKey !== lastTabDragPreviewKey) {
-      lastTabDragPreviewKey = contentKey;
-      const esc = (s) => String(s || "").replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-      const html = `<!doctype html><html><body style="margin:0;padding:8px 12px;font:500 12px/1.3 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:#f8fafc;background:rgba(15,23,42,0.88);border:1px solid rgba(148,163,184,0.35);border-radius:10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;"><div>${esc(title || "Tab")}</div>${subtitle ? `<div style="font-size:11px;opacity:0.75">${esc(subtitle)}</div>` : ""}</body></html>`;
-      void tabDragPreviewWindow.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)?.catch?.(() => {});
-    }
-    tabDragPreviewWindow.setBounds?.({ x, y, width, height });
-    if (typeof tabDragPreviewWindow.showInactive === "function") tabDragPreviewWindow.showInactive();
-    else tabDragPreviewWindow.show?.();
-  } catch {
-    // Allow state tracking to succeed even in headless / mock test environments
-  }
-  return { ...tabDragPreviewState };
 }
 
 let keyboardLayoutRevision = 0;
