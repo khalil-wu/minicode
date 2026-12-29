@@ -399,6 +399,24 @@ test("compact bar opens only direct children, persists horizontal moves and hide
 
     const ordered = async () => (await library(page))?.tree[0]?.children?.[0]?.children?.map(node => node.title);
     await expect.poll(ordered).toEqual(["收藏夹", "Permission fixture"]);
+    // A floating bookmark must not disappear behind the native web page.
+    const from = await saved.boundingBox();
+    if (!from) throw new Error("Missing saved bookmark");
+    await page.mouse.move(from.x + 40, from.y + 10);
+    await page.mouse.down();
+    try {
+      await page.mouse.move(from.x + 55, from.y + 10);
+      await page.mouse.move(from.x + 60, from.y + 200, { steps: 6 });
+      const floating = page.locator("[inert] > .mc-bookmark-pill");
+      await expect(floating).toHaveText("Permission fixture");
+      await expect(page.locator(".mc-browser-occluded-snapshot")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(floating).toHaveCount(0);
+    } finally {
+      await page.mouse.up();
+    }
+    await expect(page.locator(".mc-browser-occluded-snapshot")).toHaveCount(0);
+    await expect.poll(ordered).toEqual(["收藏夹", "Permission fixture"]);
     const drag = async (offset: number) => {
       const a = await saved.boundingBox(), b = await folder.boundingBox();
       if (!a || !b) throw new Error("Missing draggable bookmark");
@@ -420,6 +438,39 @@ test("compact bar opens only direct children, persists horizontal moves and hide
     await page.keyboard.press("Escape");
     await expect(folder).toBeFocused();
 
+    const dragToBar = async (label: string, cancel: boolean) => {
+      const source = item(page, label);
+      await source.scrollIntoViewIfNeeded();
+      const a = await source.boundingBox(), b = await folder.boundingBox();
+      if (!a || !b) throw new Error("Missing menu row or toolbar folder");
+      await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+      await page.mouse.down();
+      try {
+        await page.mouse.move(b.x + 15, b.y + b.height / 2, { steps: 16 });
+        await expect(page.locator("[inert] > .mc-bookmark-pill").filter({ hasText: label })).toBeVisible();
+        await expect(strip.locator('[data-drop-placement="before"]').filter({ hasText: "收藏夹" })).toHaveCount(1);
+        if (cancel) await page.keyboard.press("Escape");
+      } finally {
+        await page.mouse.up();
+      }
+      await expect(page.locator("[data-dragging]")).toHaveCount(0);
+      await expect(page.locator("[inert] > .mc-bookmark-pill")).toHaveCount(0);
+    };
+    await folder.click();
+    await dragToBar("Permission fixture", true);
+    await expect.poll(ordered).toEqual(["收藏夹"]);
+    await expect(menu(page, "收藏夹")).toHaveCount(0);
+    await expect(folder).toBeFocused();
+    await folder.click();
+    await dragToBar("Permission fixture", false);
+    await expect.poll(ordered).toEqual(["Permission fixture", "收藏夹"]);
+    await expect(saved).toBeVisible();
+    await expect(page.getByRole("tab", { name: /Destination/ })).toHaveCount(0);
+    if (await menu(page, "收藏夹").count()) await page.keyboard.press("Escape");
+    await drag(40);
+    await expect.poll(ordered).toEqual(["收藏夹"]);
+    if (await menu(page, "收藏夹").count()) await page.keyboard.press("Escape");
+
     await page.evaluate(async url => {
       const api = window.__MINICODE_RUNTIME__!.desktop!.browser!;
       for (let i = 1; i <= 16; i++) {
@@ -433,6 +484,11 @@ test("compact bar opens only direct children, persists horizontal moves and hide
     await expect(strip.locator("[data-bookmark-pill][aria-hidden=true]").last()).toHaveAttribute("inert", "");
     await overflow.click();
     await expect(item(page, "Saved page 1")).toHaveCount(0);
+    await dragToBar("Saved page 15", false);
+    await expect.poll(async () => (await ordered())?.slice(0, 2)).toEqual(["Saved page 15", "收藏夹"]);
+    await expect(page.getByRole("tab", { name: /Destination/ })).toHaveCount(0);
+    if (!(await item(page, "Saved page 16").count())) await overflow.click();
+    await item(page, "Saved page 16").hover();
     await item(page, "Saved page 16").click({ modifiers: ["Shift"] });
     await expect(page.getByRole("tab", { name: /Destination/ })).toHaveCount(1);
     await button("Saved page 1").click({ button: "middle" });

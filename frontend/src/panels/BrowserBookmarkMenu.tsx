@@ -5,6 +5,7 @@ import type { ContextMenuItem } from "../components/ContextMenu";
 import type { BrowserBookmarkLibrary, BrowserBookmarkLibraryBookmark, BrowserBookmarkTreeNode } from "../desktop/runtime";
 import type { useI18n } from "../i18n";
 import { BookmarkStar, Globe } from "../lib/codex-source-icons";
+import { BookmarkDragRow, BookmarkDropFolder } from "../overlays/BrowserBookmarkDrag";
 import { SourceFolderIcon } from "../lib/SourceFolderIcon";
 import { BookmarkBarIcon, BookmarkManagerIcon } from "./BrowserBookmarkIcons";
 import { normalizeBookmarkUrl, type BookmarksBarVisibility } from "./browser-bookmarks";
@@ -33,29 +34,43 @@ export function bookmarkRows(
   library: BrowserBookmarkLibrary,
   { onOpen, onContextMenu }: Pick<BrowserBookmarkMenuActions, "onOpen" | "onContextMenu">,
   formatMessage: FormatMessage,
+  bar?: { dragging: boolean },
 ) {
   const entries = new Map([...library.bookmarks, ...library.folders].map(item => [item.id, item]));
-  const rows = (nodes: BrowserBookmarkTreeNode[]): ContextMenuItem[] => {
+  const rows = (nodes: BrowserBookmarkTreeNode[], folderId?: string): ContextMenuItem[] => {
     const result: ContextMenuItem[] = [];
     for (const node of nodes) {
       const entry = entries.get(node.id);
       if (!entry) continue;
+      const icon = entry.kind === "folder" ? <SourceFolderIcon /> : <Globe size={16} aria-hidden="true" />;
+      // LkTL.M/C: only the bar and its flyouts are a drag surface.
+      const wrapRow: ContextMenuItem["wrapRow"] = bar && ((row, key) => (
+        <BookmarkDragRow key={key} node={node} reorder preview={
+          <button className="mc-bookmark-pill" type="button">
+            <span className="mc-bookmark-preview-icon">{icon}</span>
+            <span className="truncate">{entry.title || (entry.kind === "bookmark" && entry.url)}</span>
+          </button>
+        }>{row}</BookmarkDragRow>
+      ));
       if (entry.kind === "folder") {
-        result.push({ id: entry.id, label: entry.title, icon: <SourceFolderIcon />,
-          submenuClassName: "mc-bookmark-folder-menu", submenu: rows(node.children ?? []) });
+        result.push({ id: entry.id, label: entry.title, icon, wrapRow,
+          submenuClassName: "mc-bookmark-folder-menu", submenu: rows(node.children ?? [], node.id) });
       } else {
         const supported = !!normalizeBookmarkUrl(entry.url);
         result.push({
-          id: entry.id, label: entry.title || entry.url, icon: <Globe size={16} aria-hidden="true" />,
+          id: entry.id, label: entry.title || entry.url, icon, wrapRow,
           disabled: !supported,
           ariaDescription: supported ? entry.url : formatMessage({ id: "browser.bookmarks.unsupportedUrl" }),
-          hoverTooltip: <><span className="truncate">{entry.url}</span>{!supported && formatMessage({ id: "browser.bookmarks.unsupportedUrl" })}</>,
+          hoverTooltip: bar?.dragging ? undefined : <><div className="truncate">{entry.url}</div>{!supported && formatMessage({ id: "browser.bookmarks.unsupportedUrl" })}</>,
           onContextMenu: event => onContextMenu?.(event, entry),
           onClick: event => onOpen(entry, !!(event?.metaKey || event?.ctrlKey || event?.shiftKey)),
         });
       }
     }
-    return result.length ? result : [{ label: formatMessage({ id: "browser.bookmarks.empty" }), disabled: true }];
+    return result.length ? result : [{
+      label: formatMessage({ id: "browser.bookmarks.empty" }), disabled: true,
+      wrapRow: bar && folderId ? (row, key) => <BookmarkDropFolder key={key} parentId={folderId}>{row}</BookmarkDropFolder> : undefined,
+    }];
   };
   return rows;
 }
