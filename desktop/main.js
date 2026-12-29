@@ -1370,20 +1370,22 @@ function setApplicationMenuState(window, state) {
   if (window === windowManager.getFocusedMainWindow()) buildApplicationMenu(window);
 }
 
-// Help-menu entries for the current update state. Downloading is manual unless
-// the "download updates automatically" preference is on; installing is always
-// explicit and goes through the update preflight.
+// 49173 early-bootstrap-601, eK. The application menu owns this command
+// on macOS. Manual installation still requires both preflights.
 function updateMenuItems(label) {
   const status = updater.getStatus();
   const version = status.version ? ` ${status.version}` : "";
-  const checkingOrDownloading = status.status === "checking" || status.status === "downloading";
-  const items = [{ label: label("检查更新…", "Check for Updates…"), enabled: !checkingOrDownloading, click: () => { void updater.check(); } }];
-  if (status.status === "available") {
-    items.push({ label: label(`下载更新${version}`, `Download Update${version}`), click: () => { void updater.download(); } });
+  const busy = ["checking", "downloading", "installing"].includes(status.status);
+  const request = action => () => requestUpdateFromMenu(label, action).catch(() => {
+    appendDesktopLog("[updater] could not display the update result");
+  });
+  const items = [{ label: label("检查更新…", "Check for Updates…"), enabled: !busy, click: request("check") }];
+  if (status.status === "available" || status.status === "cancelled") {
+    items.push({ label: label(`下载更新${version}`, `Download Update${version}`), click: request("download") });
   } else if (status.status === "downloading") {
     items.push({ label: label(`正在下载更新${version}…`, `Downloading Update${version}…`), enabled: false });
   } else if (status.status === "ready") {
-    items.push({ label: label(`安装更新${version}并重启`, `Install Update${version} and Restart`), click: () => { void installUpdateFromMenu(label); } });
+    items.push({ label: label(`安装更新${version}并重启`, `Install Update${version} and Restart`), click: request("install") });
   }
   if (status.codeSigned === false) {
     items.push({ label: label("此构建未签名：更新仅校验 HTTPS 与 SHA-512", "Unsigned build: updates verified by HTTPS and SHA-512 only"), enabled: false });
@@ -1391,24 +1393,51 @@ function updateMenuItems(label) {
   return items;
 }
 
-async function installUpdateFromMenu(label) {
+// Mirror early-bootstrap-53 W/K for user-initiated requests only. Updater
+// transport errors can contain private URLs, so use the localized messages.
+async function requestUpdateFromMenu(label, action) {
+  let status;
+  let preflight;
   try {
-    const preflight = await updater.preflight({ reason: "user" });
-    if (!preflight.allowed) {
-      const blocking = preflight.checks.filter((check) => check.severity === "blocking").map((check) => check.message);
-      await dialog.showMessageBox({
-        type: "info",
-        title: label("暂时无法安装更新", "The update cannot be installed yet"),
-        message: label("请先完成或关闭以下活动，再安装更新：", "Finish or close the following before installing the update:"),
-        detail: blocking.join("\n"),
-      });
-      return;
+    if (action === "install") {
+      preflight = await updater.preflight({ reason: "user" });
+      if (preflight.allowed) {
+        const result = await updater.install({ fingerprint: preflight.fingerprint, reason: "user" });
+        if (result.installed) return;
+        preflight = result.preflight;
+      }
+      status = "error";
+    } else {
+      const accepted = await updater[action]();
+      status = updater.getStatus().status;
+      if (status === "cancelled") return;
+      if (accepted === false) status = "error";
     }
-    const result = await updater.install({ fingerprint: preflight.fingerprint, reason: "user" });
-    if (!result.installed) appendDesktopLog(`[updater] menu install declined: ${result.reason || "unknown"}`);
-  } catch (error) {
-    appendDesktopLog(`[updater] menu install failed: ${error.message}`);
+  } catch {
+    status = "error";
   }
+  const blocking = preflight?.checks?.filter(check => check.severity === "blocking").map(check => check.message);
+  if (blocking?.length) {
+    await dialog.showMessageBox({
+      type: "info",
+      title: label("暂时无法安装更新", "The update cannot be installed yet"),
+      message: label("请先完成或关闭以下活动，再安装更新：", "Finish or close the following before installing the update:"),
+      detail: blocking.join("\n"),
+    });
+    return;
+  }
+  const name = app.getName();
+  const message = {
+    current: label(`${name} 已是最新版本`, `${name} is up to date`),
+    available: label("有可用更新", "Update available"),
+    ready: label(`${name} 更新已准备好安装`, `${name} update is ready to install`),
+    error: action === "install"
+      ? label(`无法安装 ${name} 更新。请重新检查更新。`, `Unable to install the ${name} update. Try checking for updates again.`)
+      : label(`无法检查 ${name} 的更新`, `Unable to check for ${name} updates`),
+  }[status];
+  if (message) await dialog.showMessageBox({
+    type: status === "error" ? "error" : "info", buttons: [label("好", "OK")], defaultId: 0, noLink: true, message,
+  });
 }
 
 function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
@@ -1489,6 +1518,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
           accelerator: "Command+,",
           click: () => send("minicode:menu:settings"),
         },
+        ...updater.isAvailable() ? updateMenuItems(label) : [],
         { type: "separator" },
         { role: "services" },
         { type: "separator" },
@@ -1761,7 +1791,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
           },
         },
         { type: "separator" },
-        ...updater.isAvailable() ? updateMenuItems(label) : [],
+        ...process.platform !== "darwin" && process.platform !== "linux" && updater.isAvailable() ? updateMenuItems(label) : [],
         {
           label: label("关于 " + app.getName(), "About " + app.getName()),
           click: openAboutAction,

@@ -1215,6 +1215,7 @@ async function install({ fingerprint, reason = "idle" } = {}) {
           install_started_at: new Date().toISOString(),
         };
         writeHealthState(healthFile, updateHealth);
+        emit("installing", { version: updateHealth.pending_version });
         autoUpdater.quitAndInstall(false, true);
       },
     });

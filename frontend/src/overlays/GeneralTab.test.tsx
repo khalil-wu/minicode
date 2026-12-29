@@ -6,9 +6,10 @@ import { GeneralTab } from "./GeneralTab";
 import { OpenSourceLicenses } from "./OpenSourceLicenses";
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
-import type { DesktopPreferenceTargets } from "../desktop/runtime";
+import type { DesktopPreferenceTargets, UpdateStatus } from "../desktop/runtime";
 
 const fixture = vi.hoisted(() => ({ update: vi.fn(), updates: vi.fn(), platform: "linux",
+  updateApi: null as Record<string, unknown> | null,
   quickChat: null as Record<string, unknown> | null,
   help: null as Record<string, unknown> | null,
   regionScreenshot: null as Record<string, unknown> | null,
@@ -31,12 +32,14 @@ vi.mock("../desktop/runtime", () => ({ isDesktop: () => true, desktop: () => ({ 
   ...(fixture.quickChat ? { quickChat: fixture.quickChat } : {}),
   ...(fixture.help ? { help: fixture.help } : {}),
   ...(fixture.regionScreenshot ? { regionScreenshot: fixture.regionScreenshot } : {}),
-  preferences: { ...sidebarWidthHost, getStartupStatus: async () => false, getOpenSourceLicenses: fixture.getOpenSourceLicenses }, updates: { getStatus: fixture.updates } }) }));
+  preferences: { ...sidebarWidthHost, getStartupStatus: async () => false, getOpenSourceLicenses: fixture.getOpenSourceLicenses },
+  updates: fixture.updateApi ?? { getStatus: fixture.updates } }) }));
 beforeEach(() => {
   vi.clearAllMocks(); fixture.update.mockResolvedValue(undefined);
   fixture.quickChat = null;
   fixture.help = null;
   fixture.regionScreenshot = null;
+  fixture.updateApi = null;
   fixture.getOpenSourceLicenses.mockReset().mockResolvedValue("");
   fixture.targets = { fileOpenTargets: [{ id: "minicode", label: "MiniCode", kind: "editor" }], terminalShellTargets: [] };
   fixture.targetsError = "";
@@ -124,6 +127,53 @@ it("writes composer behaviors through the desktop owner without changing the loc
   expect(fixture.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" }, { optimistic: true, silent: true });
   expect(useAppStore.getState()).toMatchObject({ sendShortcut: "enter", followUpBehavior: "queue", draft: "Original unsent draft" });
   await act(async () => {});
+});
+
+it.each(["darwin", "linux"])("keeps manual checks outside General on %s even when the desktop bridge is present", async platform => {
+  fixture.platform = platform;
+  fixture.updateApi = { check: vi.fn(), getStatus: fixture.updates };
+  render(<GeneralTab />);
+  await act(async () => {});
+  expect(screen.queryByRole("button", { name: "检查更新" })).toBeNull();
+  expect(fixture.updates).not.toHaveBeenCalled();
+  expect(screen.getByRole("switch", { name: "在空闲时更新应用" })).toBeTruthy();
+});
+
+it("uses live updater states on Windows including cancellation, a newer status than the startup read, and retry", async () => {
+  fixture.platform = "win32";
+  let notify!: (status: UpdateStatus) => void;
+  const unsubscribe = vi.fn();
+  let resolveStartup!: (status: UpdateStatus) => void;
+  const startup = new Promise<UpdateStatus>(resolve => { resolveStartup = resolve; });
+  const getStatus = vi.fn().mockReturnValueOnce(startup)
+    .mockResolvedValueOnce({ status: "cancelled", sequence: 3 })
+    .mockResolvedValue({ status: "current", sequence: 7 });
+  const check = vi.fn().mockRejectedValueOnce(new Error("private request details")).mockResolvedValue(true);
+  const download = vi.fn(async () => {
+    notify({ status: "ready", version: "0.3.0", sequence: 4 });
+    return true;
+  });
+  fixture.updateApi = { getStatus, check, download, onStatus: (handler: typeof notify) => { notify = handler; return unsubscribe; } };
+  const view = render(<GeneralTab />);
+  const status = () => screen.getByTestId("general-update-status").textContent;
+  expect(status()).toBe("检查桌面应用是否有新版本");
+  act(() => notify({ status: "downloading", version: "0.3.0", percent: 30, sequence: 2 }));
+  await act(async () => resolveStartup({ status: "idle", sequence: 1 }));
+  expect(status()).toContain("30%");
+  expect(screen.getByRole("button", { name: "检查更新" })).toHaveProperty("disabled", true);
+  act(() => notify({ status: "cancelled", version: "0.3.0", sequence: 3 }));
+  expect(status()).toContain("已取消");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "下载更新" })); });
+  expect(download).toHaveBeenCalledTimes(1);
+  expect(status()).toContain("已下载");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "检查更新" })); });
+  expect(status()).toBe("无法完成此操作");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重试" })); });
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(status()).toBe("当前已是最新版本。");
+  view.rerender(<GeneralTab active={false} />);
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
+  expect(useAppStore.getState().draft).toBe("Original unsent draft");
 });
 
 it("persists native idle updates without changing the unsent draft", () => {
