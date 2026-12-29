@@ -141,11 +141,11 @@ def test_native_build_rejects_a_wrong_target_or_changed_file_before_copying(nati
     assert copied == []
 
 
-@pytest.mark.parametrize("host,target", [
-    ("macosx-14.0-arm64", "aarch64-apple-darwin"),
-    ("linux-aarch64", "aarch64-unknown-linux-gnu"),
+@pytest.mark.parametrize("host,target,wheel_platform", [
+    ("macosx-14.0-arm64", "aarch64-apple-darwin", "macosx_14_0_arm64"),
+    ("linux-aarch64", "aarch64-unknown-linux-gnu", "linux_aarch64"),
 ])
-def test_native_build_checks_mapped_platform_resources_before_copying(native_commands, tmp_path, monkeypatch, host, target):
+def test_native_build_checks_mapped_platform_resources_before_copying(native_commands, tmp_path, monkeypatch, host, target, wheel_platform):
     native_commands["__file__"] = str(tmp_path / "setup.py")
     monkeypatch.setattr(native_commands["sysconfig"], "get_platform", lambda: host)
     copied = []
@@ -154,6 +154,7 @@ def test_native_build_checks_mapped_platform_resources_before_copying(native_com
     command = native_commands["NativeBuild"](distribution)
     command.build_lib = str(tmp_path / "build-lib")
     assert command._resolve_target(host.replace("-", "_")) == target
+    assert native_commands["NativeWheel"](distribution).get_tag() == ("py3", "none", wheel_platform)
     with pytest.raises(FileNotFoundError, match=target):
         command.run()
     assert copied == []

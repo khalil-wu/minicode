@@ -78,7 +78,8 @@ class NativeDistribution(Distribution):
 
 class NativeWheel(bdist_wheel):
     def get_tag(self):
-        return "py3", "none", sysconfig.get_platform().replace("-", "_")
+        # A dot separates compressed wheel tags, including in the platform field.
+        return "py3", "none", sysconfig.get_platform().replace("-", "_").replace(".", "_")
 
 
 setup(distclass=NativeDistribution, cmdclass={"build_py": NativeBuild, "bdist_wheel": NativeWheel})
