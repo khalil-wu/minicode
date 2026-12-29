@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,11 +17,39 @@ def git(*args: str) -> bytes:
     return subprocess.check_output(["git", "--no-optional-locks", *args], cwd=ROOT)
 
 
+def layout_errors(paths: Iterable[str]) -> list[str]:
+    errors = []
+    test_files: dict[str, str] = {}
+    for path in paths:
+        if re.match(r"frontend/src[._-]?v\d+/", path, re.IGNORECASE):
+            errors.append(f"Keep frontend source under frontend/src/: {path!r}")
+        name = path.rsplit("/", 1)[-1]
+        if "/fixtures/" in path and path.startswith(("tests/", "backend/tests/", "desktop/tests/", "frontend/tests/")):
+            continue
+        if path.startswith("scripts/") and name.endswith(".py"):
+            if not re.fullmatch(r"[a-z_][a-z0-9_]*\.py", name):
+                errors.append(f"Use snake_case for Python scripts: {path!r}")
+        if path.startswith(("tests/", "backend/tests/")) and name.endswith(".py"):
+            if not name.startswith(("test_", "test-")) and not name.endswith("_test.py"):
+                continue
+            if not re.fullmatch(r"test_[a-z0-9_]+\.py", name):
+                errors.append(f"Use test_<behavior>.py for Python tests: {path!r}")
+            previous = test_files.setdefault(name, path)
+            if previous != path:
+                errors.append(f"Give these tests distinct names: {previous!r} and {path!r}")
+        for folder, suffix in (("desktop/tests/", ".test.js"), ("frontend/tests/e2e/", ".spec.ts")):
+            if path.startswith(folder) and name.endswith(suffix):
+                if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name.removesuffix(suffix)):
+                    errors.append(f"Use kebab-case for test scenarios: {path!r}")
+    return errors
+
+
 def main() -> int:
     # Limit the check to repository rules. A contributor's global excludes and
     # .git/info/exclude must not change which files pass CI.
     ignored = git("ls-files", "--cached", "--ignored", "--exclude-per-directory=.gitignore", "-z")
-    errors = []
+    paths = os.fsdecode(git("ls-files", "--cached", "-z")).split("\0")
+    errors = layout_errors(paths)
     for path in ignored.split(b"\0"):
         if path:
             errors.append(f"Tracked path matches .gitignore: {os.fsdecode(path)!r}")
@@ -50,7 +79,7 @@ def main() -> int:
         for error in errors:
             print(error, file=sys.stderr)
         return 1
-    print("[OK] No ignored files are tracked. The VS Code submodule is pinned.")
+    print("[OK] Repository layout, ignored paths and VS Code submodule checked.")
     return 0
 
 

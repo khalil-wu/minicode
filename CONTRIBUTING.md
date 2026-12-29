@@ -62,6 +62,8 @@ git diff --cached
 python scripts/check_repository.py
 ```
 
+快速检查会报告带版本后缀的前端源码目录、项目脚本和测试文件的命名问题，以及 Python 测试重名。桌面端和 Playwright 场景名使用小写连字符，例如 `site-permissions.test.js` 和 `browser-history.spec.ts`。
+
 检查脚本从 Git 索引读取文件与子模块声明，结合工作树的 `.gitignore` 查找误跟踪的路径。它还会比对 VS Code 子模块和桌面构建清单中的仓库地址、提交号。检查不下载工作台，不修改暂存区。修改忽略规则时，核对已暂存内容和当前文件是否一致。
 
 通过相关测试后，在任务分支提交。在 `git worktree list` 标明的集成工作树中核对变更范围并合入 `desktop-updates`，随后在合入后的同一份代码上重新构建、验证。记录提交号、已验证的结果和未覆盖的范围。只有明确要求时才推送或创建 PR。
