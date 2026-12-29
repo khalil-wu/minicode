@@ -1,6 +1,6 @@
 // Port of nG68 (manager variant) and pWYp.wH from Codex Desktop 26.1201.41126.
-// Source: 140694.a3a96fcec0.js / 135964.990e3d683e.js. Bar-only horizontal
-// sorting remains with the bar consumer; manager uses pointer/touch sensors.
+// Source: 140694.a3a96fcec0.js / 135964.990e3d683e.js. Horizontal sorting
+// follows 49173 AJTj (G, J and the pointer collision / destination functions).
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { DndContext, DragOverlay, defaultDropAnimation, PointerSensor, TouchSensor, pointerWithin, useDndContext, useDroppable, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragMoveEvent, type Modifier, type DropAnimation } from "@dnd-kit/core";
@@ -26,7 +26,8 @@ export function bookmarkMoveTarget(nodes: Map<string, BrowserBookmarkTreeNode>, 
 class BookmarkPointerSensor extends PointerSensor {
   static activators = PointerSensor.activators.map(activator => ({ ...activator, handler: ((event, options) => event.nativeEvent.pointerType !== "touch" && activator.handler(event, options)) as typeof activator.handler }));
 }
-const pointerAnchor: Modifier = ({ activatorEvent, activeNodeRect, transform }) => {
+const pointerAnchor: Modifier = ({ active, activatorEvent, activeNodeRect, transform }) => {
+  if (active?.data.current?.horizontal) return transform;
   if (!activatorEvent || !activeNodeRect) return transform;
   const point = "touches" in activatorEvent ? (activatorEvent as TouchEvent).touches[0] : activatorEvent as PointerEvent;
   return point ? { ...transform, x: transform.x + point.clientX - activeNodeRect.left, y: transform.y + point.clientY - activeNodeRect.top } : transform;
@@ -36,7 +37,9 @@ function destinationFrom(event: DragMoveEvent | DragEndEvent): Destination | nul
   const container = collision?.data?.droppableContainer;
   const item = container?.data.current, rect = container?.rect.current;
   if (!point || !item || !rect || (!item.reorder && !item.folder)) return null;
-  const position = (point.y - rect.top) / rect.height;
+  const position = item.horizontal
+    ? (document.dir === "rtl" ? rect.right - point.x : point.x - rect.left) / rect.width
+    : (point.y - rect.top) / rect.height;
   let placement: Destination["placement"] = "inside";
   if (item.kind === "item" && item.reorder) placement = item.folder ? position < .25 ? "before" : position > .75 ? "after" : "inside" : position < .5 ? "before" : "after";
   const parentId = placement === "inside" ? item.nodeId : item.parentId;
@@ -84,6 +87,21 @@ export function BookmarkDragProvider({ tree, available, onAction, onMoveError, c
     }
     const hits = candidates.filter(hit => hit.data?.droppableContainer.node.current?.contains(element));
     hits.sort((a, b) => Number(b.data?.droppableContainer.data.current?.kind === "item") - Number(a.data?.droppableContainer.data.current?.kind === "item"));
+    const bar = hits[0]?.data?.droppableContainer.data.current;
+    if (pointer && bar?.kind === "container" && bar.horizontal) {
+      // AJTj.G: a gap, including the trailing free area, uses the closest
+      // visible sibling's edge. Disabled/overflow pills are not candidates.
+      let distance = Infinity;
+      for (const container of args.droppableContainers) {
+        const data = container.data.current, rect = container.rect.current;
+        if (!rect || data?.kind !== "item" || !data.horizontal || data.parentId !== bar.nodeId) continue;
+        const dx = Math.max(rect.left - pointer.x, pointer.x - rect.right, 0);
+        if (dx < distance) {
+          distance = dx;
+          hits[0] = { id: container.id, data: { droppableContainer: container, value: dx } };
+        }
+      }
+    }
     return hits.map(hit => ({ ...hit, data: { ...hit.data, pointerCoordinates: pointer } }));
   };
   const move = (event: DragMoveEvent) => {
@@ -111,19 +129,23 @@ export function BookmarkDragProvider({ tree, available, onAction, onMoveError, c
     </DragOverlay>, document.body)}
   </DndContext></Context.Provider>;
 }
-export function BookmarkDragRow({ node, reorder, children }: { node: BrowserBookmarkTreeNode; reorder: boolean; children: ReactNode }) {
+export function BookmarkDragRow({ node, reorder, horizontal = false, disabled = false, children }: {
+  node: BrowserBookmarkTreeNode; reorder: boolean; horizontal?: boolean; disabled?: boolean; children: ReactNode;
+}) {
   const scope = useContext(Context), id = useId(), dnd = useDndContext();
   const parent = scope.nodes.get(node.parentId ?? ""), siblings = parent?.children ?? [];
-  const data = { kind: "item", nodeId: node.id, parentId: node.parentId, nextId: siblings[siblings.findIndex(item => item.id === node.id) + 1]?.id, ownerId: id, bookmarkId: node.id, folder: node.children != null, horizontal: false, reorder };
-  const { setNodeRef, listeners, isDragging } = useSortable({ id, data, disabled: { draggable: scope.disabled || !node.editable || !parent?.childrenEditable, droppable: scope.disabled || scope.activeId == null }, resizeObserverConfig: { updateMeasurementsFor: [id] } });
+  const data = { kind: "item", nodeId: node.id, parentId: node.parentId, nextId: siblings[siblings.findIndex(item => item.id === node.id) + 1]?.id, ownerId: id, bookmarkId: node.id, folder: node.children != null, horizontal, reorder };
+  const { setNodeRef, listeners, isDragging } = useSortable({ id, data, disabled: { draggable: disabled || scope.disabled || !node.editable || !parent?.childrenEditable, droppable: disabled || scope.disabled || scope.activeId == null }, resizeObserverConfig: { updateMeasurementsFor: [id] } });
   const placement = scope.destination?.ownerId === id ? scope.destination.placement : undefined;
-  return <div ref={setNodeRef} className="bookmark-drag-row" data-drop-placement={placement} data-dragging={isDragging || undefined} onPointerEnter={() => { if (scope.activeId) dnd.measureDroppableContainers([id]); }} onPointerDownCapture={event => { if (event.target instanceof Element && !event.target.closest("[data-bookmark-drag-block]")) listeners?.onPointerDown?.(event); }} onTouchStartCapture={event => { if (event.target instanceof Element && !event.target.closest("[data-bookmark-drag-block]")) listeners?.onTouchStart?.(event); }}>
+  return <div ref={setNodeRef} className="bookmark-drag-row" data-horizontal={horizontal || undefined} data-drop-placement={placement} data-dragging={isDragging || undefined} onPointerEnter={() => { if (scope.activeId) dnd.measureDroppableContainers([id]); }} onPointerDownCapture={event => { if (event.target instanceof Element && !event.target.closest("[data-bookmark-drag-block]")) listeners?.onPointerDown?.(event); }} onTouchStartCapture={event => { if (event.target instanceof Element && !event.target.closest("[data-bookmark-drag-block]")) listeners?.onTouchStart?.(event); }}>
     {children}{placement && placement !== "inside" && <span className="bookmark-drop-line" data-placement={placement} aria-hidden="true" />}
   </div>;
 }
-export function BookmarkDropFolder({ parentId, onOpen, children }: { parentId: string; onOpen?: () => void; children: ReactNode }) {
+export function BookmarkDropFolder({ parentId, horizontal = false, onOpen, children }: {
+  parentId: string; horizontal?: boolean; onOpen?: () => void; children: ReactNode;
+}) {
   const scope = useContext(Context), id = useId(), dnd = useDndContext(), latestOpen = useRef(onOpen); latestOpen.current = onOpen;
-  const { setNodeRef } = useDroppable({ id, data: { kind: "container", nodeId: parentId, ownerId: id, folder: true, horizontal: false, reorder: false }, disabled: scope.disabled || !scope.activeId });
+  const { setNodeRef } = useDroppable({ id, data: { kind: "container", nodeId: parentId, ownerId: id, folder: true, horizontal, reorder: false }, disabled: scope.disabled || !scope.activeId });
   const hovered = scope.overId === id;
   useEffect(() => { if (!scope.activeId || !hovered || !latestOpen.current) return; const timer = setTimeout(() => latestOpen.current?.(), 200); return () => clearTimeout(timer); }, [hovered, scope.activeId]);
   return <span ref={setNodeRef} className="bookmark-drop-folder" data-drop-active={scope.destination?.ownerId === id || undefined} onPointerEnter={() => { if (scope.activeId) dnd.measureDroppableContainers([id]); }}>{children}</span>;
