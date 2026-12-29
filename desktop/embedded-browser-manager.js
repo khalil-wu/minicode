@@ -30,6 +30,8 @@ const { canonicalJson, publicBrowserCommand } = require("./browser-command-captu
 const { browserNumberShortcut } = require("./browser-shortcuts");
 const { createCommentPreviews } = require("./browser-comment-preview");
 const commentPreviews = createCommentPreviews(BrowserWindow);
+const { createAnnotationToolbars } = require("./browser-annotation-toolbar");
+const annotationToolbars = createAnnotationToolbars(WebContentsView, session);
 const { isConnectorOAuthCallbackUrl } = require("./deep-link");
 const {
   normalizeHostnameForPolicy: normalizeNetworkHost,
@@ -2408,8 +2410,16 @@ function getAnnotationPolicy(_event, _payload) {
 }
 
 function handleAnnotationEvent(event, payload) {
+  if (payload?.type === "annotation-toolbar") return annotationToolbars.receive(event, payload);
   const entry = entriesByWebContentsId.get(event.sender.id);
   if (!entry || views.get(entry.key) !== entry || !payload || typeof payload !== "object") return false;
+  if (payload.type === "annotation-picker-state") {
+    if (!entry.annotationPicker || !entry.presented || event.sender !== entry.view?.webContents || !event.senderFrame
+      || event.senderFrame !== event.sender.mainFrame || !payload.markerContext
+      || activeMarkerContext(entry)?.token !== payload.markerContext || typeof payload.suspended !== "boolean") return false;
+    annotationToolbars.setSuspended(entry, payload.suspended);
+    return true;
+  }
   if (payload.type === "annotation-marker-clicked" || payload.type === "browser-sidebar-runtime-open-comment-preview"
     || payload.type === "browser-sidebar-runtime-close-comment-preview") return handleCommentMarker(entry, event, payload);
   emit(entry, "annotation-runtime", { annotationEvent: payload });
@@ -3912,6 +3922,7 @@ function acknowledgeTeardown(payload = {}) {
     entry.documentGrants.clear();
     dismissGuestPermissions(entry);
     closeBrowserDebugger(entry);
+    annotationToolbars.dispose(entry);
     const oldView = entry.view;
     const oldWc = oldView?.webContents ?? null;
     const mainWindow = entry.window;
@@ -4468,6 +4479,7 @@ function syncViewPresentation(entry) {
     entry.usbChooser?.controller.abort();
   }
   entry.view.setVisible(entry.presented);
+  if (entry.commentMarkerContext?.toolbar) syncAnnotationToolbar(entry);
   syncPreviewThrottling(entry);
   if (entry.presented) {
     if (entry.pendingTeardown?.reason === "suspended") {
@@ -5079,6 +5091,7 @@ function attachViewEvents(entry) {
     if (!webContents.isDestroyed()) webContents.setIgnoreMenuShortcuts(false);
   };
   webContents.on("blur", restoreMenuShortcuts);
+  webContents.on("blur", () => annotationToolbars.setSuspended(entry, false));
   webContents.on("before-input-event", (event, input) => {
     restoreMenuShortcuts();
     if (input.type !== "keyDown" || input.isComposing) return;
@@ -5209,6 +5222,7 @@ function attachViewEvents(entry) {
     if (entry.blobDownload && normalizeOrigin(url) !== entry.blobDownload.origin) entry.blobDownload = null;
     entry.navigationVersion++;
     entry.annotationPicker?.cancel();
+    annotationToolbars.dispose(entry);
     const decision = assessNavigationTarget(url, entry.conversationId, entry);
     if (!decision.allowed) {
       emit(entry, "error", { error: decision.reason || "已阻止不安全的页面跳转。" });
@@ -7629,16 +7643,55 @@ function activeMarkerContext(entry) {
   return context;
 }
 
+function syncAnnotationToolbar(entry) {
+  const marker = entry.commentMarkerContext;
+  const controls = marker?.toolbar;
+  const active = () => Boolean(controls && browserSettings.browserEnabled && views.get(entry.key) === entry
+    && entry.commentMarkerContext === marker && activeMarkerContext(entry) === marker
+    && !entry.awaitingHandoff && !entry.isSuspended && !entry.window.isDestroyed()
+    && !entry.window.webContents.isDestroyed() && getWindowByInstanceId(entry.windowInstanceId) === entry.window
+    && activeViewIds.get(entry.windowInstanceId) === entry.id);
+  if (!controls || !entry.view?.webContents || entry.view.webContents.isDestroyed() || !active()) {
+    annotationToolbars.dispose(entry);
+    return;
+  }
+  const comments = Array.from(entry.savedComments.values()).filter(item =>
+    item.annotationFlow === "batch" && item.url === marker.url);
+  if (!comments.length) {
+    annotationToolbars.dispose(entry);
+    return;
+  }
+  annotationToolbars.sync(entry, {
+    requestId: marker.requestId,
+    active,
+    state: {
+      count: comments.length,
+      labels: controls.labels,
+      markersVisible: !controls.hidden,
+      canSubmit: controls.canSubmit === true,
+      busy: controls.busy === true,
+    },
+    notify: toolbarAction => {
+      if (!active() || !entry.presented || entry.pendingCommentSubmission) return;
+      emit(entry, "annotation-toolbar", {
+        markerRequestId: marker.requestId, toolbarAction,
+        toolbarCommentIds: comments.map(comment => comment.id),
+      });
+    },
+  });
+}
+
 // 49173 browser-page-preload.js 5038: each selected target has a marker,
 // but a saved comment has one number, irrespective of the number of targets.
 // The page receives only geometry and labels. Text and previews stay in the host.
 function syncGuestCommentMarkers(entry) {
   commentPreviews.dispose(entry);
+  syncAnnotationToolbar(entry);
   const contents = entry?.view?.webContents;
   if (!contents || contents.isDestroyed?.()) return;
   const context = activeMarkerContext(entry);
   const markers = [];
-  if (context) {
+  if (context && !context.toolbar?.hidden) {
     const active = Array.from(entry.commentOverlaySessions.values()).find(item => item.url === context.url);
     let number = 0;
     const add = (item, id, draft) => {
@@ -7671,7 +7724,7 @@ function handleCommentMarker(entry, event, payload) {
     || entry.window.isDestroyed() || entry.window.webContents.isDestroyed?.()
     || activeViewIds.get(entry.windowInstanceId) !== entry.id) return false;
   const context = activeMarkerContext(entry);
-  if (!context || payload.documentUrl !== context.url || payload.markerContext !== context.token) return false;
+  if (!context || context.toolbar?.hidden || payload.documentUrl !== context.url || payload.markerContext !== context.token) return false;
   const comment = entry.savedComments.get(payload.id);
   const active = Array.from(entry.commentOverlaySessions.values()).find(item => item.url === context.url);
   const source = comment ?? (active?.sessionId === payload.id ? active : null);
@@ -7807,6 +7860,18 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
   if (stale()) return staleResult();
   const action = String(payload.action || "").trim().toLowerCase();
 
+  if (action === "update-toolbar") {
+    const marker = entry.commentMarkerContext;
+    if (!marker?.toolbar || marker.requestId !== payload.requestId || marker.url !== payload.expectedUrl) return staleResult();
+    const changed = marker.toolbar.hidden !== (payload.hidden === true);
+    marker.toolbar.hidden = payload.hidden === true;
+    marker.toolbar.canSubmit = payload.canSubmit === true;
+    marker.toolbar.busy = payload.busy === true;
+    if (changed) syncGuestCommentMarkers(entry);
+    else syncAnnotationToolbar(entry);
+    return { ok: true };
+  }
+
   if (action === "set-markers") {
     if (!payload.requestId || typeof payload.requestId !== "string") return staleResult();
     if (payload.visible === true) {
@@ -7816,6 +7881,9 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
         token: randomUUID(), requestId: payload.requestId, dark: payload.theme === "dark",
         label: String(payload.markerLabel || "Browser comment {commentNumber}").slice(0, 128),
         draftLabel: String(payload.draftMarkerLabel || "Focus unsaved browser comment").slice(0, 128),
+        toolbar: payload.toolbarLabels ? {
+          labels: payload.toolbarLabels, hidden: payload.hidden === true, canSubmit: false, busy: false,
+        } : null,
       };
     } else {
       if (entry.commentMarkerContext?.requestId !== payload.requestId) return staleResult();
@@ -7918,6 +7986,7 @@ async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
     const commentId = String(payload.commentId || payload.sessionId || "").trim();
     const saved = entry.savedComments.get(commentId);
     const batch = saved?.annotationFlow === "batch";
+    if (payload.requestId && (entry.commentMarkerContext?.requestId !== payload.requestId || !batch)) return staleResult();
     let result;
     if (batch && sendToSource) {
       result = await handoff(saved, "remove", () => entry.savedComments.get(commentId) === saved);
@@ -8446,6 +8515,7 @@ async function runPageCommand(payload = {}) {
 }
 
 function closeEntry(entry, { deleteSnapshot = true } = {}) {
+  annotationToolbars.dispose(entry);
   commentPreviews.dispose(entry);
   const requestedId = entry.id;
   if (deleteSnapshot) {
@@ -8544,6 +8614,7 @@ function transferOwner(fromOwner, toOwner, windowInstanceId) {
     pauseGuestPermission(entry);
     entry.usbChooser?.controller.abort();
     entry.annotationPicker?.cancel();
+    annotationToolbars.dispose(entry);
     commentPreviews.dispose(entry);
     entry.conversationId = target;
     entry.ownershipVersion = (entry.ownershipVersion ?? 0) + 1;
@@ -8644,6 +8715,7 @@ function transferViewToWindow({
   entry.windowInstanceId = toWindowInstanceId;
   entry.ownershipVersion = (entry.ownershipVersion ?? 0) + 1;
   clearAgentDownloadGrants(entry);
+  annotationToolbars.dispose(entry);
   commentPreviews.dispose(entry);
   entry.window = targetWindow;
   entry.key = nextKey;

@@ -421,6 +421,22 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
   let markerZoom = 1;
   let markerLayout = [];
   let markerFrame = 0;
+  // Report only the picker's presentation after it has handled a trusted
+  // Space transition, including editable targets where it remains active.
+  // No key values, page content or action authority cross this boundary.
+  const reportPickerState = event => {
+    if (!markerContext || !event.isTrusted || event.code !== "Space" || event.repeat) return;
+    const layer = document.querySelector("[data-minicode-picker=annotation]");
+    if (!layer) return;
+    const token = markerContext;
+    window.requestAnimationFrame(() => {
+      if (markerContext === token && layer.isConnected) ipcRenderer.send("minicode:browserAnnotation:event", {
+        type: "annotation-picker-state", markerContext: token, suspended: layer.style.display === "none",
+      });
+    });
+  };
+  window.addEventListener("keydown", reportPickerState, true);
+  window.addEventListener("keyup", reportPickerState, true);
   const findTarget = selector => {
     let root = document;
     try {
