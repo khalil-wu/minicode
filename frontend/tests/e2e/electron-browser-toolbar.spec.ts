@@ -2390,7 +2390,7 @@ test("batch comments replace one linked reference and preserve text, undo histor
     const picker = guest.locator("[data-minicode-picker=annotation]");
     const card = page.getByRole("dialog", { name: "评论" });
     const body = card.getByRole("textbox", { name: "添加评论…" });
-    const chip = page.locator(".workbench-primary").getByRole("button", { name: "@Point at this", exact: true });
+    const chip = page.locator('.workbench-primary [data-annotation-attachment="true"]');
     const first = "Saved on this tab";
     await trigger.click();
     await expect(picker).toBeVisible();
@@ -2399,6 +2399,7 @@ test("batch comments replace one linked reference and preserve text, undo histor
     await body.press("Enter");
     await expect(picker).toBeVisible();
     await expect(chip).toHaveCount(1);
+    await expect(chip).toHaveText(first);
     await expect(chip).toHaveAttribute("title", fixture.origin + "/annotation\n" + first);
     await expect.poll(state).toEqual({ ...baseline, draft: original, notes: [first] });
     await draft.press("End");
@@ -2415,6 +2416,7 @@ test("batch comments replace one linked reference and preserve text, undo histor
     await card.getByRole("button", { name: "保存" }).click();
     await expect.poll(state).toEqual({ ...baseline, draft: original + "!", notes: [revised] });
     await expect(chip).toHaveCount(1);
+    await expect(chip).toHaveText(revised);
     await expect(chip).toHaveAttribute("title", fixture.origin + "/annotation\n" + revised);
     await draft.press("ControlOrMeta+z");
     await expect(draft).toHaveText(original);
@@ -2480,8 +2482,9 @@ test("declined direct comments return to the owning draft once without overwriti
       await comments.locator("summary").click();
       const send = comments.getByRole("button", { name: "立即发送到聊天" });
       await send.evaluate((node: HTMLButtonElement) => { node.click(); node.click(); });
-      const recovered = page.locator(".workbench-primary").getByRole("button", { name: "@Point at this", exact: true });
+      const recovered = page.locator('.workbench-primary [data-annotation-attachment="true"]');
       await expect(recovered).toHaveCount(1, { timeout: 4000 });
+      await expect(recovered).toHaveText(text);
       await expect(recovered).toHaveAttribute("title", fixture.origin + "/annotation\n" + text);
       await expect(draft).toHaveText(existing);
       const after = await page.evaluate(() => {
