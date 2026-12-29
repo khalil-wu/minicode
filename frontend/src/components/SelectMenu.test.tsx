@@ -45,6 +45,29 @@ const ControlledEfforts = ({ disabled = false, onChange, onDefault }: {
 describe("SelectMenu", () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
+  it("uses settings menu navigation and the checkbox glyph for a multiple selection", async () => {
+    const change = vi.fn();
+    render(<ControlledEfforts onChange={change} />);
+    const trigger = screen.getByRole("button", { name: "Available efforts，当前：2 selected" });
+    fireEvent.keyDown(trigger, { key: "ArrowUp" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const menu = screen.getByRole("menu", { name: "Available efforts" });
+    expect(menu.getAttribute("aria-orientation")).toBe("vertical");
+    const first = screen.getByRole("menuitemcheckbox", { name: "Light" });
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    expect(first.querySelector(".mc-select-check svg")?.getAttribute("viewBox")).toBe("0 0 17 17");
+    expect(first.querySelector(".mc-select-check svg")?.getAttribute("width")).toBe("16");
+    fireEvent.keyDown(first, { key: "PageDown" });
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Default" }));
+    fireEvent.keyDown(document.activeElement!, { key: "PageUp" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: "Escape" });
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(change).not.toHaveBeenCalled();
+  });
+
   it("keeps checkbox toggles open and skips disabled Persistent during keyboard navigation", async () => {
     const change = vi.fn();
     render(<ControlledEfforts onChange={change} />);

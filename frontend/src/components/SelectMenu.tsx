@@ -206,8 +206,11 @@ export const SelectMenu = (props: SelectMenuProps) => {
   const itemRole = props.multiple ? "menuitemcheckbox" : search ? "option" : props.itemRole ?? "option";
   const radioMenu = itemRole === "menuitemradio";
   const toolbarChevron = props.triggerChevron ? props.triggerChevron === "toolbar" : radioMenu;
-  const commandMenu = radioMenu || itemRole === "menuitem";
-  const checkIcon = radioMenu ? "radioCheck" : commandMenu ? props.menuCheckIcon ?? "menuCheck" : "check";
+  // 49173 G6yb.CheckboxItem shares the MenuContent keyboard and placement
+  // behavior with RadioItem. The 17px checkmark renders in a 16px icon slot.
+  const checkboxMenu = multiple && settingsSelect;
+  const commandMenu = radioMenu || checkboxMenu || itemRole === "menuitem";
+  const checkIcon = radioMenu || checkboxMenu ? "radioCheck" : commandMenu ? props.menuCheckIcon ?? "menuCheck" : "check";
   const settingsMenu = settingsSelect && commandMenu && !search;
   const popupRole = search ? "dialog" : multiple || commandMenu ? "menu" : "listbox";
   const optionSelector = multiple || commandMenu ? '[role^="menuitem"]' : '[role="option"]';
