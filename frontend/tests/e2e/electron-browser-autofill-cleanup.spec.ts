@@ -15,14 +15,22 @@ test("a fresh browser clears empty form data without opening the keychain and fi
       <label>Name<input autocomplete="name"></label><label>Email<input type="email" autocomplete="email"></label>
       <label>Other<input autocomplete="off"></label></form>`);
   });
-  // The native menu is the only UI boundary replaced. Its real contact command
-  // still runs in the owner with the guest's actual frame and field selection.
-  const probe = await app.evaluateHandle(({ app, Menu, safeStorage }) => {
+  // Delay a native menu command and acknowledge the page-changed message
+  // without opening an OS dialog. Keep the real owner, guest frame and form.
+  const probe = await app.evaluateHandle(({ app, Menu, safeStorage, dialog }) => {
     if (!app.commandLine.hasSwitch("use-mock-keychain")) throw new Error("Test keychain required");
-    const original = { popup: Menu.prototype.popup, probe: safeStorage.isEncryptionAvailable,
+    const original = { popup: Menu.prototype.popup, message: dialog.showMessageBox, probe: safeStorage.isEncryptionAvailable,
       encrypt: safeStorage.encryptString, decrypt: safeStorage.decryptString };
     const counts = { probe: 0, encrypt: 0, decrypt: 0 };
     const menus: boolean[] = [];
+    const changes: (string | undefined)[] = [];
+    dialog.showMessageBox = (...args: [Electron.BaseWindow, Electron.MessageBoxOptions] | [Electron.MessageBoxOptions]) => {
+      if (args.length === 2 && args[1].message === "无法填写此表单。") {
+        changes.push(args[1].detail);
+        return Promise.resolve({ response: 0, checkboxChecked: false });
+      }
+      return Reflect.apply(original.message, dialog, args);
+    };
     const delayed = { hold: false, choose: null as (() => void) | null };
     safeStorage.isEncryptionAvailable = () => { counts.probe++; return original.probe.call(safeStorage); };
     safeStorage.encryptString = value => { counts.encrypt++; return original.encrypt.call(safeStorage, value); };
@@ -39,7 +47,7 @@ test("a fresh browser clears empty form data without opening the keychain and fi
       }
       choose();
     };
-    return { original, counts, menus, delayed };
+    return { original, counts, menus, delayed, changes };
   });
   const counts = () => app.evaluate((_, state) => state.counts, probe);
   const menus = () => app.evaluate((_, state) => state.menus, probe);
@@ -97,7 +105,8 @@ test("a fresh browser clears empty form data without opening the keychain and fi
       await expect.poll(() => probe.evaluate(state => Boolean(state.delayed.choose))).toBe(true);
       await expect.poll(targets).toBe(1);
     };
-    const receiveStaleSelection = async () => {
+    const notices: string[] = [];
+    const receiveStaleSelection = async (notice?: string, name = "") => {
       const before = await counts();
       await probe.evaluate(({ delayed }) => {
         const choose = delayed.choose;
@@ -105,13 +114,29 @@ test("a fresh browser clears empty form data without opening the keychain and fi
         if (!choose) throw new Error("No contact command awaiting selection");
         choose();
       });
+      if (notice) notices.push(notice);
+      await expect.poll(() => probe.evaluate(state => state.changes)).toEqual(notices);
       await expect.poll(targets).toBe(0);
       expect(await counts()).toEqual(before);
       await expect(email).toHaveValue("");
-      await expect(guest.getByLabel("Name")).toHaveValue("");
+      await expect(guest.getByLabel("Name")).toHaveValue(name);
     };
     await email.fill("");
     await guest.getByLabel("Name").fill("");
+    await holdSelection();
+    const reload = page.locator(".mc-browser-panel").getByRole("button", { name: "重新加载页面", exact: true });
+    await Promise.all([guest.waitForEvent("domcontentloaded"), reload.click()]);
+    await receiveStaleSelection("浏览器页面已变化。");
+
+    const changedForm = "此表单没有可填写的字段。";
+    await holdSelection();
+    await email.evaluate(field => field.replaceWith(field.cloneNode(true)));
+    await receiveStaleSelection(changedForm);
+    await holdSelection();
+    await guest.getByLabel("Name").fill("Keep this edit");
+    await receiveStaleSelection(changedForm, "Keep this edit");
+    await guest.getByLabel("Name").fill("");
+
     const tab = page.getByRole("tab", { name: /Autofill fixture/ });
     await holdSelection();
     await page.keyboard.press("ControlOrMeta+t");
@@ -140,14 +165,16 @@ test("a fresh browser clears empty form data without opening the keychain and fi
     await email.click({ button: "right" });
     await expect(email).toHaveValue("fixture@example.invalid");
     await expect(guest.getByLabel("Name")).toHaveValue("MiniCode test contact");
+    expect(await probe.evaluate(state => state.changes)).toEqual(notices);
     await titlebar.getByRole("button", { name: "还原到主窗口", exact: true }).click();
     await expect.poll(() => receiver.isClosed(), { timeout: 15_000 }).toBe(true);
   } finally {
     server.closeAllConnections();
     if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
     try {
-      await app.evaluate(({ Menu, safeStorage }, { original }) => {
+      await app.evaluate(({ Menu, safeStorage, dialog }, { original }) => {
         Menu.prototype.popup = original.popup;
+        dialog.showMessageBox = original.message;
         safeStorage.isEncryptionAvailable = original.probe;
         safeStorage.encryptString = original.encrypt;
         safeStorage.decryptString = original.decrypt;
