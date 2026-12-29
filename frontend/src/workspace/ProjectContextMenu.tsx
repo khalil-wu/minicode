@@ -12,8 +12,10 @@ import type { SidebarSection } from "../protocol/thread-metadata";
 import { SourceNavigationNewChat } from "../components/SourceNavigationButton";
 import { DesktopContextMenu, type SidebarMenuItem } from "../shell/SidebarNativeMenu";
 import { conversationMenuIcons as icons } from "../shell/ConversationMenuIcons";
-import { threadMenuIcon } from "../shell/sidebar-components";
-import { MenuSourceIcon } from "../lib/menu-source-icons";
+import { MenuControlSourceIcon } from "../lib/menu-control-source-icons";
+import { SearchFolderOpen } from "../overlays/CommandPaletteIcons";
+import { X } from "../lib/icons";
+import "../shell/SidebarSectionMenu.css";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "../chat/thread-read-state";
 import { isConversationRunning } from "../shell/session-status";
@@ -43,7 +45,7 @@ function unreadTargets(projectKey: string, chats: readonly ConversationMeta[],
   return { roots, sides, any: roots.length + sides.length > 0 };
 }
 
-export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor, contextAnchor, openMethod, sections = [], onSectionChange, onClose, onEdit, onNewSection, onNewChat }: {
+export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor, contextAnchor, openMethod, focusLast, sections = [], onSectionChange, onClose, onEdit, onNewSection, onNewChat }: {
   path: string;
   chats: readonly ConversationMeta[];
   loadAllChats?: () => Promise<ConversationMeta[]>;
@@ -51,6 +53,7 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
   anchor?: HTMLElement;
   contextAnchor?: HTMLElement;
   openMethod?: "pointer" | "keyboard";
+  focusLast?: boolean;
   sections?: SidebarSection[];
   onSectionChange?: (id: string | null) => void;
   onNewSection?: () => void;
@@ -208,10 +211,10 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
   items.push(
     { id: pinned ? "unpin-project" : "pin-project",
       label: formatMessage({ id: pinned ? "chatgptProjectHome.unpinProject" : "chatgptProjectHome.pinProject" }),
-      icon: threadMenuIcon(pinned ? "unpin" : "pin"), ...letter("P"),
+      icon: pinned ? icons.unpin : icons.pin, ...letter("P"),
       onClick: () => { void saveProject({ path, pinned: !pinned }).catch(reason => pushToast(String(reason), "error")); } },
     { id: "edit-project", label: formatMessage({ id: index ? "projectsIndex.editProject" : "sidebarElectron.localProjectSettings" }),
-      icon: <MenuSourceIcon kind="settings" />, ...letter("E"), onClick: onEdit || (() => useAppStore.setState({ projectEditTarget: path })) },
+      icon: <MenuControlSourceIcon icon="gear" />, ...letter("E"), onClick: onEdit || (() => useAppStore.setState({ projectEditTarget: path })) },
   );
   if (!index) {
     items.push(
@@ -233,7 +236,7 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
     if (isDesktop() && sourceFolders.length === 1) {
       const platform = desktop()?.platformInfo?.platform;
       items.push({
-        id: "reveal-project-folder", ...letter("O"), icon: threadMenuIcon("project-folder"),
+        id: "reveal-project-folder", ...letter("O"), icon: <SearchFolderOpen size={16} />,
         label: formatMessage({ id: platform === "darwin" ? "sidebarElectron.openWorkspaceRootInFinder"
           : platform === "linux" ? "sidebarElectron.openWorkspaceRootInFileManager" : "sidebarElectron.openWorkspaceRootInExplorer" }),
         onClick: () => { void desktop()!.openPreferredPath(sourceFolders[0], undefined, {
@@ -243,16 +246,17 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
     }
     items.push({ id: "project-chat-actions-separator", label: "", separator: true });
     if (hasTargets) items.push({ id: "mark-project-threads-read", label: formatMessage({ id: "chatgptProjectActions.markRead" }),
-      icon: threadMenuIcon("mark-read-all"), onClick: () => { void markRead(); } });
+      icon: <MenuControlSourceIcon icon="menuCheckMedium" />, onClick: () => { void markRead(); } });
   }
   items.push({ id: "archive-project-threads", label: formatMessage({ id: index ? "projectsIndex.archiveProjectThreads" : "sidebarElectron.archiveProjectThreads" }),
-    icon: threadMenuIcon("archive"), ...letter("A"), disabled: chats.length === 0 && !cursor, onClick: () => { void archive(); } });
+    icon: icons.archive, ...letter("A"), disabled: chats.length === 0 && !cursor, onClick: () => { void archive(); } });
   if (!index) items.push({ id: "project-remove-separator", label: "", separator: true });
   items.push({ id: "remove-project", label: formatMessage({ id: index ? "projectsIndex.removeProject.menuItem.local" : "sidebarElectron.removeProject.menuItem.local" }),
-    icon: icons.removeSection, onClick: () => { void remove(); } });
+    icon: index ? <X size={16} aria-hidden="true" /> : icons.removeSection, onClick: () => { void remove(); } });
   if (contextAnchor) return <DesktopContextMenu anchor={contextAnchor} position={position} ariaLabel={ariaLabel}
     menuShortcuts items={items} onClose={onClose} />;
-  return <ContextMenu className="mc-project-menu" ariaLabel={ariaLabel} align={index ? "end" : "start"}
+  return <ContextMenu className={index ? "mc-project-menu" : "mc-project-menu mc-sidebar-project-menu"} ariaLabel={ariaLabel} align={index ? "end" : "start"}
     style={{ minWidth: `min(${index ? 160 : 180}px, calc(100vw - 16px))`, maxWidth: "min(320px, calc(100vw - 16px))" }} position={position} anchor={anchor}
-    compactDropdown={openMethod} itemFontSize="var(--text-xs)" onClose={onClose} items={items} />;
+    compactDropdown={openMethod} transformDropdown={!index} initialFocus={index ? undefined : focusLast ? "last" : "first"}
+    itemFontSize={index ? "var(--text-xs)" : "var(--text-chrome)"} onClose={onClose} items={items} />;
 }

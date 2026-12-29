@@ -70,6 +70,8 @@ interface ContextMenuProps {
   escapeBehavior?: "dismiss" | "back";
   /** TlQv anchored dropdown. Its opening gesture controls focus restoration. */
   compactDropdown?: "pointer" | "keyboard";
+  /** pVJk.W positions its compact menu relative to a translated wrapper. */
+  transformDropdown?: boolean;
   /** G6yb.FlyoutSubmenuItem uses the parent menu edge for sizing and a 200ms hover. */
   menuFlyouts?: boolean;
   /** Yunp opens beside a point and uses item rectangles for nested menus. */
@@ -79,7 +81,7 @@ interface ContextMenuProps {
 
 type MenuSurfaces = Map<HTMLElement, (() => void) | undefined>;
 
-export const ContextMenu = ({ items, submenuIcon, menuFlyouts, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align, alignOffset = 0, focusFirst = false, initialFocus = focusFirst ? "first" : undefined, escapeBehavior = "dismiss", compactDropdown, pointAnchor, loopTab = false }: ContextMenuProps) => {
+export const ContextMenu = ({ items, submenuIcon, menuFlyouts, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align, alignOffset = 0, focusFirst = false, initialFocus = focusFirst ? "first" : undefined, escapeBehavior = "dismiss", compactDropdown, transformDropdown, pointAnchor, loopTab = false }: ContextMenuProps) => {
   const resolvedAlign = align ?? (compactDropdown ? "start" : "end");
   const visible = usePanelVisible();
   useRetainFloatingSidebar(visible);
@@ -176,7 +178,7 @@ export const ContextMenu = ({ items, submenuIcon, menuFlyouts, position, onClose
     if (restoreOnSelect.current ? dismiss() : closeMenu()) item.onClick?.(event);
   };
   return visible ? createPortal(<MenuSurface items={items} submenuIcon={submenuIcon} menuFlyouts={menuFlyouts} position={position} surfaces={surfaces.current} onDismiss={escapeMenu} onSelect={select}
-    id={id} ariaLabel={ariaLabel} className={className} style={style} itemFontSize={itemFontSize} trigger={anchor} side={side} align={resolvedAlign} alignOffset={alignOffset} initialFocus={initialFocus} compactDropdown={!!compactDropdown} pointAnchor={pointAnchor} loopTab={loopTab} surfaceRef={surfaceRef} />, document.body) : null;
+    id={id} ariaLabel={ariaLabel} className={className} style={style} itemFontSize={itemFontSize} trigger={anchor} side={side} align={resolvedAlign} alignOffset={alignOffset} initialFocus={initialFocus} compactDropdown={!!compactDropdown} transformDropdown={transformDropdown} pointAnchor={pointAnchor} loopTab={loopTab} surfaceRef={surfaceRef} />, document.body) : null;
 };
 
 const surfaceStyle: CSSProperties = {
@@ -272,13 +274,14 @@ function placePointMenu(point: Point, parent: DOMRect | undefined, width: number
   };
 }
 
-function MenuSurface({ items, submenuIcon, menuFlyouts, position, anchor, trigger, compactDropdown, pointAnchor, side, align = "end", alignOffset = 0, initialFocus, loopTab = false, surfaces, onDismiss, onSelect, onBack, id, ariaLabel, className, style, itemFontSize, maxHeight, alignToParentBottom, surfaceRef }: {
+function MenuSurface({ items, submenuIcon, menuFlyouts, position, anchor, trigger, compactDropdown, transformDropdown, pointAnchor, side, align = "end", alignOffset = 0, initialFocus, loopTab = false, surfaces, onDismiss, onSelect, onBack, id, ariaLabel, className, style, itemFontSize, maxHeight, alignToParentBottom, surfaceRef }: {
   items: ContextMenuItem[];
   submenuIcon?: React.ReactNode;
   position: { x: number; y: number };
   anchor?: HTMLButtonElement;
   trigger?: HTMLElement;
   compactDropdown?: boolean;
+  transformDropdown?: boolean;
   menuFlyouts?: boolean;
   pointAnchor?: boolean;
   side?: "top" | "bottom" | "left" | "right";
@@ -722,6 +725,10 @@ function MenuSurface({ items, submenuIcon, menuFlyouts, position, anchor, trigge
   // GPqt / O5ge translate from a fixed origin at high density. A .5px
   // CSS inset rounds to a different physical pixel during flyout paint.
   const translateFlyout = pointAnchor && anchor && window.devicePixelRatio >= 1.5;
+  // Snap the wrapper, leaving the original 1px inset (3/-6 on flyouts)
+  // inside the transformed layer. Rounding the combined coordinates shifts
+  // glyphs by one device pixel at 90% zoom on a Retina display.
+  const inset = compactDropdown && transformDropdown ? (anchor ? { x: 3, y: -6 } : { x: 1, y: 1 }) : undefined;
   return <>
     <div
       ref={ref}
@@ -757,7 +764,10 @@ function MenuSurface({ items, submenuIcon, menuFlyouts, position, anchor, trigge
         ...(compactDropdown && { padding: 6, maxWidth: "min(320px, calc(100vw - 16px))", maxHeight: "min(350px, calc(100dvh - 16px))" }),
         ...(pointAnchor && { padding: 6, margin: 1, translate: anchor ? undefined : adjusted.side === "left" ? "-2px" : "2px" }),
         ...style, ...(maxHeight === undefined ? {} : { maxHeight: `min(${maxHeight}px, calc(100dvh - 16px))` }),
-        ...(translateFlyout
+        ...(inset ? {
+          left: inset.x, top: inset.y, willChange: "transform",
+          translate: `${adjusted.x - inset.x}px ${adjusted.y - inset.y}px`,
+        } : translateFlyout
           ? { left: 0, top: 0, translate: `${adjusted.x}px ${adjusted.y}px`, willChange: "transform" }
           : { left: adjusted.x, top: adjusted.y }) } as CSSProperties & { "--mc-menu-origin": string }}
     >
@@ -936,7 +946,7 @@ function MenuSurface({ items, submenuIcon, menuFlyouts, position, anchor, trigge
       ariaLabel={typeof submenuEntry.item.label === "string" ? submenuEntry.item.label : undefined}
       initialFocus={submenu.focusFirst ? "first" : undefined} surfaces={surfaces} onDismiss={onDismiss} onSelect={onSelect}
       itemFontSize={itemFontSize}
-      compactDropdown={compactDropdown} pointAnchor={pointAnchor} surfaceRef={submenuRef}
+      compactDropdown={compactDropdown} transformDropdown={transformDropdown} pointAnchor={pointAnchor} surfaceRef={submenuRef}
       alignToParentBottom={submenuEntry.item.alignToParentBottom}
       maxHeight={submenuEntry.item.submenuMaxHeight}
       onBack={() => { const button = submenu.anchor; setSubmenu(null); button.focus({ preventScroll: true }); }} />, document.body)}
