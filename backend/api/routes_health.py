@@ -135,13 +135,13 @@ async def doctor_structured_report(
 
 class FeedbackSaveHttpRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    savePath: str = Field(min_length=1)
+    savePath: str = Field(min_length=1, repr=False)
     classification: str = "other"
-    reason: str | None = None
+    reason: str | None = Field(default=None, repr=False)
     threadId: str | None = None
     includeLogs: bool = True
-    extraLogFiles: list[str] = Field(default_factory=list)
-    tags: dict[str, str] = Field(default_factory=dict)
+    extraLogFiles: list[str] = Field(default_factory=list, repr=False)
+    tags: dict[str, str] = Field(default_factory=dict, repr=False)
 
 
 @router.post("/api/feedback/save")
@@ -165,7 +165,10 @@ async def save_feedback_archive_http(request: FeedbackSaveHttpRequest) -> dict[s
     if save_path.exists():
         raise HTTPException(409, f"feedback savePath already exists: {save_path}")
 
+    # The application-server feedback/save route owns the prompt metadata.
     tags = dict(request.tags or {})
+    tags.pop("prompt_hash", None)
+    tags.pop("prompt_version", None)
     attachments: list[FeedbackAttachment | Path] = []
     if request.includeLogs:
         ring_bytes = snapshot_ring_logs()
