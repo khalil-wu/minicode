@@ -506,32 +506,46 @@ export function BrowserCommentOverlay({
 
       {!session?.editCommentId && savedComments.length > 0 && (
         <div className="mc-browser-comment-saved-list" data-saved-comments="true">
-          {savedComments.map((comment) => (
-            <div key={comment.id} className="mc-browser-comment-saved-item">
-              <div className="mc-browser-comment-saved-copy">
-                <strong>{comment.primaryAnchor?.selector || comment.url}</strong>
-                <p>{comment.text}</p>
+          {savedComments.map((comment) => {
+            const commentText = comment.text || comment.designChange?.comment || "";
+            const previewText = commentText.length > 0
+              ? commentText
+              : comment.designChange
+                ? formatMessage(
+                    {
+                      id: "browserSidebarCommentOverlay.previewTweaksCount",
+                      defaultMessage: "{count, plural, one {# adjustment} other {# adjustments}}",
+                    },
+                    { count: Math.max(comment.designChange.declarations.length + (comment.designChange.text != null ? 1 : 0), 1) },
+                  )
+                : "";
+            return (
+              <div key={comment.id} className="mc-browser-comment-saved-item">
+                <div className="mc-browser-comment-saved-copy">
+                  <strong>{comment.primaryAnchor?.selector || comment.url}</strong>
+                  <p>{previewText}</p>
+                </div>
+                <div className="mc-browser-comment-saved-actions">
+                  <button
+                    type="button"
+                    className="mc-browser-comment-btn"
+                    disabled={!canSubmitToChat || busy !== null}
+                    onClick={() => void handleAttach(comment)}
+                  >
+                    {isEn ? "Add to chat" : "加入对话"}
+                  </button>
+                  <button
+                    type="button"
+                    className="mc-browser-comment-btn"
+                    aria-label={isEn ? "Delete comment bubble" : "删除评论气泡"}
+                    onClick={() => void handleDeleteSaved(comment.id)}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
               </div>
-              <div className="mc-browser-comment-saved-actions">
-                <button
-                  type="button"
-                  className="mc-browser-comment-btn"
-                  disabled={!canSubmitToChat || busy !== null}
-                  onClick={() => void handleAttach(comment)}
-                >
-                  {isEn ? "Add to chat" : "加入对话"}
-                </button>
-                <button
-                  type="button"
-                  className="mc-browser-comment-btn"
-                  aria-label={isEn ? "Delete comment bubble" : "删除评论气泡"}
-                  onClick={() => void handleDeleteSaved(comment.id)}
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </section>

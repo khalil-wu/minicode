@@ -68,8 +68,8 @@ export function BrowserTab({ tab, selected, shared = false, disabled = false, in
       </button>
     )}
     {!rename && (shared
-      ? <PanelTabCloseButton disabled={disabled} aria-label={t("关闭{label}标签页", { label: title })} onClose={onClose} />
-      : <button type="button" data-panel-tab-close disabled={disabled} aria-label={`关闭 ${tab.title || "标签页"}`} onClick={onClose}><X size={14} /></button>)}
+      ? <PanelTabCloseButton data-app-shell-tab-close-button={true} disabled={disabled} aria-label={t("关闭{label}标签页", { label: title })} onClose={onClose} />
+      : <button type="button" data-panel-tab-close data-app-shell-tab-close-button={true} disabled={disabled} aria-label={`关闭 ${tab.title || "标签页"}`} onClick={onClose}><X size={14} /></button>)}
   </>;
   return <div {...interactions} className={shared ? "mc-sidebar-right-tab-frame mc-browser-shared-tab" : "mc-browser-tab"} data-sidebar-tab-frame="browser" data-active={selected ? "true" : "false"} data-audio-muted={tab.audioMuted ? "true" : undefined} data-has-trailing-actions={showAudioButton || undefined}>
     {shared && rename && <PanelTabRename icon={icon} rename={rename} label={locale === "en-US" ? "Tab title" : "标签页标题"} />}

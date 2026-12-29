@@ -32,6 +32,7 @@ export function TerminalTab({ tab, selected, shared = false, disabled = false, t
       <PanelTabContent icon={<TerminalSquare size={16} />} title={title} />
     </button>
     {!rename && <PanelTabCloseButton
+      data-app-shell-tab-close-button={true}
       title={t("删除终端 {v0}", { v0: tab.title })} aria-label={t("删除终端 {v0}", { v0: tab.title })}
       disabled={disabled || tab.closing} aria-busy={tab.closing} onClose={onClose} />}
   </div>;

@@ -91,18 +91,27 @@ export function BrowserDeviceResizeHandles({ viewport, layout, onChange, onResiz
     </button>)}
   </div>;
 }
-// Device emulation presets for the browser options menu.
+// Device emulation presets for the browser options menu (49173 webview 175306).
 const DEVICE_PRESETS = [
-  ["responsive", "自适应", 390, 844], ["4k", "4K", 2560, 1440], ["laptop-l", "Laptop L", 1440, 900], ["laptop", "Laptop", 1024, 768],
-  ["surface-pro-7", "Surface Pro 7", 912, 1368], ["ipad-air", "iPad Air", 820, 1180], ["ipad-mini", "iPad Mini", 768, 1024],
-  ["surface-duo", "Surface Duo", 540, 720], ["iphone-15-pro-max", "iPhone 15 Pro Max", 430, 932], ["pixel-8", "Pixel 8", 412, 915],
-  ["iphone-15-pro", "iPhone 15 Pro", 393, 852], ["samsung-galaxy-s24-ultra", "Samsung Galaxy S24 Ultra", 384, 824], ["iphone-se", "iPhone SE", 375, 667],
+  ["responsive", "thread.browser.deviceToolbar.responsive", "Responsive", 390, 844],
+  ["4k", "thread.browser.deviceToolbar.4k", "4K", 2560, 1440],
+  ["laptop-l", "thread.browser.deviceToolbar.laptopLarge", "Laptop L", 1440, 900],
+  ["laptop", "thread.browser.deviceToolbar.laptop", "Laptop", 1024, 768],
+  ["surface-pro-7", "thread.browser.deviceToolbar.surfacePro7", "Surface Pro 7", 912, 1368],
+  ["ipad-air", "thread.browser.deviceToolbar.ipadAir", "iPad Air", 820, 1180],
+  ["ipad-mini", "thread.browser.deviceToolbar.ipadMini", "iPad Mini", 768, 1024],
+  ["surface-duo", "thread.browser.deviceToolbar.surfaceDuo", "Surface Duo", 540, 720],
+  ["iphone-15-pro-max", "thread.browser.deviceToolbar.iphone15ProMax", "iPhone 15 Pro Max", 430, 932],
+  ["pixel-8", "thread.browser.deviceToolbar.pixel8", "Pixel 8", 412, 915],
+  ["iphone-15-pro", "thread.browser.deviceToolbar.iphone15Pro", "iPhone 15 Pro", 393, 852],
+  ["samsung-galaxy-s24-ultra", "thread.browser.deviceToolbar.samsungGalaxyS24Ultra", "Samsung Galaxy S24 Ultra", 384, 824],
+  ["iphone-se", "thread.browser.deviceToolbar.iphoneSe", "iPhone SE", 375, 667],
 ] as const;
 
 export function BrowserDeviceToolbar({ zoom, viewportScale, tabId, viewport, onChange, dimensionsRevision = 0 }: {
   zoom: BrowserPageZoom; viewportScale: number; tabId: string; viewport: BrowserDeviceViewport; onChange: (viewport: BrowserDeviceViewport | null) => void; dimensionsRevision?: number;
 }) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const [rotation, setRotation] = useState<number | null>(null);
   const [widthDraft, setWidthDraft] = useState<string | null>(null);
   const [heightDraft, setHeightDraft] = useState<string | null>(null);
@@ -133,10 +142,10 @@ export function BrowserDeviceToolbar({ zoom, viewportScale, tabId, viewport, onC
       const id = event.currentTarget.value, preset = DEVICE_PRESETS.find(item => item[0] === id);
       if (!preset) return;
       clearDimensions();
-      onChange({ ...viewport, presetId: id, ...(id === "responsive" ? {} : { width: preset[2], height: preset[3] }) });
+      onChange({ ...viewport, presetId: id, ...(id === "responsive" ? {} : { width: preset[3], height: preset[4] }) });
       zoom.resetPresetZoom();
       event.currentTarget.blur();
-    }}>{DEVICE_PRESETS.map(([id, label]) => <option key={id} value={id}>{id === "responsive" ? t("自适应") : label}</option>)}</select>
+    }}>{DEVICE_PRESETS.map(([id, messageId, defaultMessage]) => <option key={id} value={id}>{formatMessage({ id: messageId, defaultMessage })}</option>)}</select>
     <div className="mc-browser-device-dimensions">
       {dimensionInput("width", t("视口宽度"), widthDraft, setWidthDraft)}
       <span>×</span>
@@ -144,7 +153,7 @@ export function BrowserDeviceToolbar({ zoom, viewportScale, tabId, viewport, onC
     </div>
     <button type="button" aria-label={t("旋转视口")} onClick={event => {
       const preset = DEVICE_PRESETS.find(item => item[0] === viewport.presetId);
-      const matchesPreset = preset !== undefined && ((preset[2] === viewport.width && preset[3] === viewport.height) || (preset[2] === viewport.height && preset[3] === viewport.width));
+      const matchesPreset = preset !== undefined && ((preset[3] === viewport.width && preset[4] === viewport.height) || (preset[3] === viewport.height && preset[4] === viewport.width));
       clearDimensions();
       if (!useAppStore.getState().reducedMotion) setRotation(current => (current ?? 0) + 1);
       onChange({ ...viewport, presetId: matchesPreset ? viewport.presetId : "responsive", width: Math.min(4096, Math.max(240, Math.round(viewport.height))), height: Math.min(4096, Math.max(160, Math.round(viewport.width))) });
