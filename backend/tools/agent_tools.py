@@ -1781,10 +1781,13 @@ class TaskTool(BaseTool):
             and persisted_effort
             and persisted_effort.lower() != "inherit"
         ):
-            # Internal non-reasoning "off" fallbacks are preserved only as a
-            # non-explicit hint; replaying them as an explicit override would
-            # make valid non-reasoning models fail resume validation.
-            if persisted_effort_explicit or persisted_effort.lower() != "off":
+            # An inherited level is a hint, even if the parent requested a
+            # non-default level that the resolved child adapter cannot use.
+            # Keep the previous interpretation for records predating the flag.
+            legacy_override = (
+                "reasoning_effort_explicit" not in previous_config and persisted_effort.lower() != "off"
+            )
+            if persisted_effort_explicit or legacy_override:
                 restored_effort_metadata["reasoning_effort"] = persisted_effort
             else:
                 restored_effort_metadata["_inherited_reasoning_effort"] = persisted_effort
