@@ -1025,14 +1025,21 @@ test("toolbar clicks open the anchored editor immediately and cancellation stays
     expect(cover.height).toBeGreaterThanOrEqual(frame.height - 8);
     const outside = () => page.mouse.click(cover.x + 65, cover.y + 80);
     const beforeShake = (await card.boundingBox())!;
+    await card.evaluate(element => {
+      // Capture the animation at its start even when the hidden window is
+      // backgrounded between the Escape dispatch and the next test step.
+      element.addEventListener("animationstart", () => {
+        const animation = element.getAnimations().find(item => item instanceof CSSAnimation && item.animationName === "mc-browser-comment-shake");
+        if (animation) { animation.pause(); animation.currentTime = 360; }
+      }, { once: true });
+    });
     await input.press("Escape");
     await expect(input).toBeFocused();
     await expect(input).toHaveValue(note);
+    await expect.poll(() => card.evaluate(el => el.getAnimations().some(a => a.currentTime === 360))).toBe(true);
     const shake = await card.evaluate(el => {
-      const animation = el.getAnimations()[0];
+      const animation = el.getAnimations().find(a => a.currentTime === 360);
       if (!animation) return null;
-      animation.pause();
-      animation.currentTime = 360;
       const effect = animation.effect as KeyframeEffect;
       return { duration: effect.getTiming().duration, frames: effect.getKeyframes().map(key => [key.offset, key.transform]) };
     });
