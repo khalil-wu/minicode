@@ -22,7 +22,6 @@
 
 .settings-workspace.settings-center {
   --settings-hairline-border: light-dark(rgba(26, 28, 31, 0.078), rgba(255, 255, 255, 0.08));
-  --codex-border-default: light-dark(rgba(26, 28, 31, 0.08), rgba(255, 255, 255, 0.08));
   width: auto;
   height: auto;
   display: grid;
