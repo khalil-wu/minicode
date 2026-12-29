@@ -892,7 +892,21 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
     try {
       // A measured turn can still be missing its prompt during an IndexedDB
       // format read. Wait for the prompt, then allow two frames for row sizes.
-      return await waitForNavigationMessage(scroll, item.id, signal, 2);
+      return await waitForNavigationMessage(scroll, item.id, signal, 2, prompt => {
+        const row = prompt.closest<HTMLElement>("[data-index]");
+        const list = virtualListRef.current;
+        if (!list || !row || row.parentElement !== list) return true;
+        // Formatting a prompt can replace a reply-only row between the
+        // ResizeObserver notification and the virtualizer's React commit.
+        // Keep the reveal active until positions use the new row heights.
+        for (const node of list.children) {
+          if (node === row) break;
+          if (!(node instanceof HTMLElement)) continue;
+          const measurement = renderedMeasurementsRef.current[Number(node.dataset.index)];
+          if (measurement && measurement.size !== node.offsetHeight) return false;
+        }
+        return true;
+      });
     } finally {
       setNavigationReveal(current => current === request ? null : current);
     }
@@ -1623,7 +1637,10 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                 data-virtualized-turns-below={hasVirtualTurnsBelow || undefined}
                 style={{
                   flex: "0 0 auto",
+                  // Reduced motion applies a short transition to all elements.
+                  // A virtual height or offset must update before we read its bounds.
                   height: turnVirtualizer.getTotalSize(),
+                  transitionProperty: "none",
                   position: "relative",
                   width: "100%",
                 }}
@@ -1642,6 +1659,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                         position: "absolute",
                         top: 0,
                         transform: `translateY(${virtualRow.start - virtualScrollMargin}px)`,
+                        transitionProperty: "none",
                         width: "100%",
                       }}
                     >
