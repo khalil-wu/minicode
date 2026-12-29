@@ -191,10 +191,23 @@ test("a simulated USB choice belongs to the presenting tab and current site poli
       const { conversationId } = (window as any).__zustandStore.getState();
       const { embeddedBrowser } = (window as any).__MINICODE_RUNTIME__.desktop;
       const targets = await embeddedBrowser.list({ conversationId });
-      return targets.find((target: { url: string }) => target.url === url)?.sessionState;
+      const target = targets.find((item: { url: string }) => item.url === url);
+      if (!target) return null;
+      const state = await embeddedBrowser.getLifecycleState({ id: target.id, conversationId });
+      const tab = state.tabs.find((item: { id: string }) => item.id === target.id);
+      return {
+        listed: target.sessionState,
+        lifecycle: tab?.sessionState,
+        presented: tab?.protection.reasons.presented,
+      };
     }, url);
+    const expectPresentation = (state: "live-attached" | "live-detached") => expect.poll(presentation).toEqual({
+      listed: state,
+      lifecycle: state,
+      presented: state === "live-attached",
+    });
     await expect(tab).toHaveAttribute("aria-selected", "true");
-    await expect.poll(presentation).toBe("live-attached");
+    await expectPresentation("live-attached");
     // Exercise only the registered callback and a synthetic dialog reply.
     // Do not call WebUSB or enumerate system devices.
     const probe = await app.evaluateHandle(({ dialog, webContents }, url) => {
@@ -237,10 +250,10 @@ test("a simulated USB choice belongs to the presenting tab and current site poli
       expect(await begin()).toEqual({ prevented: true, pending: true });
       await page.keyboard.press("ControlOrMeta+t");
       await expect(tab).toHaveAttribute("aria-selected", "false");
-      await expect.poll(presentation).toBe("live-detached");
+      await expectPresentation("live-detached");
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");
-      await expect.poll(presentation).toBe("live-attached");
+      await expectPresentation("live-attached");
       expect(await reply()).toEqual([""]);
       expect(await devices()).toEqual([]);
 

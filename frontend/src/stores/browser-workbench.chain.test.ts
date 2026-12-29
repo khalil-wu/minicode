@@ -113,6 +113,28 @@ it("does not resurrect a source page closed after native transfer but before the
   expect(readBrowserWorkbench("real")).toEqual({ tabs: [], activeId: "" });
 });
 
+it("keeps presentation independent from the selected tab across cold, hidden, suspended and restored events", () => {
+  const owner = "browser-state";
+  const url = "https://example.com/";
+  writeBrowserWorkbench(owner, { activeId: "tab", tabs: [{ id: "tab", url, title: "Page", draftUrl: "edited" }] });
+  const event = {
+    id: "tab", conversationId: owner, url, title: "Page", active: true,
+    canGoBack: false, canGoForward: false, loading: false,
+  };
+  for (const [type, sessionState] of [
+    ["updated", "cold"],
+    ["updated", "live-attached"],
+    ["updated", "live-detached"],
+    ["suspended", "suspended"],
+    ["restored", "live-attached"],
+  ] as const) {
+    projectBrowserWorkbenchEvent({ ...event, type, sessionState });
+    expect(readBrowserWorkbench(owner)).toMatchObject({
+      activeId: "tab", tabs: [{ id: "tab", sessionState, draftUrl: "edited" }],
+    });
+  }
+});
+
 it("does not synchronously rewrite storage for loading events with unchanged persisted fields", () => {
   writeBrowserWorkbench("loading", { tabs: [{ id: "page", title: "Page", url: "https://example.com/", draftUrl: "https://example.com/" }], activeId: "page" });
   const writes = vi.spyOn(Storage.prototype, "setItem");
