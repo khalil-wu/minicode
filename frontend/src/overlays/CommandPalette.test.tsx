@@ -22,7 +22,9 @@ vi.hoisted(() => {
 
 import { CommandPalette } from "./CommandPalette";
 import { resolveShortcutKeymap } from "../lib/shortcut-keymap";
+import { emptyAppearanceThemes } from "../lib/appearance-themes";
 import { useAppStore } from "../stores";
+import type { SlashCommand } from "../stores/types";
 import { sendChatMessage } from "../chat/send-chat-message";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { showConfirm } from "./DialogService";
@@ -70,7 +72,7 @@ describe("CommandPalette pending user action guard", () => {
     const start = vi.fn(() => "new-draft");
     useAppStore.setState({ appMode, runtimeSession: null, activeConversationDraftId: null,
       conversationId: "palette-owner", workingDirectory: "/work/editor",
-      conversations: [{ id: "palette-owner", title: "Current chat", projectId, executionCwd: "/work/execution" }],
+      conversations: [{ id: "palette-owner", title: "Current chat", updatedAt: "2026-11-15", projectId, executionCwd: "/work/execution" }],
       recentWorkspaces: [{ path: "named-project", name: "Project", projectType: "node", lastOpened: 1, sourceFolders: ["/work/project"] }],
       startConversationDraft: start });
     try {
@@ -118,7 +120,7 @@ describe("CommandPalette pending user action guard", () => {
   });
   it("finds the end of a long conversation goal using a trimmed query", () => {
     useAppStore.setState({ commandPaletteOpen: true, runtimeSession: null, runtimeCapabilities: null,
-      conversationId: "active", conversations: [{ id: "goal-result", title: "Review the project", goal: { text: `${"Earlier details ".repeat(8)}needle-at-the-end`, status: "active" } }],
+      conversationId: "active", conversations: [{ id: "goal-result", title: "Review the project", updatedAt: "2026-11-15", goal: { text: `${"Earlier details ".repeat(8)}needle-at-the-end`, status: "active" } }],
       pendingApproval: null, pendingDiffReview: null, pendingAskUser: null, slashCommands: [] });
     render(<CommandPalette />);
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "  needle-at-the-end  " } });
@@ -201,7 +203,7 @@ describe("CommandPalette pending user action guard", () => {
   it("reveals a current chat body match in the same owner while retaining unsaved content", async () => {
     bodySearchRequest.mockResolvedValueOnce({ data: [{ conversation: { id: "active-owner", title: "Current chat", updated_at: "2026-11-15", archived: false },
       message_id: "active-source-message", snippet: "an earlier active body needle" }], next_cursor: null });
-    const source = { id: "active-source-message", role: "user" as const, content: "an earlier active body needle", timestamp: 1 };
+    const source = { id: "active-source-message", role: "user" as const, content: "an earlier active body needle", timestamp: 1, artifacts: [] };
     useAppStore.setState({ conversationId: "active-owner", pendingConversationSwitchId: null, activeConversationDraftId: null,
       runtimeSession: null, isConnected: true, messages: [source], messageRevealTarget: null, draft: "current chat unsent draft",
       conversations: [{ id: "active-owner", title: "Current chat", updatedAt: "2026-11-15" }],
@@ -371,7 +373,7 @@ describe("CommandPalette pending user action guard", () => {
   });
 
   it.each(["cowork", "code"] as const)("opens the native theme page and returns with Escape without altering appearance in %s", (appMode) => {
-    useAppStore.setState({ appMode, themeMode: "system", resolvedTheme: "dark", appearanceThemes: {}, draft: "Keep draft" });
+    useAppStore.setState({ appMode, themeMode: "system", resolvedTheme: "dark", appearanceThemes: emptyAppearanceThemes(), draft: "Keep draft" });
     render(<CommandPalette />);
     fireEvent.click(screen.getByRole("option", { name: /^主题/ }));
     expect(useAppStore.getState()).toMatchObject({ commandPaletteOpen: true, themeMode: "system", draft: "Keep draft" });
@@ -1071,8 +1073,11 @@ describe("CommandPalette pending user action guard", () => {
         title: `会话 ${index}`,
         updatedAt: `2026-08-${String(20 - index).padStart(2, "0")}T00:00:00.000Z`,
       })),
-      slashCommands: Array.from({ length: 12 }, (_, index) => ({
+      slashCommands: Array.from({ length: 12 }, (_, index): SlashCommand => ({
         name: `cmd-${index}`,
+        command: `cmd-${index}`,
+        label: `/cmd-${index}`,
+        type: "local",
         description: `Cmd ${index}`,
       })),
       requestConversationSwitch: requestSwitch,
@@ -1620,7 +1625,7 @@ describe("CommandPalette pending user action guard", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     const { FeedbackDiagnosticsModal } = await import("./FeedbackDiagnosticsModal");
-    render(<FeedbackDiagnosticsModal open onClose={vi.fn()} />);
+    render(<FeedbackDiagnosticsModal onClose={vi.fn()} />);
 
     const pathInput = screen.getByTestId("feedback-save-path-input") as HTMLInputElement;
     fireEvent.change(pathInput, { target: { value: "/tmp/minicode-redacted-feedback.zip" } });
