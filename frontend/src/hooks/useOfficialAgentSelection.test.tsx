@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import {
   resetOfficialSelectionCacheForTests,
+  useCachedOfficialAgentSelection,
   useOfficialAgentSelection,
   type OfficialAgentSelection,
 } from "./useOfficialAgentSelection";
@@ -149,6 +150,91 @@ describe("useOfficialAgentSelection FE-028 regression suite", () => {
     await act(async () => confirm(Response.json(selection)));
     await screen.findByText("Codex · GPT-5.4");
     expect(useAppStore.getState()).toMatchObject({ currentModel: "old-model", draft: "unsent draft" });
+  });
+
+  it("does not reuse the previous session's binding while an identical conversation is loading or denied", async () => {
+    const replies: Array<(response: Response) => void> = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => { replies.push(resolve); })));
+    const view = renderHook(() => ({
+      owner: useOfficialAgentSelection(true),
+      cached: useCachedOfficialAgentSelection("conv-official-1"),
+    }));
+    await act(async () => replies[0](Response.json(baseSelection("high"))));
+    expect(view.result.current.cached?.binding?.reasoning_effort).toBe("high");
+    act(() => { useAppStore.setState({ isConnected: false }); });
+    expect(view.result.current.cached).toBeUndefined();
+    mocks.connection.sessionId = "official-sess-2";
+    act(() => { useAppStore.setState({ isConnected: true }); });
+    expect(view.result.current.owner.selection).toBeUndefined();
+    expect(view.result.current.cached).toBeUndefined();
+    await act(async () => replies[1](Response.json({ detail: "declined" }, { status: 403 })));
+    expect(view.result.current.owner.error).toBeTruthy();
+    expect(view.result.current.cached).toBeUndefined();
+    act(() => { useAppStore.setState({ isConnected: false }); });
+    act(() => { useAppStore.setState({ isConnected: true }); });
+    await act(async () => replies[2](Response.json(baseSelection("low"))));
+    expect(view.result.current.cached?.binding?.reasoning_effort).toBe("low");
+    act(() => { useAppStore.setState({ isConnected: false }); });
+    act(() => { useAppStore.setState({ isConnected: true }); });
+    expect(view.result.current.cached).toBeUndefined();
+    await act(async () => replies[3](Response.json({ binding: null, models: [] })));
+    expect(view.result.current.cached?.binding).toBeNull();
+  });
+
+
+  it("revokes the cached binding on an authoritative refusal, including a late returning page", async () => {
+    const replies: Array<(response: Response) => void> = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => { replies.push(resolve); })));
+    const view = renderHook(() => ({
+      owner: useOfficialAgentSelection(true),
+      cached: useCachedOfficialAgentSelection(useAppStore(state => state.conversationId)),
+    }));
+    await act(async () => replies[0](Response.json(baseSelection("high"))));
+    expect(view.result.current.cached?.binding?.reasoning_effort).toBe("high");
+    act(() => { view.result.current.owner.read(); });
+    await act(async () => replies[1](Response.json({ detail: "declined" }, { status: 403 })));
+    expect(view.result.current.owner.error).toBeTruthy();
+    expect(view.result.current.owner.selection).toBeUndefined();
+    expect(view.result.current.cached).toBeUndefined();
+    act(() => { view.result.current.owner.read(); });
+    await act(async () => replies[2](Response.json(baseSelection("low"))));
+    expect(view.result.current.cached?.binding?.reasoning_effort).toBe("low");
+    act(() => { useAppStore.setState({ conversationId: "conv-official-2" }); });
+    act(() => { useAppStore.setState({ conversationId: "conv-official-1" }); });
+    expect(view.result.current.cached).toBeUndefined();
+    await act(async () => replies[3](Response.json(baseSelection("high"))));
+    expect(view.result.current.cached).toBeUndefined();
+    await act(async () => replies[4](Response.json({ detail: "not found" }, { status: 404 })));
+    expect(view.result.current.owner.error).toBeTruthy();
+    expect(view.result.current.cached).toBeUndefined();
+  });
+
+  it("rejects callbacks retained by a previous connection and drops a revoked mutation without a stale retry", async () => {
+    const calls = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "PATCH"
+        ? Response.json({ detail: "expired" }, { status: 401 })
+        : Response.json(baseSelection("low")));
+    vi.stubGlobal("fetch", calls);
+    const view = renderHook(() => ({
+      owner: useOfficialAgentSelection(true),
+      cached: useCachedOfficialAgentSelection("conv-official-1"),
+    }));
+    await waitFor(() => expect(view.result.current.cached?.binding).toBeTruthy());
+    const old = view.result.current.owner;
+    act(() => { useAppStore.setState({ isConnected: false }); });
+    act(() => { useAppStore.setState({ isConnected: true }); });
+    await waitFor(() => expect(view.result.current.cached?.binding).toBeTruthy());
+    await act(async () => {
+      old.read();
+      expect(await old.rebind("conn-old", "old-model")).toBe(false);
+    });
+    expect(calls).toHaveBeenCalledTimes(2);
+    await act(async () => { expect(await view.result.current.owner.select("gpt-5.4", "high")).toBe(false); });
+    expect(calls).toHaveBeenCalledTimes(3);
+    expect(view.result.current.owner.error).toBeTruthy();
+    expect(view.result.current.owner.selection).toBeUndefined();
+    expect(view.result.current.cached).toBeUndefined();
+    expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("expired"), "error");
   });
 
   it("rechecks a returning conversation even when the intermediate lookup never settled", async () => {
