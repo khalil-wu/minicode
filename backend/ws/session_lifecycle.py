@@ -44,6 +44,7 @@ class SessionLifecycle:
         self._workspace_mcp_task: asyncio.Task[Any] | None = None
         self._retired_workspace_tasks: set[asyncio.Task[Any]] = set()
         self._workspace_generation = 0
+        self._workspace_skill_refresh: tuple[int, asyncio.Event] | None = None
         self._workspace_root: Path | None = None
         self._failed_workspace_activations: set[str] = set()
         self._foreground_navigation_receipt: ForegroundNavigationReceipt | None = None
@@ -1072,32 +1073,50 @@ class SessionLifecycle:
 
                 mcp_task.add_done_callback(clear_mcp_task)
 
+            # Register before scheduling the projection. A fast restore can
+            # request capabilities before the worker has even started.
+            pending_skills = (activation_generation, asyncio.Event())
+
+            def finish_skill_refresh() -> None:
+                pending_skills[1].set()
+                if self._workspace_skill_refresh is pending_skills:
+                    self._workspace_skill_refresh = None
+
             async def prepare_workspace_projection() -> None:
                 """Finish non-index workspace projections for this generation."""
 
-                if not activation_is_current():
-                    return
-                refresh_commands(project_path)
-                self._sync_runtime_skill_watch_roots(
-                    project_path,
-                    covered_by_workspace_watcher=project_path if self._session.is_connected else None,
-                )
-                skill_manager = self._session.skill_manager
-                if skill_manager is not None:
-                    # Discovery reads the workspace and plugin trees. Build a
-                    # detached catalog off the event loop, then publish only
-                    # if this workspace still owns the foreground projection.
-                    while True:
-                        roots = skill_manager.runtime_roots
-                        revision = roots.revision if roots is not None else None
-                        source = skill_manager.clone_host_catalog()
-                        source.runtime_roots = None
-                        skills = await to_thread_cancel_safe(source.snapshot, project_path, force_reload=True)
-                        if not activation_is_current():
-                            return
-                        if roots is skill_manager.runtime_roots and (roots is None or roots.revision == revision):
-                            break
-                    skill_manager.adopt_project_snapshot(skills)
+                try:
+                    if not activation_is_current():
+                        return
+                    refresh_commands(project_path)
+                    self._sync_runtime_skill_watch_roots(
+                        project_path,
+                        covered_by_workspace_watcher=project_path if self._session.is_connected else None,
+                    )
+                    skill_manager = self._session.skill_manager
+                    if skill_manager is not None:
+                        def discover_workspace_skills(source):
+                            from backend.config import load_config_layer_stack
+
+                            # A clone may hold the previous workspace's policy.
+                            stack = load_config_layer_stack(cwd=project_path)
+                            return source.snapshot(project_path, config_stack=stack, force_reload=True)
+
+                        while True:
+                            roots = skill_manager.runtime_roots
+                            revision = roots.revision if roots is not None else None
+                            source = skill_manager.clone_host_catalog(for_workspace_refresh=True)
+                            skills = await to_thread_cancel_safe(discover_workspace_skills, source)
+                            if not activation_is_current():
+                                return
+                            if self._session.skill_manager is not skill_manager:
+                                break
+                            if roots is skill_manager.runtime_roots and (roots is None or roots.revision == revision):
+                                skill_manager.adopt_project_snapshot(skills)
+                                break
+                finally:
+                    # Readers need only the catalog, never the index, MCP or hooks.
+                    finish_skill_refresh()
                 if not activation_is_current():
                     return
                 await self._session._run_cwd_changed_hook(
@@ -1107,6 +1126,7 @@ class SessionLifecycle:
                 if not activation_is_current():
                     return
                 restart_file_watcher(project_path)
+
             async def prepare_workspace_projection_background() -> None:
                 try:
                     await prepare_workspace_projection()
@@ -1203,10 +1223,13 @@ class SessionLifecycle:
                 await prepare_workspace_projection()
                 return await initialize_workspace()
             else:
+                self._workspace_skill_refresh = pending_skills
                 context_task = asyncio.create_task(initialize_workspace())
                 self._workspace_context_task = context_task
 
                 def clear_context_task(completed: asyncio.Task[Any]) -> None:
+                    # The generation may have been retired before its first step.
+                    finish_skill_refresh()
                     if self._workspace_context_task is completed:
                         self._workspace_context_task = None
 
@@ -1373,6 +1396,23 @@ class SessionLifecycle:
             return
         manager = self._session.skill_manager
         selection_config = self._session.config
+
+        def catalog_is_current() -> bool:
+            return (
+                scope_is_current()
+                and self._session.config is selection_config
+                and self._session.skill_manager is manager
+            )
+
+        pending = self._workspace_skill_refresh
+        if manager is not None and source.startswith("workspace.activate") and pending and pending[0] == generation:
+            # Wait for the detached scan, never for another reader. A cancelled
+            # reader cannot cancel discovery. Recheck both ownership and the
+            # current config stack so a policy change forces fresh discovery.
+            await pending[1].wait()
+            if not catalog_is_current():
+                return
+
         def capture_catalogs():
             from backend.config import load_config
             from backend.commands.catalog import get_enabled_composer_command_catalog
@@ -1383,7 +1423,7 @@ class SessionLifecycle:
             return config, skills_snapshot, commands
 
         config, skills_snapshot, commands = await to_thread_cancel_safe(capture_catalogs)
-        if not scope_is_current() or self._session.config is not selection_config:
+        if not catalog_is_current():
             return
         if (
             skills_snapshot is not None
