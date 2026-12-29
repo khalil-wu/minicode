@@ -1385,6 +1385,11 @@ html[data-theme="dark"] .mc-sidebar-right {
   inherits: false;
 }
 
+/* The new-tab surface can query the spring without inheriting each sample. */
+.mc-sidebar-right:where([data-embedded="false"][data-expanded="false"]) {
+  container-name: mc-right-panel;
+}
+
 /* Neither frame value needs to cascade into the mounted panel subtree. */
 @property --right-panel-visible-width {
   syntax: "<length>";

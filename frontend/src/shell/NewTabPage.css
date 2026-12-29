@@ -59,6 +59,11 @@
 [data-theme="light"] .mc-new-tab-search-field {
   --mc-viewer-control-bg: var(--codex-surface-elevated-secondary);
 }
+/* While the viewport clips the capsule, use the color shared by both stops.
+   Keep the original gradient at full width, including its rounded edge raster. */
+@container mc-right-panel not style(--right-panel-progress: 1) {
+  .mc-new-tab-search-field { background: var(--mc-viewer-control-bg); }
+}
 .mc-new-tab-search-inner { display: flex; align-items: center; gap: 8px; height: 100%; min-width: 0; padding-inline-start: 13px; padding-inline-end: 16px; }
 .mc-new-tab-search-icon { flex-shrink: 0; color: var(--text-secondary); }
 .mc-new-tab-search-input-wrap { position: relative; flex: 1; min-width: 0; height: 100%; }
