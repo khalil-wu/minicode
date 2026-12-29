@@ -1706,7 +1706,6 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
         <Suspense fallback={null}>
           <ThreadNavigation key={conversationId ?? ""} getScrollElement={getScrollElement} items={navigationItems}
             reducedMotion={reducedMotion}
-            hasPartialCoverage={Boolean(historyPage?.hasMore)}
             onBookmarkChange={conversationId ? changeBookmark : undefined}
             onRevealItem={revealNavigationItem} onBeforeScroll={beforeNavigationScroll} />
         </Suspense>

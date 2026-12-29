@@ -39,41 +39,11 @@ interface Props {
   onBeforeScroll: (transaction: AbortController) => void;
   onRevealItem: (item: ThreadNavigationItem, signal: AbortSignal) => Promise<HTMLElement | null | void>;
   onBookmarkChange?: (item: ThreadNavigationItem, bookmarked: boolean) => void;
-  hasPartialCoverage?: boolean;
-}
-
-interface TopicCluster {
-  key: string;
-  label: string;
-  itemIds: string[];
 }
 
 function formatNavigationItemLabel(item: ThreadNavigationItem, implementPlanLabel: string): string {
   const raw = item.getLabel();
   return isPlanImplementationMessage(raw) ? implementPlanLabel : raw;
-}
-
-function buildTopicClusters(items: ThreadNavigationItem[], implementPlanLabel: string): TopicCluster[] {
-  const clusters = new Map<string, TopicCluster>();
-  for (const item of items) {
-    const raw = (formatNavigationItemLabel(item, implementPlanLabel) || "").replace(/\s+/g, " ").trim();
-    if (!raw) continue;
-    const cleaned = raw.replace(/^[#*\-\d.\s]+/, "").trim();
-    const keySource = cleaned.split(/[。！？!?.\n:：]/)[0]?.trim() || cleaned;
-    const tokens = keySource.split(/\s+/).filter(Boolean);
-    const label = tokens.length > 4
-      ? tokens.slice(0, 4).join(" ")
-      : keySource.slice(0, 22);
-    const normalizedKey = label.toLocaleLowerCase();
-    if (!normalizedKey) continue;
-    const existing = clusters.get(normalizedKey);
-    if (existing) {
-      existing.itemIds.push(item.id);
-    } else {
-      clusters.set(normalizedKey, { key: normalizedKey, label, itemIds: [item.id] });
-    }
-  }
-  return Array.from(clusters.values());
 }
 
 function markerRange(ids: ReadonlySet<string>, positions: ReadonlyMap<string, number>) {
@@ -150,9 +120,8 @@ export const ThreadNavigation = memo(function ThreadNavigation(props: Props) {
     document.addEventListener("keydown", navigate);
     return () => { document.removeEventListener("keydown", navigate); };
   }, [getScrollElement, items, jump]);
-  const showFullRail = items.length >= 4;
-  const showBookmarkEntry = items.length > 0 && Boolean(props.onBookmarkChange);
-  return (showFullRail || showBookmarkEntry) ? <NavigationRail {...props} showMarkers={showFullRail} onJump={jump} /> : null;
+  // The desktop shortcut remains active even when a short thread has no visual rail.
+  return items.length < 4 ? null : <NavigationRail {...props} onJump={jump} />;
 });
 
 interface MarkerGroupState extends NavigationGroup {
@@ -172,22 +141,17 @@ function markerGroupState(group: NavigationGroup, items: ThreadNavigationItem[],
   return { ...group, bookmarked: itemIds.map((_, i) => bookmarked(i)) };
 }
 
-function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChange, hasPartialCoverage = false, showMarkers = true, onJump: jump }: Props & { showMarkers?: boolean; onJump: (item: ThreadNavigationItem, behavior: ScrollBehavior) => Promise<void> }) {
-  const { t, locale } = useI18n();
-  const isEn = locale === "en-US";
+function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChange, onJump: jump }: Props & { onJump: (item: ThreadNavigationItem, behavior: ScrollBehavior) => Promise<void> }) {
+  const { t } = useI18n();
   const tooltipId = useId();
   const [portal, setPortal] = useState<HTMLElement | null>(null);
   const [currentIds, setCurrentIds] = useState(() => new Set([items.at(-1)!.id]));
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [scrubId, setScrubId] = useState<string | null>(null);
-  const [topicRailOpen, setTopicRailOpen] = useState(false);
-  const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
-  const [selectedTopicKey, setSelectedTopicKey] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
-  const topicRailRef = useRef<HTMLDivElement>(null);
   // Keep refs only for current and preview markers. Scrolling must not query the full rail.
   const markerAnchors = useRef(new Map<string, HTMLButtonElement>());
   const groupRef = useRef<MarkerGroupState[]>([]);
@@ -199,19 +163,6 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   const itemIdsKey = useMemo(() => items.map(item => item.id).join("\0"), [items]);
   const ids = useMemo(() => itemIdsKey.split("\0"), [itemIdsKey]);
   const positions = useMemo(() => new Map(ids.map((id, index) => [id, index])), [ids]);
-  const implementPlanLabel = t("是的，执行这个计划");
-  const topicClusters = useMemo(() => topicRailOpen ? buildTopicClusters(items, implementPlanLabel) : [], [topicRailOpen, items, implementPlanLabel]);
-  const bookmarkedCount = useMemo(() => items.filter((item) => item.isBookmarked).length, [items]);
-  const activeTopic = topicClusters.find((cluster) => cluster.key === selectedTopicKey) ?? null;
-  const filteredRailItems = useMemo(() => {
-    let next = items;
-    if (bookmarkedOnly) next = next.filter((item) => item.isBookmarked);
-    if (activeTopic) {
-      const idSet = new Set(activeTopic.itemIds);
-      next = next.filter((item) => idSet.has(item.id));
-    }
-    return next;
-  }, [items, bookmarkedOnly, activeTopic]);
   const layout = useMemo(() => groupNavigationItems(ids, groupRef.current), [ids]);
   const groups = useMemo(() => layout.map((group, i) => markerGroupState(group, items, groupRef.current[i])), [layout, items]);
   useLayoutEffect(() => {
@@ -381,24 +332,6 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
     clickResetRef.current = window.setTimeout(() => { suppressClickRef.current = false; clickResetRef.current = null; }, 0);
   };
 
-  useEffect(() => {
-    if (!topicRailOpen) return;
-    const onPointerDown = (event: globalThis.PointerEvent) => {
-      if (event.target instanceof Node && !navRef.current?.contains(event.target) && !topicRailRef.current?.contains(event.target)) {
-        setTopicRailOpen(false);
-      }
-    };
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setTopicRailOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("keydown", onEscape);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("keydown", onEscape);
-    };
-  }, [topicRailOpen]);
-
   const renderButton = useCallback(({ id, bookmarked, index, current, preview, scrubbing, hovered, distance }: MarkerProps) => {
     return <button key={id} type="button"
       ref={current || preview ? node => {
@@ -437,30 +370,13 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   }, [jump, onBookmarkChange, t, tooltipId]);
 
   if (!portal) return null;
-  const RailTag = showMarkers ? "nav" : "div";
-  return createPortal(<RailTag ref={navRef as React.RefObject<HTMLDivElement>} className="thread-navigation-rail" aria-label={showMarkers ? t("用户消息") : undefined}
+  return createPortal(<nav ref={navRef} className="thread-navigation-rail" aria-label={t("用户消息")}
     data-reduced-motion={reducedMotion || undefined}
-    data-compact-rail={!showMarkers || undefined}
     onPointerLeave={event => {
       if (pointerRef.current || previewRef.current?.contains(event.relatedTarget as Node) || previewRef.current?.contains(document.activeElement)) return;
       setPreviewId(null);
     }}>
-    <button
-      type="button"
-      className="thread-topic-rail-trigger"
-      data-testid="thread-topic-rail-trigger"
-      data-active={topicRailOpen || bookmarkedOnly || Boolean(selectedTopicKey) ? "true" : undefined}
-      aria-label={isEn ? "Topics and bookmarks" : "主题与书签导航"}
-      aria-expanded={topicRailOpen}
-      title={isEn ? "Topics & bookmarks" : "主题与回合书签"}
-      onClick={() => setTopicRailOpen((open) => !open)}
-    >
-      <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M5 2.5h6a1 1 0 0 1 1 1v10L8 11l-4 2.5v-10a1 1 0 0 1 1-1Z" fill={bookmarkedCount > 0 ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.2" />
-      </svg>
-      {bookmarkedCount > 0 && <span className="thread-topic-rail-count">{bookmarkedCount}</span>}
-    </button>
-    {showMarkers && <div ref={listRef} className="thread-navigation-list" data-floating-navigation-rail-list data-thread-user-message-navigation-rail-list
+    <div ref={listRef} className="thread-navigation-list" data-floating-navigation-rail-list data-thread-user-message-navigation-rail-list
       data-scrubbing={scrubId !== null || undefined}
       onPointerEnter={() => { hoveringRef.current = true; }}
       onPointerLeave={() => { hoveringRef.current = false; setHoverId(null); }}
@@ -499,119 +415,14 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
           targetIndex={nearTarget ? targetIndex : -1}
           scrubId={nearTarget ? scrubId : null} hoverId={nearTarget ? hoverId : null} />;
       })}
-    </div>}
+    </div>
     {previewItem && createPortal(<div ref={previewRef} id={tooltipId} role={onBookmarkChange ? "dialog" : "tooltip"}
       aria-labelledby={onBookmarkChange ? `${tooltipId}-marker` : undefined}
       className="thread-navigation-preview" data-thread-user-message-navigation-tooltip-preview
       onPointerLeave={event => { if (!navRef.current?.contains(event.relatedTarget as Node) && !previewRef.current?.contains(document.activeElement)) setPreviewId(null); }}>
       <NavigationPreview item={previewItem} onBookmarkChange={onBookmarkChange} />
     </div>, document.body)}
-    {topicRailOpen && (
-      <div
-        ref={topicRailRef}
-        role="region"
-        aria-label={isEn ? "Conversation topics and bookmarks" : "对话主题与书签"}
-        className="thread-topic-rail-panel"
-        data-testid="thread-topic-rail"
-      >
-        <div className="thread-topic-rail-header">
-          <strong>{isEn ? "Topics & Bookmarks" : "主题与书签"}</strong>
-          <div className="thread-topic-rail-header-actions">
-            {onBookmarkChange && (
-              <button
-                type="button"
-                className="thread-topic-rail-filter-btn"
-                data-testid="thread-bookmark-filter-toggle"
-                aria-pressed={bookmarkedOnly}
-                onClick={() => setBookmarkedOnly((current) => !current)}
-              >
-                {isEn ? `Bookmarked (${bookmarkedCount})` : `仅看书签 (${bookmarkedCount})`}
-              </button>
-            )}
-            <button
-              type="button"
-              className="thread-topic-rail-close-btn"
-              aria-label={isEn ? "Close topic rail" : "关闭主题导航"}
-              onClick={() => setTopicRailOpen(false)}
-            >
-              ×
-            </button>
-          </div>
-        </div>
-        {hasPartialCoverage && (
-          <div className="thread-topic-rail-coverage" data-testid="thread-topic-rail-partial">
-            {isEn ? "Showing loaded turns only (earlier history not loaded)." : "仅涵盖当前已加载回合（更早历史尚未加载）。"}
-          </div>
-        )}
-        {topicClusters.length > 0 && (
-          <div className="thread-topic-rail-topics" role="group" aria-label={isEn ? "Topics" : "对话主题"}>
-            {topicClusters.map((cluster) => (
-              <button
-                key={cluster.key}
-                type="button"
-                className="thread-topic-rail-chip"
-                aria-pressed={selectedTopicKey === cluster.key}
-                onClick={() => setSelectedTopicKey((current) => current === cluster.key ? null : cluster.key)}
-              >
-                <span className="thread-topic-rail-chip-label">{cluster.label}</span>
-                <span className="thread-topic-rail-chip-count">{cluster.itemIds.length}</span>
-              </button>
-            ))}
-            {(selectedTopicKey || bookmarkedOnly) && (
-              <button
-                type="button"
-                className="thread-topic-rail-clear"
-                onClick={() => { setSelectedTopicKey(null); setBookmarkedOnly(false); }}
-              >
-                {isEn ? "Show all" : "清除筛选"}
-              </button>
-            )}
-          </div>
-        )}
-        <div className="thread-topic-rail-items">
-          {filteredRailItems.length === 0 ? (
-            <div className="thread-topic-rail-empty" data-testid="thread-topic-rail-empty">
-              {bookmarkedOnly
-                ? (isEn ? "No bookmarked turns yet." : "暂无已加书签的回合。")
-                : (isEn ? "No matching turns." : "暂无匹配的回合。")}
-            </div>
-          ) : (
-            filteredRailItems.map((item) => {
-              const turnNumber = positions.get(item.id)! + 1;
-              return (
-                <div key={item.id} className="thread-topic-rail-row" data-current={currentIds.has(item.id) || undefined}>
-                  <button
-                    type="button"
-                    className="thread-topic-rail-jump"
-                    onClick={() => {
-                      void jump(item, "smooth");
-                      setTopicRailOpen(false);
-                    }}
-                  >
-                    <span className="thread-topic-rail-turn-idx">#{turnNumber}</span>
-                    <span className="thread-topic-rail-turn-text">{formatNavigationItemLabel(item, implementPlanLabel) || t("（无内容）")}</span>
-                  </button>
-                  {onBookmarkChange && (
-                    <button
-                      type="button"
-                      className="thread-topic-rail-bookmark-btn"
-                      aria-label={item.isBookmarked ? t("移除书签") : t("为此轮添加书签")}
-                      aria-pressed={item.isBookmarked === true}
-                      onClick={() => onBookmarkChange(item, !item.isBookmarked)}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-                        <path d="M5 2.5h6a1 1 0 0 1 1 1v10L8 11l-4 2.5v-10a1 1 0 0 1 1-1Z" fill={item.isBookmarked ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.2" />
-                      </svg>
-                    </button>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
-    )}
-  </RailTag>, portal);
+  </nav>, portal);
 }
 
 interface MarkerProps {
