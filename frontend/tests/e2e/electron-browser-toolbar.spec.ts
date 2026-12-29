@@ -422,11 +422,19 @@ test("settings destinations return to the active page and clearing only history 
       (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getBrowsingDataSummary("allTime"));
     await expect.poll(summary).toMatchObject({ history: { siteCount: 1 }, siteData: { siteCount: 1 } });
     const general = page.locator(".settings-browser-settings");
-    for (const [item, section] of [["历史记录", "浏览历史"], ["下载", "下载记录"], ["密码管理器", "密码管理器"], ["联系信息", "联系信息"]]) {
+    for (const [item, section] of [["历史记录", "浏览历史记录"], ["下载", "下载历史记录"], ["密码管理器", "密码管理器"], ["联系信息", "联系信息"]]) {
       const personal = item === "密码管理器" || item === "联系信息";
       await options(page, item, personal ? "密码和自动填充" : undefined);
-      const target = page.getByRole("region", { name: section, exact: true });
+      const target = page.locator('[data-settings-panel="browser"]').getByRole("region", { name: section, exact: true });
       await expect(target).toBeVisible();
+      if (!personal) {
+        await expect(target.getByRole("heading", { name: section, exact: true })).toBeVisible();
+        await expect(target.getByRole("textbox", { name: "搜索" + section })).toBeVisible();
+        const toolbar = page.locator(".settings-history-toolbar");
+        await expect(toolbar.locator('[aria-current="page"]')).toHaveText(section);
+        await expect(toolbar.getByRole("button", { name: "返回" })).toBeEnabled();
+        await expect(toolbar.getByRole("button", { name: "前进" })).toBeDisabled();
+      }
       if (item === "历史记录") await expect(target).toContainText("Document /settings");
       if (personal) await expect(target).toContainText("操作系统安全存储不可用");
       await page.keyboard.press("Escape");
