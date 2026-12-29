@@ -27,7 +27,7 @@ from backend.permissions.checker import PermissionChecker
 from backend.permissions.grants import PermissionGrantResponse, normalize_permission_profile
 from backend.sandbox.policy import FileSystemSandboxPolicy, PermissionProfile
 from backend.services.tool_registry_factory import build_tool_registry
-from backend.tests.environments.test_environments import PEER, configure
+from backend.tests.support.environment_peer import PEER, configure
 from backend.tests.executor.test_executor_tool_admission import batch
 from backend.tests.sandbox.test_native_exec_policy_chain import setup
 from backend.tools.base import validate_tool_input

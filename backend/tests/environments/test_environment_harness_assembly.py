@@ -212,7 +212,7 @@ async def test_environment_hook_deadline_covers_start_write_and_body_and_retains
     import time
     from backend.agent.environment_selection import EnvironmentConfigState
     from backend.hooks.environment import with_tool_environment_hooks
-    from backend.tests.environments.test_environments import PEER
+    from backend.tests.support.environment_peer import PEER
     from backend.tests.hooks.test_hooks_contract import _python_hook_command
 
     host = executor_host

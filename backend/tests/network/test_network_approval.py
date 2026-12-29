@@ -555,7 +555,7 @@ async def test_actual_query_context_registers_live_metadata_and_retains_original
     from backend.permissions.context import PermissionContext
     from backend.tests.sandbox.test_native_exec_policy_chain import output_command
     from backend.tests.harness.test_query_native_command_start_admission_chain import NativeCommandModel
-    from backend.tests.environments.test_environments import configure
+    from backend.tests.support.environment_peer import configure
     from backend.tools.command_tool import RunCommandTool
     from backend.workspace.executor_local import LocalExecutionEnvironmentBackend
 

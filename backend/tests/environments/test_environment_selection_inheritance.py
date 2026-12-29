@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -19,12 +18,9 @@ from backend.config import AppConfig, FeatureFlags, LLMSettings
 from backend.conversations.repository import ConversationRepository
 from backend.environments import EnvironmentManager
 from backend.sandbox.policy import PermissionProfile
-from backend.tests.environments.test_environments import configure as configure_environments
 from backend.tests.support.app_server_session import RecordingSession
+from backend.tests.support.environment_peer import PEER, configure as configure_environments
 from backend.tools.agent_tools import _select_inherited_subagent_environments
-
-
-PEER = Path(__file__).resolve().parents[1] / "fixtures" / "environments_stdio_peer.py"
 
 
 @pytest.mark.asyncio

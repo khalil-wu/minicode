@@ -209,7 +209,7 @@ async def test_actual_windows_proxy_and_wfp_bypass(mode, executor_kind, tmp_path
     environment_lease = None
     if executor_kind == "source":
         from backend.environments import EnvironmentManager
-        from backend.tests.environments.test_environments import configure
+        from backend.tests.support.environment_peer import configure
 
         configuration = tmp_path / "configuration"
         configuration.mkdir()

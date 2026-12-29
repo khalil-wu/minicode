@@ -69,7 +69,7 @@ async def test_read_file_range_never_fabricates_phantom_blank_lines_local_and_ex
     from backend.agent.run_context import RunContext
     from backend.config_layers import ConfigLayerStack
     from backend.environments import EnvironmentManager
-    from backend.tests.environments.test_environments import configure
+    from backend.tests.support.environment_peer import configure
     from backend.workspace.executor_local import LocalExecutionEnvironmentBackend
     from backend.workspace.executor_service import uses_executor_io
 

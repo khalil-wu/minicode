@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from backend.environments import EnvironmentManager, ExecutorClosed
-
-PEER = Path(__file__).parents[1] / "fixtures" / "environments_stdio_peer.py"
+from backend.tests.support.environment_peer import PEER
 
 
 @pytest.mark.asyncio

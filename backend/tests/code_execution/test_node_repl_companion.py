@@ -846,7 +846,7 @@ async def test_restricted_node_starts_without_elevated_accounts_and_keeps_origin
 @pytest.mark.asyncio
 async def test_same_id_executor_replacement_uses_new_node_process_and_releases_original(tmp_path):
     import sys
-    from backend.tests.environments.test_environments import configure, PEER
+    from backend.tests.support.environment_peer import configure, PEER
     from backend.tests.mcp.test_remote_mcp_skill_runtime import _capture
 
     configure(tmp_path, [{"id": "remote", "program": sys.executable, "args": ["-u", str(PEER)]}], default="remote", include_local=False)
