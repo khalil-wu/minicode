@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, type HTMLAttributes } from "react";
 import { PanelTabCloseButton, PanelTabContent, PanelTabRename, type PanelTabRenameState } from "../shell/PanelTabContent";
-import { BrandIcon } from "../components/BrandIcon";
+import { BrowserTabIcon } from "./BrowserTabIcon";
 import { useI18n } from "../i18n";
-import { LoaderCircle, Volume2, VolumeX, X } from "../lib/icons";
+import { Volume2, VolumeX, X } from "../lib/icons";
 
 export type BrowserTabSummary = {
   id: string;
@@ -47,8 +47,7 @@ export function BrowserTab({ tab, selected, shared = false, disabled = false, in
   const audioLabel = tab.audioMuted
     ? (locale === "en-US" ? `Unmute ${tab.title || "tab"}` : `取消静音 ${tab.title || "标签页"}`)
     : (locale === "en-US" ? `Mute ${tab.title || "tab"}` : `静音 ${tab.title || "标签页"}`);
-  const icon = tab.loading ? <LoaderCircle className="mc-browser-spin" size={shared ? 16 : 14} />
-    : <BrandIcon value={`${tab.title} ${tab.url}`} iconUrl={tab.faviconUrl} websiteUrl={tab.url} fallback="web" size={shared ? 16 : 14} />;
+  const icon = <BrowserTabIcon title={title} loading={tab.loading} faviconUrl={tab.faviconUrl} size={shared ? 16 : 14} />;
   const actions = <>
     {showAudioButton && (
       <button
@@ -69,14 +68,14 @@ export function BrowserTab({ tab, selected, shared = false, disabled = false, in
       </button>
     )}
     {!rename && (shared
-      ? <PanelTabCloseButton disabled={disabled} aria-label={`关闭 ${tab.title || "标签页"}`} onClose={onClose} />
+      ? <PanelTabCloseButton disabled={disabled} aria-label={t("关闭{label}标签页", { label: title })} onClose={onClose} />
       : <button type="button" data-panel-tab-close disabled={disabled} aria-label={`关闭 ${tab.title || "标签页"}`} onClick={onClose}><X size={14} /></button>)}
   </>;
   return <div {...interactions} className={shared ? "mc-sidebar-right-tab-frame mc-browser-shared-tab" : "mc-browser-tab"} data-sidebar-tab-frame="browser" data-active={selected ? "true" : "false"} data-audio-muted={tab.audioMuted ? "true" : undefined} data-has-trailing-actions={showAudioButton || undefined}>
     {shared && rename && <PanelTabRename icon={icon} rename={rename} label={locale === "en-US" ? "Tab title" : "标签页标题"} />}
     <button hidden={shared && Boolean(rename)} type="button" role="tab" disabled={disabled} id={shared ? `right-browser-tab-${tab.id}` : undefined}
       aria-controls={shared ? "right-panel-browser" : undefined} aria-selected={selected} tabIndex={selected ? 0 : -1}
-      aria-keyshortcuts={shared ? "Delete" : undefined}
+      aria-label={shared ? title : undefined} aria-keyshortcuts={shared ? "Delete" : undefined}
       title={title} onClick={onActivate} className={shared ? "mc-sidebar-right-tab" : undefined}>
       {shared ? <PanelTabContent icon={icon} title={title} />
         : <>{icon}<span>{tab.title || t("新标签页")}</span></>}
