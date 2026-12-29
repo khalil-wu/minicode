@@ -272,8 +272,8 @@ function attachGuestAutofill(entry, getRepository, {
       const choices = await evaluate("prepare");
       prepared = Boolean(choices);
       if (sequence !== menuSequence || !current()) return;
-      const passwords = choices?.password ? repository.passwordsForOrigin(parsed.origin) : [];
-      const contacts = choices?.contact ? repository.contactChoices() : [];
+      const { passwords, contacts } = choices
+        ? repository.autofillChoices(parsed.origin, choices) : { passwords: [], contacts: [] };
       const selected = await new Promise(resolve => {
         const template = [];
         if (passwords.length) template.push({ label: text("Passwords", "密码"), submenu: passwords.map(item => ({ label: item.username || parsed.hostname, click: () => resolve({ kind: "password", id: item.id }) })) });
