@@ -6654,8 +6654,7 @@ class ContextBuilder:
         replacement_llm: LLMAdapter | None = None,
     ) -> str:
         """Install initial context, keeping the old window as durable evidence."""
-        previous = self.export_snapshot()
-        previous.pop("inactive_context_windows", None)
+        previous = self.export_snapshot(include_inactive_windows=False)
         self._last_pre_compaction_snapshot = deepcopy(previous)
         self._inactive_context_windows.append(previous)
         self._context_window_state.advance()
@@ -6923,9 +6922,7 @@ class ContextBuilder:
     ) -> None:
         """Publish a successful replacement and reset its derived context state."""
         pre_compact_history = list(self._history)
-        pre_compact_snapshot = self.export_snapshot()
-        pre_compact_snapshot.pop("inactive_context_windows", None)
-        self._last_pre_compaction_snapshot = pre_compact_snapshot
+        self._last_pre_compaction_snapshot = self.export_snapshot(include_inactive_windows=False)
         self._guideline_load_reason = "compact"
         self._compaction_count += 1
         self._consecutive_autocompact_failures = 0
@@ -7461,14 +7458,22 @@ class ContextBuilder:
         self._side_conversation_boundary_index = None
         self._side_conversation_mode = "temporary"
 
+    def export_context_window_state(self) -> dict[str, Any]:
+        """Return the active window receipt without serializing the transcript."""
+        return asdict(self._context_window_state)
+
     def export_snapshot(
         self,
         *,
         max_messages: int | None = None,
         max_chars: int | None = None,
         history_from: int = 0,
+        include_inactive_windows: bool = True,
     ) -> dict[str, Any]:
         """Export a resume snapshot with optional cheap pre-serialization bounds.
+
+        Durable snapshots include all windows. Omit archives only for a
+        single-window checkpoint or an unchanged part of a delta.
 
         Checkpoint persistence runs on the event-loop thread so it can remain
         cancellation-safe. Bounding history here prevents that synchronous
@@ -7630,7 +7635,7 @@ class ContextBuilder:
         if max_messages is not None or max_chars is not None:
             from backend.agent.extension_history import rebase_extension_history
             rebase_extension_history(extension_state, removed_prefix=omitted_prefix_count, inserted_prefix=0)
-        window_state = asdict(self._context_window_state)
+        window_state = self.export_context_window_state()
         if max_messages is not None or max_chars is not None:
             for key in ("last_usage_history_count", "last_model_output_history_count"):
                 window_state[key] = max(0, window_state[key] - omitted_prefix_count)
@@ -7678,7 +7683,8 @@ class ContextBuilder:
             **({"token_usage_info": deepcopy(self._token_count_info)}
                if self._token_count_info is not None and max_messages is None and max_chars is None else {}),
             "context_window_state": window_state,
-            **({"inactive_context_windows": deepcopy(self._inactive_context_windows)} if self._inactive_context_windows else {}),
+            **({"inactive_context_windows": deepcopy(self._inactive_context_windows)}
+               if include_inactive_windows and self._inactive_context_windows else {}),
             **({"history_notes_hint": deepcopy(self._history_notes_hint)} if self._history_notes_hint else {}),
             **({"baseline_conditional_rules": self._baseline_conditional_rules} if self._baseline_conditional_rules is not None else {}),
             **({"inherited_user_instructions": self._inherited_user_instructions} if self._use_inherited_user_instructions else {}),
@@ -7741,9 +7747,16 @@ class ContextBuilder:
 
         revision = self._history_store.revision
         start = 0 if since_revision is None else self._history_store.changed_since(since_revision)
-        after = self.export_snapshot(history_from=start)
-        after["history_frozen_count"] = self._history_frozen_count
         before = {key: value for key, value in before.items() if key in MODEL_CONTEXT_SNAPSHOT_KEYS}
+        # Compare before copying. A restored or forked base can have different
+        # contents at the same revision and archive count.
+        unchanged_archives = bool(self._inactive_context_windows) and (
+            before.get("inactive_context_windows") == self._inactive_context_windows
+        )
+        if unchanged_archives:
+            before.pop("inactive_context_windows")
+        after = self.export_snapshot(history_from=start, include_inactive_windows=not unchanged_archives)
+        after["history_frozen_count"] = self._history_frozen_count
         if since_revision is None:
             return context_snapshot_delta(before, after), revision
         delta = context_snapshot_delta(

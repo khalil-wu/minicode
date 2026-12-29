@@ -35,7 +35,7 @@ async def run_context_window_compaction(
     event.data.update(
         before_tokens=before_tokens,
         after_tokens=context.context_window_status()["active_context_tokens"],
-        context_window_state=context.export_snapshot()["context_window_state"],
+        context_window_state=context.export_context_window_state(),
         compaction_item_id=item["id"],
     )
     yield event

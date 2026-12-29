@@ -412,6 +412,78 @@ def test_durable_checkpoint_and_context_delta_keep_complete_inactive_windows(tmp
     assert restored.extension_cursor == builder.extension_cursor
 
 
+def test_rollover_receipt_and_unchanged_delta_do_not_copy_archives(tmp_path, monkeypatch):
+    from backend.agent import context as context_module
+    from backend.conversations.context_delta import apply_context_snapshot_delta
+
+    state = AgentState(user_message="request", workspace_root=tmp_path)
+    builder = window_builder(WindowModel([]), tmp_path)
+    builder.append_user("old window", is_user_input=True)
+    builder.start_new_context_window(state)
+    builder.append_user("new window", is_user_input=True)
+    builder.append_assistant("new answer")
+    builder.record_actual_usage(UsageInfo(2_100, 500))
+    before = builder.export_snapshot()
+    revision = builder._history_store.revision
+    copies = []
+
+    def observe_copy(value, *args, **kwargs):
+        if value is builder._inactive_context_windows:
+            copies.append(len(value))
+        return deepcopy(value, *args, **kwargs)
+
+    monkeypatch.setattr(context_module, "deepcopy", observe_copy)
+    builder.append_user("follow-up", is_user_input=True)
+    changes, _ = builder.export_snapshot_delta(before, since_revision=revision)
+    assert "inactive_context_windows" not in changes["set"]
+    assert "inactive_context_windows" not in changes["removed"]
+    current = apply_context_snapshot_delta(before, changes)
+
+    async def advance():
+        return [event async for event in run_context_window_compaction(builder, state)]
+
+    [receipt] = [event.data for event in asyncio.run(advance()) if event.type == "context_compacted"]
+    assert copies == []
+    snapshot = builder.export_snapshot()
+    assert copies == [2]
+    assert snapshot["inactive_context_windows"][0] == before["inactive_context_windows"][0]
+    previous = snapshot["inactive_context_windows"][1]
+    assert previous["history"] == current["history"]
+    assert previous["token_usage_info"] == before["token_usage_info"]
+    assert "inactive_context_windows" not in previous
+    assert receipt["context_window_state"] == snapshot["context_window_state"]
+    assert receipt["before_tokens"] >= 2_600
+    assert receipt["after_tokens"] == builder.context_window_status()["active_context_tokens"]
+    receipt["context_window_state"]["window_number"] = -1
+    assert builder._context_window_state.window_number == 2
+
+    restored = window_builder(WindowModel([]), tmp_path)
+    restored.load_snapshot(json.loads(json.dumps(snapshot)))
+    reopened = restored.export_snapshot()
+    for key in ("history", "inactive_context_windows", "context_window_state"):
+        assert reopened[key] == snapshot[key]
+    assert restored.context_window_status()["active_context_tokens"] == receipt["after_tokens"]
+
+
+@pytest.mark.parametrize("track_revision", [False, True])
+def test_archived_window_changes_are_detached_even_when_counts_match(tmp_path, track_revision):
+    from backend.conversations.context_delta import apply_context_snapshot_delta
+
+    builder = window_builder(WindowModel([]), tmp_path)
+    builder.append_user("original")
+    builder.start_new_context_window(AgentState(user_message="original", workspace_root=tmp_path))
+    before = builder.export_snapshot()
+    before["inactive_context_windows"][0]["history"][0]["content"] = "stale"
+    revision = builder._history_store.revision if track_revision else None
+    delta, _ = builder.export_snapshot_delta(before, since_revision=revision)
+    assert apply_context_snapshot_delta(before, delta) == builder.export_snapshot()
+    delta["set"]["inactive_context_windows"][0]["history"][0]["content"] = "modified"
+    assert builder.export_snapshot()["inactive_context_windows"][0]["history"][0]["content"] == "original"
+    builder.clear()
+    removed, _ = builder.export_snapshot_delta(before, since_revision=revision)
+    assert "inactive_context_windows" in removed["removed"]
+
+
 def test_reminder_and_fallback_are_once_per_window_and_explicit_new_skips_fallback(tmp_path):
     async def scenario():
         config = ContextWindowConfig(reminder_threshold_tokens=1_000, reminder_message_template="Source reminder {n_remaining}",
