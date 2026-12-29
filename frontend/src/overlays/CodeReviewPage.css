@@ -177,20 +177,28 @@
 
 .mc-cr-filter-chip {
   flex: 1;
-  padding: 3px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 8px;
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .mc-cr-filter-chip[aria-selected="true"] {
-  border-color: var(--accent-primary);
-  background: var(--accent-soft);
-  color: var(--codex-link-primary-text);
+  border-color: var(--border-default, var(--border-subtle));
+  background: var(--codex-background-secondary-ghost-hover, var(--surface-hover));
+  color: var(--text-primary);
+  font-weight: 500;
 }
 
 .mc-cr-list-scroll {
