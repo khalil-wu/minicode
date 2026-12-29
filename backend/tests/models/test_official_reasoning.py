@@ -173,6 +173,82 @@ def test_acp_advertises_only_explicit_current_model_thought_category():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("config_option", [False, True], ids=["model-id", "model-option"])
+@pytest.mark.parametrize("resume", [False, True], ids=["new", "resume"])
+async def test_antigravity_variant_uses_only_the_advertised_model_id(tmp_path, config_option, resume):
+    from backend.official_agents.runtime import run_official_turn
+
+    # A display suffix is not an ACP thought_level. Neither id is derivable from it.
+    choices = [
+        {"value": "opaque/7e", "name": "Gemini Neon (High)"},
+        {"value": "opaque/2d", "name": "Gemini Neon (XHigh)"},
+    ]
+    if config_option:
+        catalog = {"configOptions": [{
+            "id": "picker-42", "category": "model", "type": "select", "currentValue": choices[0]["value"],
+            "options": [{"group": "Gemini", "options": choices}],
+        }]}
+    else:
+        catalog = {"models": {
+            "currentModelId": choices[0]["value"],
+            "availableModels": [{"modelId": c["value"], "name": c["name"]} for c in choices],
+        }}
+    models = OfficialAgentsService._acp_models(catalog)
+    assert [(m["id"], m["name"], m["reasoning_efforts"]) for m in models] == [
+        (choice["value"], choice["name"], []) for choice in choices
+    ]
+    selected = models[1]["id"]
+    with pytest.raises(ValueError, match="Reasoning effort"):
+        validate_reasoning_effort(models, selected, "xhigh")
+
+    # Record the actual JSON-RPC requests from a fresh local transport process.
+    spec = peer(tmp_path, f"catalog = {catalog!r}\n" + """
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get('method')
+    with open('calls.jsonl', 'a') as log:
+        print(line.strip(), file=log)
+    result = {}
+    if method == 'initialize':
+        result = {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True}}
+    elif method in ('session/new', 'session/load'):
+        result = dict(catalog, sessionId='session-73')
+    elif method == 'session/prompt':
+        result = {'stopReason': 'end_turn'}
+    if 'id' in req:
+        print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+""", "antigravity")
+    spec["reasoning_effort"] = validate_reasoning_effort(models, selected, None)
+    saved = []
+
+    async def save(value):
+        saved.append(value)
+
+    async def ignore(*args):
+        pass
+
+    result = await asyncio.wait_for(run_official_turn(
+        spec, model=selected, prompt="fixture", session_id="session-73" if resume else "",
+        emit=ignore, approve=ignore, save_session=save,
+    ), 5)
+    assert result["status"] == "completed"
+    assert saved == ([] if resume else ["session-73"])
+    calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    session = [c for c in calls if c["method"].startswith("session/")]
+    assert [c["method"] for c in session] == [
+        "session/load" if resume else "session/new",
+        "session/set_config_option" if config_option else "session/set_model",
+        "session/prompt",
+    ]
+    assert session[1]["params"] == ({
+        "sessionId": "session-73", "configId": "picker-42", "value": selected,
+    } if config_option else {"sessionId": "session-73", "modelId": selected})
+    assert session[2]["params"] == {
+        "sessionId": "session-73", "prompt": [{"type": "text", "text": "fixture"}],
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("available", [True, False])
 async def test_acp_uses_fresh_post_model_config_and_rejects_unknown_before_prompt(monkeypatch, available):
     from backend.official_agents import acp_runtime
