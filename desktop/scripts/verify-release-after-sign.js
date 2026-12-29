@@ -19,6 +19,12 @@ module.exports = async function verifyReleaseAfterSign(context) {
   resolveAppServerRuntime({ isPackaged: true, resourcesPath, target });
   const host = require("./prepare-code-mode-runtime").verifyCodeModeRuntime(
     path.join(resourcesPath, "backend/agent/code_mode_resources", target), target);
+  // Signing must leave the editor's Node runtime and original extension
+  // signature verifier admissible by the same checks used at startup.
+  const { resolveProductionVSCodeWorkbenchRuntime } = require("../vscode-workbench-runtime");
+  const workbench = resolveProductionVSCodeWorkbenchRuntime(path.join(resourcesPath, "vscode-workbench"),
+    { platform, arch, verifyFullClosure: false });
+  if (!workbench) throw new Error("Packaged VS Code workbench runtime failed admission after signing");
   if (platform === "darwin") {
     const bundle = path.join(resourcesPath, "native-app-server-runtime", target, "CodexCLI.app");
     execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle]);

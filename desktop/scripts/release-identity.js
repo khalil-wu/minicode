@@ -26,7 +26,7 @@ const sourceFiles = [
   anyCase("!**/{.idea,.vscode,.agents,.claude,.kiro,.openmcp,.playwright-mcp,settings.json}{,/**}"),
 ];
 const checkouts = new Set(["backend", "skills", "bundled-skills", "language-services", "frontend/dist"]);
-const generated = new Set(["language-services/node_modules", "github-runtime", "python-runtime", "vscode-workbench"]);
+const generated = new Set(["language-services/node_modules", "github-runtime", "python-runtime", "vscode-workbench", "vscode-workbench/node_modules"]);
 function excludeLocalResources(resources) {
   for (const resource of resources) {
     const exclusions = checkouts.has(resource.to) ? sourceFiles : generated.has(resource.to) ? localFiles : null;

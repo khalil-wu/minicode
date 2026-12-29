@@ -67,6 +67,8 @@ test("electron-builder and the release receipt omit local credentials and retain
     "language-services/node_modules": ["typescript/lib/typescript.js"],
     "python-runtime": ["python.exe", "Lib/site-packages/certifi/cacert.pem"],
     "vscode-workbench": ["extensions/debug-auto-launch/.vscode/launch.json"],
+    // electron-builder skips node_modules at the root of each copy source.
+    "vscode-workbench/node_modules": ["@vscode/vsce-sign/package.json", "@vscode/vsce-sign/bin/vsce-sign.exe", "@vscode/vsce-sign/LICENSE.txt"],
   };
   const resources = build.extraResources.filter(r => Object.hasOwn(keep, r.to));
   const identity = releaseInventory(desktop, resources);
