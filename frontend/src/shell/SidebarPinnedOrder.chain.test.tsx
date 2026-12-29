@@ -7,10 +7,10 @@ import type { ServerEvent } from "../protocol/events";
 import { ConversationsTab } from "./ConversationsTab";
 import { pushToast } from "../overlays/ToastContainer";
 
-const mocks = vi.hoisted(() => ({ send: vi.fn(), switch: vi.fn(async () => true) }));
+const mocks = vi.hoisted(() => ({ send: vi.fn(), desktop: vi.fn(), switch: vi.fn(async () => true) }));
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn(() => true), sendClientCommandAwaitResult: mocks.send,
   commandResultSucceeded: (event: { level: string }) => !["error", "failed"].includes(event.level) }));
-vi.mock("../desktop/runtime", () => ({ desktop: () => undefined, isDesktop: () => false, revealPath: vi.fn() }));
+vi.mock("../desktop/runtime", () => ({ desktop: mocks.desktop, isDesktop: () => false, revealPath: vi.fn() }));
 vi.mock("../workspace/open-workspace-folder", () => ({ openWorkspaceFolder: vi.fn() }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
@@ -27,6 +27,7 @@ const publish = (identifiers = ["alpha", "bravo", "charlie"], mode: "manual" | "
 const shownIds = () => [...screen.getByRole("region", { name: "置顶" }).querySelectorAll("[data-pinned-sortable-id]")].map(row => row.getAttribute("data-pinned-sortable-id"));
 const primaryButton = (title: string) => within(screen.getByRole("region", { name: "置顶" })).getByText(title).closest("button")!;
 beforeEach(() => {
+  mocks.desktop.mockReset();
   revision = 0; mocks.send.mockReset().mockImplementation(async (command: { type: string }) => ({ type: "command.result", command: command.type, level: "success", message: "", data: {} }));
   mocks.switch.mockClear(); vi.mocked(pushToast).mockClear(); localStorage.removeItem("minicode.sidebar.conversations.state");
   useAppStore.setState({ conversationId: "reader", pendingConversationSwitchId: null, pendingConversationCreateId: null, appMode: "cowork",
@@ -38,6 +39,64 @@ beforeEach(() => {
   }); publish();
 });
 afterEach(() => { cleanup(); localStorage.removeItem("minicode.sidebar.activityOptions"); });
+
+it("keeps cached pins visible without offering a stale sort or new chat until inventory arrives", () => {
+  useAppStore.setState({ conversationInventoryInstanceId: null, conversationInventoryRevision: 0, isConnected: true });
+  render(<ConversationsTab conversationId="reader" onSetConfirmDialog={vi.fn()} />);
+  expect(shownIds()).toEqual(["alpha", "bravo", "charlie"]);
+  const heading = screen.getByRole("button", { name: "置顶", expanded: true });
+  fireEvent.contextMenu(heading);
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.queryByRole("button", { name: "置顶选项" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "New chat in Pinned" })).toBeNull();
+  publish(undefined, "updated_at");
+  expect(screen.getByRole("button", { name: "New chat in Pinned" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "置顶选项" }));
+  expect(screen.getByRole("menuitemradio", { name: "最近更新" }).getAttribute("aria-checked")).toBe("true");
+});
+
+it("uses the Pinned title menu at the pointer and restores the toggle on Escape without a desktop host", async () => {
+  render(<ConversationsTab conversationId="reader" onSetConfirmDialog={vi.fn()} />);
+  const heading = screen.getByRole("button", { name: "置顶", expanded: true });
+  fireEvent.contextMenu(heading.querySelector("span")!, { clientX: 64, clientY: 218 });
+  const menu = screen.getByRole("menu", { name: "置顶选项" });
+  expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(2);
+  fireEvent.keyDown(menu, { key: "Escape" });
+  expect(document.activeElement).toBe(heading);
+  expect(mocks.send).not.toHaveBeenCalled();
+  fireEvent.contextMenu(heading);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "最近更新" }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
+    { type: "sidebar.sort.set", scope: "pinned", mode: "updated_at" }, "sidebar.sort.set", expect.anything()));
+  expect(heading.getAttribute("aria-expanded")).toBe("true");
+});
+
+it("uses native radios on a title context click and discards a cancelled or detached menu reply", async () => {
+  let finish!: (id: string | null) => void;
+  const show = vi.fn(() => new Promise<string | null>(resolve => { finish = resolve; }));
+  mocks.desktop.mockReturnValue({ menu: { showContextMenu: show } });
+  const { unmount } = render(<ConversationsTab conversationId="reader" onSetConfirmDialog={vi.fn()} />);
+  const heading = screen.getByRole("button", { name: "置顶", expanded: true });
+  const trigger = screen.getByRole("button", { name: "置顶选项" });
+  await act(async () => { fireEvent.contextMenu(heading, { clientX: 52, clientY: 179 }); });
+  expect(show).toHaveBeenCalledExactlyOnceWith([
+    expect.objectContaining({ label: "最近更新", type: "radio", checked: false }),
+    expect.objectContaining({ label: "手动排序", type: "radio", checked: true }),
+  ], { x: 52, y: 179 });
+  expect(screen.queryByRole("menu")).toBeNull();
+  await act(async () => finish(null));
+  expect(mocks.send).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.keyDown(trigger, { key: "F10", shiftKey: true }); });
+  expect(show).toHaveBeenCalledTimes(2);
+  await act(async () => finish(show.mock.calls[1][0][0].id));
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
+    { type: "sidebar.sort.set", scope: "pinned", mode: "updated_at" }, "sidebar.sort.set", expect.anything());
+  await act(async () => { fireEvent.contextMenu(trigger, { clientX: 188, clientY: 97 }); });
+  expect(show).toHaveBeenCalledTimes(3);
+  unmount();
+  await act(async () => finish(show.mock.calls[2][0][1].id));
+  expect(mocks.send).toHaveBeenCalledOnce();
+});
 
 it("opens the end-aligned Pinned menu directly, keeps manual slots and leaves ordinary sorting alone", async () => {
   const sidebar = useAppStore.getState().sidebarOrder;

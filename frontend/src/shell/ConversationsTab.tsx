@@ -44,7 +44,7 @@ import { SidebarThreadDragPreview } from "./SidebarDragOverlay";
 import { SidebarThreadSelection, useSidebarThreadSelection } from "./sidebar-thread-drag";
 import { SourceNavigationAddProject } from "../components/SourceNavigationButton";
 import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
-import { SidebarSortMenu, type SidebarOrganizeMode, type SidebarSortMode } from "./SidebarSortMenu";
+import { SidebarSortMenu, type SidebarOrganizeMode, type SidebarSortContext, type SidebarSortMode } from "./SidebarSortMenu";
 import { orderSidebarItems } from "./sidebar-order";
 import {
   sessionListWrapStyle,
@@ -506,6 +506,9 @@ export const ConversationsTab = memo(function ConversationsTab({
   const pinnedConversationIds = useAppStore((s) => s.pinnedConversationIds);
   const hasPinnedFiles = useAppStore(s => s.workspaceFileTabs.some(tab => tab.pinned));
   const pinnedConversationSortMode = useAppStore((s) => s.pinnedConversationSortMode);
+  const pinnedMenu = useRef<SidebarSortContext>(null);
+  // SQLite preview rows have no sort preference until the first inventory arrives.
+  const awaitingInventory = useAppStore(s => !s.conversationInventoryInstanceId && s.conversationInventoryRevision === 0);
   const sidebarOrder = useAppStore((s) => s.sidebarOrder);
   const [pendingSortMode, setPendingSortMode] = useState<{ mode: SidebarSortMode } | null>(null);
   const sidebarSortMode: SidebarSortMode = pendingSortMode?.mode ?? sidebarOrder?.sort_mode ?? "updated_at";
@@ -2262,8 +2265,10 @@ export const ConversationsTab = memo(function ConversationsTab({
           })) !== undefined} onMoveAcrossSections={moveItemAcrossSections} />}
         {!activityView && (pinnedConversations.length > 0 || hasPinnedFiles) && <SidebarSectionFrame heading="Pinned"
           label={formatMessage({ id: "sidebarElectron.pinnedThreads" })} className="mc-sidebar-pinned"
-          collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")} actions={<>
-            {pinnedConversations.length > 0 && <SidebarSortMenu section="pinned" mode={pinnedConversationSortMode}
+          collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")}
+          onContextMenu={event => pinnedMenu.current?.(event)}
+          actions={awaitingInventory && pinnedConversations.length > 0 ? null : <>
+            {pinnedConversations.length > 0 && <SidebarSortMenu section="pinned" contextRef={pinnedMenu} mode={pinnedConversationSortMode}
               onSelect={mode => { void runMenuCommand({ type: "sidebar.sort.set", scope: "pinned", mode }); }} />}
             {projectlessChatButton("pinned")}
           </>}>

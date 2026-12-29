@@ -6,6 +6,7 @@ import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import type { DesktopContextMenuItem } from "../desktop/runtime";
 import { loadConversationMenu } from "./ConversationMenu";
 import { SessionRow } from "./SessionRow";
+import { SidebarSortMenu } from "./SidebarSortMenu";
 import { useAppStore } from "../stores";
 
 const host = vi.hoisted(() => ({ show: vi.fn(), open: vi.fn(), platform: "darwin", zoom: 1 }));
@@ -81,6 +82,21 @@ it("renders a single 16pt template per icon at display scale and sends only alph
   expect(entry("创建聊天分支").submenu![0].iconMask).toHaveLength(1024);
   expect(decode.mock.calls.every(([src]) => src.startsWith("data:image/svg+xml;utf8,") && !src.includes("currentColor"))).toBe(true);
   expect(new Set(decode.mock.calls.map(([src]) => src)).size).toBe(decode.mock.calls.length);
+  await finish(null);
+});
+
+it("renders calendar and drag SVGs for the two native Pinned sort radios", async () => {
+  const paths: number[] = [];
+  renderIcons(async source => {
+    const svg = new DOMParser().parseFromString(decodeURIComponent(source.split(",")[1]), "image/svg+xml");
+    paths.push(svg.querySelectorAll('svg[viewBox="0 0 16 16"] path').length);
+  });
+  render(<SidebarSortMenu section="pinned" mode="manual" onSelect={vi.fn()} />);
+  await act(async () => { fireEvent.keyDown(screen.getByRole("button", { name: "置顶选项" }), { key: "F10", shiftKey: true }); });
+  expect(paths).toEqual([1, 6]);
+  expect(items().map(item => [item.type, item.checked, item.iconMask?.length])).toEqual([
+    ["radio", false, 256], ["radio", true, 256],
+  ]);
   await finish(null);
 });
 
