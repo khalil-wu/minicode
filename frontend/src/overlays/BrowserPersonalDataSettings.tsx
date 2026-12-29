@@ -232,7 +232,8 @@ export function BrowserPersonalDataSettings(props: { section: ManagementSection;
 }
 
 function BrowserPersonalDataManagement({ section, active, breadcrumb }: { section: "passwords" | "contacts"; active: boolean; breadcrumb: (current: string) => ReactNode }) {
-  const { t } = useI18n();
+  const { locale, t, formatMessage } = useI18n();
+  const isEn = locale === "en-US";
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<BrowserPersonalDataState | BrowserContactSettings | { available: false }>();
   const accessRevision = useRef(0);
@@ -550,7 +551,13 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
     setContactToDelete(target);
   };
 
-  const title = section === "passwords" ? t("密码管理器") : t("联系信息");
+  const title = section === "passwords"
+    ? formatMessage({ id: "settings.browserUse.passwordManager.breadcrumb", defaultMessage: isEn ? "Password manager" : "密码管理器" })
+    : formatMessage({ id: "settings.browserUse.contactInfo.breadcrumb", defaultMessage: isEn ? "Contact info" : "联系信息" });
+  const description = section === "passwords"
+    ? formatMessage({ id: "settings.browserUse.passwordManager.description", defaultMessage: isEn ? "Add, delete, and edit saved passwords" : "添加、删除和编辑已保存的密码" })
+    : formatMessage({ id: "settings.browserUse.contactInfo.description", defaultMessage: isEn ? "Add, delete, and edit saved addresses, phone numbers, and email addresses" : "添加、删除和编辑已保存的地址、电话号码和电子邮箱地址" });
+  const retryLabel = formatMessage({ id: "common.retry", defaultMessage: isEn ? "Retry" : "重试" });
   const autofillEnabled = status?.available && ("items" in status ? status.passwordAutofillEnabled : status.contactAutofillEnabled);
   const toggleAutofill = async () => {
     if (!status?.available || busyRef.current) return;
@@ -640,8 +647,21 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
 
   return <section className="settings-browser-personal-data" aria-label={title}>
     {breadcrumb(title)}
-    <header className="settings-page-heading"><div className="settings-page-heading-copy"><h2>{title}</h2></div></header>
-    {error && <p role="alert">{error}</p>}
+    <header className="settings-page-heading"><div className="settings-page-heading-copy"><h2>{title}</h2><p>{description}</p></div></header>
+    {error && (
+      <div className={!loading && !status ? "settings-row" : undefined}>
+        <p role="alert">{error}</p>
+        {!loading && !status && (
+          <button
+            type="button"
+            className="settings-action-button"
+            onClick={() => setRevision(current => current + 1)}
+          >
+            {retryLabel}
+          </button>
+        )}
+      </div>
+    )}
     {loading ? <p role="status">{t("正在加载…")}</p> : status?.available === false
       ? <p ref={unavailableRef} tabIndex={-1} role={passwordDraft || contactDraft ? undefined : "alert"}>{t("操作系统安全存储不可用，无法管理浏览器个人数据。")}</p>
       : !status ? null : <>

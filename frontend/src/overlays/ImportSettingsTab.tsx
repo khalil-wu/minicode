@@ -100,33 +100,33 @@ const EN = {
   title: "Import from another AI app", detected: "Detected setup that can be added to MiniCode",
   generalTitle: "Import work from other AI apps", generalDescription: "Bring over your setup, projects, and recent chats", importedSetup: "Imported agent setup", lastImported: "Last imported {relativeTime}", generalChecking: "Checking", noData: "No data detected", importAgain: "Import again", viewImported: "View imported files", tryAgain: "Try again",
   resultTitle: "Imported external agent config", resultSubtitle: "Selected config was copied into MiniCode", resultErrorTitle: "Import failed", resultErrorSubtitle: "Some config could not be imported. Check the selected items and try again", resultUnchangedTitle: "No content imported", resultUnchangedSubtitle: "Review the results for the selected items", resultRunningTitle: "Importing external agent config", resultRunningSubtitle: "Hang tight, this may take a few moments", scrollToBottom: "Scroll to bottom", userConfig: "User config", currentProject: "Current project", ok: "OK",
-  checking: "Checking for imports", checkingDetail: "Looking for compatible setup, projects, and recent chats", empty: "Import from other AI apps", emptyDetail: "No importable setup found", noNew: "No new items found",
+  checking: "Checking for imports", checkingDetail: "Looking for compatible setup, projects, and recent chats", empty: "Import from other AI apps", emptyDetail: "No importable setup found", noNew: "No new items found", emptyLastImported: "Last imported {relativeTime} ago", providerHelp: "Review available items before importing",
+  errorLabel: "Couldn't check for imports", errorDetail: "Try again to look for compatible setup, projects, and recent chats",
   import: "Import", importTo: "Import", importFrom: "Import from {provider}", importing: "Importing", importProgress: "Import in progress", checkAgain: "Check again", retry: "Retry", review: "Select items to import", reviewDetail: "Choose what to bring over. Your existing setup won’t be affected.", cancel: "Cancel", close: "Close",
   dialogTitle: "Import from other AI apps", appsFound: "Apps found", continue: "Continue", tools: "Tools & setup", toolsDetail: "Settings, instructions, plugins, skills", projectsDetail: "Use your existing project folders", chatsDetail: "Recent chats", showTools: "Show Tools & setup details", hideTools: "Hide Tools & setup details", info: "What will be imported for", imported: "Import results",
   syncTitle: "Automatic sync", sync: "Keep imports in sync", syncDetail: "Automatically sync new and updated content from connected sources", paused: "Sync paused. Your content selections are saved", content: "Content to sync", customize: "Customize", afterImport: "Available after your first import", save: "Save",
-  syncDescription: "Applies to all connected sources and projects", syncFutureHint: "Changes apply to future syncs. Content already imported stays in MiniCode", syncSaveError: "Couldn’t save sync preferences. Try again", syncShowAll: "Show all categories", syncShowAllDetail: "Choose what to sync when new categories become available", syncAllCategories: "Sync all categories", syncAllCategoriesDetail: "Include categories detected now and in the future", syncEmptyHint: "Select at least one category. To stop syncing, turn off “Keep imports in sync”.", syncCommandHint: "Imported as skills", syncPluginsHint: "Automatically syncs new and updated plugins from connected apps", syncSettingsHint: "Keeps compatible Claude & Claude Cowork settings in sync",
-  needsAttentionTitle: "Needs attention", needsAttentionDetail: "{count} imported item(s) need authentication or review before use", needsAttentionMcpAuth: "Authenticate", needsAttentionMcpReason: "OAuth or credentials required", needsAttentionHooksReview: "Review hooks", needsAttentionHooksReason: "{count} untrusted hook(s) awaiting review", needsAttentionPluginOpen: "Open plugin",
-  unsupportedProjectsTitle: "{count} project(s) contain unsupported setup",
-  historyFromProvider: "Imported from {providers}",
+  syncDescription: "Applies to all connected sources and projects", syncFutureHint: "Changes apply to future syncs. Content already imported stays in MiniCode", syncSaveError: "Couldn’t save sync preferences. Try again", syncShowAll: "Show all categories", syncShowAllDetail: "Choose what to sync when new categories become available", syncAllCategories: "Sync all categories", syncAllCategoriesDetail: "Include categories found in the future", syncAllCategoriesSummary: "All categories, including new ones", syncChatsOnly: "Chats only", syncSelectedCount: "{count} categories selected", syncEmptyHint: "Select at least one category. To stop syncing, turn off “Keep imports in sync”", syncCommandHint: "Imported as skills", syncPluginsHint: "Bundled skills and MCP servers sync with their plugin", syncSettingsHint: "Cowork tools sync together with Settings",
+  needsAttentionTitle: "Needs attention", needsAttentionSubtitle: "Finish setting up items from a previous import", needsAttentionMcpError: "Couldn't check imported MCP servers", needsAttentionMcpAuth: "Authenticate", needsAttentionMcpReason: "OAuth or credentials required", needsAttentionHooksReview: "Review hooks", needsAttentionHooksReason: "{count} untrusted hook(s) awaiting review", needsAttentionPluginOpen: "Open plugin",
+  historyFromProvider: "Imported from {providers}", historyTitleFallback: "Import", historyNoResults: "No results recorded", historyCommandsDestination: "Converted into skills",
   categoryAuthBadge: "{count} need auth",
   categoryReviewBadge: "{count} need review",
   issuesSummary: "{count} items couldn't be imported", issuesExpand: "View details",
   history: "Import history", automatic: "Automatic sync", viewMore: "View more", noneSelected: "No content selected", backupSectionTitle: "MiniCode preferences & chat backup", backupSectionHint: "Export or restore settings JSON and chat archives", categories: { sessions: "Chat sessions", projects: "Projects", instructions: "Instructions", settings: "Settings", skills: "Skills", plugins: "Plugins", mcp: "MCP servers", agents: "Agents", hooks: "Hooks", commands: "Commands", memory: "Memory" },
-  openChat: "Open chat", openNamedChat: "Open {title}", openUntitledChat: "Open untitled chat", openItem: "Open {item}", openInSkills: "Open in Skills", openMcpSettings: "Open MCP settings", openPlugin: "Open plugin", openFile: "Open file", reviewHooks: "Manage imported hooks", openHooksSettings: "Open hooks settings",
+  openChat: "Open chat", openNamedChat: "Open {title}", openUntitledChat: "Open untitled chat", openItem: "Open {item}", openInSkills: "Open in Skills", openMcpSettings: "Open MCP settings", openPlugin: "Open plugin", openFile: "Open file", reviewHooks: "Manage imported hooks in Hooks settings", openHooksSettings: "Open hooks settings",
   status: { success: "Imported", skipped: "Skipped", unsupported: "Unsupported", error: "Failed" },
 };
 const ZH: typeof EN = {
   title: "从其他 AI 应用导入", detected: "检测到可添加到 MiniCode 的配置",
   generalTitle: "从其他 AI 应用导入", generalDescription: "导入配置、项目和近期聊天", importedSetup: "已导入智能体配置", lastImported: "上次导入：{relativeTime}", generalChecking: "正在检查", noData: "未检测到数据", importAgain: "再次导入", viewImported: "查看导入的文件", tryAgain: "重试",
   resultTitle: "已导入外部智能体配置", resultSubtitle: "所选配置已复制到 MiniCode", resultErrorTitle: "导入失败", resultErrorSubtitle: "部分配置未能导入，请检查所选内容后重试", resultUnchangedTitle: "未导入内容", resultUnchangedSubtitle: "查看所选内容的处理结果", resultRunningTitle: "正在导入外部智能体配置", resultRunningSubtitle: "请稍候，这可能需要一些时间", scrollToBottom: "滚动到底部", userConfig: "用户配置", currentProject: "当前项目", ok: "确定",
-  checking: "正在检查可导入的内容", checkingDetail: "查找兼容的配置、项目和近期聊天", empty: "从其他 AI 应用导入", emptyDetail: "未找到可导入的配置", noNew: "未发现新内容",
+  checking: "正在检查可导入的内容", checkingDetail: "查找兼容的配置、项目和近期聊天", empty: "从其他 AI 应用导入", emptyDetail: "未找到可导入的配置", noNew: "未发现新内容", emptyLastImported: "上次导入：{relativeTime}", providerHelp: "导入前可查看并选择可用内容",
+  errorLabel: "无法检查可导入的内容", errorDetail: "重试以查找兼容的配置、项目和近期聊天",
   import: "导入", importTo: "导入", importFrom: "从 {provider} 导入", importing: "正在导入", importProgress: "正在导入", checkAgain: "再次检查", retry: "重试", review: "选择要导入的内容", reviewDetail: "选择要导入的内容。现有配置不会受到影响。", cancel: "取消", close: "关闭",
   dialogTitle: "从其他 AI 应用导入", appsFound: "找到的应用", continue: "继续", tools: "工具与配置", toolsDetail: "设置、指令、插件、技能", projectsDetail: "使用现有项目文件夹", chatsDetail: "最近的聊天", showTools: "展开工具与配置详情", hideTools: "收起工具与配置详情", info: "将导入的内容", imported: "导入结果",
   syncTitle: "自动同步", sync: "保持导入同步", syncDetail: "自动同步已连接来源中新增和更新的内容", paused: "同步已暂停。你选择的内容已保存", content: "要同步的内容", customize: "自定义", afterImport: "首次导入后可用", save: "保存",
-  syncDescription: "应用于所有已连接的来源和项目", syncFutureHint: "更改适用于之后的同步。已导入的内容会保留在 MiniCode 中", syncSaveError: "无法保存同步偏好设置，请重试", syncShowAll: "显示全部类别", syncShowAllDetail: "选择新增类别可用时要同步的内容", syncAllCategories: "同步全部类别", syncAllCategoriesDetail: "包含当前与未来检测到的全部类别", syncEmptyHint: "请至少选择一个类别。如需停止同步，请关闭“保持导入同步”。", syncCommandHint: "将作为技能导入", syncPluginsHint: "自动同步已连接来源中新增和更新的插件", syncSettingsHint: "与 Claude 及 Claude Cowork 兼容设置保持自动同步",
-  needsAttentionTitle: "需要处理", needsAttentionDetail: "有 {count} 项已导入内容需要先完成认证或安全审查", needsAttentionMcpAuth: "前往认证", needsAttentionMcpReason: "需要完成 OAuth 或凭据认证", needsAttentionHooksReview: "审查 Hook", needsAttentionHooksReason: "{count} 个未受信任的 Hook 待审查", needsAttentionPluginOpen: "查看插件",
-  unsupportedProjectsTitle: "{count} 个项目包含不支持导入的配置",
-  historyFromProvider: "从 {providers} 导入",
+  syncDescription: "应用于所有已连接的来源和项目", syncFutureHint: "更改适用于之后的同步。已导入的内容会保留在 MiniCode 中", syncSaveError: "无法保存同步偏好设置，请重试", syncShowAll: "显示全部类别", syncShowAllDetail: "选择新增类别可用时要同步的内容", syncAllCategories: "同步全部类别", syncAllCategoriesDetail: "包含当前与未来检测到的全部类别", syncAllCategoriesSummary: "全部类别，包含未来新增", syncChatsOnly: "仅聊天", syncSelectedCount: "已选择 {count} 个类别", syncEmptyHint: "请至少选择一个类别。如需停止同步，请关闭“保持导入同步”。", syncCommandHint: "将作为技能导入", syncPluginsHint: "随插件附带的技能和 MCP 服务会一并同步", syncSettingsHint: "Cowork 工具将与设置一并同步",
+  needsAttentionTitle: "需要处理", needsAttentionSubtitle: "完成之前导入项的后续配置", needsAttentionMcpError: "无法检查已导入的 MCP 服务", needsAttentionMcpAuth: "前往认证", needsAttentionMcpReason: "需要完成 OAuth 或凭据认证", needsAttentionHooksReview: "审查 Hook", needsAttentionHooksReason: "{count} 个未受信任的 Hook 待审查", needsAttentionPluginOpen: "查看插件",
+  historyFromProvider: "从 {providers} 导入", historyTitleFallback: "导入", historyNoResults: "没有记录到结果", historyCommandsDestination: "已转换为技能",
   categoryAuthBadge: "{count} 项待认证",
   categoryReviewBadge: "{count} 项待审查",
   issuesSummary: "检测到 {count} 项无法导入的内容", issuesExpand: "查看详情",
@@ -134,6 +134,26 @@ const ZH: typeof EN = {
   openChat: "打开聊天", openNamedChat: "打开 {title}", openUntitledChat: "打开未命名聊天", openItem: "打开 {item}", openInSkills: "在技能中打开", openMcpSettings: "打开 MCP 设置", openPlugin: "打开插件", openFile: "打开文件", reviewHooks: "管理已导入的 Hook", openHooksSettings: "打开 Hook 设置",
   status: { success: "已导入", skipped: "已跳过", unsupported: "不支持", error: "导入失败" },
 };
+
+function formatRelativeImportTime(timestampMs: number, locale: string): string {
+  const minutes = Math.max(0, Math.floor((Date.now() - timestampMs) / 60_000));
+  return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(
+    -(minutes < 60 ? minutes : minutes < 1440 ? Math.floor(minutes / 60) : Math.floor(minutes / 1440)),
+    minutes < 60 ? "minute" : minutes < 1440 ? "hour" : "day",
+  );
+}
+
+function formatListConjunction(items: string[], locale: string): string {
+  if (items.length === 0) return "";
+  if (typeof Intl !== "undefined" && typeof Intl.ListFormat === "function") {
+    try {
+      return new Intl.ListFormat(locale, { style: "long", type: "conjunction" }).format(items);
+    } catch {
+      // Fallback below when runtime locale data omits ListFormat.
+    }
+  }
+  return locale === "en-US" ? items.join(", ") : items.join("、");
+}
 
 const ZH_ISSUE_MESSAGES: Record<string, string> = {
   "No supported user or assistant messages were found in this transcript.": "该记录中未包含可导入的对话消息。",
@@ -211,8 +231,95 @@ export function ImportSettingsTab({ active = true, variant = "page", searchTarge
   variant?: "page" | "general-row";
   searchTarget?: string;
 }) {
-  const { locale } = useI18n();
-  const text = locale === "en-US" ? EN : ZH;
+  const { locale, formatMessage } = useI18n();
+  const isEn = locale === "en-US";
+  const text = useMemo<typeof EN>(() => {
+    const base = isEn ? EN : ZH;
+    const appName = "MiniCode";
+    return {
+      ...base,
+      title: formatMessage({ id: "settings.agent.importSettings.sectionTitle.v2", defaultMessage: base.title }),
+      detected: formatMessage({ id: "settings.agent.importSettings.sectionDescription", defaultMessage: base.detected.replace("MiniCode", "{appName}") }, { appName }),
+      resultTitle: formatMessage({ id: "settings.agent.importSettings.progress.successTitle", defaultMessage: base.resultTitle }),
+      resultSubtitle: formatMessage({ id: "settings.agent.importSettings.progress.successSubtitle.appName", defaultMessage: base.resultSubtitle.replace("MiniCode", "{appName}") }, { appName }),
+      resultErrorTitle: formatMessage({ id: "settings.agent.importSettings.progress.errorTitle", defaultMessage: base.resultErrorTitle }),
+      resultErrorSubtitle: formatMessage({ id: "settings.agent.importSettings.progress.errorSubtitle", defaultMessage: base.resultErrorSubtitle }),
+      resultRunningTitle: formatMessage({ id: "settings.agent.importSettings.progress.runningTitle", defaultMessage: base.resultRunningTitle }),
+      resultRunningSubtitle: formatMessage({ id: "settings.agent.importSettings.progress.runningSubtitle", defaultMessage: base.resultRunningSubtitle }),
+      scrollToBottom: formatMessage({ id: "settings.agent.importSettings.progress.scrollToBottom", defaultMessage: base.scrollToBottom }),
+      userConfig: formatMessage({ id: "settings.agent.importSettings.progress.userConfigSection", defaultMessage: base.userConfig }),
+      currentProject: formatMessage({ id: "settings.agent.importSettings.progress.currentProjectSection", defaultMessage: base.currentProject }),
+      ok: formatMessage({ id: "settings.agent.importSettings.progress.ok", defaultMessage: base.ok }),
+      checking: formatMessage({ id: "settings.agent.importSettings.loadingLabel.v2", defaultMessage: base.checking }),
+      checkingDetail: formatMessage({ id: "settings.agent.importSettings.detectingDescription.v2", defaultMessage: base.checkingDetail }),
+      empty: formatMessage({ id: "settings.import.empty.label", defaultMessage: base.empty }),
+      emptyDetail: formatMessage({ id: "settings.import.empty.description", defaultMessage: base.emptyDetail }),
+      noNew: formatMessage({ id: "settings.import.empty.noNewItems", defaultMessage: base.noNew }),
+      providerHelp: formatMessage({ id: "settings.import.provider.help", defaultMessage: base.providerHelp }),
+      errorLabel: formatMessage({ id: "settings.import.error.label", defaultMessage: base.errorLabel }),
+      errorDetail: formatMessage({ id: "settings.import.error.description", defaultMessage: base.errorDetail }),
+      import: formatMessage({ id: "settings.agent.importSettings.importProvider", defaultMessage: base.import }),
+      importProgress: formatMessage({ id: "settings.agent.importSettings.importingLabel", defaultMessage: base.importProgress }),
+      checkAgain: formatMessage({ id: "settings.import.empty.checkAgain", defaultMessage: base.checkAgain }),
+      retry: formatMessage({ id: "settings.import.error.retry", defaultMessage: base.retry }),
+      close: formatMessage({ id: "common.close", defaultMessage: base.close }),
+      syncTitle: formatMessage({ id: "settings.import.autosync.title", defaultMessage: base.syncTitle }),
+      sync: formatMessage({ id: "settings.import.autosync.label", defaultMessage: base.sync }),
+      syncDetail: formatMessage({ id: "settings.import.autosync.description", defaultMessage: base.syncDetail }),
+      paused: formatMessage({ id: "settings.import.autosync.paused", defaultMessage: base.paused }),
+      content: formatMessage({ id: "settings.import.autosync.content", defaultMessage: base.content }),
+      customize: formatMessage({ id: "settings.import.autosync.customize", defaultMessage: base.customize }),
+      afterImport: formatMessage({ id: "settings.import.autosync.afterImport", defaultMessage: base.afterImport }),
+      save: formatMessage({ id: "settings.import.autosync.save", defaultMessage: base.save }),
+      cancel: formatMessage({ id: "settings.import.autosync.cancel", defaultMessage: base.cancel }),
+      syncDescription: formatMessage({ id: "settings.import.autosync.customizeDescription", defaultMessage: base.syncDescription }),
+      syncFutureHint: formatMessage({ id: "settings.import.autosync.futureSyncs.v2", defaultMessage: base.syncFutureHint.replace("MiniCode", "{appName}") }, { appName }),
+      syncSaveError: formatMessage({ id: "settings.import.autosync.saveError", defaultMessage: base.syncSaveError }),
+      syncShowAll: formatMessage({ id: "settings.import.autosync.showAllCategories", defaultMessage: base.syncShowAll }),
+      syncShowAllDetail: formatMessage({ id: "settings.import.autosync.showAllCategoriesDescription", defaultMessage: base.syncShowAllDetail }),
+      syncAllCategories: formatMessage({ id: "settings.import.autosync.allCategories", defaultMessage: base.syncAllCategories }),
+      syncAllCategoriesDetail: formatMessage({ id: "settings.import.autosync.allCategoriesDescription", defaultMessage: base.syncAllCategoriesDetail }),
+      syncAllCategoriesSummary: formatMessage({ id: "settings.import.autosync.allCategoriesSummary", defaultMessage: base.syncAllCategoriesSummary }),
+      syncChatsOnly: formatMessage({ id: "settings.import.autosync.chatsOnly", defaultMessage: base.syncChatsOnly }),
+      syncEmptyHint: formatMessage({ id: "settings.import.autosync.noCategories", defaultMessage: base.syncEmptyHint }),
+      syncCommandHint: formatMessage({ id: "settings.import.autosync.commandsDescription", defaultMessage: base.syncCommandHint }),
+      syncPluginsHint: formatMessage({ id: "settings.import.autosync.pluginsDescription", defaultMessage: base.syncPluginsHint }),
+      syncSettingsHint: formatMessage({ id: "settings.import.autosync.settingsDescription", defaultMessage: base.syncSettingsHint }),
+      needsAttentionTitle: formatMessage({ id: "settings.import.attention.title", defaultMessage: base.needsAttentionTitle }),
+      needsAttentionSubtitle: formatMessage({ id: "settings.import.attention.subtitle", defaultMessage: base.needsAttentionSubtitle }),
+      needsAttentionMcpError: formatMessage({ id: "settings.import.attention.mcps.error", defaultMessage: base.needsAttentionMcpError }),
+      historyTitleFallback: formatMessage({ id: "settings.import.history.entryTitle", defaultMessage: base.historyTitleFallback }),
+      historyNoResults: formatMessage({ id: "settings.import.history.noResults", defaultMessage: base.historyNoResults }),
+      historyCommandsDestination: formatMessage({ id: "settings.import.history.destination.commands", defaultMessage: base.historyCommandsDestination }),
+      history: formatMessage({ id: "settings.import.history.latestTitle", defaultMessage: base.history }),
+      viewMore: formatMessage({ id: "settings.import.history.viewMore", defaultMessage: base.viewMore }),
+      noneSelected: formatMessage({ id: "settings.import.autosync.noneSelected", defaultMessage: base.noneSelected }),
+      openChat: formatMessage({ id: "settings.import.history.details.openChat", defaultMessage: base.openChat }),
+      openUntitledChat: formatMessage({ id: "settings.import.history.details.openUntitledChat", defaultMessage: base.openUntitledChat }),
+      openInSkills: formatMessage({ id: "settings.import.history.details.openInSkills", defaultMessage: base.openInSkills }),
+      openMcpSettings: formatMessage({ id: "settings.import.history.details.openMcpSettings", defaultMessage: base.openMcpSettings }),
+      openPlugin: formatMessage({ id: "settings.import.history.details.openPlugin", defaultMessage: base.openPlugin }),
+      reviewHooks: formatMessage({ id: isEn ? "settings.import.history.manageHooks" : "settings.import.history.details.reviewHooks", defaultMessage: base.reviewHooks }),
+      openHooksSettings: formatMessage({ id: "settings.import.history.details.openHooks", defaultMessage: base.openHooksSettings }),
+      categories: {
+        sessions: formatMessage({ id: "settings.import.syncCategory.chats", defaultMessage: base.categories.sessions }),
+        projects: base.categories.projects,
+        instructions: formatMessage({ id: "settings.import.syncCategory.instructions", defaultMessage: base.categories.instructions }),
+        settings: formatMessage({ id: "settings.import.syncCategory.settings", defaultMessage: base.categories.settings }),
+        skills: formatMessage({ id: "settings.import.syncCategory.skills", defaultMessage: base.categories.skills }),
+        plugins: formatMessage({ id: "settings.import.syncCategory.plugins", defaultMessage: base.categories.plugins }),
+        mcp: formatMessage({ id: "settings.import.syncCategory.mcpServers", defaultMessage: base.categories.mcp }),
+        agents: formatMessage({ id: "settings.import.syncCategory.agents", defaultMessage: base.categories.agents }),
+        hooks: formatMessage({ id: "settings.import.syncCategory.hooks", defaultMessage: base.categories.hooks }),
+        commands: formatMessage({ id: "settings.import.syncCategory.commands", defaultMessage: base.categories.commands }),
+        memory: formatMessage({ id: "settings.import.syncCategory.memory", defaultMessage: base.categories.memory }),
+      },
+      status: {
+        ...base.status,
+        success: formatMessage({ id: "settings.import.history.details.imported", defaultMessage: base.status.success }),
+      },
+    };
+  }, [formatMessage, isEn]);
   const workspace = useAppStore(state => state.workingDirectory);
   const project = useAppStore(state => state.recentWorkspaces.find(item => projectOwnsWorkspace(item, state.workingDirectory)));
   const roots = useMemo(() => project ? projectWorkspaceRoots(project) : workspace ? [workspace] : [], [project, workspace]);
@@ -439,7 +546,7 @@ export function ImportSettingsTab({ active = true, variant = "page", searchTarge
       const targetConversationId = result.conversation_id?.trim();
       if (!targetConversationId) return null;
       return <button type="button" className="settings-action-button"
-        aria-label={result.title ? text.openNamedChat.replace("{title}", result.title) : text.openUntitledChat}
+        aria-label={result.title ? formatMessage({ id: "settings.import.history.details.openNamedChat", defaultMessage: text.openNamedChat }, { title: result.title }) : text.openUntitledChat}
         onClick={() => openImportedConversation(targetConversationId)}>{text.openChat}</button>;
     }
     if (result.item_type === "skills") {
@@ -447,26 +554,26 @@ export function ImportSettingsTab({ active = true, variant = "page", searchTarge
       const skillQuery = (targetName || result.title).trim();
       if (!skillQuery) return null;
       return <button type="button" className="settings-action-button"
-        aria-label={text.openItem.replace("{item}", result.title || skillQuery)}
+        aria-label={formatMessage({ id: "settings.import.history.details.openItem", defaultMessage: text.openItem }, { item: result.title || skillQuery })}
         onClick={() => openSettings("skills", { integrationSearch: skillQuery })}>{text.openInSkills}</button>;
     }
     if (result.item_type === "mcp") {
       const serverName = result.title?.trim();
       if (!serverName) return null;
       return <button type="button" className="settings-action-button"
-        aria-label={text.openItem.replace("{item}", serverName)}
+        aria-label={formatMessage({ id: "settings.import.history.details.openItem", defaultMessage: text.openItem }, { item: serverName })}
         onClick={() => openSettings("connectors", { integrationSearch: serverName })}>{text.openMcpSettings}</button>;
     }
     if (result.item_type === "plugins") {
       const pluginQuery = (result.plugin_id || result.title)?.trim();
       if (!pluginQuery) return null;
       return <button type="button" className="settings-action-button"
-        aria-label={text.openItem.replace("{item}", result.title || pluginQuery)}
+        aria-label={formatMessage({ id: "settings.import.history.details.openItem", defaultMessage: text.openItem }, { item: result.title || pluginQuery })}
         onClick={() => openSettings("plugins", { integrationSearch: pluginQuery })}>{text.openPlugin}</button>;
     }
     if (IMPORTED_HISTORY_FILE_TYPES.includes(result.item_type) && result.target_path?.trim()) {
       return <button type="button" className="settings-action-button"
-        aria-label={text.openItem.replace("{item}", result.title || shortSourceName(result.target_path))}
+        aria-label={formatMessage({ id: "settings.import.history.details.openItem", defaultMessage: text.openItem }, { item: result.title || shortSourceName(result.target_path) })}
         onClick={() => { void openHistoryFileTarget(history, result); }}>{text.openFile}</button>;
     }
     return null;
@@ -475,19 +582,18 @@ export function ImportSettingsTab({ active = true, variant = "page", searchTarge
     setSelection(null);
     void load();
   };
-  const selectionDialog = <ImportSelectionDialog key={detection?.detection_id || "detecting"} text={text} providers={detectedProviders} preselectedProvider={selection?.provider} detection={detection} loading={loading} error={error} busy={importing || Boolean(state?.running_import)} onClose={closeSelection} onRetry={() => void load()} onImport={apply} />;
+  const selectionDialog = <ImportSelectionDialog key={detection?.detection_id || "detecting"} text={text} isZh={!isEn} providers={detectedProviders} preselectedProvider={selection?.provider} detection={detection} loading={loading} error={error} busy={importing || Boolean(state?.running_import)} onClose={closeSelection} onRetry={() => void load()} onImport={apply} />;
   const resultDialog = active && progress && <ImportedFilesDialog text={text} progress={progress} onClose={() => { setProgress(null); void load(); }} onConsumeResult={consumeResult} />;
+  const latestSuccessfulImport = stateHistory.find(history => Array.isArray(history.results) && history.results.some(result => result.status === "success"));
+  const latestImportTimestampMs = latestSuccessfulImport ? Date.parse(latestSuccessfulImport.completed_at) : Number.NaN;
+  const latestImportRelativeTime = Number.isFinite(latestImportTimestampMs) ? formatRelativeImportTime(latestImportTimestampMs, locale) : "";
   if (variant === "general-row") {
     const busy = importing || Boolean(state?.running_import);
     const hasImports = detectionItems.some(item => item.supported);
     const latestResult = stateHistory[0];
-    const latestImport = stateHistory.find(history => Array.isArray(history.results) && history.results.some(result => result.status === "success"));
+    const latestImport = latestSuccessfulImport;
     const detectionFailed = Boolean(error) && !detection;
-    const minutes = latestImport ? Math.floor((Date.now() - Date.parse(latestImport.completed_at)) / 60_000) : 0;
-    const relativeTime = new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(
-      -(minutes < 60 ? minutes : minutes < 1440 ? Math.floor(minutes / 60) : Math.floor(minutes / 1440)),
-      minutes < 60 ? "minute" : minutes < 1440 ? "hour" : "day",
-    );
+    const relativeTime = latestImportRelativeTime || formatRelativeImportTime(Date.now(), locale);
     return <>
       <div className="settings-row">
         <div className="settings-row-copy"><div className="settings-row-title">{latestImport ? text.importedSetup : text.generalTitle}</div>
@@ -515,21 +621,34 @@ export function ImportSettingsTab({ active = true, variant = "page", searchTarge
   const hasAttention = attentionTotal > 0 || Boolean(needsAttention?.mcp_check_error);
   const unsupportedProjectItems = detectionItems.filter(item => !item.supported && (item.item_type === "projects" || Boolean(item.workspace_root)));
   const providerNameById = new Map(stateProviders.map(provider => [provider.id, provider.name]));
+  const syncContentSummary = (() => {
+    if (!connected) return text.afterImport;
+    if (syncState?.sync_all_categories) return text.syncAllCategoriesSummary;
+    if (syncItemTypes.length === 0) return text.noneSelected;
+    if (syncItemTypes.length === 1 && syncItemTypes[0] === "sessions") return text.syncChatsOnly;
+    if (syncItemTypes.length > 3) {
+      return formatMessage({ id: "settings.import.autosync.selectedCount", defaultMessage: text.syncSelectedCount }, { count: syncItemTypes.length });
+    }
+    return formatListConjunction(syncItemTypes.map(type => text.categories[type] || type), locale);
+  })();
+  const unsupportedProjectNames = unsupportedProjectItems.map(item => item.title || shortSourceName(item.workspace_root || item.source_path));
   return <div className="settings-external-import">
     {hasAttention && (
       <section className="settings-group" data-testid="import-needs-attention" aria-label={text.needsAttentionTitle}>
         <header className="settings-section-heading">
           <h3 className="settings-group-title">{text.needsAttentionTitle}</h3>
-          <p className="settings-section-description">{text.needsAttentionDetail.replace("{count}", String(attentionTotal))}</p>
+          <p className="settings-section-description">{text.needsAttentionSubtitle}</p>
         </header>
         <div className="settings-card">
           {needsAttention?.mcp_check_error && (
             <div className="settings-row" role="alert">
               <div className="settings-row-copy">
-                <div className="settings-row-title">{text.categories.mcp}</div>
+                <div className="settings-row-title">{text.needsAttentionMcpError}</div>
                 <div className="settings-row-description">{needsAttention.mcp_check_error}</div>
               </div>
-              <button type="button" className="settings-action-button" onClick={() => openSettings("connectors")}>{text.openMcpSettings}</button>
+              <button type="button" className="settings-action-button" onClick={() => void load()}>
+                {formatMessage({ id: "settings.import.attention.mcps.retry", defaultMessage: text.retry })}
+              </button>
             </div>
           )}
           {attentionMcps.map((mcp) => (
@@ -593,7 +712,7 @@ export function ImportSettingsTab({ active = true, variant = "page", searchTarge
     )}
     {syncState && <section className="settings-group"><h3 className="settings-group-title">{text.syncTitle}</h3><div className="settings-card">
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{text.sync}</div><div className="settings-row-description">{syncState.enabled ? text.syncDetail : text.paused}</div></div><button type="button" role="switch" className="settings-toggle" aria-label={text.sync} aria-checked={syncState.enabled} data-active={syncState.enabled} disabled={!connected || syncSaving} onClick={() => void saveSync(!syncState.enabled, syncItemTypes)}><span /></button></div>
-      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{text.content}</div><div className="settings-row-description">{connected ? syncState.sync_all_categories ? text.syncAllCategories : syncItemTypes.map(type => text.categories[type]).join("、") || text.noneSelected : text.afterImport}</div></div><button type="button" className="settings-action-button" disabled={!connected || syncSaving} onClick={() => { setSyncError(""); setCustomize(true); }}>{text.customize}</button></div>
+      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{text.content}</div><div className="settings-row-description">{syncContentSummary}</div></div><button type="button" className="settings-action-button" disabled={!connected || syncSaving} onClick={() => { setSyncError(""); setCustomize(true); }}>{text.customize}</button></div>
       {syncFooterError && <div className="settings-card-footer"><p className="settings-import-sync-error" role="alert">{syncFooterError}</p></div>}
     </div></section>}
     <section className="settings-group">
@@ -602,28 +721,40 @@ export function ImportSettingsTab({ active = true, variant = "page", searchTarge
         <p className="settings-section-description">{text.detected}</p>
       </header> : <h3 className="settings-group-title">{text.title}</h3>}
       <div className="settings-card">
-        {importing || state?.running_import ? <div className="settings-row" role="status"><div className="settings-row-copy"><div className="settings-row-title">{text.importProgress}</div>{state?.running_import && <div className="settings-row-description">{(state.running_import.item_types ?? []).map(type => text.categories[type]).join("、")}</div>}</div><LoaderCircle className="animate-spin" size={17} /></div> : loading ? <div className="settings-row" role="status"><div className="settings-row-copy"><div className="settings-row-title">{text.checking}</div><div className="settings-row-description">{text.checkingDetail}</div></div><LoaderCircle className="animate-spin" size={17} /></div> : error && !detection ? <div className="settings-row"><p role="alert">{error}</p><button type="button" className="settings-action-button" onClick={() => void load()}>{text.retry}</button></div> : detectedProviders.length === 0 ? <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{stateHistory.length ? text.noNew : text.empty}</div><div className="settings-row-description">{text.emptyDetail}</div></div><button type="button" className="settings-action-button" disabled={loading} onClick={() => void load()}>{text.checkAgain}</button></div> : detectedProviders.map(source => <div className="settings-row" key={source.id}>
+        {importing || state?.running_import ? <div className="settings-row" role="status"><div className="settings-row-copy"><div className="settings-row-title">{text.importProgress}</div>{state?.running_import && <div className="settings-row-description">{(state.running_import.item_types ?? []).map(type => text.categories[type]).join("、")}</div>}</div><LoaderCircle className="animate-spin" size={17} /></div> : loading ? <div className="settings-row" role="status"><div className="settings-row-copy"><div className="settings-row-title">{text.checking}</div><div className="settings-row-description">{text.checkingDetail}</div></div><LoaderCircle className="animate-spin" size={17} /></div> : error && !detection ? <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{text.errorLabel}</div><div className="settings-row-description">{text.errorDetail}</div><p className="settings-import-error" role="alert">{error}</p></div><button type="button" className="settings-action-button" onClick={() => void load()}>{text.retry}</button></div> : detectedProviders.length === 0 ? stateHistory.length === 0 ? <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{text.empty}</div><div className="settings-row-description">{text.emptyDetail}</div></div><button type="button" className="settings-action-button" disabled>{formatMessage({ id: "settings.import.empty.button", defaultMessage: text.import })}</button></div> : <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{text.noNew}</div>{latestImportRelativeTime ? <div className="settings-row-description">{formatMessage({ id: "settings.import.empty.lastImported", defaultMessage: text.emptyLastImported }, { relativeTime: latestImportRelativeTime })}</div> : null}</div><button type="button" className="settings-action-button" disabled={loading} onClick={() => void load()}>{text.checkAgain}</button></div> : detectedProviders.map(source => <div className="settings-row" key={source.id}>
           <div className="settings-row-copy settings-import-source-copy">
             <span className="settings-import-source-icon" data-provider={source.id}><ImportProviderIcon provider={source.id} size={40} /></span>
-            <div className="settings-row-title">{source.name}</div>
+            <div className="settings-import-source-text">
+              <div className="settings-row-title">{source.name}</div>
+              <div className="settings-row-description">{text.providerHelp}</div>
+            </div>
           </div>
-          <button type="button" className="settings-action-button" disabled={!detectionItems.some(item => item.provider_id === source.id && item.supported)} aria-label={text.importFrom.replace("{provider}", source.name)} onClick={() => setSelection({ provider: source.id })}>{text.import}</button>
+          <button type="button" className="settings-action-button" disabled={!detectionItems.some(item => item.provider_id === source.id && item.supported)} aria-label={formatMessage({ id: "settings.agent.importSettings.importProviderAriaLabel", defaultMessage: text.importFrom }, { provider: source.name })} onClick={() => setSelection({ provider: source.id })}>{text.import}</button>
         </div>)}
       </div>
       {unsupportedProjectItems.length > 0 && (
         <div className="settings-import-issues-summary" role="alert" data-testid="import-unsupported-projects" style={{ padding: "8px 12px" }}>
-          <strong>{text.unsupportedProjectsTitle.replace("{count}", String(unsupportedProjectItems.length))}</strong>
+          <strong>{formatMessage(
+            { id: "settings.import.unsupportedProjects.label", defaultMessage: isEn ? "{count, plural, one {# project can't be imported} other {# projects can't be imported}}" : "{count} 个项目无法导入" },
+            { count: unsupportedProjectItems.length },
+          )}</strong>
+          <p className="settings-import-issue" style={{ margin: "4px 0 0" }}>
+            {formatMessage(
+              { id: "settings.import.unsupportedProjects.description", defaultMessage: isEn ? "{projects} {count, plural, one {uses} other {use}} an unsupported project configuration" : "{projects} 使用了不支持的项目配置" },
+              { count: unsupportedProjectItems.length, projects: formatListConjunction(unsupportedProjectNames, locale) },
+            )}
+          </p>
           <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
             {unsupportedProjectItems.map((item) => (
               <li key={item.id}>
                 <span>{item.title || shortSourceName(item.workspace_root || item.source_path)}</span>
-                {item.reason ? ` — ${translateIssueMessage(item.reason, locale !== "en-US")}` : ""}
+                {item.reason ? ` — ${translateIssueMessage(item.reason, !isEn)}` : ""}
               </li>
             ))}
           </ul>
         </div>
       )}
-      <ImportIssuesSummary issues={detectionIssues} text={text} isZh={locale !== "en-US"} />
+      <ImportIssuesSummary issues={detectionIssues} text={text} isZh={!isEn} />
     </section>
     {error && detection && <p role="alert">{error}</p>}
     {Boolean(stateHistory.length) && <section className="settings-group"><h3 className="settings-group-title">{text.history}</h3><div className="settings-card">{(showAllHistory ? stateHistory : stateHistory.slice(0, 3)).map(history => {
@@ -637,36 +768,67 @@ export function ImportSettingsTab({ active = true, variant = "page", searchTarge
         if (list) list.push(result); else grouped.set(result.item_type, [result]);
       }
       const catAttention = history.category_attention;
+      const importedCount = historyResults.filter(result => result.status === "success").length;
+      const failedCount = historyResults.filter(result => result.status === "error").length;
+      const warningCount = historyResults.filter(result => result.status === "skipped" || result.status === "unsupported").length;
+      const historySummaryText = isEn
+        ? (failedCount > 0 && warningCount > 0
+          ? formatMessage({ id: "settings.import.history.summaryWithFailuresAndWarnings", defaultMessage: "{importedCount} imported · {failedCount} did not import · {warningCount} need review" }, { importedCount, failedCount, warningCount })
+          : failedCount > 0
+            ? formatMessage({ id: "settings.import.history.summaryWithFailures", defaultMessage: "{importedCount} imported · {failedCount} did not import" }, { importedCount, failedCount })
+            : warningCount > 0
+              ? formatMessage({ id: "settings.import.history.summaryWithWarnings", defaultMessage: "{importedCount} imported · {warningCount} need review" }, { importedCount, warningCount })
+              : formatMessage({ id: "settings.import.history.summary", defaultMessage: "{importedCount} imported" }, { importedCount }))
+        : Object.entries(text.status).map(([status, label]) => { const count = historyResults.filter(result => result.status === status).length; return count ? `${label} ${count}` : ""; }).filter(Boolean).join(" · ");
+      const providerLabel = formatListConjunction(historyProviders, locale);
+      const historyHeading = historyProviders.length > 0
+        ? formatMessage({ id: "settings.import.history.entryTitle.fromProvider", defaultMessage: isEn ? "Imported from {provider}" : "从 {provider} 导入" }, { provider: providerLabel })
+        : text.historyTitleFallback;
       return <details key={history.id} className="settings-import-history">
         <summary>
           <span>
-            {historyProviders.length > 0 ? `${text.historyFromProvider.replace("{providers}", historyProviders.join("、"))} · ` : ""}
-            {new Date(history.completed_at).toLocaleString(locale)}
+            {historyHeading} · {new Date(history.completed_at).toLocaleString(locale)}
             {history.automatic ? ` · ${text.automatic}` : ""}
           </span>
-          <span>{Object.entries(text.status).map(([status, label]) => { const count = historyResults.filter(result => result.status === status).length; return count ? `${label} ${count}` : ""; }).filter(Boolean).join(" · ")}</span>
+          <span>{historySummaryText}</span>
         </summary>
         <div className="settings-import-history-categories">
-          {[...grouped].map(([itemType, results]) => {
-            const attentionBadge = itemType === "mcp" && catAttention?.mcp_auth_required_count
-              ? text.categoryAuthBadge.replace("{count}", String(catAttention.mcp_auth_required_count))
-              : itemType === "hooks" && catAttention?.hooks_needs_review
-                ? text.categoryReviewBadge.replace("{count}", String(catAttention.hooks_untrusted_count || 1))
+          {historyResults.length === 0 ? (
+            <p className="settings-import-history-no-results">{text.historyNoResults}</p>
+          ) : [...grouped].map(([itemType, results]) => {
+            const catImported = results.filter(result => result.status === "success").length;
+            const catFailed = results.filter(result => result.status === "error").length;
+            const authRequiredCount = itemType === "mcp" ? (catAttention?.mcp_auth_required_count ?? 0) : 0;
+            const needsReview = itemType === "hooks" && Boolean(catAttention?.hooks_needs_review);
+            const attentionBadge = authRequiredCount > 0
+              ? text.categoryAuthBadge.replace("{count}", String(authRequiredCount))
+              : needsReview
+                ? text.categoryReviewBadge.replace("{count}", String(catAttention?.hooks_untrusted_count || 1))
                 : "";
+            const categorySummaryText = isEn
+              ? (authRequiredCount > 0
+                ? formatMessage({ id: "settings.import.history.categorySummaryWithAuthentication", defaultMessage: "{importedCount} imported · {authRequiredCount, plural, one {# needs authentication} other {# need authentication}}" }, { importedCount: catImported, authRequiredCount })
+                : needsReview
+                  ? formatMessage({ id: "settings.import.history.categorySummaryNeedsReview", defaultMessage: "{importedCount} imported · Needs review" }, { importedCount: catImported })
+                  : catFailed > 0
+                    ? formatMessage({ id: "settings.import.history.categorySummaryWithFailures", defaultMessage: "{importedCount} imported · {failedCount} did not import" }, { importedCount: catImported, failedCount: catFailed })
+                    : formatMessage({ id: "settings.import.history.categorySummary", defaultMessage: "{importedCount} imported" }, { importedCount: catImported }))
+              : Object.entries(text.status).map(([status, label]) => { const count = results.filter(result => result.status === status).length; return count ? `${label}：${count}` : ""; }).filter(Boolean).join(" · ");
             return <details key={itemType} className="settings-import-history-category">
             <summary>
               <span>
                 {text.categories[itemType] || itemType} ({results.length})
+                {itemType === "commands" ? <small className="settings-import-history-destination">{text.historyCommandsDestination}</small> : null}
                 {attentionBadge ? <small data-category-attention={itemType} style={{ marginLeft: 8, color: "var(--state-warning)" }}>{attentionBadge}</small> : null}
               </span>
-              <span>{Object.entries(text.status).map(([status, label]) => { const count = results.filter(result => result.status === status).length; return count ? `${label}：${count}` : ""; }).filter(Boolean).join(" · ")}</span>
+              <span>{categorySummaryText}</span>
             </summary>
             <div className="settings-import-history-items">
               {results.map((result, index) => {
                 const action = renderHistoryItemAction(history, result);
                 return <div key={`${result.id}:${index}`} className="settings-import-history-item">
                   <div className="settings-import-history-item-copy">
-                    <strong>{text.status[result.status]} · {result.title}</strong>
+                    <strong>{text.status[result.status] ?? result.status} · {result.title}</strong>
                     <br />
                     <span>{result.message || shortSourceName(result.target_path)}</span>
                   </div>
@@ -733,8 +895,8 @@ export function ImportSettingsTab({ active = true, variant = "page", searchTarge
 const TOOL_CATEGORIES: ItemType[] = ["settings", "instructions", "skills", "plugins", "mcp", "agents", "hooks", "commands", "memory"];
 const CATEGORY_ICONS = { settings: Braces, instructions: BookOpen, skills: Layers, plugins: AtSign, mcp: Braces, agents: Bot, hooks: Workflow, commands: Terminal, memory: BookOpen };
 
-function ImportSelectionDialog({ text, providers, preselectedProvider, detection, loading, error, busy, onClose, onRetry, onImport }: {
-  text: typeof EN; providers: { id: string; name: string }[]; preselectedProvider?: string; detection?: Detection;
+function ImportSelectionDialog({ text, isZh, providers, preselectedProvider, detection, loading, error, busy, onClose, onRetry, onImport }: {
+  text: typeof EN; isZh: boolean; providers: { id: string; name: string }[]; preselectedProvider?: string; detection?: Detection;
   loading: boolean; error: string; busy: boolean; onClose: () => void; onRetry: () => void; onImport: (ids: string[]) => Promise<void>;
 }) {
   const [step, setStep] = useState<"providers" | "items">("providers");
@@ -798,7 +960,7 @@ function ImportSelectionDialog({ text, providers, preselectedProvider, detection
         {chats.length > 0 && <ImportChoiceRow title={text.categories.sessions} count={chats.length} description={text.chatsDetail} icon={<MessageCircle size={20} />} items={chats} selected={selected} disabled={disabled} onChange={enabled => toggle(chats, enabled)} trailing={info(text.categories.sessions, paths(chats))} />}
       </div>}
       {error && <p className="settings-import-error" role="alert">{error}</p>}
-      {step === "items" && <ImportIssuesSummary issues={detection?.issues.filter(issue => chosenProviders.has(issue.provider_id)) ?? []} text={text} isZh={text === ZH} />}
+      {step === "items" && <ImportIssuesSummary issues={detection?.issues.filter(issue => chosenProviders.has(issue.provider_id)) ?? []} text={text} isZh={isZh} />}
       <footer>
         <button type="button" className="settings-action-button settings-import-cancel" disabled={busy} onClick={onClose}>{text.cancel}</button>
         {error && !detection ? <button type="button" className="settings-action-button" data-primary="true" onClick={onRetry}>{text.retry}</button> : <button type="submit" className="settings-action-button" data-primary="true" disabled={loading || busy || chosenItems.length === 0}>{busy ? text.importing : step === "providers" ? text.continue : text.importTo}</button>}

@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
+import { LanguageProvider } from "../i18n";
 import { ImportSettingsTab } from "./ImportSettingsTab";
 import { subscribeExtensionSettingsChanges } from "../lib/extension-settings-events";
 
@@ -900,4 +901,104 @@ it("SETTINGS-08 & W11SET-07: detects claude_cowork, renders Needs attention with
 
   expect(await screen.findByTestId("import-unsupported-projects")).toBeTruthy();
   expect(seenDetectBodies[0]).toMatchObject({ provider_ids: ["claude", "claude_cowork", "cursor"] });
+});
+
+it("B40-W1: aligns provider help, empty/no-new-items, error/retry, MCP attention retry, sync summary, and history empty states to 49173", async () => {
+  let detectMode: "found" | "empty" | "error" = "found";
+  let historyMode: "none" | "empty-results" | "commands" = "none";
+  let syncItemTypes: string[] = ["sessions"];
+  let mcpCheckError: string | null = "MCP daemon timeout";
+  let detectCalls = 0;
+
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/detect")) {
+      detectCalls += 1;
+      if (detectMode === "error") {
+        return Response.json({ detail: "scan backend offline" }, { status: 500 });
+      }
+      if (detectMode === "empty") {
+        return Response.json({ detection_id: "empty-plan", items: [], issues: [] });
+      }
+      return Response.json({
+        detection_id: "found-plan",
+        items: [item("claude-cmd", "commands")],
+        issues: [],
+      });
+    }
+    const history = historyMode === "none"
+      ? []
+      : historyMode === "empty-results"
+        ? [{ id: "h-empty", completed_at: new Date(Date.now() - 120_000).toISOString(), automatic: false, workspace_root: "C:/project", results: [] }]
+        : [{
+            id: "h-cmd",
+            completed_at: new Date(Date.now() - 120_000).toISOString(),
+            automatic: false,
+            workspace_root: "C:/project",
+            provider_ids: ["claude"],
+            provider_names: ["Claude Code"],
+            results: [{ ...item("review.md", "commands"), status: "success", message: "Imported command" }],
+          }];
+    return Response.json({
+      ...state(),
+      connected_provider_ids: historyMode === "none" ? [] : ["claude"],
+      sync: { enabled: true, item_types: syncItemTypes, sync_all_categories: false },
+      needs_attention: { total_count: 0, mcps: [], mcp_check_error: mcpCheckError, hooks: [], plugins: [] },
+      history,
+    });
+  }));
+
+  const view = render(<LanguageProvider locale="en-US"><ImportSettingsTab active /></LanguageProvider>);
+  expect(await screen.findByText("Review available items before importing")).toBeTruthy();
+  expect(screen.getByText("Finish setting up items from a previous import")).toBeTruthy();
+  expect(screen.getByText("Couldn't check imported MCP servers")).toBeTruthy();
+
+  // Retry inside MCP check error row triggers a real reload.
+  const callsBeforeMcpRetry = detectCalls;
+  const attentionSection = screen.getByTestId("import-needs-attention");
+  mcpCheckError = null;
+  fireEvent.click(within(attentionSection).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(detectCalls).toBeGreaterThan(callsBeforeMcpRetry));
+  await waitFor(() => expect(screen.queryByTestId("import-needs-attention")).toBeNull());
+
+  // Empty state with NO history shows disabled Import button.
+  detectMode = "empty";
+  view.rerender(<LanguageProvider locale="en-US"><ImportSettingsTab active={false} /></LanguageProvider>);
+  view.rerender(<LanguageProvider locale="en-US"><ImportSettingsTab active /></LanguageProvider>);
+  expect(await screen.findByText("No importable setup found")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Import" }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Empty history entry renders No results recorded and single sessions sync shows Chats only.
+  historyMode = "empty-results";
+  view.rerender(<LanguageProvider locale="en-US"><ImportSettingsTab active={false} /></LanguageProvider>);
+  view.rerender(<LanguageProvider locale="en-US"><ImportSettingsTab active /></LanguageProvider>);
+  expect(await screen.findByText("No new items found")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Check again" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByText("Chats only")).toBeTruthy();
+  const emptyHistorySummary = screen.getByText(/0 imported/).closest("summary")!;
+  fireEvent.click(emptyHistorySummary);
+  expect(screen.getByText("No results recorded")).toBeTruthy();
+
+  // Commands history shows Converted into skills, and >3 sync categories shows selected count.
+  historyMode = "commands";
+  syncItemTypes = ["sessions", "skills", "instructions", "settings"];
+  view.rerender(<LanguageProvider locale="en-US"><ImportSettingsTab active={false} /></LanguageProvider>);
+  view.rerender(<LanguageProvider locale="en-US"><ImportSettingsTab active /></LanguageProvider>);
+  expect(await screen.findByText("4 categories selected")).toBeTruthy();
+  expect(screen.getByText(/Last imported .* ago/)).toBeTruthy();
+  expect(screen.getByText("Converted into skills")).toBeTruthy();
+
+  // Detection error renders 49173 error label/description + real error alert + working Retry.
+  detectMode = "error";
+  view.rerender(<LanguageProvider locale="en-US"><ImportSettingsTab active={false} /></LanguageProvider>);
+  view.rerender(<LanguageProvider locale="en-US"><ImportSettingsTab active /></LanguageProvider>);
+  expect(await screen.findByText("Couldn't check for imports")).toBeTruthy();
+  expect(screen.getByText("Try again to look for compatible setup, projects, and recent chats")).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toContain("scan backend offline");
+  detectMode = "found";
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("Review available items before importing")).toBeTruthy();
+
+  // Reset global locale back to default zh-CN cleanly.
+  view.rerender(<LanguageProvider locale="zh-CN"><ImportSettingsTab active={false} /></LanguageProvider>);
 });

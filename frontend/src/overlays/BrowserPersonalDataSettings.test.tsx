@@ -1922,3 +1922,30 @@ it("DESK-018: the source bookmark UI and legacy import/clear helpers persist thr
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it("B40-W1: shows 49173 descriptions and provides a working Retry button after initial load failure on both tabs and locales", async () => {
+  for (const section of ["passwords", "contacts"] as const) {
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      api.listPasswords.mockRejectedValueOnce(new Error("transient database lock"));
+      const view = render(
+        <LanguageProvider locale={locale}>
+          <BrowserPersonalDataSettings section={section} active breadcrumb={breadcrumb} />
+        </LanguageProvider>,
+      );
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("transient database lock");
+      const expectedDescription = section === "passwords"
+        ? (locale === "en-US" ? "Add, delete, and edit saved passwords" : "添加、删除和编辑已保存的密码")
+        : (locale === "en-US" ? "Add, delete, and edit saved addresses, phone numbers, and email addresses" : "添加、删除和编辑已保存的地址、电话号码和电子邮箱地址");
+      expect(screen.getByText(expectedDescription)).toBeTruthy();
+
+      const retryButton = screen.getByRole("button", { name: locale === "en-US" ? "Retry" : "重试" });
+      fireEvent.click(retryButton);
+      expect(await screen.findByRole("button", { name: locale === "en-US" ? "Add" : "添加", exact: true })).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+      view.unmount();
+    }
+  }
+  const reset = render(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
+  reset.unmount();
+});
