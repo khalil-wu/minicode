@@ -278,19 +278,31 @@
 .composer-scope-location { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; white-space: nowrap; }
 .composer-project-scope > .composer-scope-branch { flex: 0 1 auto; max-width: 50%; color: var(--text-secondary); }
 .composer-project-scope svg { flex-shrink: 0; }
-.mc-dropdown-menu.composer-project-menu { position: absolute; left: 0; bottom: calc(100% + 5px); width: max-content; min-width: min(260px, calc(100vw - 16px)); max-width: calc(100vw - 16px); max-height: min(350px, calc(100vh - 16px)); display: flex; flex-direction: column; padding: 4px; z-index: var(--z-dropdown); --mc-menu-origin: bottom left; }
-.composer-project-menu button { width: 100%; min-height: 0; padding: 5px 8px; border-radius: var(--radius-md); font-size: var(--text-sm); line-height: calc(1.25 / .875); }
-.composer-project-menu button:hover,
-.composer-project-menu button:focus { background: var(--composer-ghost-hover); }
+.mc-dropdown-menu.composer-project-menu { position: absolute; left: 0; bottom: calc(100% + 5px); width: max-content; min-width: min(260px, calc(100vw - 16px)); max-width: calc(100vw - 16px); max-height: min(350px, calc(100vh - 16px)); display: flex; flex-direction: column; padding: 6px; z-index: var(--z-dropdown); --mc-menu-origin: bottom left; }
+.composer-project-menu > label,
+.composer-project-menu button,
+.composer-project-no-results { font-size: var(--text-sm); font-weight: 430; line-height: calc(1.25 / .875); }
+.composer-project-menu button { width: 100%; min-height: 0; padding: 5px 8px; border-radius: var(--radius-xl); }
+.composer-project-menu button[aria-selected="true"] { background: var(--composer-ghost-hover); }
 .composer-project-menu button:focus-visible { outline: none; }
-.composer-project-menu button > svg:not(.composer-project-selected) { opacity: .75; }
-.composer-project-menu button:is(:hover, :focus) > svg:not(.composer-project-selected) { opacity: 1; }
-.composer-project-menu > label { display: flex; align-items: center; gap: 7px; flex-shrink: 0; padding: 8px 10px 11px; margin: 0 5px 4px; border-bottom: 1px solid var(--border-subtle); border-radius: var(--radius-sm); }
+.composer-project-menu button > svg:not(.composer-project-selected),
+.composer-project-actions button:first-child { opacity: .75; }
+.composer-project-menu button[aria-selected="true"],
+.composer-project-menu button[aria-selected="true"] > svg:not(.composer-project-selected) { opacity: 1; }
+.composer-project-menu > label { display: flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 5px 8px; }
+.composer-project-menu > label svg { flex-shrink: 0; color: var(--codex-text-foreground-tertiary); }
 .composer-project-menu input:not([type="checkbox"]) { min-width: 0; width: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; }
+.composer-project-menu input::placeholder { color: var(--codex-text-foreground-tertiary); opacity: 1; }
 .composer-project-menu input:not([type="checkbox"]):focus-visible { outline: none; }
+.composer-project-menu [role="listbox"] { display: flex; flex-direction: column; min-height: 0; }
+.composer-project-divider { flex-shrink: 0; padding: 4px 8px; }
+.composer-project-divider::before { content: ""; display: block; height: 1px; background: var(--border-subtle); }
 .composer-project-selected { margin-left: auto; flex-shrink: 0; color: var(--text-secondary); }
+.composer-project-menu .composer-project-selected { color: inherit; }
 .composer-project-options { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.composer-project-actions { flex-shrink: 0; border-top: 1px solid var(--border-subtle); margin-top: 5px; padding-top: 4px; }
+.composer-project-menu .composer-project-options { max-height: calc(5 * (var(--text-sm) * 1.25 / .875 + 10px)); }
+.composer-project-no-results { margin: 0; padding: 8px; color: var(--codex-text-foreground-tertiary); }
+.composer-project-actions { flex-shrink: 0; }
 
 .composer-add-menu {
   position: absolute;
@@ -1616,8 +1628,7 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
 
 :root body :is(
   .composer-add-menu > button,
-  .composer-menu-list:where(:not([data-kind="mention"]), .composer-add-menu) .composer-menu-item,
-  .composer-project-menu button
+  .composer-menu-list:where(:not([data-kind="mention"]), .composer-add-menu) .composer-menu-item
 ) {
   border-radius: 10px !important;
   corner-shape: round !important;

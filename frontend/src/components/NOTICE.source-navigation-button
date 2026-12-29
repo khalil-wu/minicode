@@ -1,5 +1,10 @@
 Navigation button source provenance
 
+Codex Desktop 26.1218.102019 (49173), read-only webview.asar.
+/webview/assets/async/182679.3d3ec8027c.js: MKMF
+- Original magnifying-glass-md-light-16 SVG body for the local project search.
+- No license declaration was present in this extracted component factory.
+
 Installed Codex Desktop 26.1201.41126 (33981), read-only webview.asar.
 No license declaration was present in these extracted component factories.
 Original archive resources and their declarations remain unchanged.

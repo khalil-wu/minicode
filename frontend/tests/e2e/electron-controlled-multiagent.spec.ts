@@ -520,7 +520,7 @@ test("CONTROLLED environment: real multi-agent start, follow-up, refusal, failur
     await page.getByRole("button", { name: "选择项目", exact: true }).click();
     const projectPicker = page.getByRole("dialog", { name: "选择项目", exact: true });
     await expect(projectPicker).toBeVisible();
-    await expect(projectPicker.getByRole("button", { name: "workspace", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(projectPicker.getByRole("option", { name: "workspace", exact: true }).locator(".composer-project-selected")).toBeVisible();
     await capture(app, page, "08-real-project-new-chat-picker");
     verdicts.push({ scenario: "registered real project in new-chat picker", passed: true, workspace });
   } finally {

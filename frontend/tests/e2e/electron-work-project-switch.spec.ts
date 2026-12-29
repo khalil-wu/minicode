@@ -23,8 +23,13 @@ test("new chat switches registered projects from the hero and composer while pre
     const hero = title.getByRole("button");
     const picker = page.locator(".composer-project-trigger");
     const menu = page.locator(".composer-project-menu");
-    const search = menu.getByRole("textbox", { name: "搜索项目", exact: true });
-    const option = (name: string) => menu.getByRole("button", { name, exact: true });
+    const search = menu.getByRole("combobox", { name: "搜索项目", exact: true });
+    const option = (name: string) => menu.getByRole("option", { name, exact: true });
+    const active = async (name: string) => {
+      await expect(search).toBeFocused();
+      await expect(option(name)).toHaveAttribute("aria-selected", "true");
+      await expect(search).toHaveAttribute("aria-activedescendant", (await option(name).getAttribute("id"))!);
+    };
     const input = page.getByRole("textbox", { name: "消息输入", exact: true });
     const metrics: Record<string, unknown> = {};
     const capture = async (name: string) => {
@@ -81,7 +86,8 @@ test("new chat switches registered projects from the hero and composer while pre
     await expect(title).toHaveText("你想让我们在 MiniCode 中构建什么？");
     await hero.click();
     await expect(search).toBeFocused();
-    await expect(option("MiniCode")).toHaveAttribute("aria-pressed", "true");
+    await expect(option("MiniCode").locator(".composer-project-selected")).toBeVisible();
+    await active("MiniCode");
     await capture("projects-one");
     await search.press("Escape");
     await expect(hero).toBeFocused();
@@ -97,10 +103,27 @@ test("new chat switches registered projects from the hero and composer while pre
     await search.fill("nomatch");
     await expect(option("MiniCode")).toBeHidden();
     await expect(option("Notes")).toBeHidden();
+    await expect(menu.getByText("未找到项目", { exact: true })).toBeVisible();
+    await search.press("Enter");
+    await expect(menu).toBeVisible();
+    await active("新建项目");
     await capture("projects-no-matches");
     await search.fill("mini");
+    await active("MiniCode");
     await search.press("ArrowDown");
-    await expect(option("MiniCode")).toBeFocused();
+    await active("新建项目");
+    await search.press("End");
+    await active("不在项目中工作");
+    await search.press("ArrowDown");
+    await active("不在项目中工作");
+    await search.press("ArrowUp");
+    await active("新建项目");
+    await search.press("Home");
+    await active("MiniCode");
+    await search.press("Control+n");
+    await active("新建项目");
+    await search.press("Control+p");
+    await active("MiniCode");
     await page.keyboard.press("Enter");
     await expect(hero).toHaveText("MiniCode");
     await expect(input).toHaveText("Alpha draft");

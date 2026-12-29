@@ -4,6 +4,10 @@ import "./SourceNavigationButton.css";
 
 // mJEk.P → bVeK.z_d → eogi.V, plus RSO8.tY/nG → BSez and EB0a. See NOTICE.source-navigation-button.
 const sourceNavigationIcon = createSourceIconFactory({
+  "magnifying-glass-md-light-16": {
+    viewBox: "0 0 16 16",
+    body: '<path d="M7 2.475c2.5 0 4.525 2.025 4.525 4.525 0 1.0625-0.375 2.0375-0.9875 2.8125l2.4875 2.4875c0.2 0.2 0.2 0.5375 0 0.7375-0.2125 0.2125-0.5375 0.2125-0.75 0l-2.4875-2.4875c-0.7625 0.6125-1.7375 0.975-2.7875 0.975-2.5 0-4.525-2.025-4.525-4.525 0-2.5 2.025-4.525 4.525-4.525zM7 3.525c-1.925 0-3.475 1.55-3.475 3.475 0 1.9125 1.55 3.475 3.475 3.475 1.9125 0 3.475-1.5625 3.475-3.475 0-1.925-1.5625-3.475-3.475-3.475z" fill-rule="evenodd" clip-rule="evenodd" fill="currentColor"/>',
+  },
   "chevron-left-md-light-16": {
     viewBox: "0 0 16 16",
     body: '<path d="M9.875 11.625c0.2 0.2125 0.2 0.5375 0 0.75-0.2125 0.2-0.5375 0.2-0.75 0l-3.7625-3.7625c-0.3375-0.3375-0.3375-0.8875 0-1.225l3.7625-3.7625c0.2125-0.2 0.5375-0.2 0.75 0 0.2 0.2125 0.2 0.5375 0 0.75l-3.6375 3.625 3.6375 3.625z" fill="currentColor"/>',
@@ -26,6 +30,7 @@ export const SourceNavigationChevronLeft = sourceNavigationIcon(["chevron-left-m
 export { AppearanceDisclosureRight as SourceNavigationChevronRight } from "../lib/appearance-disclosure-source-icons";
 export const SourceNavigationSidebar = sourceNavigationIcon(["sidebar-light-16"]);
 export const SourceNavigationAddProject = sourceNavigationIcon(["plus-md-light-16"]);
+export const SourceNavigationProjectSearch = sourceNavigationIcon(["magnifying-glass-md-light-16"]);
 export const SourceNavigationNewChat = sourceNavigationIcon(["square-and-pencil-light-16"]);
 
 type Props = ComponentPropsWithoutRef<"button"> & {

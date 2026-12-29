@@ -108,7 +108,7 @@ describe("project inventory belongs to completed session recovery in every app m
   it("loads the real Code project picker after sync without mounting the Cowork sidebar", async () => {
     const socket = mount(true);
     fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
-    expect(screen.queryByRole("button", { name: "Recovery fixture" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Recovery fixture" })).toBeNull();
     act(() => socket.emit("open"));
     expect(sent(socket).map(command => command.type)).toEqual(["session.sync"]);
     act(() => socket.emitMessage({ type: "client.command.ack", command_type: "session.sync",
@@ -124,7 +124,7 @@ describe("project inventory belongs to completed session recovery in every app m
       client_command_type: "workspace.recent", projects: [{ path: "/recovery/fixture", name: "Recovery fixture",
         project_type: "node", last_opened: 1_797_000_000, source_folders: ["/recovery/fixture"], named: true }] }));
     await flushCommands();
-    expect(screen.getByRole("button", { name: "Recovery fixture" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Recovery fixture" })).toBeTruthy();
     expect(useAppStore.getState()).toMatchObject({ appMode: "code", draft: "Preserve unsent Code task",
       recentWorkspacesStatus: "loaded", recentWorkspaces: [{ path: "/recovery/fixture", name: "Recovery fixture" }] });
 
