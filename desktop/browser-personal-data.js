@@ -44,6 +44,7 @@ function passwordOrigin(value) {
 function createBrowserPersonalData({ filePath, safeStorage }) {
   let data;
   let passwordRevision = 0;
+  let contactRevision = 0;
   const removedPasswords = [];
   // An OS availability query can itself request access to the login keychain.
   // Rendering a capability must not attempt to open a personal-data store.
@@ -83,6 +84,7 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     const encrypted = safeStorage.encryptString(JSON.stringify(next)).toString("base64");
     atomicWriteTextSync(filePath, JSON.stringify({ version: 1, encrypted }));
     if (next.passwords !== data.passwords || next.passwordAutofillEnabled !== data.passwordAutofillEnabled) passwordRevision++;
+    if (next.contacts !== data.contacts || next.contactAutofillEnabled !== data.contactAutofillEnabled) contactRevision++;
     data = next;
   }
   // The caller owns one synchronous authorization. Never carry a snapshot
@@ -233,6 +235,13 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     commit(next);
     return { available: true, passwordAutofillEnabled: next.passwordAutofillEnabled, contactAutofillEnabled: next.contactAutofillEnabled };
   }
+  // A native menu may outlive a save, deletion or toggle in another window.
+  // Capture only revision counters, never records or an authorization.
+  function captureAutofillRevision() {
+    const passwords = passwordRevision;
+    const contacts = contactRevision;
+    return kind => kind === "password" ? passwords === passwordRevision : kind === "contact" && contacts === contactRevision;
+  }
   function autofillChoices(origin, { password, contact }) {
     // A login email can match both kinds. Authorize the menu once and return
     // only labels and IDs. Resolving a selection always calls load() again.
@@ -260,7 +269,7 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     return { ...contact };
   }
   return { listPasswords, getPassword, savePassword, removePassword, undoRemovePassword, listContacts, saveContact, removeContact, canClearContacts, clearContacts, setAutofillSettings,
-    preparePasswordSave, confirmPasswordSave, autofillChoices, passwordForFill, contactForFill };
+    preparePasswordSave, confirmPasswordSave, captureAutofillRevision, autofillChoices, passwordForFill, contactForFill };
 }
 
 module.exports = { createBrowserPersonalData, passwordOrigin, contactSummaryLabel, CONTACT_FIELDS, PASSWORD_NOTE_MAX_LENGTH };

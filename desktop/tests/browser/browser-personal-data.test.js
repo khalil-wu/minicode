@@ -132,6 +132,39 @@ test("stale password confirmations cannot revert edits or outlive autofill revoc
   assert.equal(store.getPassword(editing).password, change.password);
 });
 
+test("only changes to the selected kind expire autofill choices without reopening secure storage", t => {
+  let probes = 0;
+  const { store } = fixture(t, { isEncryptionAvailable() { probes++; return true; } });
+  const origin = "https://example.test";
+  store.savePassword({ origin, username: "fixture", password: "initial" });
+  store.saveContact(contact);
+  const menu = store.autofillChoices(origin, { password: true, contact: true });
+  const before = probes;
+  const initial = store.captureAutofillRevision();
+  assert.equal(initial("password"), true);
+  assert.equal(initial("contact"), true);
+  assert.equal(probes, before);
+
+  store.saveContact({ ...contact, id: menu.contacts[0].id, city: "New city" });
+  assert.equal(initial("contact"), false);
+  assert.equal(initial("password"), true);
+  const edited = store.captureAutofillRevision();
+  store.savePassword({ id: menu.passwords[0].id, origin, username: "fixture", password: "updated" });
+  assert.equal(edited("password"), false);
+  assert.equal(edited("contact"), true);
+
+  const enabled = store.captureAutofillRevision();
+  store.setAutofillSettings({ passwordAutofillEnabled: false, contactAutofillEnabled: false });
+  store.setAutofillSettings({ passwordAutofillEnabled: true, contactAutofillEnabled: true });
+  const authorized = probes;
+  assert.equal(enabled("password"), false);
+  assert.equal(enabled("contact"), false);
+  assert.equal(probes, authorized);
+  assert.equal(store.contactForFill(menu.contacts[0].id).city, "New city");
+  assert.equal(store.passwordForFill(menu.passwords[0].id, origin).password, "updated");
+  assert.equal(probes, authorized + 2);
+});
+
 test("one secure snapshot serves both menu sections without authorizing a later fill", t => {
   let allowed = true;
   let probes = 0;

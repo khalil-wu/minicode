@@ -137,6 +137,23 @@ test("a fresh browser clears empty form data without opening the keychain and fi
     await receiveStaleSelection(changedForm, "Keep this edit");
     await guest.getByLabel("Name").fill("");
 
+    await holdSelection();
+    await page.evaluate(async () => {
+      const personal = (window as any).__MINICODE_RUNTIME__.desktop.browserPersonalData;
+      const [contact] = await personal.listContacts();
+      if (contact?.fullName !== "MiniCode test contact") throw new Error("Synthetic contact missing");
+      await personal.saveContact({ ...contact, email: "updated@example.invalid" });
+    });
+    await receiveStaleSelection();
+
+    await holdSelection();
+    await page.evaluate(async () => {
+      const personal = (window as any).__MINICODE_RUNTIME__.desktop.browserPersonalData;
+      await personal.setAutofillSettings({ contactAutofillEnabled: false });
+      await personal.setAutofillSettings({ contactAutofillEnabled: true });
+    });
+    await receiveStaleSelection();
+
     const tab = page.getByRole("tab", { name: /Autofill fixture/ });
     await holdSelection();
     await page.keyboard.press("ControlOrMeta+t");
@@ -163,7 +180,7 @@ test("a fresh browser clears empty form data without opening the keychain and fi
     await receiveStaleSelection();
     await email.click();
     await email.click({ button: "right" });
-    await expect(email).toHaveValue("fixture@example.invalid");
+    await expect(email).toHaveValue("updated@example.invalid");
     await expect(guest.getByLabel("Name")).toHaveValue("MiniCode test contact");
     expect(await probe.evaluate(state => state.changes)).toEqual(notices);
     await titlebar.getByRole("button", { name: "还原到主窗口", exact: true }).click();

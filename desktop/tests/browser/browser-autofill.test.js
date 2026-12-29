@@ -46,7 +46,7 @@ function menuFixture(form = formFixture(), { chinese = false } = {}) {
     inspectElement(x, y) { inspected.push({ x, y }); },
     executeJavaScript() { assert.fail("autofill must never execute in the main WebContents instead of its captured frame"); } });
   let resolved = 0;
-  const repository = { listPasswords: () => ({ available: true }),
+  const repository = { listPasswords: () => ({ available: true }), captureAutofillRevision: () => () => true,
     autofillChoices(_origin, { password, contact }) {
       return { passwords: password ? [{ id: "saved", username: "test-user" }] : [],
         contacts: contact ? [{ id: "contact", label: "Test Person" }] : [] };
@@ -54,10 +54,12 @@ function menuFixture(form = formFixture(), { chinese = false } = {}) {
     passwordForFill(id, origin) { resolved++; assert.equal(id, "saved"); assert.equal(origin, "https://example.test"); return { username: "test-user", password: "test-secret" }; },
     contactForFill() { return { fullName: "Test Person", email: "test@example.test", addressLine1: "123 Test St" }; } };
   const entry = { presented: true, navigationVersion: 0, view: { webContents: contents }, window: { isDestroyed: () => false } };
-  attachGuestAutofill(entry, () => repository, { text: (en, zh) => chinese ? zh : en, appendDesktopLog: message => logs.push(message),
+  let current = repository;
+  attachGuestAutofill(entry, () => current, { text: (en, zh) => chinese ? zh : en, appendDesktopLog: message => logs.push(message),
     Menu: { buildFromTemplate(items) { templates.push(items); return { popup(options) { this.options = options; selections.push(options); } }; } },
     dialog: { async showMessageBox(_owner, prompt) { prompts.push(prompt); } } });
   return { form, frame, contents, entry, templates, prompts, logs, selections, inspected, repository,
+    replaceRepository: () => { current = { ...repository }; },
     destroyContents: () => { destroyed = true; },
     resolved: () => resolved,
     async open(target = frame, extra = {}) { contents.emit("context-menu", {}, { isEditable: true, frame: target, frameURL: target?.url, ...extra }); await new Promise(resolve => setImmediate(resolve)); return templates.at(-1); },
@@ -206,6 +208,33 @@ test("an owner change during contact lookup releases the form without writing to
   assert.equal(h.form.email.value, "");
   assert.equal(h.prompts.length, 0);
   assert.equal(Object.getOwnPropertyNames(h.form.globals).some(key => key.startsWith("__minicode_autofill_")), false);
+});
+
+test("a late choice must still belong to the same repository and unchanged selection", async () => {
+  for (const during of ["replacement", "open", "validation", "lookup"]) {
+    const h = menuFixture();
+    let valid = true;
+    h.repository.captureAutofillRevision = () => kind => kind === "password" && valid;
+    await h.open();
+    if (during === "replacement") h.replaceRepository();
+    if (during === "open") valid = false;
+    if (during === "validation") {
+      const evaluate = h.frame.executeJavaScript;
+      h.frame.executeJavaScript = async script => {
+        valid = false;
+        return evaluate(script);
+      };
+    }
+    if (during === "lookup") {
+      const lookup = h.repository.passwordForFill;
+      h.repository.passwordForFill = (...args) => { valid = false; return lookup(...args); };
+    }
+    await h.choose();
+    assert.equal(h.resolved(), during === "lookup" ? 1 : 0);
+    assert.equal(h.form.password.value, "");
+    assert.equal(h.form.pending(), 0);
+    assert.equal(h.prompts.length, 0);
+  }
 });
 
 test("same-origin iframe fill uses the original frame and native menu frame target", async () => {
