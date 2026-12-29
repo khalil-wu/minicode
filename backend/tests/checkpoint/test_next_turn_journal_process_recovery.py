@@ -37,6 +37,7 @@ from backend.conversations.repository import ConversationRepository
 from backend.llm.openai_adapter import OpenAIAdapter
 from backend.permissions.checker import PermissionChecker
 from backend.tests.protocol.test_user_input_presentation_chain import Socket
+from backend.tests.support.recovery_process import recovery_process_env
 from backend.tools.read_file import ReadFileTool
 from backend.tools.registry import ToolRegistry
 from backend.ws.handler import WebSocketSession
@@ -397,10 +398,8 @@ async def process(root, phase, stop_point, new_identity, receipt_mode="valid"):
 
 
 def run_process(root, phase, stop_point, new_identity, receipt_mode="valid"):
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "PYTHONPATH": str(Path(__file__).resolve().parents[3]), "PYTHONUNBUFFERED": "1",
-        "MINICODE_STATE_ROOT": str(root / "isolated-app-state"),
-        "MINICODE_DISABLE_SYSTEM_PROXY": "1", "LANG": "en_US.UTF-8"}
+    env = recovery_process_env(root)
+    env["MINICODE_DISABLE_SYSTEM_PROXY"] = "1"
     command = [sys.executable, str(Path(__file__).resolve()), "--process", str(root), phase,
         stop_point, "new-id" if new_identity else "same-id", receipt_mode]
     try:
