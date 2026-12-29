@@ -207,9 +207,9 @@ test("native browser leaves the entire sidebar separator draggable and restores 
       await expect(header.getByRole("button", { name: "新聊天", exact: true })).toBeVisible();
       await expect(workspace).toHaveCSS("border-top-left-radius", "12px");
       await header.getByRole("button", { name: "打开左侧栏", exact: true }).click();
-      await header.getByRole("button", { name: "打开右侧栏", exact: true }).click();
+      await header.getByRole("button", { name: "显示标签页", exact: true }).click();
     }
-    if (process.platform !== "darwin") await page.getByRole("button", { name: "新建标签页", exact: true }).click();
+    if (process.platform !== "darwin") await page.getByRole("button", { name: "新标签页", exact: true }).click();
     const browserAddress = page.getByRole("textbox", { name: "搜索或输入网址", exact: true });
     const address = process.platform === "darwin"
       ? page.getByRole("combobox", { name: "搜索文件或输入 URL", exact: true })
@@ -244,7 +244,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
         };
         const openPaint = addressPaint();
         const samples = [];
-        for (const label of ["关闭右侧栏", "打开右侧栏"]) {
+        for (const label of ["隐藏标签页", "显示标签页"]) {
           document.querySelector<HTMLButtonElement>(`.mc-header button[aria-label="${label}"]`)!.click();
           await frame();
           const transitions = [right, tabs].flatMap(node => node.getAnimations()).filter(animation =>
@@ -339,7 +339,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
       expect(beforeHide.url).toBe(url);
 
       const header = page.locator(".mc-header");
-      await header.getByRole("button", { name: "关闭右侧栏", exact: true }).click();
+      await header.getByRole("button", { name: "隐藏标签页", exact: true }).click();
       await expect(handle).toHaveCount(0);
       await expect.poll(nativeBounds).toMatchObject({
         webContentsId: beforeHide.webContentsId, url, width: 0, height: 0,
@@ -347,7 +347,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
       layoutSamples.push({ reason: "hidden-native-browser", native: await nativeBounds() });
       await expect(composer).toHaveText("Unsent draft must survive every sidebar resize");
 
-      await header.getByRole("button", { name: "打开右侧栏", exact: true }).click();
+      await header.getByRole("button", { name: "显示标签页", exact: true }).click();
       await expect(handle).toBeVisible();
       await finishLayout(page, nativeBounds, layoutSamples, "reopened-native-browser");
       expect(await nativeBounds()).toEqual(beforeHide);
@@ -483,9 +483,9 @@ test("native browser leaves the entire sidebar separator draggable and restores 
         await expect.poll(() => page.evaluate(() => document.body.classList.contains("layout-dragging"))).toBe(false);
       }
     }
-    await page.getByRole("button", { name: "扩大到主工作区", exact: true }).click();
+    await page.getByRole("button", { name: "进入完整视图", exact: true }).click();
     await expect(handle).toHaveCount(0);
-    await page.getByRole("button", { name: "还原到侧栏", exact: true }).click();
+    await page.getByRole("button", { name: "退出全屏视图", exact: true }).click();
     await expect(handle).toBeVisible();
     await finishLayout(page, nativeBounds, layoutSamples, "restored");
     const box = (await sidebarLayoutSample(page)).target;

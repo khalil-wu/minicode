@@ -877,7 +877,7 @@ it("FE-CODE-PRIMARY-CHAT-RIGHT-PANE: places main chat to the right of editor, pr
     const header = chatFrame.querySelector(".mc-code-chat-header")!;
     expect(header.textContent).toContain("Coding Thread");
     expect(screen.queryByRole("button", { name: "打开工具面板" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "扩大到主工作区" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "进入完整视图" })).toBeNull();
     // W10VSC-09: History dropdown lists recent chats and switches conversation on click
     fireEvent.click(screen.getByRole("button", { name: "历史对话" }));
     expect(screen.getByRole("menu", { name: "历史对话" })).toBeTruthy();

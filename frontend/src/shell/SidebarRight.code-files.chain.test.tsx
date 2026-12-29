@@ -70,7 +70,7 @@ async function openNewTab(locale: "zh-CN" | "en-US" = "zh-CN") {
   const entry = findLocaleCatalog(locale);
   if (entry) await loadLocaleMessages(entry);
   render(<LanguageProvider locale={locale} catalogEntry={entry}><SidebarRight /></LanguageProvider>);
-  fireEvent.click(screen.getByRole("button", { name: locale === "en-US" ? "New tab" : "新建标签页" }));
+  fireEvent.click(screen.getByRole("button", { name: locale === "en-US" ? "New tab" : "新标签页" }));
   return screen.findByRole("button", { name: locale === "en-US" ? "More tools and shortcut options" : "更多工具和快捷方式选项" });
 }
 
@@ -142,7 +142,7 @@ describe("SidebarRight Code Files component", () => {
     fireEvent.click(screen.getByRole("button", { name: "文件" }));
     await screen.findByText("compare.ts");
     expect(io.tree).toHaveBeenCalledExactlyOnceWith({ ...ownerA, browserRoot: "/remembered" }, ".", expect.any(AbortSignal));
-    fireEvent.click(screen.getByRole("button", { name: "扩大到主工作区" }));
+    fireEvent.click(screen.getByRole("button", { name: "进入完整视图" }));
     expect(state().rightPanelExpanded).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "返回主聊天" }));
     expect(state()).toMatchObject({ ...active("A"), rightPanelExpanded: false, rightPanelOpen: false, rightStackTab: "files",

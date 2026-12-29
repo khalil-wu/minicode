@@ -365,7 +365,7 @@ test.describe("real provider desktop multi-agent path", () => {
       // Codex replays a parent-owned child through the ordinary chat renderer.
       // Exercise durable replay, expansion, and the direct-input fence.
       // Incoming mailbox messages can already have opened the Agents panel.
-      const openSidebar = window.getByRole("button", { name: "打开右侧栏" });
+      const openSidebar = window.getByRole("button", { name: process.platform === "darwin" ? "显示标签页" : "打开右侧栏" });
       if (await openSidebar.isVisible()) await openSidebar.click();
       await window.getByRole("button", { name: "添加面板" }).click();
       await window.getByRole("menuitem", { name: "子智能体", exact: true }).click();

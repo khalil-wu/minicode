@@ -1210,7 +1210,7 @@ test.describe("Message context and compact assistant process UI", () => {
     await page.locator('button.agent-loop-timeline-group-title[data-group-kind="work"][aria-expanded="false"]').first().click();
     await expect(page.getByText("BrowserPanel.tsx", { exact: true }).first()).toBeVisible();
     await page.getByRole("button", { name: "关闭右侧栏", exact: true }).first().click();
-    await expect(page.getByRole("tablist", { name: "右侧栏面板" })).toBeHidden();
+    await expect(page.getByRole("tablist", { name: "聊天选项卡" })).toBeHidden();
     await page.getByRole("button", { name: "I will inspect the selected panel, then map the execution state into a concise answer.", exact: true }).click();
     await expect(page.getByText(/I will inspect the selected panel/).first()).toBeVisible();
     await page.evaluate(() => (window as any).__zustandStore.getState().setRightStackTab("tasks"));

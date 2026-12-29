@@ -475,7 +475,8 @@ html[data-native-window-opaque]:has(.mc-desktop-shell[data-app-shell-page-surfac
   background: var(--surface-base) !important;
 }
 
-.mc-header-right-tabs > .mc-sidebar-right-header::before {
+.mc-header-right-tabs > .mc-sidebar-right-header[data-full-view] { width: 100%; }
+.mc-header-right-tabs > .mc-sidebar-right-header:not([data-full-view])::before {
   content: "";
   position: absolute;
   inset-block: 0;
