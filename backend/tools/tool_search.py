@@ -118,20 +118,19 @@ class DeferredToolEntry:
     description: str
     tokens: list[str] = field(default_factory=list)
     code_mode_available: bool = True
+    _term_freq: Counter[str] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._term_freq = Counter(self.tokens)
 
 
-def _bm25_score(query_tokens: list[str], doc_tokens: list[str], doc_freq: dict[str, int],
-                avg_dl: float, doc_count: int) -> float:
+def _bm25_score(query_terms: list[tuple[str, float]], entry: DeferredToolEntry, avg_dl: float) -> float:
     # bm25 2.3.2 EmbedderBuilder + Scorer, with the English fitted corpus.
-    tf = Counter(doc_tokens)
-    avg_dl = avg_dl if avg_dl > 0 else 256.0
     score = 0.0
-    for token in query_tokens:
-        freq = tf[token]
+    for token, idf in query_terms:
+        freq = entry._term_freq.get(token)
         if freq:
-            df = doc_freq[token]
-            idf = math.log(1 + (doc_count - df + 0.5) / (df + 0.5))
-            score += idf * freq * 2.2 / (freq + 1.2 * (0.25 + 0.75 * len(doc_tokens) / avg_dl))
+            score += idf * freq * 2.2 / (freq + 1.2 * (0.25 + 0.75 * len(entry.tokens) / avg_dl))
     return score
 
 
@@ -152,7 +151,7 @@ class DeferredToolCatalog:
         if self._entries_cache is None:
             self._entries_cache = self._build_entries()
             for entry in self._entries_cache:
-                for token in set(entry.tokens):
+                for token in entry._term_freq:
                     self._doc_freq[token] = self._doc_freq.get(token, 0) + 1
             if self._entries_cache:
                 self._avg_dl = sum(len(entry.tokens) for entry in self._entries_cache) / len(self._entries_cache)
@@ -160,6 +159,7 @@ class DeferredToolCatalog:
 
     def _build_entries(self) -> list[DeferredToolEntry]:
         entries = []
+        stem_cache: dict[str, str] = {}
         for view in self.registry.build_schema_views(toolset_policy=self.toolset_policy,
                 permission_checker=self.permission_checker, permission_context=self.permission_context,
                 materialize_schema=False):
@@ -167,16 +167,30 @@ class DeferredToolCatalog:
                     or not view.schema_available or not deferred_catalog_scope_allows(view.runtime_metadata, self.scope)):
                 continue
             entries.append(DeferredToolEntry(name=view.name, description=view.short_description,
-                tokens=_tokenize(view.catalog_text), code_mode_available=view.code_mode_available))
+                tokens=_tokenize(view.catalog_text, stem_cache=stem_cache),
+                code_mode_available=view.code_mode_available))
         return entries
 
     def search(self, query: str, limit: int, *, nested: bool = False) -> list[DeferredToolEntry]:
         entries = self.entries()
-        query_tokens = _tokenize(query)
-        scored = [(_bm25_score(query_tokens, entry.tokens, self._doc_freq, self._avg_dl, len(entries)), entry)
-                  for entry in entries if not nested or entry.code_mode_available]
+        # Compute IDF once per query term. Repeated terms contribute in their
+        # original order, and nested searches still use the full corpus for IDF.
+        terms = []
+        for token in _tokenize(query):
+            df = self._doc_freq.get(token)
+            if df:
+                terms.append((token, math.log(1 + (len(entries) - df + 0.5) / (df + 0.5))))
+        if not terms:
+            return []
+        scored = []
+        for entry in entries:
+            if nested and not entry.code_mode_available:
+                continue
+            score = _bm25_score(terms, entry, self._avg_dl)
+            if score > 0:
+                scored.append((score, entry))
         scored.sort(key=lambda item: -item[0])
-        return [entry for score, entry in scored if score > 0][:limit]
+        return [entry for _, entry in scored[:limit]]
 
 
 def deferred_catalog_scope_allows(metadata: dict[str, Any], scope: str) -> bool:

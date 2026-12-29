@@ -157,6 +157,59 @@ def test_thread_dynamic_search_uses_projected_schema_and_does_not_promote_tools(
     assert replace(SEARCH_POLICY, nested_surface=True).is_directly_visible(spec)
 
 
+def test_catalog_reuses_stems_only_while_building_each_index(monkeypatch):
+    from backend.tools import source_search_tokenizer as tokenizer
+
+    registry = ToolRegistry()
+    for name in ("first", "second", "third"):
+        registry.register(MCPToolProxy("catalog", MCPToolDef(name,
+            "Inspect repositories and running runners. Inspect café, Café, 北京.", annotations={"readOnlyHint": True}), None))
+    expected = {view.name: tokenizer.tokenize(view.catalog_text)
+                for view in registry.build_schema_views(toolset_policy=SEARCH_POLICY, materialize_schema=False)}
+    real = tokenizer._STEMMER
+    calls = []
+
+    class RecordingStemmer:
+        def stemWords(self, words):
+            calls.extend(words)
+            return real.stemWords(words)
+
+    monkeypatch.setattr(tokenizer, "_STEMMER", RecordingStemmer())
+    for _ in range(2):
+        calls.clear()
+        catalog = DeferredToolCatalog(registry, toolset_policy=SEARCH_POLICY)
+        assert {entry.name: entry.tokens for entry in catalog.entries()} == expected
+        assert calls.count("inspect") == 1
+        assert calls.count("cafe") == 1
+        assert len(calls) == len(set(calls))
+        calls.clear()
+        assert len(catalog.entries()) == 3
+        assert not calls
+
+
+def test_catalog_repeated_terms_keep_bm25_weights_and_stable_ties():
+    def view(name, text, nested=True):
+        return SimpleNamespace(name=name, catalog_text=text, short_description=text, exposure="deferred",
+            schema_available=True, runtime_metadata={}, code_mode_available=nested)
+
+    views = [
+        view("first", "inspect inspect budget", nested=False),
+        view("second", "inspect budget budget"),
+        view("third", "inspect budget budget"),
+    ]
+    catalog = DeferredToolCatalog(SimpleNamespace(build_schema_views=lambda **_: views))
+
+    def names(query, limit=8, nested=False):
+        return [entry.name for entry in catalog.search(query, limit, nested=nested)]
+
+    assert names("inspect budget") == ["first", "second", "third"]
+    assert names("budget inspect budget") == ["second", "third", "first"]
+    assert names("inspect inspect budget unknown") == ["first", "second", "third"]
+    assert names("inspect", limit=1, nested=True) == ["second"]
+    assert names("the a") == names("unknown") == []
+    assert names("budget") == ["second", "third", "first"]
+
+
 def test_search_default_and_explicit_limits_use_source_native_definitions():
     registry = ToolRegistry()
     for index in range(24):
