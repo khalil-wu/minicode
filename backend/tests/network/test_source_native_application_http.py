@@ -98,13 +98,19 @@ class Endpoint(BaseHTTPRequestHandler):
             self.wfile.write(b"x")
             self.wfile.flush()
             self.server.body_started.set()
-            self.connection.settimeout(4)
-            try:
-                closed = self.connection.recv(1) == b""
-                if closed:
+            deadline = time.monotonic() + 20.0
+            while not self.server.stop_idle.is_set() and time.monotonic() < deadline:
+                self.connection.settimeout(0.5)
+                try:
+                    chunk = self.connection.recv(1)
+                except TimeoutError:
+                    continue
+                except OSError:
                     self.server.response_closed.set()
-            except (OSError, TimeoutError):
-                pass
+                    break
+                if chunk == b"":
+                    self.server.response_closed.set()
+                    break
             return
         response = b"owned-response-error" if self.path.endswith("/error") else json.dumps({"ok": True}).encode()
         self.send_response(503 if self.path.endswith("/error") else 200)
@@ -127,6 +133,7 @@ def endpoint_factory(tls_material, tmp_path):
         server.daemon_threads = True
         server.received = []
         server.release_headers = threading.Event()
+        server.stop_idle = threading.Event()
         server.started, server.body_started, server.response_closed = (threading.Event() for _ in range(3))
         if tls:
             directory = tls_material["directory"]
@@ -146,6 +153,7 @@ def endpoint_factory(tls_material, tmp_path):
             {**row, "body": row["body"].decode("utf-8", errors="replace")}
             for row in server.received]} for server, _ in servers], indent=2) + "\n")
     for server, thread in servers:
+        server.stop_idle.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)

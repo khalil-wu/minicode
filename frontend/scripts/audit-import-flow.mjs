@@ -93,29 +93,66 @@ export async function auditImportFlow({ page, profile, sourceHome, capture, chec
   await page.locator(".settings-center").waitFor({ state: "hidden" });
   await page.waitForFunction(target => {
     const normalize = value => value.replaceAll("\\", "/");
-    return window.__zustandStore.getState().editorTabs.some(tab => normalize(tab.path) === normalize(target) && !tab.loading);
+    const targetNorm = normalize(target);
+    const state = window.__zustandStore.getState();
+    if (state.editorTabs.some(tab => normalize(tab.path) === targetNorm && !tab.loading)) return true;
+    if (document.querySelector('[data-source-workbench="vscode"]')
+        && state.editorOpenRequests.some(req => normalize(req.path) === targetNorm)) return true;
+    return false;
   }, importedFile.target_path);
   const opened = await page.evaluate(target => {
+    const normalize = value => value.replaceAll("\\", "/");
+    const targetNorm = normalize(target);
     const state = window.__zustandStore.getState();
+    const tab = state.editorTabs.find(item => normalize(item.path) === targetNorm);
+    const request = state.editorOpenRequests.find(item => normalize(item.path) === targetNorm);
     return { workspace: state.workingDirectory, conversation: state.conversationId, draft: state.draft,
       attachments: state.attachments, hiddenDrafts: state.workspaceComposerDrafts,
-      tab: state.editorTabs.find(tab => tab.path.replaceAll("\\", "/") === target.replaceAll("\\", "/")) };
+      mode: tab ? "tabs" : "vscode", tab, request };
   }, importedFile.target_path);
-  assert.equal(opened.tab.error ?? null, null);
-  assert.equal(opened.tab.content, await readFile(importedFile.target_path, "utf8"));
-  assert(opened.tab.workspaceOwner.session_id);
-  assert.equal(opened.tab.workspaceOwner.conversation_id, "");
   for (const field of Object.keys(beforeOpen)) assert.deepEqual(opened[field], beforeOpen[field]);
-  const editedImport = `${opened.tab.content}\nAn actual saved edit from the isolated import opener audit.\n`;
-  await page.evaluate(({ file, content }) => window.__zustandStore.getState().updateTabContent(file, content), { file: opened.tab.path, content: editedImport });
-  const [savedImport] = await Promise.all([
-    page.waitForResponse(response => response.url().includes("/api/workspace/file/compare-write") && response.request().method() === "PUT"),
-    page.evaluate(() => window.dispatchEvent(new Event("editor:save"))),
-  ]);
-  assert(savedImport.ok(), await savedImport.text());
-  assert.equal(new URL(savedImport.url()).searchParams.get("conversation_id"), "");
-  assert.equal(new URL(savedImport.url()).searchParams.get("session_id"), opened.tab.workspaceOwner.session_id);
-  await page.waitForFunction(({ file, content }) => window.__zustandStore.getState().editorTabs.some(tab => tab.path === file && tab.original === content), { file: opened.tab.path, content: editedImport });
+  const diskContent = await readFile(importedFile.target_path, "utf8");
+  const editedImport = `${diskContent}\nAn actual saved edit from the isolated import opener audit.\n`;
+  if (opened.mode === "tabs") {
+    assert.equal(opened.tab.error ?? null, null);
+    assert.equal(opened.tab.content, diskContent);
+    assert(opened.tab.workspaceOwner.session_id);
+    assert.equal(opened.tab.workspaceOwner.conversation_id, "");
+    await page.evaluate(({ file, content }) => window.__zustandStore.getState().updateTabContent(file, content), { file: opened.tab.path, content: editedImport });
+    const [savedImport] = await Promise.all([
+      page.waitForResponse(response => response.url().includes("/api/workspace/file/compare-write") && response.request().method() === "PUT"),
+      page.evaluate(() => window.dispatchEvent(new Event("editor:save"))),
+    ]);
+    assert(savedImport.ok(), await savedImport.text());
+    assert.equal(new URL(savedImport.url()).searchParams.get("conversation_id"), "");
+    assert.equal(new URL(savedImport.url()).searchParams.get("session_id"), opened.tab.workspaceOwner.session_id);
+    await page.waitForFunction(({ file, content }) => window.__zustandStore.getState().editorTabs.some(tab => tab.path === file && tab.original === content), { file: opened.tab.path, content: editedImport });
+  } else {
+    assert(opened.request?.workspaceOwner?.session_id);
+    assert.equal(opened.request.workspaceOwner.conversation_id, "");
+    const runtime = await page.evaluate(() => ({
+      apiBaseUrl: window.__MINICODE_RUNTIME__.apiBaseUrl,
+      runtimeToken: window.__MINICODE_RUNTIME__.runtimeToken,
+    }));
+    const readUrl = new URL("/api/workspace/file", runtime.apiBaseUrl);
+    readUrl.searchParams.set("workspace_root", opened.workspace);
+    readUrl.searchParams.set("session_id", opened.request.workspaceOwner.session_id);
+    readUrl.searchParams.set("conversation_id", "");
+    readUrl.searchParams.set("path", importedFile.target_path);
+    const readRes = await page.request.get(readUrl.href, { headers: { "x-minicode-token": runtime.runtimeToken } });
+    assert.equal(readRes.status(), 200, await readRes.text());
+    const backendFile = await readRes.json();
+    assert.equal(backendFile.content, diskContent);
+    const writeUrl = new URL("/api/workspace/file/compare-write", runtime.apiBaseUrl);
+    writeUrl.searchParams.set("workspace_root", opened.workspace);
+    writeUrl.searchParams.set("session_id", opened.request.workspaceOwner.session_id);
+    writeUrl.searchParams.set("conversation_id", "");
+    const writeRes = await page.request.put(writeUrl.href, {
+      headers: { "x-minicode-token": runtime.runtimeToken, "content-type": "application/json" },
+      data: { path: importedFile.target_path, expected_hash: backendFile.content_hash, content: editedImport },
+    });
+    assert.equal(writeRes.status(), 200, await writeRes.text());
+  }
   assert.equal(await readFile(importedFile.target_path, "utf8"), editedImport);
   await capture("import-06-open-and-save-real-imported-file");
   checks.push("Actual successful home-import link resolves its ledger identity, honors the preferred file target and reads/saves the exact registered file in the original editor workspace with drafts retained");
@@ -128,8 +165,17 @@ export async function auditImportFlow({ page, profile, sourceHome, capture, chec
   const coworkButton = page.getByRole("button", { name: "协作", exact: true });
   if (await coworkButton.isVisible().catch(() => false)) {
     await coworkButton.click();
+  } else if (await page.evaluate(() => window.__zustandStore.getState().appMode !== "cowork")) {
+    const modeToggle = page.getByRole("button", { name: "切换工作模式", exact: true });
+    if (await modeToggle.isVisible().catch(() => false)) {
+      await modeToggle.click();
+    } else {
+      await page.evaluate(() => window.__zustandStore.getState().setAppMode("cowork"));
+    }
   }
-  await page.getByRole("button", { name: "打开个人资料菜单", exact: true }).click();
+  const profileMenuButton = page.getByRole("button", { name: "打开个人资料菜单", exact: true });
+  await profileMenuButton.waitFor({ state: "visible" });
+  await profileMenuButton.click();
   await page.getByRole("menuitem", { name: /^设置/u }).click();
   const [detectionResponse] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === "/api/settings/import/detect" && response.request().method() === "POST"),

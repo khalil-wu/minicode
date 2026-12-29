@@ -3106,7 +3106,8 @@ def _seatbelt_profile(
             *(wr.root for wr in resolved.writable_roots),
         ):
             if any(_is_strict_ancestor(unreadable, grant_root) for unreadable in resolved.unreadable_roots):
-                nested_events.append((len(grant_root.parts), 0, "allow", grant_root))
+                norm_grant = _normalize_top_level_system_alias(grant_root)
+                nested_events.append((len(norm_grant.parts), 0, "allow", norm_grant))
         seen_nested: set[tuple[str, Path]] = set()
         for _depth, _prio, kind, event_path in sorted(nested_events, key=lambda item: (item[0], item[1], str(item[3]))):
             if (kind, event_path) in seen_nested:
@@ -3120,7 +3121,7 @@ def _seatbelt_profile(
                 excluded = tuple(
                     unreadable
                     for unreadable in resolved.unreadable_roots
-                    if _is_strict_ancestor(event_path, unreadable)
+                    if _is_strict_ancestor(event_path, _normalize_top_level_system_alias(unreadable))
                 )
                 rules.extend(
                     _build_access_policy(

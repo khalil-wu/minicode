@@ -278,6 +278,12 @@ async def test_canonical_shell_history_resumes_one_owned_process_with_native_sou
     import json
     import re
 
+    if sys.platform == "win32":
+        from backend.sandbox.windows_native import _candidate_executables
+
+        if not any(p.is_file() for p in _candidate_executables()):
+            pytest.skip("Bundled Windows PTY runtime (codex.exe) has not been built")
+
     from backend.config import AgentSettings, AppConfig, LLMSettings, PermissionSettings
     from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType, ToolCallEvent
     from backend.permissions.checker import PermissionChecker

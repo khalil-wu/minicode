@@ -172,7 +172,7 @@ def test_symlinked_read_only_subpaths_emit_dual_denies_while_writable_root_symli
 
     profile = _seatbelt_profile(policy, daemon_socket_dirs=())
     logical_ro = str(_normalize_top_level_system_alias(link_ro))
-    resolved_ro = str(real_ro.resolve())
+    resolved_ro = str(_normalize_top_level_system_alias(real_ro.resolve()))
     assert f'(deny file-write* (literal "{logical_ro}") (subpath "{logical_ro}"))' in profile
     assert f'(deny file-write* (literal "{resolved_ro}") (subpath "{resolved_ro}"))' in profile
     assert (

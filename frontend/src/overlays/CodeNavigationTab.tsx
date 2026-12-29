@@ -71,17 +71,12 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean; searchT
     void fetchCodeNavigationSettings(hostId, effectiveWorkspace, controller.signal)
       .then((next) => {
         if (!controller.signal.aborted) {
-          updatePage(pageId, (current) => ({ ...current, snapshot: next, loadError: "" }));
+          updatePage(pageId, (current) => ({ ...current, snapshot: next, loadError: "", loading: false }));
         }
       })
       .catch((reason) => {
         if (!controller.signal.aborted) {
-          updatePage(pageId, (current) => ({ ...current, loadError: errorText(reason) }));
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          updatePage(pageId, (current) => ({ ...current, loading: false }));
+          updatePage(pageId, (current) => ({ ...current, loadError: errorText(reason), loading: false }));
         }
       });
     return () => {

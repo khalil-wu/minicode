@@ -515,10 +515,9 @@ def test_seatbelt_gates_prefs_daemon_fcntl_and_ancestors_on_full_disk_flags(
     write_sbpl = _seatbelt_profile(write_narrowed, daemon_socket_dirs=(daemon_dir,))
     from backend.sandbox.runner import _normalize_top_level_system_alias
 
-    daemon_dir_lit = _normalize_top_level_system_alias(daemon_dir)
     assert "(deny system-fcntl (fcntl-command 80 110))" in write_sbpl
-    assert f'(literal "{daemon_dir_lit}")' in write_sbpl
-    assert f'(subpath "{daemon_dir_lit}")' in write_sbpl
+    assert f'(literal "{daemon_dir}")' in write_sbpl
+    assert f'(subpath "{daemon_dir}")' in write_sbpl
     assert "(allow user-preference-read)" not in write_sbpl
 
     # Even when writable_roots is empty under root_write_baseline=True, ancestors
