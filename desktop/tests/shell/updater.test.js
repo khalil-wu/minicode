@@ -24,12 +24,17 @@ const {
   writeHealthState,
 } = require("../../updater");
 
-function updaterConfigurationFixture(t, { packaged = true, bundledFeed = false, runtimeFeed = "", unsigned = false, unsignedTest = false } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-update-configuration-"));
+function updaterTempRoot(t, prefix) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => {
     assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   });
+  return root;
+}
+
+function updaterConfigurationFixture(t, { packaged = true, bundledFeed = false, runtimeFeed = "", unsigned = false, unsignedTest = false } = {}) {
+  const root = updaterTempRoot(t, "minicode-update-configuration-");
   if (bundledFeed) fs.writeFileSync(path.join(root, "app-update.yml"), "provider: generic\nurl: https://updates.example.com/minicode\n");
   if (unsigned) fs.writeFileSync(path.join(root, "UNSIGNED_BUILD"), "unsigned test build\n");
   if (unsignedTest) fs.writeFileSync(path.join(root, "UNSIGNED_TEST_BUILD"), "manual installation only\n");
@@ -457,8 +462,8 @@ test("a native browser download beginning during update backup prevents installa
   assert.equal(read().allowed, true);
 });
 
-test("update boot health requires recovery after a second unconfirmed launch", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-update-health-"));
+test("update boot health requires recovery after a second unconfirmed launch", t => {
+  const root = updaterTempRoot(t, "minicode-update-health-");
   const app = { getPath: () => root, getVersion: () => "2.0.0" };
   const file = path.join(root, "update-health.json");
   writeHealthState(file, {
@@ -473,8 +478,8 @@ test("update boot health requires recovery after a second unconfirmed launch", (
   assert.equal(readHealthState(file).boot_attempts, 2);
 });
 
-test("rollback backup copies the complete installation tree", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-update-backup-"));
+test("rollback backup copies the complete installation tree", async t => {
+  const root = updaterTempRoot(t, "minicode-update-backup-");
   const installRoot = path.join(root, "install");
   const userData = path.join(root, "user-data");
   const executable = path.join(installRoot, "MiniCode.exe");
@@ -501,8 +506,8 @@ test("rollback backup copies the complete installation tree", async () => {
   );
 });
 
-test("rollback backup rejects an incomplete installation copy", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-update-incomplete-"));
+test("rollback backup rejects an incomplete installation copy", async t => {
+  const root = updaterTempRoot(t, "minicode-update-incomplete-");
   const installRoot = path.join(root, "install");
   const userData = path.join(root, "user-data");
   const missingExecutable = path.join(installRoot, "MiniCode.exe");
@@ -522,8 +527,8 @@ test("rollback backup rejects an incomplete installation copy", async () => {
   );
 });
 
-test("rollback executable is accepted only from the expected version directory", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-update-path-"));
+test("rollback executable is accepted only from the expected version directory", t => {
+  const root = updaterTempRoot(t, "minicode-update-path-");
   const userData = path.join(root, "user-data");
   const app = {
     getPath(name) {
@@ -552,8 +557,8 @@ test("rollback executable is accepted only from the expected version directory",
   }), "");
 });
 
-test("automatic rollback launches the backed-up executable and exits the failed version", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-update-launch-"));
+test("automatic rollback launches the backed-up executable and exits the failed version", async t => {
+  const root = updaterTempRoot(t, "minicode-update-launch-");
   const userData = path.join(root, "user-data");
   const app = {
     getPath(name) {
@@ -578,6 +583,9 @@ test("automatic rollback launches the backed-up executable and exits the failed 
   fs.mkdirSync(backupDirectory, { recursive: true });
   fs.copyFileSync(process.execPath, backupExecutable);
 
+  // Production detaches its replacement. Wait for this short-lived test
+  // executable to close before removing its installation, including on Windows.
+  const unref = t.mock.method(require("node:child_process").ChildProcess.prototype, "unref");
   const launched = await attemptAutomaticRollback(app, {
     status: "recovery_required",
     previous_version: "1.9.0",
@@ -590,13 +598,19 @@ test("automatic rollback launches the backed-up executable and exits the failed 
     return { ok: true, queue_count: 1, cancellation_count: 1, rewritten_count: 1 };
   });
 
+  const child = unref.mock.calls.find(call => call.this.spawnfile === backupExecutable)?.this;
+  assert.ok(child);
+  if (child.exitCode === null && child.signalCode === null) {
+    child.ref();
+    await require("node:events").once(child, "close");
+  }
   assert.equal(launched, true);
   assert.equal(app.releaseSingleInstanceLockCalled, true);
   assert.equal(app.quitCalled, true);
 });
 
-test("rollback preparation failure retains current user data and never releases ownership or launches old code", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-rollback-rejected-"));
+test("rollback preparation failure retains current user data and never releases ownership or launches old code", async t => {
+  const root = updaterTempRoot(t, "minicode-rollback-rejected-");
   const userData = path.join(root, "user-data");
   fs.mkdirSync(userData, { recursive: true });
   const draft = path.join(userData, "authored-draft.txt");
