@@ -28,18 +28,32 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     const project = path.join(profile, "MiniCode");
     await mkdir(project);
     execFileSync("git", ["-C", project, "init", "--template=", "-b", "main"], { windowsHide: true });
-    await mkdir(path.join(profile, "data"), { recursive: true });
-    await writeFile(path.join(profile, "data", "trusted_workspaces.json"), JSON.stringify({ version: 1, roots: [project] }));
-    await page.evaluate(root => (window as any).__MINICODE_RUNTIME__.desktop.trustWorkspace(root), project);
-    await page.evaluate(project => {
-      const store = (window as any).__zustandStore;
-      store.getState().setThemeMode("light");
-      store.getState().setAppMode("cowork");
-      store.getState().setRightPanelOpen(false);
-      store.getState().setLeftSidebarWidth(260);
-      store.getState().setWorkingDirectory(project);
-      store.getState().setRecentWorkspaces([{ path: project, name: "MiniCode", projectType: "project", named: true, lastOpened: Date.now() }]);
+    // A renderer-only seed can be overwritten by the startup workspace.recent.list.
+    // Substitute only the OS picker and wait for the registered project.
+    await app.evaluate(({ dialog }, directory) => {
+      dialog.showOpenDialog = (async (_win, options) => options?.properties?.includes("openDirectory")
+        ? { canceled: false, filePaths: [directory] } : { canceled: true, filePaths: [] }) as typeof dialog.showOpenDialog;
     }, project);
+    await page.evaluate(() => {
+      const state = (window as any).__zustandStore.getState();
+      state.setThemeMode("light");
+      state.setAppMode("cowork");
+      state.setRightPanelOpen(false);
+      state.setLeftSidebarWidth(260);
+    });
+    await page.waitForFunction(() => (window as any).__zustandStore.getState().recentWorkspacesStatus === "loaded");
+    const addProject = page.getByRole("button", { name: "添加新项目", exact: true });
+    await page.locator(".mc-sidebar-project-heading").filter({ has: addProject }).hover();
+    await addProject.click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "添加此电脑上的文件夹" }).click();
+    await expect(dialog.getByRole("textbox", { name: "项目名称" })).toHaveValue("MiniCode");
+    const registration = page.waitForResponse(response =>
+      new URL(response.url()).pathname === "/api/projects" && response.request().method() === "POST");
+    await dialog.getByRole("button", { name: "创建", exact: true }).click();
+    expect((await registration).ok()).toBe(true);
+    await expect(dialog).toBeHidden();
+    await page.evaluate(root => (window as any).__zustandStore.getState().setWorkingDirectory(root), project);
     const capture = async (name: string) => {
       await settle(page);
       const png = await owner.evaluate(async window => (await window.capturePage()).toPNG().toString("base64"));
