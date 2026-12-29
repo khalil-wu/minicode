@@ -41,7 +41,7 @@ async function reply(command: ClientCommand, accepted = true) {
   await act(async () => { handleCommandResultEvent(result); });
 }
 const renderPrompt = () => render(<PlanImplementationPrompt owner="plan-owner" plan={plan} />);
-const chooseImplement = () => fireEvent.click(screen.getByRole("radio", { name: /是的，执行这个计划/ }));
+const chooseImplement = () => fireEvent.click(screen.getByRole("radio", { name: "是，实施此计划", exact: true }));
 
 beforeEach(async () => {
   await waitComposerDraftRecovery();
@@ -93,7 +93,7 @@ describe("Codex Wr completed-plan request", () => {
     await reply(command);
     await waitFor(() => expect(modeCommands()).toHaveLength(1));
     await reply(modeCommands()[0]);
-    await waitFor(() => expect(screen.queryByText("执行这个计划吗？")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("实施此计划？")).toBeNull());
     const current = useAppStore.getState();
     expect(current.agentMode).toBe("build");
     expect(current.permissionMode).toBe("confirm");
@@ -114,7 +114,7 @@ describe("Codex Wr completed-plan request", () => {
     expect(userCommands()[0]).toMatchObject({ content: "先调整第二步。", display_content: "先调整第二步。", agent_mode: "plan", quoted_message: null });
     expect(userCommands()[0].content).not.toContain(rawPlan);
     await reply(userCommands()[0]);
-    await waitFor(() => expect(screen.queryByText("执行这个计划吗？")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("实施此计划？")).toBeNull());
     expect(modeCommands()).toHaveLength(0);
     expect(useAppStore.getState()).toMatchObject({ agentMode: "plan", draft: saved.draft, attachments: saved.attachments, quotedMessage: saved.quotedMessage });
   });
@@ -150,7 +150,7 @@ describe("Codex Wr completed-plan request", () => {
     renderPrompt(); chooseImplement();
     await waitFor(() => expect(userCommands()).toHaveLength(1));
     await reply(userCommands()[0], false);
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("消息发送失败"));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("无法发送你对该计划的反馈。请重试。"));
     expect(modeCommands()).toEqual([]);
     expect(useAppStore.getState().agentMode).toBe("plan");
     expect(useAppStore.getState().draft).toBe("原主草稿");
@@ -160,7 +160,7 @@ describe("Codex Wr completed-plan request", () => {
     await reply(userCommands()[1]);
     await waitFor(() => expect(modeCommands()).toHaveLength(1));
     await reply(modeCommands()[0]);
-    await waitFor(() => expect(screen.queryByText("执行这个计划吗？")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("实施此计划？")).toBeNull());
     expect(useAppStore.getState().messages.filter(message => message.role === "user")).toHaveLength(2);
   });
 
@@ -201,11 +201,12 @@ describe("Codex Wr completed-plan request", () => {
     await reply(modeCommands()[0], false);
     await waitFor(() => expect(useAppStore.getState().agentMode).toBe("plan"));
     expect(useAppStore.getState().promptDrafts[requestKey]?.planImplementationSettled).not.toBe(true);
-    expect(screen.getByText("执行这个计划吗？")).toBeTruthy();
+    expect(screen.getByText("实施此计划？")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe("无法关闭计划——请重试");
     fireEvent.keyDown(view.container.querySelector("form")!, { key: "Escape" });
     expect(modeCommands()).toHaveLength(2);
     await reply(modeCommands()[1]);
-    await waitFor(() => expect(screen.queryByText("执行这个计划吗？")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("实施此计划？")).toBeNull());
     expect(userCommands()).toEqual([]);
     expect(useAppStore.getState().draft).toBe("原主草稿");
     expect(useAppStore.getState().attachments[0].id).toBe("saved-attachment");

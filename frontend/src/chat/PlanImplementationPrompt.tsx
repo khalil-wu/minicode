@@ -28,7 +28,7 @@ export function pendingPlanImplementation(messages: ChatMessage[], mode: AgentMo
 }
 
 export function PlanImplementationPrompt({ owner, plan }: { owner: string; plan: NonNullable<ReturnType<typeof pendingPlanImplementation>> }) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const request = { conversationId: owner, requestId: `implement-plan:${plan.turnId || plan.messageId}` };
   const saved = useAppStore(state => state.promptDrafts[promptDraftKey(request)]);
   const [responding, setResponding] = useState(false);
@@ -51,7 +51,7 @@ export function PlanImplementationPrompt({ owner, plan }: { owner: string; plan:
       const accepted = await sendChatMessage({ conversationId: owner, agentMode: implement ? "build" : "plan",
         displayContent: content, backendContent: content, quotedMessage: null, awaitAdmission: true });
       if (!accepted) {
-        setError(t("消息发送失败，请重试。"));
+        setError(formatMessage({ id: "implementPlanRequest.submitError" }));
         return;
       }
       settle();
@@ -64,7 +64,7 @@ export function PlanImplementationPrompt({ owner, plan }: { owner: string; plan:
         }
       }
     } catch (reason) {
-      const message = reason instanceof Error && reason.message ? reason.message : t("消息发送失败，请重试。");
+      const message = reason instanceof Error && reason.message ? reason.message : formatMessage({ id: "implementPlanRequest.submitError" });
       setError(message);
       pushToast(message, "error");
     } finally {
@@ -79,20 +79,21 @@ export function PlanImplementationPrompt({ owner, plan }: { owner: string; plan:
       if (switched) {
         settle();
       } else {
-        const message = t("planImplementation.dismissError");
+        const message = formatMessage({ id: "implementPlanRequest.dismissError" });
         setError(message);
         pushToast(message, "error");
       }
     } catch (reason) {
-      const message = reason instanceof Error && reason.message ? reason.message : t("planImplementation.dismissError");
+      const message = reason instanceof Error && reason.message ? reason.message : formatMessage({ id: "implementPlanRequest.dismissError" });
       setError(message);
       pushToast(message, "error");
     } finally {
       setResponding(false);
     }
   };
-  return <RequestInputPanel questions={[{ id: "implementation", question: t("执行这个计划吗？"), isOther: true,
-    options: [{ id: "implement-plan", label: t("是的，执行这个计划") }] }]}
+  return <RequestInputPanel questions={[{ id: "implementation", question: formatMessage({ id: "implementPlanRequest.prompt" }), isOther: true,
+    otherPlaceholder: formatMessage({ id: "implementPlanRequest.revise" }),
+    options: [{ id: "implement-plan", label: formatMessage({ id: "implementPlanRequest.option.implement" }) }] }]}
     initialDraft={saved?.userInputDraft} responding={responding} error={error}
     onDraftChange={userInputDraft => useAppStore.getState().updatePromptDraft(request, { userInputDraft })}
     onSubmit={answers => void answer(answers)} onCancel={() => void dismiss()} />;
