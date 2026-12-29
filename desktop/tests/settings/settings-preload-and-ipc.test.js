@@ -72,7 +72,13 @@ test("settings preload reaches native ownership and isolated data consumers", as
   assert.equal(selected.note, "Bridge multiline\nnote");
   assert.equal(fs.readFileSync(path.join(directory, "personal.enc"), "utf8").includes("fixture-password"), false);
   assert.throws(() => handlers.get("minicode:browserPersonalData:getPassword")({ sender: contents, senderFrame: {} }, { id: listed.items[0].id }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
-  await runtime.desktop.browserPersonalData.setAutofillSettings({ passwordAutofillEnabled: false });
+  assert.deepEqual(await runtime.desktop.browserPersonalData.getContactSettings(), {
+    available: true, contactAutofillEnabled: true, contacts: [],
+  });
+  assert.throws(() => handlers.get("minicode:browserPersonalData:listContacts")({ sender: contents, senderFrame: {} }, { includeSettings: true }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  assert.deepEqual(await runtime.desktop.browserPersonalData.setAutofillSettings({ passwordAutofillEnabled: false }), {
+    available: true, passwordAutofillEnabled: false, contactAutofillEnabled: true,
+  });
   assert.equal((await runtime.desktop.browserPersonalData.listPasswords()).passwordAutofillEnabled, false);
   const removal = await runtime.desktop.browserPersonalData.removePassword({ id: listed.items[0].id });
   assert.equal((await runtime.desktop.browserPersonalData.listPasswords()).items.length, 0);
