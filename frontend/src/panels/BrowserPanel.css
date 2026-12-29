@@ -1116,7 +1116,6 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-comment-anchor-chip button { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0; display: inline-flex; }
 .mc-browser-comment-preview { display: flex; align-items: center; gap: 8px; }
 .mc-browser-comment-preview img { max-height: 72px; border-radius: 6px; border: 1px solid var(--border-subtle); }
-.mc-browser-comment-session textarea { width: 100%; padding: 6px 8px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-page); color: var(--text-primary); font: inherit; resize: vertical; }
 .mc-browser-comment-session-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .mc-browser-comment-saved-list { display: flex; flex-direction: column; gap: 6px; max-height: 140px; overflow-y: auto; }
 .mc-browser-comment-saved-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-page); }
