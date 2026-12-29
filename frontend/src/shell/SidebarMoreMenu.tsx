@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ContextMenu } from "../components/ContextMenu";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { SidebarMoreIcon, SidebarScheduledIcon } from "./SidebarDestinationIcons";
@@ -9,14 +9,15 @@ type MenuFocus = "first" | "last" | "preserve";
 // BwGo.eB → G6yb. Hovering previews the destinations without taking focus
 // from the editor. A click or keyboard gesture commits keyboard navigation.
 export function SidebarMoreMenu({
-  label, scheduledLabel, active, unread, onScheduled, onScheduledContextMenu,
+  label, scheduledLabel, active, unread, contextMenuOpen, onScheduled, onScheduledContextMenu,
 }: {
   label: string;
   scheduledLabel: string;
   active: boolean;
   unread: boolean;
+  contextMenuOpen: boolean;
   onScheduled: () => void;
-  onScheduledContextMenu: (event: MouseEvent<HTMLButtonElement>) => void;
+  onScheduledContextMenu: (anchor: HTMLButtonElement, x: number, y: number) => void;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
@@ -28,13 +29,30 @@ export function SidebarMoreMenu({
     clearTimer();
     setFocus(null);
   };
+  const showContextMenu = (x: number, y: number) => {
+    const anchor = trigger.current;
+    if (!anchor) return;
+    close();
+    anchor.focus({ preventScroll: true });
+    onScheduledContextMenu(anchor, x, y);
+  };
   const badge = unread ? <span className="mc-sidebar-unread-dot" aria-hidden="true" /> : undefined;
 
   return <div
     className="mc-sidebar-more"
+    onKeyDownCapture={event => {
+      const target = event.target;
+      if (!(target instanceof HTMLButtonElement) || target.getAttribute("role") !== "menuitem"
+        || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || isImeComposingEvent(event)
+        || !(event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const bounds = target.getBoundingClientRect();
+      showContextMenu(bounds.left, bounds.bottom);
+    }}
     onPointerEnter={event => {
       clearTimer();
-      if (event.pointerType === "mouse" && !event.buttons && !focus) {
+      if (event.pointerType === "mouse" && !event.buttons && !focus && !contextMenuOpen) {
         timer.current = window.setTimeout(() => setFocus("preserve"), 200);
       }
     }}
@@ -93,9 +111,8 @@ export function SidebarMoreMenu({
         rightIcon: badge,
         onClick: onScheduled,
         onContextMenu: event => {
-          close();
-          trigger.current?.focus({ preventScroll: true });
-          onScheduledContextMenu(event);
+          event.preventDefault();
+          showContextMenu(event.clientX, event.clientY);
         },
       }]}
     />}

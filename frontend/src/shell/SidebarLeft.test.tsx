@@ -221,11 +221,27 @@ describe("SidebarLeft session status", () => {
       expect(panel.inert).toBe(false);
       expect(row.isConnected).toBe(false);
       const read = screen.getByRole("menuitem", { name: "全部标记为已读" });
-      expect(read).toHaveProperty("disabled", true);
+      expect(read).toHaveProperty("disabled", false);
       await act(async () => { fireEvent.keyDown(read, { key: "Escape" }); });
       expect(read.isConnected).toBe(false);
       expect(panel.inert).toBe(true);
       expect(useAppStore.getState().leftSidebarWidth).toBe(0);
+    });
+
+    it.each(["ContextMenu", "F10"])("opens Scheduled actions at the item edge with %s", key => {
+      render(<SidebarLeft />);
+      move(1);
+      const more = screen.getByRole("button", { name: "更多" });
+      fireEvent.keyDown(more, { key: "ArrowUp" });
+      const scheduled = screen.getByRole("menuitem", { name: "定时任务" });
+      fireEvent.keyDown(scheduled, { key, shiftKey: key === "F10", altKey: true });
+      expect(scheduled.isConnected).toBe(true);
+      fireEvent.keyDown(scheduled, { key, shiftKey: key === "F10" });
+      expect(scheduled.isConnected).toBe(false);
+      const action = screen.getByRole("menuitem", { name: "全部标记为已读" });
+      fireEvent.keyDown(action, { key: "Escape" });
+      expect(more).toBe(document.activeElement);
+      expect(action.isConnected).toBe(false);
     });
 
     it("resizes and resets the floating width without moving or pinning the workspace", () => {

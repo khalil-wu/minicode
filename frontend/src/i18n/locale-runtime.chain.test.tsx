@@ -120,6 +120,10 @@ it("resolves desktop sidebar headings from the catalog with matching Chinese and
   const fr = await loadLocaleMessages(findLocaleCatalog("fr-FR")!);
   for (const [id, english, chinese, french] of [
     ["sidebarElectron.projectsNavLink", "Projects", "项目", "Projets"],
+    ["sidebarCustomization.moreDestinations", "More", "更多", "Plus"],
+    ["sidebarElectron.inboxRouteNavLink", "Scheduled", "定时任务", "Planifié"],
+    ["sidebarElectron.automationsMarkAllRead", "Mark all as read", "全部标记为已读", "Tout marquer comme lu"],
+    ["sidebarElectron.skillsAppsRouteNavLink", "Plugins", "插件", "Plugins"],
     ["sidebarElectron.connectionsNavLink", "Connections", "连接", "Connexions"],
     ["sidebarElectron.chatGptWork.recents", "Recents", "最近", "Récents"],
     ["sidebarElectron.pinnedThreads", "Pinned", "置顶", "Épinglés"],
