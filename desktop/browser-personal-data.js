@@ -145,7 +145,15 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     removedPasswords.splice(index, 1);
     return { id: record.id, origin: record.origin, username: record.username };
   }
-  function listContacts() { return load().contacts.map(item => ({ ...item })); }
+  function listContacts(options) {
+    // A settings read authorizes the snapshot and its toggle together. Do not
+    // read the password directory or probe the keychain a second time.
+    const includeSettings = options?.includeSettings === true;
+    const current = load({ optional: includeSettings });
+    if (!current) return { available: false, contactAutofillEnabled: false, contacts: [] };
+    const contacts = current.contacts.map(item => ({ ...item }));
+    return includeSettings ? { available: true, contactAutofillEnabled: current.contactAutofillEnabled, contacts } : contacts;
+  }
   function saveContact(raw) {
     const now = Date.now();
     const record = { id: raw.id || randomUUID() };

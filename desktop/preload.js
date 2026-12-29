@@ -402,6 +402,7 @@ const runtimeConfig = {
       removePassword: request => ipcRenderer.invoke("minicode:browserPersonalData:removePassword", request),
       undoRemovePassword: request => ipcRenderer.invoke("minicode:browserPersonalData:undoRemovePassword", request),
       listContacts: () => ipcRenderer.invoke("minicode:browserPersonalData:listContacts"),
+      getContactSettings: () => ipcRenderer.invoke("minicode:browserPersonalData:listContacts", { includeSettings: true }),
       saveContact: request => ipcRenderer.invoke("minicode:browserPersonalData:saveContact", request),
       removeContact: request => ipcRenderer.invoke("minicode:browserPersonalData:removeContact", request),
       setAutofillSettings: patch => ipcRenderer.invoke("minicode:browserPersonalData:setAutofillSettings", patch),

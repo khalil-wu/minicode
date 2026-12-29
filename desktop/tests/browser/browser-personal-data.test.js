@@ -122,6 +122,35 @@ test("empty contact cleanup and passive autofill queries skip every secure stora
   assert.deepEqual(calls, ["probe", "backend"]);
 });
 
+test("contact settings use one authorized snapshot without reading password metadata", t => {
+  let allowed = true;
+  let probes = 0;
+  const options = { includeSettings: true };
+  const { store, filePath, reopen } = fixture(t, {
+    isEncryptionAvailable() { probes++; return allowed; },
+  });
+  assert.deepEqual(store.listContacts(options), { available: true, contactAutofillEnabled: true, contacts: [] });
+  assert.equal(probes, 1);
+  assert.equal(fs.existsSync(filePath), false);
+  store.savePassword({ origin: "https://unrelated.test", username: "private", password: "secret" });
+  store.saveContact(contact);
+  store.setAutofillSettings({ contactAutofillEnabled: false });
+  const records = store.listContacts();
+  const reopened = reopen();
+  probes = 0;
+  const result = reopened.listContacts(options);
+  assert.deepEqual(result, { available: true, contactAutofillEnabled: false, contacts: records });
+  assert.equal(probes, 1);
+  result.contacts[0].fullName = "Do not mutate the store";
+  allowed = false;
+  assert.deepEqual(reopened.listContacts(options), { available: false, contactAutofillEnabled: false, contacts: [] });
+  assert.equal(probes, 2);
+  assert.throws(() => reopened.listContacts(), /secure storage is unavailable/);
+  allowed = true;
+  assert.deepEqual(reopened.listContacts(options).contacts, records);
+  assert.equal(probes, 4);
+});
+
 test("permission to clear contacts is independent of records and never decrypts data just to render a summary", t => {
   let allowed = true;
   let probes = 0;
@@ -162,6 +191,7 @@ test("unavailable or plaintext OS storage never writes a personal-data file", t 
     assert.equal(store.listPasswords().available, false);
     assert.throws(() => store.savePassword({ origin: "https://example.test", username: "user", password: "secret" }), /secure storage is unavailable/);
     assert.throws(() => store.listContacts(), /secure storage is unavailable/);
+    assert.deepEqual(store.listContacts({ includeSettings: true }), { available: false, contactAutofillEnabled: false, contacts: [] });
     assert.equal(fs.existsSync(filePath), false);
   }
 });
@@ -171,6 +201,7 @@ test("an unreadable encrypted store preserves the file and surfaces the error", 
   const corrupt = JSON.stringify({ version: 1, encrypted: Buffer.from("invalid cipher").toString("base64") });
   fs.writeFileSync(filePath, corrupt);
   assert.throws(() => store.listPasswords());
+  assert.throws(() => store.listContacts({ includeSettings: true }));
   assert.throws(() => store.saveContact(contact));
   assert.equal(fs.readFileSync(filePath, "utf8"), corrupt);
 });
