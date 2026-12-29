@@ -3,6 +3,7 @@
 const { BrowserWindow, WebContentsView, app, clipboard, dialog, ipcMain, session, shell, Menu } = require("electron");
 const net = require("node:net");
 const { EventEmitter } = require("node:events");
+const { pipeline } = require("node:stream/promises");
 const dns = require("node:dns").promises;
 const fs = require("node:fs");
 const path = require("node:path");
@@ -1292,6 +1293,12 @@ function saveBrowserSettings(settings) {
   atomicWriteTextSync(settingsPath(), `${JSON.stringify(settings, null, 2)}\n`);
   if (canonicalJson(permissionDocument(browserSettings)) !== canonicalJson(permissionDocument(settings))) browserUseSessionGrants.clear();
   browserSettings = settings;
+  if (heldDownloads.size) {
+    const policy = readSitePolicy();
+    for (const held of heldDownloads) {
+      if (held.getSavePath() && effectiveSiteSetting(held.origin, "automaticDownloads", policy) === "block") held.cancel();
+    }
+  }
   const requirements = getBrowserUseRequirements();
   const extensionsEnabled = Boolean(browserSettings.managedExtensions?.some(item => item.enabled !== false));
   for (const window of getMainWindows()) {
@@ -2933,40 +2940,74 @@ function deliverBrowserResponse(entry, details, callback, response) {
 // in a private directory until the original document receives permission.
 const heldDownloads = new Set();
 
-function holdBrowserDownload(item) {
+function holdBrowserDownload(item, origin) {
   const filename = item.getFilename();
   const url = item.getURL();
   const mime = item.getMimeType?.() ?? "";
   const directory = fs.mkdtempSync(path.join(app.getPath("temp"), ".mc-pending-download-"));
   const payload = path.join(directory, "payload");
   let destination = "", state = "progressing", received = 0, total = 0;
-  let buffered = false, finished = false;
+  let buffered = false, finished = false, copying = null, staging = null;
   const cleanup = () => {
+    if (staging) {
+      try {
+        fs.rmSync(path.join(staging, "payload"), { force: true });
+        fs.rmdirSync(staging);
+        staging = null;
+      } catch (error) {
+        // A cancelled stream may still own its descriptor. Retry after close.
+        if (!copying) appendDesktopLog(`[desktop] staged download cleanup failed: ${error.code}`);
+      }
+    }
     try { fs.rmSync(directory, { recursive: true, force: true }); }
-    catch (error) { appendDesktopLog(`[desktop] temporary download cleanup failed: ${error.code}`); }
+    catch (error) {
+      if (!copying) appendDesktopLog(`[desktop] temporary download cleanup failed: ${error.code}`);
+    }
   };
   const finish = result => {
     if (finished) return;
     finished = true;
     state = result;
     heldDownloads.delete(held);
+    copying?.abort();
     cleanup();
     held.emit("done", {}, result);
   };
-  const publish = () => {
-    // Link without replacing an existing target. If the user chose another
-    // volume, copy exclusively and keep the UI responsive for large files.
+  const copyToDestinationVolume = async () => {
+    // Never stream into the public filename. Cancel, shutdown, a full disk or
+    // a newly occupied destination can all race the asynchronous copy.
+    let result = "interrupted";
     try {
-      fs.linkSync(payload, destination);
-      finish("completed");
+      staging = fs.mkdtempSync(path.join(path.dirname(destination), ".mc-download-"));
+      const stagedFile = path.join(staging, "payload");
+      copying = new AbortController();
+      await pipeline(fs.createReadStream(payload), fs.createWriteStream(stagedFile, { flags: "wx", mode: 0o600 }),
+        { signal: copying.signal });
+      if (finished) return;
+      // A target without exclusive link support must fail closed. A rename
+      // could replace a file created since the user chose this destination.
+      fs.linkSync(stagedFile, destination);
+      result = "completed";
     } catch (error) {
-      if (!["EXDEV", "ENOTSUP", "EPERM"].includes(error.code)) { finish("interrupted"); return; }
-      fs.copyFile(payload, destination, fs.constants.COPYFILE_EXCL, error => finish(error ? "interrupted" : "completed"));
+      if (!finished) appendDesktopLog(`[desktop] download transfer interrupted: ${error.code}`);
+    } finally {
+      copying = null;
+      if (finished) cleanup(); else finish(result);
     }
+  };
+  const publish = () => {
+    try { fs.linkSync(payload, destination); }
+    catch (error) {
+      if (["EXDEV", "ENOTSUP", "EPERM"].includes(error.code)) void copyToDestinationVolume();
+      else finish("interrupted");
+      return;
+    }
+    finish("completed");
   };
   // Expose only the chosen destination to the regular download record, actions
   // and progress events, even if Chromium already released the native item.
   const held = Object.assign(new EventEmitter(), {
+    origin,
     getFilename: () => filename,
     getURL: () => url,
     getMimeType: () => mime,
@@ -3018,7 +3059,7 @@ function holdBrowserDownload(item) {
 }
 
 function promptAutomaticDownloads(entry, item, origin) {
-  const held = holdBrowserDownload(item);
+  const held = holdBrowserDownload(item, origin);
   let request;
   const retire = () => request?.cancel();
   held.once("done", retire);

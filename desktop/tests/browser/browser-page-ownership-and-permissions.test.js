@@ -3260,6 +3260,68 @@ test("automatic downloads clean buffered items on timeout or close and preserve 
   assert.equal(fs.existsSync(path.join(directory, "closed.txt")), false);
 });
 
+for (const outcome of ["complete", "cancel", "revoke", "quit", "collision", "disk-full", "link-denied"]) {
+  test(`automatic downloads stage cross-volume copies until final publication (${outcome})`, async t => {
+    const h = permissionWindows();
+    t.after(() => h.manager.disposeAll());
+    const directory = makeTestDirectory(path.join(os.tmpdir(), "mc-publish-"));
+    const target = path.join(directory, "report.txt");
+    h.manager.setBrowserSettings({ downloadDirectory: directory });
+    h.manager.setPermissionPromptMode(101, "inline");
+    await h.manager.create({ ...h.source, url: "https://site.example/app" });
+    h.show(h.source);
+    const contents = h.views[0].webContents;
+    browserDownload(h, contents, "first.txt");
+    const { item } = browserDownload(h, contents, "report.txt");
+    const payload = item.getSavePath();
+    fs.writeFileSync(payload, "approved content");
+    item.emit("done", {}, "completed");
+
+    // Simulate a second volume without writing outside the isolated test root.
+    // Hold the source stream open to exercise revocation and output races.
+    const { PassThrough } = require("node:stream");
+    const { createReadStream, createWriteStream, linkSync } = fs;
+    const input = new PassThrough();
+    let output;
+    t.mock.method(fs, "linkSync", (from, to) => {
+      if (from === payload) throw Object.assign(new Error("other volume"), { code: "EXDEV" });
+      if (outcome === "link-denied") throw Object.assign(new Error("links disabled"), { code: "ENOTSUP" });
+      return linkSync(from, to);
+    });
+    t.mock.method(fs, "createReadStream", (file, options) => file === payload ? input : createReadStream(file, options));
+    t.mock.method(fs, "createWriteStream", (...args) => (output = createWriteStream(...args)));
+    const { requestId } = h.events.filter(event => event.type === "permission-requested").at(-1);
+    assert.equal(h.manager.respondGuestPermission({ requestId, decision: "allow-once" }, 101).handled, true);
+    await new Promise(setImmediate);
+    assert.ok(output, "a cancellable transfer must be used for another volume");
+    const closed = new Promise(resolve => output.once("close", () => setImmediate(resolve)));
+    if (output.pending) await require("node:events").once(output, "open");
+    input.write("approved ");
+    assert.equal(path.dirname(path.dirname(output.path)), directory);
+    assert.equal(fs.existsSync(target), false, "the final filename must remain absent during the copy");
+    const { id } = h.manager.listDownloads()[0];
+    if (outcome === "collision") fs.writeFileSync(target, "original", { flag: "wx" });
+    if (outcome === "cancel") await h.manager.runDownloadAction({ action: "cancel", id });
+    if (outcome === "quit") h.manager.disposeAll();
+    if (outcome === "revoke") {
+      h.manager.setSitePolicy({ origin: "https://other.example", category: "automaticDownloads", setting: "block" });
+      assert.equal(input.destroyed, false);
+      h.manager.setSitePolicy({ origin: "https://site.example", category: "automaticDownloads", setting: "block" });
+    }
+    if (outcome === "disk-full") output.destroy(Object.assign(new Error("disk full"), { code: "ENOSPC" }));
+    const cancelled = ["quit", "cancel", "revoke"].includes(outcome);
+    if (cancelled) assert.equal(input.destroyed, true);
+    if (!input.destroyed) input.end("content");
+    await closed;
+    const saved = outcome === "complete" || outcome === "collision";
+    assert.deepEqual(fs.readdirSync(directory), saved ? ["report.txt"] : []);
+    if (saved) assert.equal(fs.readFileSync(target, "utf8"), outcome === "complete" ? "approved content" : "original");
+    assert.equal(fs.existsSync(path.dirname(payload)), false);
+    if (outcome !== "quit") assert.equal(h.manager.listDownloads().find(record => record.id === id).state,
+      cancelled ? "cancelled" : outcome === "complete" ? "completed" : "interrupted");
+  });
+}
+
 test("automatic downloads follow the exact page through a handoff and settle a paused burst only once", async t => {
   const h = permissionWindows();
   t.after(() => h.manager.disposeAll());
