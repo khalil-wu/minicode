@@ -30,6 +30,7 @@ function preparePackagedMacPty(resources, arch) {
 module.exports = async context => {
   if (context.electronPlatformName === "darwin") {
     const resources = path.join(context.appOutDir, context.packager.appInfo.productFilename + ".app", "Contents", "Resources");
+    require("./prepare-mac-icon").verifyPackagedMacIcon(context.packager, resources);
     const arch = resolveMacTargetArch(context.arch, require("builder-util").Arch);
     for (const target of arch === "universal" ? ["arm64", "x64"] : [arch]) preparePackagedMacPty(resources, target);
   }

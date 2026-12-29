@@ -152,6 +152,7 @@ module.exports = async context => {
     // Windows embedded Python distribution cannot run the packaged sidecar.
     require("node:child_process").execFileSync(process.env.MINICODE_PYTHON || "python3",
       ["-B", path.join(__dirname, "verify-macos-backend.py")], { stdio: "inherit" });
+    await require("./prepare-mac-icon").prepareMacIcon(context.packager);
   }
   const { Arch: AppServerArch } = require("builder-util");
   const { hostTarget, validateRuntime } = require("./prepare-app-server-runtime");

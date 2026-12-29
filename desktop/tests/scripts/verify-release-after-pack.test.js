@@ -13,6 +13,7 @@ const { preparePackagedMacPty } = require("../../scripts/verify-release-after-pa
 const { prepareWindowsCodeMode, verifyCodeModeRuntime } = require("../../scripts/prepare-code-mode-runtime");
 const { isWindowsOnlyResource } = require("../../scripts/verify-release-before-pack");
 const { resolveSwiftCompiler } = require("../../scripts/compile-swift-helper");
+const { makeMacIcon, prepareMacIcon, verifyPackagedMacIcon } = require("../../scripts/prepare-mac-icon");
 const reference = require("../../source-app-server-runtime.json");
 const { build } = require("../../package.json");
 const { desktopRoot } = require("../support/desktop");
@@ -258,6 +259,64 @@ test("electron-builder keeps the active PTY binary and helper without broadening
     assert.equal(packaged(".env"), false);
     assert.equal(packaged("native-app-server-runtime/other/runtime.json"), false);
   }
+});
+
+test("the default macOS app icon reuses the ICO PNGs at native dimensions", () => {
+  const ico = fs.readFileSync(path.join(desktopRoot, "build/icon.ico"));
+  const png = fs.readFileSync(path.join(desktopRoot, "build/icon.png"));
+  const icon = makeMacIcon(ico, png);
+  assert.equal(icon.toString("ascii", 0, 4), "icns");
+  assert.equal(icon.readUInt32BE(4), icon.length);
+  const slots = {};
+  for (let offset = 8; offset < icon.length;) {
+    const type = icon.toString("ascii", offset, offset + 4);
+    const length = icon.readUInt32BE(offset + 4);
+    assert.ok(length > 8 && offset + length <= icon.length);
+    const frame = icon.subarray(offset + 8, offset + length);
+    assert.ok(ico.includes(frame));
+    slots[type] = frame.readUInt32BE(16);
+    assert.equal(slots[type], frame.readUInt32BE(20));
+    if (slots[type] === 256) assert.deepEqual(frame, png);
+    offset += length;
+  }
+  assert.deepEqual(slots, { ic11: 32, ic12: 64, ic13: 256, ic07: 128, ic08: 256 });
+  assert.throws(() => makeMacIcon(ico.subarray(0, 12), png), /directory/);
+  assert.throws(() => makeMacIcon(ico.subarray(0, -1), png), /Invalid MiniCode ICO frame/);
+  assert.throws(() => makeMacIcon(ico, png.subarray(1)), /differs/);
+});
+
+test("macOS packaging uses a disposable native icon and verifies the copy after packing", async t => {
+  const { TmpDir } = require("builder-util");
+  const { PlatformPackager } = require("app-builder-lib/out/platformPackager");
+  const { convertIcon } = require("app-builder-lib/out/util/iconConverter");
+  const tempDirManager = new TmpDir("app icon");
+  const config = structuredClone(build);
+  const mac = { config, platformSpecificBuildOptions: config.mac, info: { tempDirManager },
+    getTempFile: PlatformPackager.prototype.getTempFile };
+  const resources = fs.mkdtempSync(path.join(os.tmpdir(), "packaged-icon-"));
+  t.after(() => fs.rmSync(resources, { recursive: true, force: true }));
+  try {
+    await Promise.all([prepareMacIcon(mac), prepareMacIcon(mac)]);
+    const file = config.mac.icon;
+    assert.equal(config.icon, "build/icon.ico");
+    assert.deepEqual(config.win, build.win);
+    const result = await convertIcon({ sources: [file], roots: [desktopRoot], fallbackSources: [],
+      format: "icns", outDir: resources });
+    assert.equal(result.isFallback, false);
+    assert.equal(result.icons[0].file, file);
+    const copy = path.join(resources, "icon.icns");
+    fs.copyFileSync(file, copy);
+    verifyPackagedMacIcon(mac, resources);
+    fs.appendFileSync(copy, "unexpected");
+    assert.throws(() => verifyPackagedMacIcon(mac, resources), /differs/);
+  } finally {
+    await tempDirManager.cleanup();
+  }
+  assert.equal(fs.existsSync(config.mac.icon), false);
+  const explicit = { config: build, platformSpecificBuildOptions: { icon: "custom.icns" } };
+  await prepareMacIcon(explicit);
+  assert.equal(explicit.platformSpecificBuildOptions.icon, "custom.icns");
+  verifyPackagedMacIcon(explicit, resources);
 });
 
 test("the macOS PTY gate requires an unpacked pair, fixes the packaged mode and refuses shared files", {
