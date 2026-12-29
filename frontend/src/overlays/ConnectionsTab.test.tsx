@@ -152,9 +152,9 @@ describe("remote host catalog and overlapping operations", () => {
     fireEvent.click(dialog.getByRole("button", { name: "添加" }));
     await waitFor(() => expect(api.connect).toHaveBeenCalledTimes(2));
     await act(async () => second.reject(new Error("unreachable")));
-    expect(screen.getByRole("alert").textContent).toBe("已保存 beta，但无法通过 SSH 连接");
+    expect(screen.getByRole("alert").textContent).toBe("已保存 beta，但未能通过 SSH 连接");
     await act(async () => first.resolve());
-    expect(screen.getByRole("alert").textContent).toBe("已保存 beta，但无法通过 SSH 连接");
+    expect(screen.getByRole("alert").textContent).toBe("已保存 beta，但未能通过 SSH 连接");
   });
 });
 
@@ -277,7 +277,7 @@ describe("desktop remote connection controls", () => {
     const { container } = render(<ConnectionsTab active />);
     await screen.findByText("Production");
     expect(container.querySelector(".remote-connection-row > svg")).toHaveProperty("style.color", "rgb(146, 79, 247)");
-    fireEvent.click(screen.getByRole("button", { name: "Production的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Production 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     expect(screen.getByRole("dialog", { name: "Production" }).querySelector(".remote-connection-details-marker > svg")).toHaveProperty("style.color", "rgb(146, 79, 247)");
     fireEvent.click(screen.getByRole("button", { name: "编辑连接" }));
@@ -307,13 +307,13 @@ describe("desktop remote connection controls", () => {
     api.onChanged.mockImplementationOnce(handler => { changed = handler; return () => {}; });
     const { container } = render(<ConnectionsTab active />);
     await screen.findByText("Zulu SSH");
-    const names = () => screen.getAllByRole("button", { name: /的连接操作$/ }).map(button => button.getAttribute("aria-label"));
-    expect(names()).toEqual(["Alpha SSH的连接操作", "Zulu SSH的连接操作"]);
+    const names = () => screen.getAllByRole("button", { name: / 操作$/ }).map(button => button.getAttribute("aria-label"));
+    expect(names()).toEqual(["Alpha SSH 操作", "Zulu SSH 操作"]);
     act(() => changed(connections.map(connection => connection.id === "z-ssh" ? { ...connection, displayName: "Aardvark SSH" } : connection)));
-    expect(names()).toEqual(["Aardvark SSH的连接操作", "Alpha SSH的连接操作"]);
+    expect(names()).toEqual(["Aardvark SSH 操作", "Alpha SSH 操作"]);
     fireEvent.click(screen.getByRole("button", { name: "WSL", exact: true }));
     await screen.findByText("Aardvark distro");
-    expect(names()).toEqual(["Alpha WSL的连接操作", "Zulu WSL的连接操作"]);
+    expect(names()).toEqual(["Alpha WSL 操作", "Zulu WSL 操作"]);
     expect([...container.querySelectorAll(".remote-connection-row .settings-row-title")].map(row => row.textContent))
       .toEqual(["Aardvark distro", "Alpha WSL", "Zulu WSL"]);
     const discovered = screen.getByText("Aardvark distro").closest(".remote-connection-row") as HTMLElement;
@@ -323,7 +323,7 @@ describe("desktop remote connection controls", () => {
     expect(api.open).toHaveBeenCalledExactlyOnceWith(api.save.mock.calls[0][0].id);
     fireEvent.click(screen.getByRole("button", { name: "SSH", exact: true }));
     expect(screen.queryByText("Aardvark distro")).toBeNull();
-    expect(names()).toEqual(["Aardvark SSH的连接操作", "Alpha SSH的连接操作"]);
+    expect(names()).toEqual(["Aardvark SSH 操作", "Alpha SSH 操作"]);
     expect(connections.map(connection => connection.displayName)).toEqual(["Zulu SSH", "Alpha SSH", "Zulu WSL", "Alpha WSL"]);
   });
 
@@ -613,7 +613,7 @@ describe("desktop remote connection controls", () => {
     api.list.mockResolvedValue([{ id: "alias-owner", kind: "ssh", source: "discovered", alias: "prod", sshHost: "alice@prod.internal", sshPort: 2222, identity: "/keys/prod", displayName: "Production", status: "disconnected" }]);
     render(<ConnectionsTab active />);
     await screen.findByText("Production");
-    fireEvent.click(screen.getByRole("button", { name: "Production的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Production 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     fireEvent.click(screen.getByRole("button", { name: "编辑连接" }));
     expect((screen.getByLabelText("别名") as HTMLInputElement).disabled).toBe(true);
@@ -631,7 +631,7 @@ describe("desktop remote connection controls", () => {
     api.list.mockResolvedValue([{ id: "legacy-owner", kind: "ssh", sshHost: "alice@legacy", sshPort: 2222, identity: "/keys/legacy", displayName: "Legacy", status: "disconnected" }]);
     render(<ConnectionsTab active />);
     await screen.findByText("Legacy");
-    fireEvent.click(screen.getByRole("button", { name: "Legacy的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Legacy 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     fireEvent.click(screen.getByRole("button", { name: "编辑连接" }));
     fireEvent.change(screen.getByLabelText("显示名称"), { target: { value: "Legacy renamed" } });
@@ -647,7 +647,7 @@ describe("desktop remote connection controls", () => {
     await screen.findByText("Production");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText("/keys/prod")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Production的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Production 操作" }));
     expect(screen.queryByRole("menuitem", { name: "编辑连接" })).toBeNull();
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     const dialog = screen.getByRole("dialog", { name: "Production" });
@@ -667,7 +667,7 @@ describe("desktop remote connection controls", () => {
     api.list.mockResolvedValue([{ id: "manual-owner", kind: "ssh", source: "manual", sshHost: "alice@manual", sshPort: null, identity: null, appServerVersion: "stale-version", displayName: "Manual", status: "disconnected" }]);
     render(<ConnectionsTab active />);
     await screen.findByText("Manual");
-    fireEvent.click(screen.getByRole("button", { name: "Manual的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Manual 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     const dialog = screen.getByRole("dialog", { name: "Manual" });
     expect(within(dialog).getAllByText("—")).toHaveLength(2);
@@ -683,7 +683,7 @@ describe("desktop remote connection controls", () => {
     const newer = deferred<{ valid: boolean; normalizedPath: string }>();
     api.validatePath.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
     render(<ConnectionsTab active />);
-    fireEvent.click(await screen.findByRole("button", { name: "Build server的连接操作" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Build server 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     const detail = within(screen.getByRole("dialog", { name: "Build server" }));
     const input = detail.getByLabelText("远程项目路径校验");
@@ -712,7 +712,7 @@ describe("desktop remote connection controls", () => {
     const pending = deferred<{ valid: boolean }>();
     api.validatePath.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ valid: false, code: "connect_first" });
     render(<ConnectionsTab active />);
-    fireEvent.click(await screen.findByRole("button", { name: "Remote的连接操作" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remote 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     const update = api.onChanged.mock.calls[0][0];
     const detail = within(screen.getByRole("dialog", { name: "Remote" }));
@@ -735,7 +735,7 @@ describe("desktop remote connection controls", () => {
     api.list.mockResolvedValue([connection]);
     render(<ConnectionsTab active />);
     await screen.findByText("Live");
-    fireEvent.click(screen.getByRole("button", { name: "Live的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Live 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     const dialog = screen.getByRole("dialog", { name: "Live" });
     expect(within(dialog).queryByText("版本")).toBeNull();
@@ -752,7 +752,7 @@ describe("desktop remote connection controls", () => {
     render(<ConnectionsTab active />);
     fireEvent.click(screen.getByRole("button", { name: "WSL" }));
     await screen.findByText("Work Linux");
-    fireEvent.click(screen.getByRole("button", { name: "Work Linux的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Work Linux 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     const dialog = screen.getByRole("dialog", { name: "Work Linux" });
     expect(within(dialog).getByText("发行版")).toBeTruthy();
@@ -766,7 +766,7 @@ describe("desktop remote connection controls", () => {
     api.list.mockResolvedValue([{ id: "connected-owner", kind: "ssh", source: "discovered", alias: "prod", sshHost: "actual.internal", displayName: "Connected", status: "connected", appServerVersion: "0.2.0" }]);
     render(<ConnectionsTab active />);
     await screen.findByText("Connected");
-    fireEvent.click(screen.getByRole("button", { name: "Connected的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connected 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     const edit = screen.getByRole("button", { name: "编辑连接" }) as HTMLButtonElement;
     expect(edit.disabled).toBe(false);
@@ -782,7 +782,7 @@ describe("desktop remote connection controls", () => {
     render(<ConnectionsTab active />);
     await screen.findByText("Build server");
     fireEvent.click(screen.getByRole("button", { name: "连接" }));
-    fireEvent.click(screen.getByRole("button", { name: "Build server的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Build server 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     const edit = screen.getByRole("button", { name: "编辑连接" }) as HTMLButtonElement;
     expect(edit.disabled).toBe(true);
@@ -931,7 +931,7 @@ describe("desktop remote connection controls", () => {
     }]);
     render(<WrappedConnections initialConnections={[]} />);
     await screen.findByText("Team Box");
-    fireEvent.click(screen.getByRole("button", { name: "Team Box的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Team Box 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     const details = await screen.findByRole("dialog", { name: "Team Box" });
     fireEvent.keyDown(details, { key: "Escape", isComposing: true });
@@ -990,7 +990,7 @@ describe("desktop remote connection controls", () => {
     api.list.mockResolvedValue([{ id: "edit-owned", kind: "ssh", source: "manual", sshHost: "owned@127.0.0.1", sshPort: 2222, identity: "/keys/existing_id", displayName: "Editable Box", status: "disconnected" }]);
     render(<ConnectionsTab active />);
     await screen.findByText("Editable Box");
-    fireEvent.click(screen.getByRole("button", { name: "Editable Box的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Editable Box 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     fireEvent.click(screen.getByRole("button", { name: "编辑连接" }));
     const editDialog = await screen.findByRole("dialog", { name: "编辑连接" });
@@ -1104,7 +1104,7 @@ describe("desktop remote connection controls", () => {
       fireEvent.click(within(addDialog).getByRole("button", { name: "保存" }));
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加 SSH 连接" })).toBeNull());
       const pageAlert = await screen.findByRole("alert");
-      expect(pageAlert.textContent).toBe("已保存 Saved Box，但无法通过 SSH 连接");
+      expect(pageAlert.textContent).toBe("已保存 Saved Box，但未能通过 SSH 连接");
       expect(pageAlert.textContent).not.toContain("Connection refused");
     } finally {
       errSpy.mockRestore();
@@ -1159,7 +1159,7 @@ describe("desktop remote connection controls", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加 SSH 连接" })).toBeNull());
 
     // Edit dialog primary Save button & Cancel contract preserved
-    fireEvent.click(screen.getByRole("button", { name: "Build server的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Build server 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     fireEvent.click(screen.getByRole("button", { name: "编辑连接" }));
     const editDialog = await screen.findByRole("dialog", { name: "编辑连接" });
@@ -1201,19 +1201,19 @@ describe("desktop remote connection controls", () => {
       await screen.findByText("Build server");
 
       // Direct removal: no secondary confirm modal, immediate api.remove call.
-      fireEvent.click(screen.getByRole("button", { name: "Build server的连接操作" }));
+      fireEvent.click(screen.getByRole("button", { name: "Build server 操作" }));
       fireEvent.click(await screen.findByRole("menuitem", { name: "移除连接" }));
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(api.remove).toHaveBeenCalledExactlyOnceWith("host-one");
 
       // While removal is in flight, opening the menu keeps "移除连接" disabled.
-      fireEvent.click(screen.getByRole("button", { name: "Build server的连接操作" }));
+      fireEvent.click(screen.getByRole("button", { name: "Build server 操作" }));
       expect((await screen.findByRole("menuitem", { name: "移除连接" }) as HTMLButtonElement).disabled).toBe(true);
       await act(async () => { resolveRemove(); });
 
       // Delete failure with raw EISDIR + path -> concise localized zh-CN error without leaking raw details.
       api.remove.mockRejectedValueOnce(new Error("Error invoking remote method 'minicode:connections:remove': Error: EISDIR: illegal operation on a directory, open '/Users/demo/.minicode/connections.json'"));
-      fireEvent.click(screen.getByRole("button", { name: "Build server的连接操作" }));
+      fireEvent.click(screen.getByRole("button", { name: "Build server 操作" }));
       fireEvent.click(await screen.findByRole("menuitem", { name: "移除连接" }));
       const zhAlert = await screen.findByRole("alert");
       expect(zhAlert.textContent).toBe("无法保存远程连接");
@@ -1255,7 +1255,7 @@ describe("desktop remote connection controls", () => {
     const pausedBadges = screen.getAllByText("SSH 鉴权已暂停");
     expect(pausedBadges).toHaveLength(3);
 
-    fireEvent.click(screen.getByRole("button", { name: "Paused Status Box的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Paused Status Box 操作" }));
     const removeItem = await screen.findByRole("menuitem", { name: "移除连接" }) as HTMLButtonElement;
     expect(removeItem.disabled).toBe(false);
     fireEvent.click(removeItem);
@@ -1363,7 +1363,7 @@ describe("desktop remote connection controls", () => {
     expect(screen.getByText("正在断开…")).toBeTruthy();
 
     // 3. Connected SSH exposes Logout action -> transitions to Login required without fake success
-    fireEvent.click(screen.getByRole("button", { name: "Active SSH的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Active SSH 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "登出" }));
     await waitFor(() => expect(api.logout).toHaveBeenCalledWith("ssh-connected"));
     const loginTriggers = await screen.findAllByRole("button", { name: "需要登录" });
@@ -1378,7 +1378,7 @@ describe("desktop remote connection controls", () => {
     fireEvent.click(within(loginDialog).getByRole("button", { name: "取消" }));
 
     // 4. ConnectionDetails validates remote project path with connect_first and valid feedback
-    fireEvent.click(screen.getByRole("button", { name: "Broken SSH的连接操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "Broken SSH 操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
     const detailsDialog = await screen.findByRole("dialog", { name: "Broken SSH" });
     const pathInput = within(detailsDialog).getByLabelText("远程项目路径校验");

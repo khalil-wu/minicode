@@ -864,8 +864,8 @@ it("guards code-lang and link popover Escape against IME, defaultPrevented, exte
   // Click link to open link popover -> Escape guards IME & restores focus to editor
   const link = view.container.querySelector("a[href='https://example.com']") as HTMLAnchorElement;
   fireEvent.click(link);
-  const linkDialog = await screen.findByRole("dialog", { name: "编辑链接" });
-  const linkText = screen.getByRole("textbox", { name: "链接文本" });
+  const linkDialog = await screen.findByRole("dialog", { name: "链接选项" });
+  const linkText = screen.getByRole("textbox", { name: "文本" });
   linkText.focus();
   const linkImeEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
   Object.defineProperty(linkImeEsc, "isComposing", { value: true });
@@ -875,6 +875,6 @@ it("guards code-lang and link popover Escape against IME, defaultPrevented, exte
   const linkEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
   act(() => { linkText.dispatchEvent(linkEsc); });
   expect(linkEsc.defaultPrevented).toBe(true);
-  expect(screen.queryByRole("dialog", { name: "编辑链接" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "链接选项" })).toBeNull();
   await waitFor(() => expect(document.activeElement).toBe(view.container.querySelector("[data-composer-input]")));
 });

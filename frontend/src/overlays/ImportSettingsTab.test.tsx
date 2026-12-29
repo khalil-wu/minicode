@@ -153,9 +153,9 @@ it("detects compatible local sources and sends only selected detected identities
   const dialog = screen.getByRole("dialog", { name: "选择要导入的内容" });
   expect(within(dialog).queryByRole("checkbox", { name: "技能", exact: true })).toBeNull();
   fireEvent.click(within(dialog).getByRole("button", { name: "展开工具与配置详情" }));
-  fireEvent.click(within(dialog).getByRole("checkbox", { name: "指令", exact: true }));
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "说明", exact: true }));
   fireEvent.click(within(dialog).getByRole("checkbox", { name: "项目", exact: true }));
-  fireEvent.click(within(dialog).getByRole("checkbox", { name: "聊天会话", exact: true }));
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "聊天", exact: true }));
   expect(within(dialog).getByRole("checkbox", { name: "Hook", exact: true })).toHaveProperty("disabled", true);
   fireEvent.pointerEnter(within(dialog).getByRole("button", { name: "将导入的内容 技能" }), { pointerType: "mouse" });
   await waitFor(() => expect(document.querySelector(".settings-import-tooltip")?.textContent).toContain("C:/source/.claude/source-skill → C:/target/source-skill"));
@@ -206,7 +206,7 @@ it("keeps sync unavailable before a successful import and persists its actual co
   fireEvent.click(screen.getByRole("switch", { name: "保持导入同步" }));
   await waitFor(() => expect(screen.getByRole("switch", { name: "保持导入同步" }).getAttribute("aria-checked")).toBe("true"));
   fireEvent.click(screen.getByRole("button", { name: "自定义" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "要同步的内容" })).getByRole("checkbox", { name: "指令" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "要同步的内容" })).getByRole("checkbox", { name: "说明" }));
   fireEvent.click(within(screen.getByRole("dialog", { name: "要同步的内容" })).getByRole("button", { name: "保存" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   const request = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/sync")).at(-1)!;
@@ -257,7 +257,7 @@ it("opens provider selection from the active Import page and keeps each app conn
   fireEvent.click(await screen.findByRole("switch", { name: "Cursor" }));
   fireEvent.click(screen.getByRole("button", { name: "继续" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "工具与配置", exact: true }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "聊天会话", exact: true }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "聊天", exact: true }));
   fireEvent.click(screen.getByRole("button", { name: "导入", exact: true }));
   await waitFor(() => expect(selection).toEqual(["project", "project-settings"]));
   expect(selection).not.toContain(cursor.id);
@@ -540,9 +540,9 @@ it("collapses detection issues behind a localized summary, nests history by cate
   expect(screen.getByText("Imported skill")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "自定义" }));
   const dialog = screen.getByRole("dialog", { name: "要同步的内容" });
-  fireEvent.click(within(dialog).getByRole("switch", { name: "同步全部类别" }));
+  fireEvent.click(within(dialog).getByRole("switch", { name: "同步所有类别" }));
   expect(within(dialog).getByRole("button", { name: "保存" })).toHaveProperty("disabled", false);
-  fireEvent.click(within(dialog).getByRole("switch", { name: "同步全部类别" }));
+  fireEvent.click(within(dialog).getByRole("switch", { name: "同步所有类别" }));
   expect(within(dialog).getByRole("button", { name: "保存" })).toHaveProperty("disabled", false);
   for (const checkbox of within(dialog).getAllByRole("checkbox")) fireEvent.click(checkbox);
   expect(within(dialog).getByRole("alert").textContent).toContain("请至少选择一个类别");
@@ -560,8 +560,8 @@ it("shows sync-save failure inside the open dialog, clears it on edits, and retr
   fireEvent.click(await screen.findByRole("button", { name: "自定义" }));
   const dialog = screen.getByRole("dialog", { name: "要同步的内容" });
   fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
-  expect((await within(dialog).findByRole("alert")).textContent).toBe("无法保存同步偏好设置，请重试");
-  fireEvent.click(within(dialog).getByRole("checkbox", { name: "指令" }));
+  expect((await within(dialog).findByRole("alert")).textContent).toBe("无法保存同步偏好设置。请重试");
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "说明" }));
   expect(within(dialog).queryByRole("alert")).toBeNull();
   fail = false;
   fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
@@ -574,7 +574,7 @@ it("persists future-category selection independently of the current category lis
   connected = true;
   render(<ImportSettingsTab />);
   fireEvent.click(await screen.findByRole("button", { name: "自定义" }));
-  fireEvent.click(screen.getByRole("switch", { name: "同步全部类别" }));
+  fireEvent.click(screen.getByRole("switch", { name: "同步所有类别" }));
   expect(screen.getAllByRole("checkbox").every(input => (input as HTMLInputElement).checked)).toBe(true);
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "保存" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -583,9 +583,9 @@ it("persists future-category selection independently of the current category lis
   const requests = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/sync"));
   expect(requests.map(([, init]) => JSON.parse(init!.body as string).sync_all_categories)).toEqual([true, true]);
   fireEvent.click(screen.getByRole("button", { name: "自定义" }));
-  expect(screen.getByRole("switch", { name: "同步全部类别" }).getAttribute("aria-checked")).toBe("true");
-  fireEvent.click(screen.getByRole("checkbox", { name: "指令" }));
-  expect(screen.getByRole("switch", { name: "同步全部类别" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("switch", { name: "同步所有类别" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("checkbox", { name: "说明" }));
+  expect(screen.getByRole("switch", { name: "同步所有类别" }).getAttribute("aria-checked")).toBe("false");
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "保存" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   const request = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/sync")).at(-1)!;
@@ -750,15 +750,15 @@ it("navigates to real targets from successful import history items and renders n
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, draft: "Keep draft" });
 
   useAppStore.setState({ settingsOpen: true, settingsTab: "import" });
-  fireEvent.click(within(historyRegion).getByRole("button", { name: "打开 r30-cursor" }));
+  fireEvent.click(within(historyRegion).getByRole("button", { name: "打开r30-cursor" }));
   expect(useAppStore.getState().settingsTab).toBe("skills");
   expect(consumePendingIntegrationSearch()).toBe("r30-cursor");
 
-  fireEvent.click(within(historyRegion).getByRole("button", { name: "打开 docs-server" }));
+  fireEvent.click(within(historyRegion).getByRole("button", { name: "打开docs-server" }));
   expect(useAppStore.getState().settingsTab).toBe("connectors");
   expect(consumePendingIntegrationSearch()).toBe("docs-server");
 
-  fireEvent.click(within(historyRegion).getByRole("button", { name: "打开 demo-plugin" }));
+  fireEvent.click(within(historyRegion).getByRole("button", { name: "打开demo-plugin" }));
   expect(useAppStore.getState().settingsTab).toBe("plugins");
   expect(consumePendingIntegrationSearch()).toBe("demo-plugin@external-claude");
 
@@ -809,7 +809,7 @@ it("FE-IMPORT-SYNC-VISIBLE-CATEGORIES: scopes SyncSelectionDialog to connected c
 
   // Default view shows only the single connected category plus Show all categories.
   expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
-  expect((within(dialog).getByRole("checkbox", { name: "指令" }) as HTMLInputElement).checked).toBe(true);
+  expect((within(dialog).getByRole("checkbox", { name: "说明" }) as HTMLInputElement).checked).toBe(true);
   const showAll = within(dialog).getByRole("switch", { name: "显示全部类别" });
   expect(showAll.getAttribute("aria-checked")).toBe("false");
 
@@ -820,7 +820,7 @@ it("FE-IMPORT-SYNC-VISIBLE-CATEGORIES: scopes SyncSelectionDialog to connected c
   expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
 
   // Sync all ON -> OFF in default view keeps only currently visible categories (instructions), not all 11.
-  const syncAll = within(dialog).getByRole("switch", { name: "同步全部类别" });
+  const syncAll = within(dialog).getByRole("switch", { name: "同步所有类别" });
   fireEvent.click(syncAll);
   expect(syncAll.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(syncAll);
@@ -837,8 +837,8 @@ it("FE-IMPORT-SYNC-VISIBLE-CATEGORIES: scopes SyncSelectionDialog to connected c
   // Unchecking the only visible category while Sync all is ON leaves empty selection and disables Save.
   fireEvent.click(screen.getByRole("button", { name: "自定义" }));
   const reopened = screen.getByRole("dialog", { name: "要同步的内容" });
-  fireEvent.click(within(reopened).getByRole("switch", { name: "同步全部类别" }));
-  fireEvent.click(within(reopened).getByRole("checkbox", { name: "指令" }));
+  fireEvent.click(within(reopened).getByRole("switch", { name: "同步所有类别" }));
+  fireEvent.click(within(reopened).getByRole("checkbox", { name: "说明" }));
   expect((within(reopened).getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
   expect(within(reopened).getByRole("alert").textContent).toContain("请至少选择一个类别");
 

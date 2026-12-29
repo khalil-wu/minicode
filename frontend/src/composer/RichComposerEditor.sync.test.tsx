@@ -85,7 +85,7 @@ it("provides floating selection formatting, safe link protocol validation, link 
 
   // Select "rich" and verify floating format toolbar appears
   act(() => ref.current!.setSelectionRange(6, 10));
-  const toolbar = await screen.findByRole("toolbar", { name: "富文本格式工具栏" });
+  const toolbar = await screen.findByRole("toolbar", { name: "文本格式" });
   fireEvent.click(screen.getByRole("button", { name: "加粗" }));
   expect(onChange.mock.calls.at(-1)?.[0]).toContain("**rich**");
 
@@ -110,9 +110,9 @@ it("provides floating selection formatting, safe link protocol validation, link 
   const anchor = document.querySelector(".composer-rich-text a[href]") as HTMLAnchorElement;
   expect(anchor).toBeTruthy();
   fireEvent.click(anchor);
-  const linkDialog = await screen.findByRole("dialog", { name: "编辑链接" });
+  const linkDialog = await screen.findByRole("dialog", { name: "链接选项" });
   expect(linkDialog).toBeTruthy();
-  const editHref = screen.getByRole("textbox", { name: "编辑链接地址" });
+  const editHref = screen.getByRole("textbox", { name: "链接 URL" });
   fireEvent.change(editHref, { target: { value: "data:text/html,evil" } });
   fireEvent.click(screen.getByRole("button", { name: "保存链接" }));
   expect(screen.getByRole("alert").textContent).toContain("http://");

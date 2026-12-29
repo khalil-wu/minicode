@@ -162,7 +162,7 @@ describe("SchedulerTab", () => {
       else requests[0].resolve({ type: "command.result", command: "scheduler.history", level: outcome === "command-error" ? "error" : "success",
         message: "A history failed", data: { runs: [{ id: "old-A", task_id: "A", status: "completed", scheduled_at: "2026-01-01T00:00:00Z", result_summary: "A stale history" }], next_offset: 1, has_more: false } });
     });
-    expect(screen.getByRole("button", { name: "正在读取…" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "正在加载定时任务…" })).toHaveProperty("disabled", true);
     expect(screen.queryByText("A stale history")).toBeNull();
     expect(screen.queryByText("A history failed")).toBeNull();
     expect(toast).not.toHaveBeenCalled();
