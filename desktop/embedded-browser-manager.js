@@ -6512,15 +6512,19 @@ async function cloneTab(payload = {}, control = {}) {
   const navigation = sanitizeNavigationEntries(entries, targetIndex);
   if (navigation.entries[navigation.currentIndex]?.url !== url) return false;
   const loopback = loopbackOrigin(url);
-  if (loopback && loopback !== manualLoopbackOrigin(source) && !approvedPrivateOrigin(source, url)
-    && !ownedPreviewTarget(url, source.conversationId)) return false;
+  // The copy receives only the clicked document's normal navigation grant.
+  // A serialized history record alone never confers access to a different port.
+  const mayCopyTarget = () => !loopback || loopback === manualLoopbackOrigin(source)
+    || approvedPrivateOrigin(source, url) || ownedPreviewTarget(url, source.conversationId)
+    || canReplayManualLoopback(source, url, targetIndex);
+  if (!mayCopyTarget()) return false;
 
   const { key, conversationId, windowInstanceId, navigationVersion } = source;
   const assertCurrent = () => {
     if (views.get(key) !== source || source.key !== key || source.conversationId !== conversationId
       || source.pendingTeardown || source.awaitingHandoff || source.deepLinkHandoff || source.agentControls.size
       || source.view?.webContents !== contents || contents.isDestroyed() || pendingNavigations.has(key)
-      || source.navigationVersion !== navigationVersion || history.getActiveIndex() !== originalIndex) {
+      || source.navigationVersion !== navigationVersion || history.getActiveIndex() !== originalIndex || !mayCopyTarget()) {
       throw new Error("Browser history source has changed.");
     }
   };
