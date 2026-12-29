@@ -134,7 +134,11 @@ test("external insertion retains original native target and exact renderer token
 test("packaged worker resources and native insertion keep the required provenance and target checks", () => {
   const packaged = JSON.parse(fs.readFileSync(path.join(desktopRoot, "package.json"), "utf8"));
   assert.ok(packaged.build.files.includes("dictation-hotkeys.js"));
-  for (const extension of ["ps1", "cs"]) assert.ok(packaged.build.extraResources.some(resource => resource.from === `scripts/dictation-keyboard.${extension}` && resource.to === `dictation/dictation-keyboard.${extension}`));
+  for (const extension of ["ps1", "cs"]) {
+    const from = `scripts/dictation-keyboard.${extension}`;
+    assert.ok(packaged.build.win.extraResources.some(resource => resource.from === from && resource.to === `dictation/dictation-keyboard.${extension}`));
+    assert.equal([...packaged.build.extraResources, ...packaged.build.mac.extraResources].some(resource => resource.from === from), false);
+  }
   const native = fs.readFileSync(path.join(desktopRoot, "scripts", "dictation-keyboard.cs"), "utf8");
   assert.match(native, /SetWindowsHookEx\(13/); assert.match(native, /GetDoubleClickTime\(\)/);
   assert.match(native, /expected\["foreground"\]/); assert.match(native, /expected\["pid"\]/); assert.match(native, /expected\["focus"\]/);
