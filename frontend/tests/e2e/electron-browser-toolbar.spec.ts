@@ -1009,6 +1009,58 @@ test("page comments keep picked anchors, previews and drafts through the native 
   }
 });
 
+test("declined direct comments return to the owning draft once without overwriting or sending it", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/annotation");
+    await expect(guest).toHaveTitle("Annotate fixture");
+    const draft = page.locator(".workbench-primary [data-composer-input]");
+    const existing = "Keep this draft and its undo history";
+    await draft.fill(existing);
+    await button(page, "提出修改要求").click();
+    await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
+    await guest.mouse.click(75, 80);
+    const editor = page.getByRole("region", { name: "页面批注" });
+    await editor.getByRole("button", { name: "评论", exact: true }).click();
+    const comments = page.getByRole("region", { name: "页内评论气泡" });
+    const body = comments.getByRole("textbox", { name: "评论气泡内容" });
+    const text = "Retry only this comment";
+    await body.fill(text);
+    // A real sendChatMessage preflight blocks delivery while drafts are
+    // restoring. No provider connection or external message is required.
+    const before = await page.evaluate(() => {
+      const store = (window as any).__zustandStore;
+      const { composerDraftsReady, messages, conversationId } = store.getState();
+      store.setState({ composerDraftsReady: false });
+      return { composerDraftsReady, count: messages.length, conversationId };
+    });
+    try {
+      const send = comments.getByRole("button", { name: "立即发送到聊天" });
+      await send.evaluate((node: HTMLButtonElement) => { node.click(); node.click(); });
+      const recovered = page.locator(".workbench-primary").getByRole("button", { name: "@Point at this", exact: true });
+      await expect(recovered).toHaveCount(1, { timeout: 4000 });
+      await expect(recovered).toHaveAttribute("title", fixture.origin + "/annotation\n" + text);
+      await expect(draft).toHaveText(existing);
+      const after = await page.evaluate(() => {
+        const { selectedMentions, messages, conversationId } = (window as any).__zustandStore.getState();
+        return { count: messages.length, conversationId, refs: selectedMentions.map(({ kind, note, selector }: any) => ({ kind, note, selector })) };
+      });
+      expect(after).toEqual({ count: before.count, conversationId: before.conversationId,
+        refs: [{ kind: "browser_annotation", selector: "#target", note: text }] });
+      await screenshot(page, info, "comment-recovered");
+      await writeFile(info.outputPath("actions.json"), JSON.stringify({ messagesAdded: after.count - before.count, refs: after.refs }));
+      await page.getByRole("button", { name: "从上下文中移除 Point at this", exact: true }).click();
+      await expect(recovered).toHaveCount(0);
+      await expect(draft).toHaveText(existing);
+    } finally {
+      await page.evaluate(value => (window as any).__zustandStore.setState({ composerDraftsReady: value }), before.composerDraftsReady);
+    }
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("full browser toggles the same floating composer and releases native guest space without losing drafts", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   const host = await app.browserWindow(page);
