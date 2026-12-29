@@ -868,8 +868,11 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     await waitFor(() => expect(enabledPluginCalls).toHaveLength(1));
 
     expect(screen.getByTestId("scheduled-history-toolbar")).toBeTruthy();
+    expect(within(screen.getByTestId("scheduled-history-toolbar")).getByText("运行记录")).toBeTruthy();
     expect(screen.getByTestId("scheduled-history-date-group-today")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("scheduled-history-archive-all"));
+    fireEvent.click(screen.getByTestId("scheduled-history-actions"));
+    expect((screen.getByRole("menuitem", { name: "全部标为已读" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("menuitem", { name: "全部归档" }));
     await waitFor(() => expect(screen.getByTestId("scheduled-history-toggle-archived").textContent).toContain("1"));
   });
 
@@ -891,13 +894,15 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
 
     // Reject confirmation -> archive-all must not archive
     mocks.confirm.mockResolvedValueOnce(false);
-    fireEvent.click(screen.getByTestId("scheduled-history-archive-all"));
+    fireEvent.click(screen.getByTestId("scheduled-history-actions"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "全部归档" }));
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
     expect(screen.queryByTestId("scheduled-history-toggle-archived")).toBeNull();
 
     // Accept confirmation -> archive-all completes
     mocks.confirm.mockResolvedValueOnce(true);
-    fireEvent.click(screen.getByTestId("scheduled-history-archive-all"));
+    fireEvent.click(screen.getByTestId("scheduled-history-actions"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "全部归档" }));
     await waitFor(() => expect(screen.getByTestId("scheduled-history-toggle-archived").textContent).toContain("1"));
   });
 

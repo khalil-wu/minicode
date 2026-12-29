@@ -408,7 +408,7 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
         </span>
         <span className="skills-item-description" title={skill.description}>{skill.short_description || skill.description}</span>
       </button>
-      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+      <div className="skills-row-actions">
         <button
           type="button"
           className="settings-toggle"
@@ -456,11 +456,11 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
       onUninstall={() => uninstallSkill(selected)} onClose={() => setInstalledDetailPath(null)} />}
     {settingsError && <div className="skills-detail-note" role="alert">{settingsError}</div>}
     {discoveryErrors.length > 0 && <div className="skills-detail-note" role="status" data-testid="skills-discovery-errors">
-      <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
+      <div className="skills-note-heading is-stacked">
         <AlertTriangle size={14} aria-hidden="true" />
         <strong>{isEn ? `SKILL.md discovery issues (${discoveryErrors.length})` : `SKILL.md 解析错误（${discoveryErrors.length}）`}</strong>
       </div>
-      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12 }}>
+      <ul className="skills-discovery-list">
         {discoveryErrors.map((err, idx) => (
           <li key={`${err.path || "err"}-${idx}`}>
             {err.path && <code>{err.path}</code>}{err.path ? ": " : ""}{err.message}
@@ -469,7 +469,7 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
       </ul>
     </div>}
     {shadowedSkills.length > 0 && <div className="skills-detail-note" role="status" data-testid="skills-shadowed-conflicts">
-      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+      <div className="skills-note-heading">
         <AlertTriangle size={14} aria-hidden="true" />
         <span>
           {isEn
@@ -492,11 +492,10 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
           {query.length > 0 && (
             <button
               type="button"
-              className="skills-icon-button"
+              className="skills-icon-button skills-search-clear"
               data-testid="skills-search-clear"
               aria-label={t("清除搜索")}
               onClick={() => { setQuery(""); searchInputRef.current?.focus(); }}
-              style={{ width: 22, height: 22 }}
             >
               <X size={14} />
             </button>
@@ -526,9 +525,19 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
         >{t("添加")}<SkillsAddChevron size={16} aria-hidden="true" focusable="false" /></button>
       </div>
     </header>
-    {!q && <section className="skills-catalog-section skills-overview" aria-label={t("已安装技能")}><h2>{t("已安装")}</h2><div className="skills-catalog-grid">{allInstalled.slice(0, overviewExpanded ? undefined : 6).map(renderInstalled)}</div>
-      {!skillsLoading && allInstalled.length === 0 && <EmptyState title={t("尚未安装技能")} hint={t("添加本地技能文件夹。")} />}
-      {showMore(allInstalled, overviewExpanded, setOverviewExpanded)}
+    {!q && <section className="skills-catalog-section skills-overview" aria-label={t("已安装技能")}>
+      <h2>{t("已安装")}</h2>
+      {skillsLoading && allInstalled.length === 0 ? (
+        <div className="skills-loading-state" role="status" aria-live="polite">
+          <span>{isEn ? "Loading skills…" : "正在加载技能…"}</span>
+        </div>
+      ) : (
+        <>
+          <div className="skills-catalog-grid">{allInstalled.slice(0, overviewExpanded ? undefined : 6).map(renderInstalled)}</div>
+          {!skillsLoading && allInstalled.length === 0 && <EmptyState title={t("尚未安装技能")} hint={t("添加本地技能文件夹。")} />}
+          {showMore(allInstalled, overviewExpanded, setOverviewExpanded)}
+        </>
+      )}
     </section>}
     <div className="skills-catalog-toolbar"><div className="skills-scope-tabs" role="group" aria-label={t("技能来源")}>
       {[...groups].map(([key, group]) => <button key={key} type="button" aria-pressed={selectedScope === key} onClick={() => { setScope(key); setGroupExpanded(false); }}>{group.title}</button>)}
@@ -536,7 +545,7 @@ const SkillsCatalog = ({ active }: { active: boolean }) => {
     </div></div>
     {q && <section className="skills-catalog-section" aria-label={t("技能搜索结果")}>
       {selectedScope !== "public" && installed.length > 0 && <div className="skills-catalog-grid">{installed.map(renderInstalled)}</div>}
-      {selectedScope !== "public" && catalog.length > 0 && <div style={{ marginTop: installed.length > 0 ? 16 : 0 }}>
+      {selectedScope !== "public" && catalog.length > 0 && <div className={installed.length > 0 ? "skills-search-recommended has-installed" : "skills-search-recommended"}>
         <h2>{t("推荐")}</h2>
         <div className="skills-catalog-grid">{catalog.map(renderPublicCard)}</div>
       </div>}

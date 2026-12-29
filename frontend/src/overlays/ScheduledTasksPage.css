@@ -34,7 +34,7 @@
 .scheduled-tasks-sidebar[data-empty="true"] .scheduled-task-note { margin: 0; text-align: center; }
 .scheduled-task-note button { display: block; margin-top: 8px; padding: 0; border: 0; background: transparent; color: var(--text-primary); font: inherit; cursor: pointer; }
 .scheduled-tasks-main { display: flex; flex: 1 0 auto; min-width: 0; min-height: 0; background: var(--surface-base); }
-.scheduled-tasks-welcome { display: flex; flex: 1; flex-direction: column; align-items: center; min-width: 0; text-align: center; user-select: none; }
+.scheduled-tasks-welcome { display: flex; flex: 1; flex-direction: column; align-items: center; min-width: 0; container-type: inline-size; text-align: center; user-select: none; }
 .scheduled-tasks-welcome-hero { display: flex; flex: 1 0 auto; flex-direction: column; align-items: center; justify-content: center; width: 100%; padding: 28px 32px 44px; }
 .scheduled-tasks-welcome-content { display: flex; flex-direction: column; align-items: center; width: 100%; max-width: 46.125rem; }
 .scheduled-tasks-calendar-icon { width: 48px; height: 48px; margin-bottom: 12px; color: var(--text-tertiary); flex-shrink: 0; }
@@ -44,9 +44,11 @@
 .scheduled-create-button { min-height: 36px; padding: 8px 18px; border: 0; border-radius: 9999px; background: var(--text-primary); color: var(--surface-base); font: inherit; font-weight: 500; cursor: pointer; }
 .scheduled-create-button:disabled { opacity: .4; cursor: default; }
 .scheduled-welcome-ai-button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 8px 16px; border-radius: 9999px; }
-.scheduled-welcome-suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 20px; width: 100%; margin: 0; padding: 0; list-style: none; text-align: left; }
+/* 49173 (157364 RVAO): grid-cols-1 gap-5 @min-[39rem]:grid-cols-2, rounded-3xl (24px), min-h-27 (6.75rem) */
+.scheduled-welcome-suggestions { display: grid; grid-template-columns: 1fr; grid-auto-rows: 1fr; gap: 20px; width: 100%; margin: 0; padding: 0; list-style: none; text-align: left; }
+@container (min-width: 39rem) { .scheduled-welcome-suggestions { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .scheduled-welcome-suggestions > li { min-width: 0; display: flex; }
-.scheduled-welcome-card { display: flex; align-items: center; gap: 12px; width: 100%; height: 100%; min-height: 6.75rem; padding: 16px; border: 1px dashed var(--border-subtle); border-radius: 1.25rem; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color var(--transition-fast); }
+.scheduled-welcome-card { display: flex; align-items: center; gap: 12px; width: 100%; height: 100%; min-height: 6.75rem; padding: 16px; border: 1px dashed var(--border-default, var(--border-subtle)); border-radius: 1.5rem; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color var(--transition-fast); }
 .scheduled-welcome-card:hover:not(:disabled) { background: var(--surface-hover); }
 .scheduled-welcome-card:disabled { opacity: .6; cursor: default; }
 .scheduled-welcome-card-icon { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex-shrink: 0; font-size: 20px; line-height: 1; color: var(--text-tertiary); }
@@ -59,10 +61,24 @@
 .scheduled-task-detail-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .scheduled-detail-back-button { display: inline-flex; align-items: center; gap: 6px; }
 .scheduled-task-detail .thread-automation-in-settings { flex: none; }
-.scheduled-task-history { display: flex; flex-direction: column; gap: 4px; }
+.scheduled-plugin-warning { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 12px; margin-bottom: 10px; border-radius: var(--radius-md, 8px); border: 1px solid var(--status-warn); background: var(--surface-hover); font-size: 12.5px; }
+.scheduled-plugin-warning-text { display: flex; align-items: center; gap: 8px; }
+/* 49173 (157364 inbox.automations.history): border-t border-default pt-6 gap-4, header opacity-75 + ... menu */
+.scheduled-task-history { display: flex; flex-direction: column; gap: 16px; border-top: 1px solid var(--border-subtle); padding-top: 24px; }
+.scheduled-history-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px; font-size: 14px; font-weight: 500; color: var(--text-secondary); user-select: none; }
+.scheduled-history-title { opacity: 0.75; }
+.scheduled-history-header-actions { display: inline-flex; align-items: center; gap: 6px; }
+.scheduled-history-date-group { display: grid; gap: 4px; margin-bottom: 6px; }
+.scheduled-history-date-label { font-size: 11px; font-weight: 600; color: var(--text-muted); padding: 2px 12px; }
 .scheduled-task-history > button,
-.scheduled-history-run-button { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 10px 0; border: 0; border-top: 1px solid var(--border-subtle); background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; }
-.scheduled-history-run-button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scheduled-history-run-button { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 10px 12px; border: 0; border-radius: var(--radius-md, 8px); background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; transition: background-color var(--transition-fast); }
+.scheduled-history-run-button:hover:not(:disabled) { background: var(--surface-hover); }
+.scheduled-history-run-button.is-unread { font-weight: 600; }
+.scheduled-history-run-lead { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.scheduled-history-run-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scheduled-run-dot { flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--text-tertiary); }
+.scheduled-run-dot.is-unread { background: var(--accent, var(--text-primary)); }
+.scheduled-run-dot.is-danger { background: var(--state-danger); }
 .scheduled-history-run-button:disabled { opacity: .6; cursor: default; }
 .scheduled-history-run-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .scheduled-task-history time { flex-shrink: 0; color: var(--text-tertiary); font-size: var(--mc-font-secondary); }
