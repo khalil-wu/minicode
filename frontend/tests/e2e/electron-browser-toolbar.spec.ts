@@ -18,9 +18,20 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
 async function browserFixture(app: ElectronApplication, page: Page) {
   app.context().on("dialog", dialog => { expect(dialog.type()).toBe("beforeunload"); });
   const hits: string[] = [];
+  const reloadCacheControls: (string | undefined)[] = [];
+  let available = false;
   const server = createServer((request, response) => {
     const route = request.url!;
     hits.push(route);
+    if (route === "/second") reloadCacheControls.push(request.headers["cache-control"]);
+    if (route === "/slow") return;
+    if (route === "/unavailable" && !available) {
+      // A proxy can render an HTTP error for a closed socket. Chromium itself
+      // detects this redirect loop, so retry exercises the native load failure.
+      response.writeHead(302, { location: "/unavailable", "cache-control": "no-store" });
+      response.end();
+      return;
+    }
     if (route === "/ongoing") {
       response.writeHead(200, {
         "content-disposition": 'attachment; filename="ongoing.txt"',
@@ -62,7 +73,7 @@ ${route === "/" ? "" : '<p>Test case, test case.</p><a href="/file">Download</a>
     server.closeAllConnections();
     if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
   };
-  return { origin, start, navigate, close, hits };
+  return { origin, start, navigate, close, hits, reloadCacheControls, recover: () => { available = true; } };
 }
 
 async function options(page: Page, item: string, parent?: string) {
@@ -467,5 +478,108 @@ test("settings destinations return to the active page and clearing only history 
       await app.evaluate(({ safeStorage }, state) => { safeStorage.isEncryptionAvailable = state.original; }, vault);
       await vault.dispose();
     } finally { await fixture.close(); }
+  }
+});
+
+test("address edits, history, reload, stop and retry preserve the same native tab", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  try {
+    const guest = await fixture.start();
+    const { origin, navigate, hits } = fixture;
+    const back = button(page, "返回");
+    const forward = button(page, "前进");
+    const reload = button(page, "重新加载页面");
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeDisabled();
+    await expect(reload).toBeEnabled();
+    const edit = address(page);
+    await page.keyboard.press("ControlOrMeta+l");
+    await expect(edit).toBeFocused();
+    await expect(edit).toHaveValue(origin + "/");
+    await edit.fill(origin + "/discard");
+    await edit.press("Escape");
+    await expect(edit).not.toHaveValue(/discard/);
+    expect(hits).not.toContain("/discard");
+    for (const path of ["/first", "/second"]) {
+      await navigate(path);
+      await expect(guest).toHaveURL(origin + path);
+      await expect(page.getByRole("tab", { name: "Document " + path })).toBeVisible();
+    }
+    await expect(back).toBeEnabled();
+    await expect(forward).toBeDisabled();
+    const backMenu = page.getByRole("menu", { name: "返回", exact: true });
+    const forwardMenu = page.getByRole("menu", { name: "前进", exact: true });
+    const openBack = async (drag: boolean) => {
+      const point = (await back.boundingBox())!;
+      const x = point.x + point.width / 2;
+      const y = point.y + point.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      try {
+        if (drag) await page.mouse.move(x, y + 9);
+        await expect(backMenu).toBeVisible();
+      } finally {
+        await page.mouse.up();
+      }
+      await expect(backMenu.getByRole("menuitem")).toHaveText(["Document /first", "Permission fixture"]);
+    };
+    await openBack(false);
+    await screenshot(page, info, "browser-history-back");
+    await page.keyboard.press("Escape");
+    await expect(backMenu).toBeHidden();
+    await expect(guest).toHaveURL(origin + "/second");
+    await openBack(true);
+    await backMenu.getByRole("menuitem", { name: "Permission fixture" }).click();
+    await expect(guest).toHaveURL(origin + "/");
+    await expect(back).toBeDisabled();
+    await forward.click({ button: "right" });
+    const forwardEntries = forwardMenu.getByRole("menuitem");
+    await expect(forwardEntries).toHaveText(["Document /first", "Document /second"]);
+    await page.keyboard.press("Escape");
+    await expect(forwardMenu).toBeHidden();
+    await expect(guest).toHaveURL(origin + "/");
+    await forward.press("ArrowDown");
+    await expect(forwardEntries.first()).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(forwardEntries.last()).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(guest).toHaveURL(origin + "/second");
+    await expect(forward).toBeDisabled();
+    await back.click();
+    await expect(guest).toHaveURL(origin + "/first");
+    await expect(forward).toBeEnabled();
+    await forward.click();
+    await expect(guest).toHaveURL(origin + "/second");
+    await expect(reload).toBeEnabled();
+    const loads = () => hits.filter(item => item === "/second").length;
+    const before = loads();
+    await reload.click();
+    await expect.poll(loads).toBe(before + 1);
+    await expect(reload).toBeEnabled();
+    await expect(guest).toHaveTitle("Document /second");
+    await reload.click({ modifiers: ["Shift"] });
+    await expect.poll(loads).toBe(before + 2);
+    await expect(reload).toBeEnabled();
+    await expect(guest).toHaveTitle("Document /second");
+    expect(fixture.reloadCacheControls.slice(-2)).toEqual(["max-age=0", "no-cache"]);
+    await navigate("/slow");
+    await expect.poll(() => hits.includes("/slow")).toBe(true);
+    await expect(button(page, "停止加载")).toBeVisible();
+    await screenshot(page, info, "browser-stop");
+    await button(page, "停止加载").click();
+    await expect(reload).toBeEnabled();
+    await navigate("/unavailable");
+    const retry = button(page, "重试恢复");
+    await expect(retry).toBeVisible({ timeout: 15_000 });
+    await screenshot(page, info, "browser-load-error");
+    fixture.recover();
+    await retry.click();
+    await expect(guest).toHaveURL(origin + "/unavailable");
+    await expect(guest).toHaveTitle("Document /unavailable");
+    await expect(retry).toBeHidden();
+    await expect(page.getByRole("tab", { name: "Document /unavailable" })).toBeVisible();
+    await writeFile(info.outputPath("recovery.json"), JSON.stringify({ hits, reloadCacheControls: fixture.reloadCacheControls }, null, 2));
+  } finally {
+    await fixture.close();
   }
 });
