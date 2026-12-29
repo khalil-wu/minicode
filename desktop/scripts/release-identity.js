@@ -256,6 +256,43 @@ function verifyPackagedWorkbench(resources, context, manifest = JSON.parse(fs.re
     throw new Error("Packaged VS Code workbench differs from its captured production runtime");
   }
 }
+// ASAR preserves the checkout mode for explicitly unpacked workers and sounds.
+// A private checkout can leave these unreadable to another user of the .app.
+function verifyMacUnpackedAssets(resources, { manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")), prepare = false } = {}) {
+  const archive = path.resolve(resources, "app.asar");
+  const packageBytes = fs.readFileSync(path.join(desktop, "package.json"));
+  if (!archive.endsWith(".app/Contents/Resources/app.asar") || fs.realpathSync(archive) !== archive ||
+      !fs.lstatSync(archive).isFile() || manifest.inputs["desktop/package.json"] !== sha(packageBytes)) {
+    throw new Error("Invalid macOS unpacked asset source or application path");
+  }
+  const { build } = JSON.parse(packageBytes);
+  const asar = require("@electron/asar");
+  asar.uncache(archive);
+  const opened = [];
+  try {
+    for (const name of build.asarUnpack) {
+      const invalid = () => new Error("Invalid macOS unpacked asset: " + name);
+      if (!/^(?:[a-z0-9-]+\.m?js|sounds\/[a-z0-9-]+\.wav)$/.test(name) || !build.files.includes(name)) throw invalid();
+      const entry = asar.statFile(archive, name, false);
+      const file = path.join(archive + ".unpacked", name);
+      if (entry.unpacked !== true || entry.link || !fs.lstatSync(file).isFile() || fs.realpathSync(file) !== file) throw invalid();
+      const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+      opened.push(fd);
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size !== entry.size ||
+          sha(fs.readFileSync(fd)) !== manifest.payload["asar/" + name]) throw invalid();
+    }
+    // Check the entire declared set before changing a single packaged copy.
+    for (const fd of opened) {
+      const stat = fs.fstatSync(fd);
+      if (stat.nlink !== 1) throw new Error("Shared macOS unpacked asset");
+      if (prepare && (stat.mode & 0o7777) !== 0o644) fs.fchmodSync(fd, 0o644);
+      if ((fs.fstatSync(fd).mode & 0o7777) !== 0o644) throw new Error("Incorrect macOS unpacked asset permissions");
+    }
+  } finally {
+    for (const fd of opened) fs.closeSync(fd);
+  }
+}
 async function afterPack(context) {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   equal(frontendInputs(), manifest.frontend.source, "Frontend source during packaging");
@@ -284,6 +321,7 @@ async function afterPack(context) {
   const packaged = JSON.parse(fs.readFileSync(path.join(resources, "release-identity.json"), "utf8"));
   equal(packaged, manifest, "Packaged identity");
   verifyPackagedWorkbench(resources, context, manifest);
+  if (context.electronPlatformName === "darwin") verifyMacUnpackedAssets(resources, { manifest, prepare: true });
   if (context.electronPlatformName === "win32" && context.packager.forceCodeSigning) {
     const payload = await require("./windows-release-signing").signPackagedRuntimes(context.packager, resources, manifest);
     const signed = JSON.parse(fs.readFileSync(path.join(resources, "release-identity.json"), "utf8"));
@@ -293,5 +331,5 @@ async function afterPack(context) {
 }
 module.exports = { beforePack, afterPack, buildEnvironment, equal, hashes, files, packageInputs, excludeLocalResources,
   excludeLocalAppDependencies, verifyAppDependencies, windowsUpdateMarker, verifyWindowsUpdateMarker, verifyPackagedWorkbench,
-  verifyMacWorkbenchBuildPaths };
+  verifyMacWorkbenchBuildPaths, verifyMacUnpackedAssets };
 if (require.main === module) recordFrontend(process.argv[2]);

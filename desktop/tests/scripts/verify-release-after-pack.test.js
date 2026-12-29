@@ -468,6 +468,60 @@ test("the macOS PTY gate requires an unpacked pair, fixes the packaged mode and 
   }
 });
 
+test("macOS unpacked workers and sounds become readable only on verified app copies", {
+  skip: process.platform === "win32",
+}, async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "assets-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const resources = path.join(root, "MiniCode.app/Contents/Resources");
+  const archive = path.join(resources, "app.asar");
+  const source = path.join(root, "source");
+  const packed = name => path.join(archive + ".unpacked", name);
+  const digest = file => require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  const manifest = { inputs: { "desktop/package.json": digest(path.join(desktopRoot, "package.json")) }, payload: {} };
+  fs.mkdirSync(resources, { recursive: true });
+  const other = "extra.js";
+  const names = build.asarUnpack;
+  for (const name of [...names, other]) {
+    const file = path.join(source, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, name, { mode: 0o600 });
+    manifest.payload["asar/" + name] = digest(file);
+  }
+  await require("@electron/asar").createPackageWithOptions(source, archive, { unpack: "*" });
+  const { verifyMacUnpackedAssets } = require("../../scripts/release-identity");
+  const check = (prepare = false) => verifyMacUnpackedAssets(resources, { manifest, prepare });
+  const mode = file => fs.statSync(file).mode & 0o7777;
+  const last = names.at(-1), target = packed(last), original = path.join(source, last);
+  for (const name of [...names, other]) fs.chmodSync(packed(name), 0o600);
+  assert.throws(() => check(), /permissions/);
+  for (const link of [fs.linkSync, fs.symlinkSync]) {
+    fs.unlinkSync(target);
+    link(original, target);
+    assert.throws(() => check(true), /Invalid macOS unpacked asset/);
+    assert.equal(mode(original), 0o600);
+  }
+  fs.unlinkSync(target);
+  fs.writeFileSync(target, "x".repeat(last.length), { mode: 0o600 });
+  assert.throws(() => check(true), /Invalid macOS unpacked asset/);
+  assert.equal(mode(packed(names[0])), 0o600);
+  fs.copyFileSync(original, target);
+  check(true);
+  check();
+  for (const name of names) {
+    assert.equal(mode(packed(name)), 0o644);
+    assert.equal(digest(packed(name)), manifest.payload["asar/" + name]);
+    assert.equal(mode(path.join(source, name)), 0o600);
+  }
+  assert.equal(mode(packed(other)), 0o600);
+  fs.chmodSync(target, 0o600);
+  assert.throws(() => check(), /permissions/);
+  assert.equal(mode(target), 0o600);
+  manifest.inputs["desktop/package.json"] = "changed";
+  assert.throws(() => check(true), /asset source/);
+  assert.equal(mode(target), 0o600);
+});
+
 test("the macOS PTY architecture and execution gate is read-only after packaging", {
   skip: process.platform !== "darwin",
 }, t => {
