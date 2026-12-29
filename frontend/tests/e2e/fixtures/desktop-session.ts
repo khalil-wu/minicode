@@ -8,7 +8,7 @@ import { electronFrontendEnv, pythonExecutable } from "./electron";
 
 const root = path.resolve(import.meta.dirname, "../../../..");
 const electron = createRequire(path.join(root, "desktop/package.json"))("electron") as string;
-type Desktop = { app: ElectronApplication; page: Page; profile: string };
+type Desktop = { app: ElectronApplication; page: Page; profile: string; restart: () => Promise<Page> };
 
 export const test = base.extend<{ desktop: Desktop }>({
   desktop: async ({}, use, info) => {
@@ -22,7 +22,7 @@ export const test = base.extend<{ desktop: Desktop }>({
         localeOverride: "zh-CN", defaultTaskDirectory: profile, confirmBeforeClose: "never", miniQuickChatEnabled: false,
       }));
       const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
-      const app = await _electron.launch({
+      const launch = () => _electron.launch({
         executablePath: electron, args: [path.join(import.meta.dirname, "offscreen-desktop.cjs")],
         cwd: path.join(root, "desktop"),
         env: { ...environment, ...electronFrontendEnv(), MINICODE_PYTHON: pythonExecutable(),
@@ -31,12 +31,25 @@ export const test = base.extend<{ desktop: Desktop }>({
           MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_MODEL: "", CUSTOM_BASE_URL: "",
           CUSTOM_API_KEY: "", OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "" },
       });
-      try {
+      const errors: string[] = [];
+      const ready = async (app: ElectronApplication) => {
         const page = await app.firstWindow();
-        const errors: string[] = [];
         page.on("pageerror", error => errors.push(error.message));
         await page.waitForFunction(() => (window as any).__zustandStore?.getState().isConnected, null, { timeout: 45_000 });
-        await use({ app, page, profile });
+        return page;
+      };
+      let app = await launch();
+      try {
+        let page = await ready(app);
+        await use({
+          get app() { return app; }, get page() { return page; }, profile,
+          async restart() {
+            await app.close();
+            app = await launch();
+            page = await ready(app);
+            return page;
+          },
+        });
         expect(errors).toEqual([]);
         if (info.status !== info.expectedStatus) await page.screenshot({ path: info.outputPath("desktop-failure.png"), timeout: 3000 }).catch(() => {});
       } catch (error) {
