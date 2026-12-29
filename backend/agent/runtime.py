@@ -293,6 +293,18 @@ def _process_start_identity(process_id: int) -> str:
             return f"linux-starttime:{fields[19]}"
         except (OSError, IndexError):
             return ""
+    if sys.platform == "darwin":
+        # ps is a restricted executable under macOS sandbox profiles. Query
+        # the creation timestamp in process, retaining subsecond PID reuse
+        # protection without spawning a utility on each lease check.
+        from backend.terminal.task_persistence import get_process_start_time
+
+        started_at = get_process_start_time(process_id)
+        return f"darwin-start-us:{round(started_at * 1_000_000)}" if started_at else ""
+    return _ps_start_identity(process_id)
+
+
+def _ps_start_identity(process_id: int) -> str:
     try:
         completed = subprocess.run(
             ["ps", "-o", "lstart=", "-p", str(process_id)],
@@ -309,6 +321,8 @@ def _process_start_identity(process_id: int) -> str:
 
 def _process_matches_identity(process_id: int, expected_identity: str) -> bool:
     expected = str(expected_identity or "").strip()
+    if process_id > 0 and sys.platform == "darwin" and expected.startswith("ps-lstart:"):
+        return _ps_start_identity(process_id) == expected
     return bool(expected and _process_start_identity(process_id) == expected)
 
 
