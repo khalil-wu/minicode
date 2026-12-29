@@ -12,6 +12,7 @@ import { useCodeSourceThemeStyle } from "../shell/code-source-theme";
 export interface ContextMenuItem {
   id?: string;
   label: string;
+  ariaLabel?: string;
   description?: string;
   content?: React.ReactNode;
   icon?: React.ReactNode;
@@ -740,6 +741,7 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
             type="button"
             tabIndex={compactDropdown && tabStop === itemKey ? 0 : -1}
             role={item.checked === undefined ? "menuitem" : item.checkType === "checkbox" ? "menuitemcheckbox" : "menuitemradio"}
+            aria-label={item.ariaLabel}
             aria-checked={item.checked}
             data-menu-index={i}
             aria-disabled={item.disabled || undefined}

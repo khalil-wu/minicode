@@ -11,6 +11,7 @@ import type { ArtifactPreview, ProgressContentBlock } from "../../stores/types";
 import { MarkdownRenderer, projectStandaloneFileResources } from "../messages/MarkdownRenderer";
 import { citationUrl } from "../citation-projection";
 import { BrandIcon } from "../../components/BrandIcon";
+import { SummaryDetachedWorktreeIcon } from "../../lib/thread-summary-source-icons";
 import { ReplyActionIcon } from "../../components/ReplyActionIcon";
 import { useAppStore } from "../../stores";
 import { openWebTarget } from "../open-web-target";
@@ -98,7 +99,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   knownFilePaths?: string[];
   afterContent?: React.ReactNode;
 }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const [copiedSource, setCopiedSource] = useState<{ text: string } | null>(null);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
@@ -344,7 +345,6 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
       const choice = await promptForkFromTurn({
         isWorktree: Boolean(conversation?.worktreePath || state.workspaceGit?.isWorktree),
         isGitRepo,
-        currentBranch: state.workspaceGit?.branch || conversation?.gitBranch || undefined,
       });
       if (!choice) return;
       forkTarget = choice;
@@ -573,8 +573,9 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
         const primaryItems: ContextMenuItem[] = [
           ...(canFork ? [
             {
-              label: tr("从此处分支"),
-              icon: <ReplyActionIcon name="fork" size={14} />,
+              label: formatMessage({ id: "assistantMessageContent.branchInNewChatTooltip" }),
+              ariaLabel: formatMessage({ id: "assistantMessageContent.forkAriaLabel" }),
+              icon: <SummaryDetachedWorktreeIcon size={16} aria-hidden="true" />,
               disabled: forking,
               onClick: () => { void forkConversation(); },
             },

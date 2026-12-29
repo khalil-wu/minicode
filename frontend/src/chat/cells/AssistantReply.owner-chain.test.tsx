@@ -46,7 +46,7 @@ describe("assistant reply actions", () => {
   it.each(["C:/A", ""])("forks by stable id with explicit conversation and workspace %s", (root) => {
     useAppStore.setState({ workingDirectory: root, conversations: [{ id: "A", title: "A", updatedAt: "", workspaceRoot: root }] });
     renderOwned(root);
-    fireEvent.click(replyAction("从此处分支"));
+    fireEvent.click(replyAction("在新聊天中创建分支"));
     // The fork names the conversation's own root; a conversation without one sends no workspace_root.
     expect(mocks.send).toHaveBeenCalledWith({ type: "context.fork", conversation_id: "A", ...(root ? { workspace_root: root } : {}),
       message_id: "assistant", create_branch: true, activate: true });
@@ -57,7 +57,7 @@ describe("assistant reply actions", () => {
     useAppStore.setState(reason === "foreign-owner" ? { conversationId: "B" } : { workingDirectory: "C:/B" });
     renderOwned();
     expect(screen.queryByRole("button", { name: "引用回复" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "从此处分支" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "在新聊天中创建分支" })).toBeNull();
     expect(screen.queryByRole("button", { name: "重新生成" })).toBeNull();
     expect(useAppStore.getState().quotedMessage).toBeNull();
     expect(mocks.send).not.toHaveBeenCalled();

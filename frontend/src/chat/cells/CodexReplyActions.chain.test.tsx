@@ -33,7 +33,7 @@ const settle = async (command: ClientCommand, level = "success") => act(async ()
 
 const openActions = () => {
   fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
-  return screen.getByRole("menuitem", { name: "从此处分支" }) as HTMLButtonElement;
+  return screen.getByRole("menuitem", { name: "在新聊天中创建分支" }) as HTMLButtonElement;
 };
 
 describe("Codex reply actions", () => {
@@ -61,7 +61,7 @@ describe("Codex reply actions", () => {
     act(() => notifyClientCommandReceived(commands[0].client_command_id!));
     expect(pending.disabled).toBe(true);
     await settle(commands[0]);
-    expect(screen.getByRole("menuitem", { name: "从此处分支" }).getAttribute("disabled")).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "在新聊天中创建分支" }).getAttribute("disabled")).toBeNull();
   });
 
   it("reports a failed fork and permits retry without claiming a branch was created", async () => {
