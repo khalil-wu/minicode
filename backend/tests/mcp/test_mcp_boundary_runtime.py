@@ -873,3 +873,107 @@ async def test_cancelled_reload_stays_owned_and_cannot_launch_after_shutdown(tmp
         assert outcomes and isinstance(outcomes[0], RuntimeError)
         assert not manager._servers
         await bootstrap.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("projectless", [True, False])
+async def test_activation_and_config_reload_stay_owned_through_shutdown(tmp_path, monkeypatch, projectless):
+    from backend.plugins.manager import PluginManager
+
+    root = None if projectless else tmp_path
+    bootstrap = _bootstrap()
+    manager = MCPServerManager(workspace_root=root)
+    entered, release = threading.Event(), threading.Event()
+    reads = []
+
+    async def started():
+        # The lifecycle config read below belongs to activation's reload,
+        # after the initial start_all task has already settled.
+        return None
+
+    def held_snapshot(_manager):
+        reads.append(threading.get_ident())
+        entered.set()
+        assert release.wait(5)
+        raise OSError("worker stopped after shutdown")
+
+    monkeypatch.setattr(bootstrap, "_new_mcp_manager", lambda _: manager)
+    monkeypatch.setattr(manager, "_start_all_unlocked", started)
+    monkeypatch.setattr(PluginManager, "snapshot", held_snapshot)
+    monkeypatch.setattr("backend.bootstrap.app.CANCELLATION_DRAIN_TIMEOUT_SECONDS", .02)
+    owner, activation = await bootstrap.begin_mcp_workspace_activation(root)
+    assert owner is manager
+    tasks = [activation]
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        other, repeated = await bootstrap.begin_mcp_workspace_activation(root)
+        assert other is owner
+        tasks.extend([repeated, asyncio.create_task(bootstrap.reload_mcp_managers())])
+        await asyncio.sleep(0)
+        await asyncio.wait_for(bootstrap.shutdown(), 2)
+        assert repeated.cancelled()
+        assert not activation.done()
+        assert activation in bootstrap._mcp_reload_tasks
+        assert bootstrap._mcp_reload_owners[activation] is manager
+        assert bootstrap.get_mcp_manager_for_workspace(root) is manager
+        with pytest.raises(RuntimeError, match="shutdown"):
+            await bootstrap.begin_mcp_workspace_activation(root)
+    finally:
+        release.set()
+        outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+        await bootstrap.shutdown()
+
+    assert len(reads) == 1 and reads[0] != threading.get_ident()
+    assert isinstance(outcomes[0], asyncio.CancelledError)
+    assert isinstance(outcomes[2], MCPManagerReloadError)
+    assert not bootstrap._mcp_reload_tasks and not bootstrap._mcp_reload_owners
+    assert bootstrap.get_mcp_manager_for_workspace(root) is None
+    assert not manager._servers
+
+
+@pytest.mark.asyncio
+async def test_repeated_activation_and_settings_reload_publish_new_disk_config_in_order(tmp_path, monkeypatch):
+    path = tmp_path / "user-mcp.json"
+
+    def write(version):
+        config_file.write_mcp_config(json.dumps({"servers": {
+            "owner": {"transport": "stdio", "command": "python", "args": [version], "auto_start": False},
+        }}), path)
+
+    write("before")
+    bootstrap = _bootstrap()
+    manager = MCPServerManager(config_path=path, workspace_root=tmp_path)
+    monkeypatch.setattr(bootstrap, "_new_mcp_manager", lambda _: manager)
+    entered, release = asyncio.Event(), asyncio.Event()
+    load = manager._load_lifecycle_config
+    versions = []
+
+    async def held_config():
+        configs = await load()
+        versions.append(next(config.args[0] for config in configs if config.name == "owner"))
+        if len(versions) == 2:
+            entered.set()
+            await release.wait()
+        return configs
+
+    monkeypatch.setattr(manager, "_load_lifecycle_config", held_config)
+    owner, activation = await bootstrap.begin_mcp_workspace_activation(tmp_path)
+    tasks = [activation]
+    try:
+        assert owner is manager
+        await asyncio.wait_for(entered.wait(), 3)
+        write("after")
+        _, repeated = await bootstrap.begin_mcp_workspace_activation(tmp_path)
+        tasks.extend([repeated, asyncio.create_task(bootstrap.reload_mcp_managers())])
+        await asyncio.sleep(0)
+        assert versions == ["before", "before"]
+        release.set()
+        assert await asyncio.wait_for(asyncio.gather(*tasks), 5) == [manager, manager, None]
+        assert versions == ["before", "before", "after", "after"]
+        assert manager._servers["owner"].config.args[0] == "after"
+        assert not bootstrap._mcp_reload_tasks and not bootstrap._mcp_reload_owners
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await bootstrap.shutdown()
+    assert bootstrap.get_mcp_manager_for_workspace(tmp_path) is None

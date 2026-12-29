@@ -846,7 +846,15 @@ class AppBootstrap:
                 reload=True,
             )
         )
+        # start_all has its own owner, but the subsequent reload can still
+        # be reading the workspace after startup or the session has ended.
+        self._track_mcp_reload(ready_task, manager)
         return manager, ready_task
+
+    def _track_mcp_reload(self, task: asyncio.Task[Any], manager: Any) -> None:
+        retain_cleanup_task(task, self._mcp_reload_tasks)
+        self._mcp_reload_owners[task] = manager
+        task.add_done_callback(lambda completed: self._mcp_reload_owners.pop(completed, None))
 
     async def activate_mcp_workspace(
         self,
@@ -878,9 +886,7 @@ class AppBootstrap:
         tasks = [asyncio.create_task(manager.reload_config(), name=f"mcp-config-reload:{workspace}")
                  for manager, workspace in managers.items()]
         for task, manager in zip(tasks, managers):
-            retain_cleanup_task(task, self._mcp_reload_tasks)
-            self._mcp_reload_owners[task] = manager
-            task.add_done_callback(lambda completed: self._mcp_reload_owners.pop(completed, None))
+            self._track_mcp_reload(task, manager)
         try:
             await asyncio.wait(tasks)
         except asyncio.CancelledError:
