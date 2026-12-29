@@ -7,6 +7,7 @@ import {
   type BrowserDataType, type EmbeddedBrowserSettingsSnapshot,
 } from "../desktop/runtime";
 import { useI18n } from "../i18n";
+import { AppearanceDisclosureRight } from "../lib/appearance-disclosure-source-icons";
 import { clearBrowserData } from "../lib/browser-data";
 import { isBrowserProfileImportAllowed } from "../lib/browser-profile-import";
 import { RefreshCw } from "../lib/codex-source-icons";
@@ -25,6 +26,12 @@ import {
   type BookmarksBarVisibility,
 } from "./browser-bookmarks";
 import "./BrowserOptionsMenu.css";
+
+// Codex Desktop 49173 G6yb → zeOu.I.Hq → uFmQ is the registered disclosure path.
+export function BrowserSubmenuIcon() {
+  return <AppearanceDisclosureRight aria-hidden="true" data-source-icon="chevron-right-md-light-16"
+    data-rtl-flip="" color="var(--codex-text-foreground-tertiary)" />;
+}
 
 // Codex Desktop 49173 webview.asar, 182679.3d3ec8027c.js Pqll → lwCJ.y (menu variant).
 const ZoomOutIcon = createSourceIconFactory({
@@ -260,7 +267,7 @@ export function BrowserOptionsMenu({
 
   return <ContextMenu id={menuId} ariaLabel={t("浏览器选项")} position={position} anchor={anchor} returnFocusTo={anchor}
     onClose={onClose} align="end" compactDropdown={trigger} focusFirst={trigger === "keyboard"}
-    escapeBehavior="back" className="mc-browser-options-menu"
+    escapeBehavior="back" className="mc-browser-options-menu" submenuIcon={<BrowserSubmenuIcon />}
     style={{ width: 240, maxHeight: `calc(100dvh - ${Math.max(16, position.y + 9)}px)` }} items={[
       ...controls,
       { label: "", separator: true },
