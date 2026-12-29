@@ -1,8 +1,25 @@
 const { app } = require("electron");
+const { EventEmitter } = require("node:events");
 const path = require("node:path");
 
 const { configureIsolatedElectron } = require("../../../../desktop/tests/support/isolated-electron");
 configureIsolatedElectron(app);
+
+// Hiding BrowserWindows does not hide a native Tray. Keep preference reads,
+// persistence and menu construction live, isolating only the system icon.
+const taskPresence = require("../../../../desktop/task-presence");
+const { createTaskPresence } = taskPresence;
+const trays = new Set();
+class OffscreenTray extends EventEmitter {
+  constructor() { super(); trays.add(this); }
+  setToolTip() {}
+  setContextMenu() {}
+  setImage() {}
+  popUpContextMenu() {}
+  destroy() { this.removeAllListeners(); trays.delete(this); }
+}
+taskPresence.createTaskPresence = options => createTaskPresence({ ...options, Tray: OffscreenTray });
+module.exports.activeTrayCount = () => trays.size;
 
 // Exercise the production desktop without showing or focusing its test window.
 app.commandLine.appendSwitch("disable-renderer-backgrounding");
