@@ -43,6 +43,9 @@ const UNSIGNED_BUILD_MARKER = "UNSIGNED_BUILD";
 let codeSigned = true;
 
 function detectCodeSigning() {
+  // Only Windows installers opt out of Authenticode. A stale marker from
+  // another target must never change the native updater's verification.
+  if (process.platform !== "win32") return true;
   const resourcesPath = String(process.resourcesPath || "");
   return !(resourcesPath && fs.existsSync(path.join(resourcesPath, UNSIGNED_BUILD_MARKER)));
 }
