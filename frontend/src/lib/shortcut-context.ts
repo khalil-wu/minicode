@@ -6,7 +6,7 @@ import { shortcutChords, type ShortcutActionId } from "./keyboard-shortcuts";
 
 const EDITABLE_SHORTCUT_TARGET = "input,textarea,select,[contenteditable='true'],[data-composer-input],.composer-container,[data-codex-composer],.xterm,[data-codex-terminal]";
 const TERMINAL_SHORTCUT_TARGET = ".xterm,[data-codex-terminal]";
-const OPEN_MODAL_DIALOG_SELECTOR =
+export const OPEN_MODAL_DIALOG_SELECTOR =
   "[role='dialog'][aria-modal='true'], [role='alertdialog'][aria-modal='true'], .modal-backdrop, .overlay-backdrop";
 
 export const hasOpenModalDialogInDom = (): boolean => {

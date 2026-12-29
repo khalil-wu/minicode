@@ -1,0 +1,11 @@
+Appshot composer routing, Codex Desktop 26.1218.102019 (49173)
+
+Reference in Contents/Resources/webview.asar, webview/assets/async/
+509236.6d399853fc.js near 7093684, 7093832 and 13920469. No separate
+license or copyright declaration appears in the referenced factories.
+
+The shortcut subscription resolves the active input at dispatch. The
+host distinguishes new-chat from current-composer capture. MiniCode
+keeps the live input check at dispatch and updates its existing native
+route when a composer, page, dialog or conversation owner changes. The
+DOM observer supports MiniCode's portalled dialogs and full-page views.
