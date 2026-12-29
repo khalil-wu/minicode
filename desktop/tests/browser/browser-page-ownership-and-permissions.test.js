@@ -398,6 +398,96 @@ test("draft materialization rotates inline permission IDs and navigation closes 
   assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
 });
 
+test("one-time grants end with their document on renderer exit or tab suspension", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  h.manager.setPermissionPromptMode(101, "inline");
+  const origin = "https://example.com";
+  await h.manager.create({ ...h.source, url: origin + "/" });
+  h.show(h.source);
+  const old = h.views[0].webContents;
+  const once = async contents => {
+    const answers = [];
+    h.session.permissionRequest(contents, "geolocation", value => answers.push(value), { requestingUrl: contents.url });
+    const { requestId } = h.events.filter(event => event.type === "permission-requested").at(-1);
+    assert.equal(h.manager.respondGuestPermission({ requestId, decision: "allow-once" }, 101).handled, true);
+    await new Promise(setImmediate);
+    assert.deepEqual(answers, [true]);
+    assert.equal(h.session.permissionCheck(contents, "geolocation", origin), true);
+  };
+  h.manager.setSitePolicy({ origin, category: "notifications", setting: "allow" });
+  await once(old);
+  old.emit("did-navigate-in-page", {}, origin + "/#section");
+  assert.equal(h.session.permissionCheck(old, "geolocation", origin), true);
+  old.emit("render-process-gone", {}, { reason: "crashed" });
+  assert.equal(h.session.permissionCheck(old, "geolocation", origin), false);
+  old.emit("did-navigate", {}, old.url);
+  await once(old);
+  const sibling = { ...h.source, id: "sibling" };
+  await h.manager.create({ ...sibling, url: origin + "/sibling" });
+  h.show(sibling);
+  const request = h.manager.suspendTab(h.source);
+  assert.equal(h.manager.acknowledgeTeardown({ ...h.source, ...request }).suspended, true);
+  assert.equal((await h.manager.restoreTab(h.source)).restored, true);
+  h.show(h.source);
+  const fresh = h.views.at(-1).webContents;
+  assert.notEqual(fresh, old);
+  assert.equal(h.session.permissionCheck(fresh, "notifications", origin), true);
+  assert.equal(h.session.permissionCheck(fresh, "geolocation", origin), false);
+  const answers = [];
+  h.session.permissionRequest(fresh, "geolocation", value => answers.push(value), { requestingUrl: fresh.url });
+  old.emit("destroyed");
+  old.emit("render-process-gone", {}, { reason: "clean-exit" });
+  assert.deepEqual(answers, []);
+  const { requestId } = h.events.filter(event => event.type === "permission-requested").at(-1);
+  assert.equal(h.manager.respondGuestPermission({ requestId, decision: "allow-once" }, 101).handled, true);
+  await new Promise(setImmediate);
+  assert.deepEqual(answers, [true]);
+  assert.equal(h.session.permissionCheck(fresh, "geolocation", origin), true);
+});
+
+test("standalone popups use saved policy without inventing a tab prompt or inheriting one-time decisions", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  const origin = "https://example.com";
+  await h.manager.create({ ...h.source, url: origin + "/" });
+  h.show(h.source);
+  const popup = Object.assign(new EventEmitter(), { webContents: h.createNativeContents(), isDestroyed: () => false });
+  await popup.webContents.loadURL(origin + "/popup");
+  h.manager.registerStandaloneBrowserWindow(popup, h.source, popup.webContents.url);
+  const results = [];
+  const ask = () => h.session.permissionRequest(popup.webContents, "notifications", value => results.push(value), { requestingUrl: popup.webContents.url });
+  assert.equal(h.session.permissionCheck(popup.webContents, "notifications", origin), false);
+  ask();
+  h.manager.setSitePolicy({ origin, category: "notifications", setting: "allow" });
+  ask();
+  assert.equal(h.session.permissionCheck(popup.webContents, "notifications", origin), true);
+  assert.equal(h.session.permissionCheck(null, "notifications", origin), true);
+  popup.emit("closed");
+  ask();
+  assert.equal(h.session.permissionCheck(popup.webContents, "notifications", origin), false);
+  assert.deepEqual(results, [false, true, false]);
+  assert.equal(h.events.some(event => event.type === "permission-requested"), false);
+});
+
+test("an unresolved subframe request never takes its top-level document's grant", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  const origin = "https://example.com";
+  await h.manager.create({ ...h.source, url: origin + "/" });
+  h.manager.setSitePolicy({ origin, category: "microphone", setting: "allow" });
+  const contents = h.views[0].webContents;
+  const frame = { isMainFrame: false, mediaType: "audio" };
+  assert.equal(h.session.permissionCheck(contents, "media", "", frame), false);
+  assert.equal(h.session.permissionCheck(contents, "media", "", { ...frame, securityOrigin: "https://other.example" }), false);
+  assert.equal(h.session.permissionCheck(contents, "media", "", { ...frame, requestingUrl: origin + "/frame" }), true);
+  assert.equal(h.session.permissionCheck(contents, "media", origin, { mediaTypes: ["unrecognized"] }), false);
+  const results = [];
+  h.session.permissionRequest(contents, "media", value => results.push(value), frame);
+  h.session.permissionRequest(contents, "media", value => results.push(value), { ...frame, requestingUrl: origin + "/frame" });
+  assert.deepEqual(results, [false, true]);
+});
+
 test("hidden guest permission requests keep their callback and resume the original prompt when its page is presented", async () => {
   const dialog = permissionDialog(); const h = browserHarness(dialog);
   h.manager.init({ lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }] });

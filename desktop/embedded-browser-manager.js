@@ -1649,19 +1649,32 @@ function setBrowserSettings(payload = {}) {
   return getBrowserSettings(origin);
 }
 
-function sitePermissionAllowed(webContents, permission, requestingOrigin = "", details = {}) {
-  const url = requestingOrigin || details.requestingUrl || webContents?.getURL?.() || "";
-  const origin = normalizeOrigin(url);
-  if (!origin) return false;
+function guestPermissionDecision(entry, origin, categories, policy) {
+  let decision = "allow";
+  for (const category of categories) {
+    const setting = effectiveSiteSetting(origin, category, policy);
+    if (setting === "block") return "block";
+    if (setting !== "allow" && category !== "usb" && !entry?.documentGrants?.get(origin)?.has(category)) decision = "ask";
+  }
+  return decision;
+}
+
+function guestPermissionContext(contents, permission, requestingOrigin, details = {}) {
+  // Electron reports the top-level WebContents for subframes and null for
+  // documentless checks. Only an identified document can own one-time grants.
+  const entry = contents && entriesByWebContentsId.get(contents.id);
+  if (contents && (contents.isDestroyed() || entry?.view?.webContents !== contents)) return null;
+  const origin = normalizeOrigin(requestingOrigin || details.requestingUrl || details.securityOrigin
+    || (details.isMainFrame === false ? "" : contents?.getURL()));
   const categories = permissionCategories(permission, details);
-  const entry = webContents && entriesByWebContentsId.get(webContents.id);
-  return categories.length > 0 && categories.every(category => effectiveSiteSetting(origin, category) !== "block" && (effectiveSiteSetting(origin, category) === "allow"
-    || entry?.documentGrants.get(origin)?.has(category) || category === "usb"));
+  if (!origin || !categories.length) return null;
+  return { entry, origin, categories, decision: guestPermissionDecision(entry, origin, categories, readSitePolicy()) };
 }
 
 function permissionCategories(permission, details) {
   if (permission === "media") {
     const types = details.mediaTypes ?? (details.mediaType && details.mediaType !== "unknown" ? [details.mediaType] : ["video", "audio"]);
+    if (!Array.isArray(types) || types.some(type => type !== "video" && type !== "audio")) return [];
     return types.map(type => type === "video" ? "camera" : "microphone");
   }
   return SITE_CATEGORIES.some(item => item.id === permission && !["sound", "images", "javascript", "popups", "cookies", "ads", "backgroundSync", "embeddedContent", "pdfDocuments", "insecureContent", "automaticDownloads"].includes(permission)) ? [permission] : [];
@@ -1695,12 +1708,11 @@ function respondGuestPermission(request, senderWebContentsId) {
 }
 
 function requestGuestPermission(contents, permission, callback, details) {
-  const entry = entriesByWebContentsId.get(contents.id);
-  const origin = normalizeOrigin(details.requestingUrl || details.securityOrigin || contents.getURL());
-  const categories = permissionCategories(permission, details);
-  if (!entry || !origin || !categories.length) { callback(false); return; }
-  if (sitePermissionAllowed(contents, permission, origin, details)) { callback(true); return; }
-  if (categories.some(category => effectiveSiteSetting(origin, category) === "block")) { callback(false); return; }
+  const context = guestPermissionContext(contents, permission, "", details);
+  if (!context?.entry) { callback(false); return; }
+  const { entry, origin, categories, decision } = context;
+  // A standalone popup has no browser-panel owner to present a new prompt.
+  if (decision !== "ask" || entry.standaloneWindow) { callback(decision === "allow"); return; }
   entry.permissionRequests.add({ origin, categories, callback, controller: null });
   void presentGuestPermission(entry);
 }
@@ -1737,14 +1749,11 @@ function settleGuestPermissions(entry) {
   if (!entry.permissionRequests.size) return;
   const policy = readSitePolicy();
   for (const request of entry.permissionRequests) {
-    const settings = request.categories.map(category => effectiveSiteSetting(request.origin, category, policy));
-    const blocked = settings.includes("block");
-    const allowed = request.categories.every((category, index) => settings[index] === "allow"
-      || entry.documentGrants.get(request.origin)?.has(category));
-    if (!blocked && !allowed) continue;
+    const decision = guestPermissionDecision(entry, request.origin, request.categories, policy);
+    if (decision === "ask") continue;
     entry.permissionRequests.delete(request);
     pauseGuestPermission(entry, request);
-    request.callback(!blocked);
+    request.callback(decision === "allow");
   }
 }
 
@@ -2814,7 +2823,7 @@ function configureGuestSession(session) {
   }
   loadBrowserSettings();
   session.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => (
-    sitePermissionAllowed(webContents, permission, requestingOrigin, details)
+    guestPermissionContext(webContents, permission, requestingOrigin, details)?.decision === "allow"
   ));
   session.setPermissionRequestHandler((webContents, permission, callback, details) => {
     void requestGuestPermission(webContents, permission, callback, details);
@@ -3383,6 +3392,7 @@ function acknowledgeTeardown(payload = {}) {
   }
   if (reason === "suspended") {
     pageSnapshotStore.persistCurrentAndFlush(entry);
+    entry.documentGrants.clear();
     dismissGuestPermissions(entry);
     closeBrowserDebugger(entry);
     const oldView = entry.view;
@@ -4522,6 +4532,7 @@ function attachViewEvents(entry) {
     }
   });
   webContents.on("did-navigate", (_event, url) => {
+    if (entry.view?.webContents !== webContents) return;
     dismissGuestPermissions(entry);
     if (entry.blobDownload && normalizeOrigin(url) !== entry.blobDownload.origin) entry.blobDownload = null;
     entry.navigationVersion++;
@@ -4555,6 +4566,7 @@ function attachViewEvents(entry) {
     emit(entry, "updated");
   });
   webContents.on("did-navigate-in-page", (_event, url) => {
+    if (entry.view?.webContents !== webContents) return;
     dismissGuestPermissions(entry);
     if (entry.blobDownload && normalizeOrigin(url) !== entry.blobDownload.origin) entry.blobDownload = null;
     entry.navigationVersion++;
@@ -4622,6 +4634,8 @@ function attachViewEvents(entry) {
     });
   });
   webContents.on("render-process-gone", (_event, details) => {
+    if (entry.view?.webContents !== webContents) return;
+    entry.documentGrants.clear();
     dismissGuestPermissions(entry);
     entry.blobDownload = null;
     const reason = details?.reason || "unknown";
@@ -4647,7 +4661,12 @@ function attachViewEvents(entry) {
       error: "页面进程已退出，请刷新后重试。",
     });
   });
-  webContents.on("destroyed", () => { dismissGuestPermissions(entry); closeBrowserDebugger(entry); });
+  webContents.on("destroyed", () => {
+    if (entry.view?.webContents !== webContents) return;
+    entry.documentGrants.clear();
+    dismissGuestPermissions(entry);
+    closeBrowserDebugger(entry);
+  });
   webContents.on("console-message", ({ level, message, lineNumber: line, sourceId }) => {
     entry.consoleLogs.push({
       level,
