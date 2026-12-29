@@ -1,5 +1,6 @@
 import { BrowserTab as BrowserTabFace, type BrowserTabSummary } from "./BrowserTab";
 import { BrowserTabDragPreview, type BrowserTabDrag } from "./BrowserTabDragPreview";
+import { FloatingComposerContext } from "../shell/floating-composer";
 import { DetachedBrowserTitlebar } from "../shell/DetachedBrowserTitlebar";
 export type { BrowserTabSummary } from "./BrowserTab";
 import { translateApp, useI18n } from "../i18n";
@@ -33,7 +34,7 @@ import {
   VolumeX,
   X,
 } from "../lib/icons";
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { ContextMenu } from "../components/ContextMenu";
 import { BrowserPermissionPrompt, type PendingSitePermissionPrompt, type PermissionDecision } from "./BrowserPermissionPrompt";
@@ -238,7 +239,7 @@ function formatBrowserAnnotationCaptureError(error: unknown): string {
 // with role="tooltip" alone must not trigger an offscreen capture.
 const RENDERER_OVERLAYS = '[role="menu"], [role="listbox"], [role="dialog"], .mc-tip-bubble, .toast-container, .mc-browser-diagnostic-page, .mc-browser-zoom-banner, .mc-browser-download-peek, .mc-browser-cua-pip-popover';
 const COMPOSER_REGION = ".chat-pane-composer-region";
-const FLOATING_COMPOSER = `.workbench-primary[data-floating="true"] ${COMPOSER_REGION}`;
+const FLOATING_COMPOSER = `.workbench-primary[data-floating="true"]:not([data-floating-composer-hidden]) ${COMPOSER_REGION}`;
 const SIDEBAR_RESIZE_TARGET = ".mc-sidebar-right-resize-target";
 const FLOATING_LEFT_PANEL = "[data-app-shell-floating-left-panel]";
 const TAB_DRAG_PREVIEW = "[data-app-shell-tab-drag-preview]";
@@ -566,6 +567,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   // its route is loading. Reuse the panel's hidden lifecycle without a PNG.
   const { open: reviewOpen } = useCodeReviewRoute();
   const browserVisible = usePanelVisible() && !reviewOpen;
+  const floatingComposer = useContext(FloatingComposerContext);
   const hasLibrary = typeof desktop()?.browser?.bookmarkLibrary === "function";
   const { library: bookmarkLibrary, status: bookmarkStatus } = useBrowserBookmarkLibrary(browserVisible && hasLibrary);
   const bookmarkFallback = hasLibrary ? "never" : "always";
@@ -1462,7 +1464,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       let changed = false;
       for (const mutation of mutations) {
         if (mutation.type === "attributes" && mutation.target instanceof HTMLElement) {
-          if (mutation.attributeName === "data-floating" && mutation.target.matches(".workbench-primary")) {
+          if ((mutation.attributeName === "data-floating" || mutation.attributeName === "data-floating-composer-hidden")
+            && mutation.target.matches(".workbench-primary")) {
             changed = trackOverlays(mutation.target, true, COMPOSER_REGION) || changed;
           } else if (mutation.attributeName === "data-app-shell-floating-left-panel") {
             // The same sidebar stays mounted as it floats over the workspace.
@@ -1478,7 +1481,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     // scan the document or resize the native browser.
     overlayObserver.observe(document.body, {
       childList: true, subtree: true, attributes: true,
-      attributeFilter: ["data-resizing", "data-floating", "data-app-shell-floating-left-panel"],
+      attributeFilter: ["data-resizing", "data-floating", "data-floating-composer-hidden", "data-app-shell-floating-left-panel"],
     });
     const onScroll = (event: Event) => {
       const scroller = event.target;
@@ -2995,6 +2998,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       )}
       {moreMenu && moreMenuPosition && (
         <BrowserPageActions
+          floatingComposer={browserVisible && browserHydrated ? floatingComposer : undefined}
           zoom={zoom}
           position={moreMenuPosition}
           anchor={moreMenu.anchor}

@@ -16,6 +16,7 @@ import { openSettings } from "../lib/settings-navigation";
 import { createSourceIconFactory } from "../lib/source-icon";
 import { mountDialog } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
+import type { FloatingComposerControl } from "../shell/floating-composer";
 import { useAppStore } from "../stores";
 import type { UISlice } from "../stores/types";
 import type { BrowserPageZoom } from "./browser-zoom";
@@ -104,6 +105,7 @@ export function BrowserOptionsMenu({
   onClose,
   viewportEnabled,
   onViewportChange,
+  floatingComposer,
   inspectorOpen = false,
   onInspectorToggle,
   bookmarksMenuItem,
@@ -122,6 +124,7 @@ export function BrowserOptionsMenu({
   zoom: BrowserPageZoom;
   viewportEnabled: boolean;
   onViewportChange: (enabled: boolean) => void;
+  floatingComposer?: FloatingComposerControl;
   inspectorOpen?: boolean;
   onInspectorToggle?: () => void;
   bookmarksMenuItem?: ContextMenuItem;
@@ -204,6 +207,12 @@ export function BrowserOptionsMenu({
     { label: "", separator: true },
     { label: formatMessage({ id: "thread.browser.zoom" }), content: <ZoomControls zoom={zoom} disabled={!url} /> },
     { label: "", separator: true },
+    ...(floatingComposer && url.trim() ? [
+      { label: formatMessage({ id: floatingComposer.visible
+        ? "thread.browser.options.hideFloatingComposer" : "thread.browser.options.showFloatingComposer" }),
+        onClick: floatingComposer.toggle },
+      { label: "", separator: true },
+    ] : []),
     { label: t("设备工具栏"), submenu: [
       { label: t(viewportEnabled ? "隐藏设备工具栏" : "显示设备工具栏"), disabled: !url, onClick: () => onViewportChange(!viewportEnabled) },
       { label: t("始终在新标签页中显示"), checked: alwaysShowDeviceToolbar, checkType: "checkbox", onClick: toggleDevicePreference },

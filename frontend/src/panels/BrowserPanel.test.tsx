@@ -1224,6 +1224,12 @@ describe("BrowserPanel", () => {
     act(() => useAppStore.getState().setRightPanelExpanded(true));
     await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(clipped));
     expect(observed.has(composer)).toBe(true);
+    primary.dataset.floatingComposerHidden = "true";
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(full));
+    expect(observed.has(composer)).toBe(false);
+    delete primary.dataset.floatingComposerHidden;
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(clipped));
+    expect(observed.has(composer)).toBe(true);
     composer.remove();
     await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(full));
     expect(observed.has(composer)).toBe(false);

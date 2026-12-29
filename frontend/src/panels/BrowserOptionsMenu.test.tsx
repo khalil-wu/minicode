@@ -83,6 +83,28 @@ describe("browser options", () => {
     expect(host.clear).toHaveBeenCalledWith(undefined);
   });
 
+  it.each([true, false])("groups the floating composer toggle between zoom and device tools when visible=%s", async visible => {
+    const toggle = vi.fn();
+    const menu = openMenu({ floatingComposer: { visible, toggle } });
+    await within(menu).findByRole("menuitem", { name: "导入…" });
+    const item = within(menu).getByRole("menuitem", { name: visible ? "隐藏输入框" : "显示输入框" });
+    const groups = [...menu.querySelectorAll('[role="menuitem"], [role="group"], [role="separator"]')];
+    const index = groups.indexOf(item);
+    expect(groups[index - 2]).toBe(within(menu).getByRole("group", { name: "缩放" }));
+    expect(groups[index - 1].getAttribute("role")).toBe("separator");
+    expect(groups[index + 1].getAttribute("role")).toBe("separator");
+    expect(groups[index + 2]).toBe(within(menu).getByRole("menuitem", { name: "设备工具栏" }));
+    fireEvent.click(item);
+    expect(toggle).toHaveBeenCalledOnce();
+    expect(host.api.pageCommand).not.toHaveBeenCalled();
+  });
+
+  it("omits the composer toggle on a new tab", async () => {
+    const menu = openMenu({ url: " ", floatingComposer: { visible: true, toggle: vi.fn() } });
+    await within(menu).findByRole("menuitem", { name: "导入…" });
+    expect(within(menu).queryByRole("menuitem", { name: /输入框/ })).toBeNull();
+  });
+
   it("keeps the internal diagnostics and native DevTools under the desktop debug gate", () => {
     host.debug = true;
     const inspect = vi.fn();

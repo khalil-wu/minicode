@@ -840,6 +840,10 @@ html[data-theme="dark"] .workbench-empty-state {
   pointer-events: auto;
 }
 
+.workbench-primary[data-floating="true"][data-floating-composer-hidden] .chat-pane-composer-region {
+  display: none;
+}
+
 #root .workbench-primary[data-floating="true"] .chat-pane .composer-container {
   width: 100% !important;
   max-width: 100% !important;

@@ -923,6 +923,96 @@ test("annotation toolbar selects real guest elements and regions, suspends, canc
   }
 });
 
+test("full browser toggles the same floating composer and releases native guest space without losing drafts", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  const host = await app.browserWindow(page);
+  try {
+    await host.evaluate(win => win.setContentSize(1246, 911));
+    const guest = await fixture.start();
+    const native = () => host.evaluate(win => {
+      const view = win.contentView.children.find((candidate: Electron.View): candidate is Electron.WebContentsView =>
+        "webContents" in candidate && (candidate as Electron.WebContentsView).webContents.getTitle() === "Permission fixture");
+      return view ? { ...view.getBounds(), id: view.webContents.id } : null;
+    });
+    const editor = page.locator(".workbench-primary .chat-pane-composer-region [data-composer-input]");
+    const text = "Unsent draft must survive hiding the composer";
+    await expect(editor).toBeVisible();
+    await editor.fill(text);
+    const original = await editor.elementHandle();
+    const menu = page.getByRole("menu", { name: "浏览器选项", exact: true });
+    const trigger = button(page, "浏览器选项");
+    const enter = page.getByRole("button", { name: "进入完整视图", exact: true });
+    const exit = page.getByRole("button", { name: "退出全屏视图", exact: true });
+    await trigger.click();
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: /输入框/ })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await enter.click();
+    await expect(exit).toBeVisible();
+    await expect(editor).toBeVisible();
+    const composer = page.locator(".workbench-primary .chat-pane-composer-region");
+    const surface = page.locator(".mc-browser-surface:visible");
+    let prior = "";
+    const matchesBounds = async (shown: boolean) => {
+      await settle(page);
+      const bounds = await native();
+      const region = await composer.boundingBox(), pageBox = await surface.boundingBox();
+      if (!bounds || !pageBox || Boolean(region) !== shown) return false;
+      const bottom = region ? region.y - 8 : pageBox.y + pageBox.height;
+      const signature = JSON.stringify({ bounds, pageBox, region });
+      const stable = prior === signature;
+      prior = signature;
+      return stable && bounds.y === Math.floor(pageBox.y) && bounds.height === Math.floor(bottom - pageBox.y)
+        && bounds.width === Math.floor(pageBox.width);
+    };
+    await expect.poll(() => matchesBounds(true)).toBe(true);
+    const initial = (await native())!;
+    const samples = [];
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(mode => (window as any).__zustandStore.getState().setThemeMode(mode), theme);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      for (const shown of [true, false]) {
+        const name = shown ? "隐藏输入框" : "显示输入框";
+        await trigger.click();
+        const item = menu.getByRole("menuitem", { name, exact: true });
+        await expect(item).toBeVisible();
+        await expect(menu.getByRole("menuitem", { name: "历史记录", exact: true })).toBeVisible();
+        await page.mouse.move(600, 30);
+        await settle(page);
+        const region = (await menu.boundingBox())!;
+        const sample = { theme, name, menu: region, trigger: await trigger.boundingBox(), item: await item.boundingBox() };
+        await page.screenshot({ path: info.outputPath("composer-" + theme + (shown ? "-hide" : "-show") + ".png"),
+          clip: { x: region.x - 12, y: region.y - 8, width: region.width + 24, height: region.height + 24 } });
+        if (theme === "light") await item.click();
+        else await item.press("Enter");
+        await expect(menu).toBeHidden();
+        if (shown) await expect(editor).toBeHidden();
+        else await expect(editor).toBeFocused();
+        await expect(exit).toBeVisible();
+        await expect.poll(() => matchesBounds(!shown)).toBe(true);
+        const current = (await native())!;
+        expect(current.id).toBe(initial.id);
+        expect(current.y).toBe(initial.y);
+        if (shown) expect(current.height).toBeGreaterThan(initial.height + 40);
+        else expect(current.height).toBeCloseTo(initial.height, 0);
+        expect(await original!.evaluate(node => node.isConnected && node.textContent)).toBe(text);
+        samples.push({ ...sample, current });
+      }
+    }
+    await options(page, "隐藏输入框");
+    await expect(editor).toBeHidden();
+    await exit.click();
+    await expect(editor).toBeVisible();
+    await expect(editor).toHaveText(text);
+    await expect(guest).toHaveURL(fixture.origin + "/");
+    expect(fixture.hits.filter(route => route === "/")).toHaveLength(1);
+    await writeFile(info.outputPath("floating.json"), JSON.stringify({ initial, samples, hits: fixture.hits }));
+  } finally {
+    await host.dispose();
+    await fixture.close();
+  }
+});
+
 test("browser options preserve focus, menu geometry and the live guest across detaching and returning", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   try {
@@ -1073,6 +1163,7 @@ test("browser options preserve focus, menu geometry and the live guest across de
       await expect(menu.getByRole("menuitem", { name: "在页面中查找" })).toBeFocused();
       await expect(trigger).toHaveAttribute("aria-controls", (await menu.getAttribute("id"))!);
       await expect(menu.getByRole("menuitem", { name: "开发者工具" })).toBeHidden();
+      await expect(menu.getByRole("menuitem", { name: /输入框/ })).toHaveCount(0);
       await expect(menu.getByRole("menuitemcheckbox", { name: "页面诊断" })).toBeHidden();
       await expect(menu.getByRole("menuitem", { name: "静音标签页" })).toBeHidden();
       await expect(menu.getByRole("menuitem", { name: "浏览器设置" })).toBeVisible();

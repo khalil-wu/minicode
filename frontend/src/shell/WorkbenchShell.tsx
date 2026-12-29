@@ -28,6 +28,7 @@ import { hasFocusedInspectorRecord } from "../stores/inspector-slice";
 import { allowDebugMenu } from "../lib/desktop-debug";
 import { usePlanSidePanels } from "../lib/plan-side-panel";
 import { PanelVisibilityContext } from "./panel-visibility";
+import { FloatingComposerContext, useBrowserFloatingComposer } from "./floating-composer";
 import { setCodeMainChatVisible, type CodeMainChatVisibility } from "./code-main-chat";
 import { isCodeWorkbenchPage } from "./workbench-page";
 import { CodeWorkspaceFrame } from "./CodeWorkspaceFrame";
@@ -274,6 +275,9 @@ function MainWorkbench() {
   const leftPanelAvailable = projectsOpen || automationsOpen || skillsMarketplaceOpen || appMode === "cowork" || (appMode === "code" && !codePanelMaximized);
   const rightPanelAvailable = !automationsOpen && !projectsOpen && !skillsMarketplaceOpen && (rightPanelExpanded || sideChatOpen || appMode !== "code" || !codePanelMaximized);
   const expandedRight = rightPanelExpanded && rightPanelOpen && rightPanelAvailable && hasRenderableRightTab;
+  const { primary, control: floatingComposer } = useBrowserFloatingComposer(
+    expandedRight && appMode !== "code" && rightStackTab === "browser" && !settingsOpen && !runtime()?.initialNavigation?.detached,
+  );
   useEffect(() => {
     if (rightPanelExpanded && (!rightPanelOpen || !rightPanelAvailable || !hasRenderableRightTab)) {
       setRightPanelExpanded(false);
@@ -450,7 +454,9 @@ function MainWorkbench() {
         <div className="workbench-mode-body mc-desktop-workspace" data-app-shell-compact-page-gutter={compactPageGutter ? "true" : undefined} hidden={settingsOpen} style={{ flex: 1, minHeight: 0, display: settingsOpen ? "none" : "flex", overflow: "hidden" }}>
           {!compact && leftPanelAvailable && <SidebarLeft floatingHeaderRef={nativeTitlebar ? setFloatingSidebarHeader : undefined} />}
           <div className="workbench-stage" data-app-shell-main-divider={!compact && leftPanelAvailable && leftSidebarWidth > 0 || undefined} style={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
-            <div className="workbench-primary" data-floating={expandedRight ? "true" : "false"} hidden={automationsOpen || skillsMarketplaceOpen || projectsOpen} style={{ flex: 1, minWidth: 0, minHeight: 0, display: automationsOpen || skillsMarketplaceOpen || projectsOpen ? "none" : "flex", flexDirection: "column", overflow: "hidden" }} onFocusCapture={() => { if (compact) setCompactPanel(null); }}>
+            <div ref={primary} className="workbench-primary" data-floating={expandedRight ? "true" : "false"}
+              data-floating-composer-hidden={floatingComposer?.visible === false || undefined}
+              hidden={automationsOpen || skillsMarketplaceOpen || projectsOpen} style={{ flex: 1, minWidth: 0, minHeight: 0, display: automationsOpen || skillsMarketplaceOpen || projectsOpen ? "none" : "flex", flexDirection: "column", overflow: "hidden" }} onFocusCapture={() => { if (compact) setCompactPanel(null); }}>
               <PanelVisibilityContext.Provider value={!settingsOpen && !automationsOpen && !skillsMarketplaceOpen && !projectsOpen}>
                 <div className="workbench-content" style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
                   {appMode === "code" ? null : appMode === "chat" ? <ChatModeShell /> : <WorkbenchModeShell
@@ -480,9 +486,11 @@ function MainWorkbench() {
               modal={compact && !expandedRight} open={!settingsOpen && rightPanelAvailable && (expandedRight || (!compact && rightPanelOpen) || compactPanel === "right")}
               onClose={() => setCompactPanel(null)}
             >
-              <SidebarRight embedded={compact && !expandedRight} closeInTitlebar={nativeTitlebar} retainedTabRef={retainedRightTab}
-                titlebar={nativeTitlebar && !compact && (!expandedRight || appMode !== "code") ? rightTabsTitlebar : null}
-                visible={!settingsOpen && rightPanelAvailable && (expandedRight || (compact ? compactPanel === "right" : rightPanelOpen))} />
+              <FloatingComposerContext.Provider value={floatingComposer}>
+                <SidebarRight embedded={compact && !expandedRight} closeInTitlebar={nativeTitlebar} retainedTabRef={retainedRightTab}
+                  titlebar={nativeTitlebar && !compact && (!expandedRight || appMode !== "code") ? rightTabsTitlebar : null}
+                  visible={!settingsOpen && rightPanelAvailable && (expandedRight || (compact ? compactPanel === "right" : rightPanelOpen))} />
+              </FloatingComposerContext.Provider>
             </NarrowSidebarDrawer>
           </div>
         </div>
