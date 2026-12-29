@@ -31,10 +31,11 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function Rows({ recent = true, section = false, count = 2, projectName = "Same name" }: { recent?: boolean; section?: boolean; count?: number; projectName?: string }) {
+function Rows({ recent = true, section = false, remote, git, count = 2, projectName = "Same name" }: { recent?: boolean; section?: boolean; remote?: boolean; git?: boolean; count?: number; projectName?: string }) {
   const [owner, setOwner] = useState<string | null>(null);
   return <StrictMode>{["one", "two"].map(id => <SessionRow key={id} {...events}
-    rowId={id} recentRow={recent} conversation={{ id, title: id, updatedAt: "today", readState: { revision: "1", firstUnread: null } }}
+    rowId={id} recentRow={recent} conversation={{ id, title: id, updatedAt: "today",
+      environment: remote ? "remote" : "local", gitBranch: git ? "main" : undefined, readState: { revision: "1", firstUnread: null } }}
     sessionStatus="idle" active={false} menuOpen={owner === id} onSetMenuFor={setOwner}
     renaming={false} renameValue="" waitingLabel={null} currentProject=""
     projectOptions={Array.from({ length: count }, (_, i) => ({ id: "project-" + i, name: projectName }))}
@@ -68,7 +69,7 @@ it("renders a single 16pt template per icon at display scale and sends only alph
   vi.stubGlobal("devicePixelRatio", 2.5);
   const decode = vi.fn(async (_source: string) => {});
   const draw = renderIcons(decode);
-  render(<Rows projectName="R&D && More" />);
+  render(<Rows git projectName="R&D && More" />);
   await context();
   const mask = entry("重命名").iconMask!;
   expect(mask).toBeInstanceOf(Uint8Array);
@@ -79,7 +80,7 @@ it("renders a single 16pt template per icon at display scale and sends only alph
   expect(entry("移至项目").submenu![0].iconMask).toBeUndefined();
   expect(entry("移至分区").submenu![0].iconMask).toBe(entry("移至分区").iconMask);
   expect(entry("复制").submenu!.every(item => item.iconMask === entry("复制").iconMask)).toBe(true);
-  expect(entry("创建聊天分支").submenu![0].iconMask).toHaveLength(1024);
+  expect(entry("分叉").submenu![0].iconMask).toHaveLength(1024);
   expect(decode.mock.calls.every(([src]) => src.startsWith("data:image/svg+xml;utf8,") && !src.includes("currentColor"))).toBe(true);
   expect(new Set(decode.mock.calls.map(([src]) => src)).size).toBe(decode.mock.calls.length);
   await finish(null);
@@ -101,7 +102,7 @@ it("renders calendar and drag SVGs for the two native Pinned sort radios", async
 });
 
 it("retains the actions when one template fails to decode", async () => {
-  renderIcons(vi.fn(async () => {}).mockRejectedValueOnce(new Error("unavailable")));
+  renderIcons(vi.fn(async () => {}).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("unavailable")));
   render(<Rows />);
   await context();
   expect(entry("重命名").iconMask).toBeUndefined();
@@ -141,7 +142,7 @@ it.each(["F10", "ContextMenu"])("opens one native menu from %s on the recent row
   expect(screen.queryByRole("menu")).toBeNull();
   expect(title.getAttribute("aria-expanded")).toBe("true");
   expect(title.hasAttribute("aria-controls")).toBe(false);
-  expect(items().flatMap(item => item.accelerator ?? [])).toEqual(["R", "P", "U", "W", "A"]);
+  expect(items().flatMap(item => item.accelerator ?? [])).toEqual(["P", "R", "U", "W", "A"]);
   expect(entry("复制").submenu?.map(item => item.accelerator)).toEqual(["L", "M", "D"]);
   expect(entry("重命名").enabled).toBe(true);
   expect(entry("归档").enabled).toBe(true);
@@ -216,10 +217,22 @@ it("closes on bridge failure and retries through the existing window action", as
   expect(events.onSwitch).not.toHaveBeenCalled();
 });
 
+it("presents the same native menu for local project rows and forwards direct forks for non-Git chats", async () => {
+  render(<Rows recent={false} />);
+  await context();
+  expect(items().map(item => item.label || "-")).toEqual([
+    "置顶", "重命名", "复制", "-", "标记为未读", "移至项目", "移至分区", "-", "分叉", "-", "在新窗口中打开", "-", "归档", "删除",
+  ]);
+  expect(entry("分叉").submenu).toBeUndefined();
+  await finish(entry("分叉").id!);
+  expect(events.onFork).toHaveBeenCalledExactlyOnceWith("one");
+  expect(events.onSwitch).not.toHaveBeenCalled();
+});
+
 it.each([["win32", true, 2], ["linux", true, 2], ["darwin", false, 2], ["darwin", true, 201]] as const)(
   "retains the web menu on %s for recent=%s with %i projects", async (platform, recent, count) => {
     host.platform = platform;
-    render(<Rows recent={recent} count={count} />);
+    render(<Rows recent={recent} remote={!recent} count={count} />);
     await context();
     expect(host.show).not.toHaveBeenCalled();
     const menu = screen.getByRole("menu");
@@ -239,6 +252,9 @@ it.each(["", " ", "a".repeat(257)])("keeps an unsupported project label on the w
   fireEvent.keyDown(row, { key: "F10", shiftKey: true });
   const menu = screen.getByRole("menu");
   expect(row.getAttribute("aria-controls")).toBe(menu.id);
+  const pin = screen.getByRole("menuitem", { name: "置顶", exact: true });
+  expect(document.activeElement).toBe(pin);
+  fireEvent.keyDown(pin, { key: "ArrowDown" });
   const rename = screen.getByRole("menuitem", { name: "重命名" });
   expect(document.activeElement).toBe(rename);
   rerender(<Rows projectName={"b".repeat(256)} />);

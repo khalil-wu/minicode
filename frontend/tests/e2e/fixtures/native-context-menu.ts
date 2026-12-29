@@ -50,6 +50,26 @@ export async function installNativeContextMenuProbe(app: ElectronApplication) {
         items: read(active.menu),
         x: active.options.x, y: active.options.y, windowId: active.options.window?.id,
       },
+      // Read only the current macOS template alpha, at the requested backing
+      // scale. Keep icon bytes out of the normal command and label snapshots.
+      readIconMasks(scaleFactor: number) {
+        if (!active) throw new Error("No active native menu");
+        const masks: Array<{ path: string[]; alpha: number[] }> = [];
+        const inspect = (menu: MenuType, parent: string[]) => {
+          for (const item of menu.items) {
+            const path = [...parent, item.label];
+            if (item.icon && typeof item.icon !== "string") {
+              const bitmap = item.icon.toBitmap({ scaleFactor });
+              const alpha: number[] = [];
+              for (let offset = 3; offset < bitmap.length; offset += 4) alpha.push(bitmap[offset]);
+              masks.push({ path, alpha });
+            }
+            if (item.submenu) inspect(item.submenu, path);
+          }
+        };
+        inspect(active.menu, []);
+        return masks;
+      },
       choose(path: string[]) {
         if (!active || !path.length) throw new Error("No native menu selection");
         let menu: MenuType | undefined = active.menu;
@@ -78,6 +98,7 @@ export async function installNativeContextMenuProbe(app: ElectronApplication) {
       if (!menu) throw new Error("Native menu was dismissed before inspection");
       return menu;
     },
+    readIconMasks: (scaleFactor: number) => probe.evaluate((state, factor) => state.readIconMasks(factor), scaleFactor),
     choose: (label: string | string[]) => probe.evaluate((state, path) =>
       state.choose(path), Array.isArray(label) ? label : [label]),
     dismiss: () => probe.evaluate(state => state.dismiss()),

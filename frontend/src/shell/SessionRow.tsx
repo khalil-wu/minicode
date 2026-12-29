@@ -249,9 +249,9 @@ const SessionRowComponent = ({
     setContextInvocation({ position, target, pointer, selected });
     onSetMenuFor(presentationId);
   };
-  // rtCC and nJ1j use HklR for the row context menu. Only the separate
-  // click-triggered action button in rtCC disables the native menu.
-  const rowMenu = recentRow || (!!onRemoveFromSection && (c.environment ?? "local") === "local");
+  // 49173 RSO8 → trdK.X → rtCC.E uses HklR for local project, pinned,
+  // recent and section rows. Only the separate click trigger disables it.
+  const rowMenu = (c.environment ?? "local") === "local";
   const host = menuOpen && rowMenu && contextInvocation && !contextInvocation.webFallback ? desktop() : undefined;
   const nativeMenu = host?.platformInfo?.platform === "darwin" ? host.menu?.showContextMenu : undefined;
   const showPinAction = showArchiveAction && !c.archived && Boolean(onPin || onRemoveFromSection);

@@ -303,6 +303,90 @@ const addSidebarProject = async (app: ElectronApplication, page: Page, profile: 
   }
 };
 
+test("sidebar thread menus retain native grouping, shortcuts and section placement", async ({ desktop: { app, page, profile }, nativeMenu }, info) => {
+  test.setTimeout(90_000);
+  const owner = await app.browserWindow(page);
+  try {
+    await addSidebarProject(app, page, profile);
+    expect(await page.evaluate(() => (window as any).__zustandStore.getState()
+      .createConversation({ bindWorkspace: false, appMode: "cowork" }))).toBe(true);
+    const row = page.locator("[data-session-row][data-active=true]");
+    await expect(row).toHaveCount(1);
+    const thread = row.locator(":scope > button");
+    const capture = async (name: string) => {
+      await settle(page);
+      const png = await owner.evaluate(async win => (await win.capturePage()).toPNG().toString("base64"));
+      await writeFile(info.outputPath(name + ".png"), Buffer.from(png, "base64"));
+    };
+    await thread.hover();
+    await capture("thread-hover");
+    await thread.click({ button: "right" });
+    const menu = await nativeMenu.waitForMenu();
+    const id = await row.getAttribute("data-session-thread-id");
+    expect(id).toBeTruthy();
+    const actions = ["置顶", "重命名", "复制", "-", "标记为未读", "移至项目", "移至分区", "-", "分叉", "-", "在新窗口中打开", "-", "归档", "删除"];
+    expect(menu.items.map(item => item.label || "-")).toEqual(actions);
+    expect(menu.items.flatMap(item => item.accelerator ?? [])).toEqual(["P", "R", "U", "W", "A"]);
+    expect(menu.items.find(item => item.label === "复制")?.submenu?.map(item => [item.label, item.accelerator]))
+      .toEqual([["复制深度链接", "L"], ["复制为 Markdown", "M"], ["复制工作目录", "D"]]);
+    expect(menu.items.find(item => item.label === "移至项目")?.submenu?.map(item => item.label)).toEqual(["MiniCode"]);
+    expect(menu.items.find(item => item.label === "分叉")?.submenu).toBeUndefined();
+    const masks = await nativeMenu.readIconMasks(2);
+    expect(masks).toHaveLength(14);
+    for (const icon of masks) {
+      expect(icon.alpha, icon.path.join(" / ")).toHaveLength(32 * 32);
+      expect(Math.max(...icon.alpha)).toBeGreaterThan(0);
+    }
+    await nativeMenu.dismiss();
+    await expect(thread).toHaveAttribute("aria-expanded", "false");
+    const byKeyboard = async () => {
+      await thread.focus();
+      await page.keyboard.press("Shift+F10");
+      return nativeMenu.waitForMenu();
+    };
+    const keyboard = await byKeyboard();
+    expect(keyboard.items).toEqual(menu.items);
+    await nativeMenu.choose("删除");
+    const modal = page.getByRole("dialog");
+    await expect(modal).toHaveAccessibleName("要删除聊天吗？");
+    await modal.getByRole("button", { name: "取消" }).click();
+    await expect(modal).toBeHidden();
+    await expect(row).toHaveAttribute("data-session-thread-id", id!);
+    await thread.click({ button: "right" });
+    await nativeMenu.waitForMenu();
+    await nativeMenu.choose("置顶");
+    const pins = page.getByRole("region", { name: "置顶", exact: true });
+    await expect(pins.locator("[data-session-thread-id]")).toHaveAttribute("data-session-thread-id", id!);
+    await capture("thread-pinned");
+    const pinned = await byKeyboard();
+    expect(pinned.items.map(item => item.label || "-")).toEqual(["取消置顶", ...actions.slice(1)]);
+    const pinnedMasks = await nativeMenu.readIconMasks(2);
+    await nativeMenu.choose(["移至分区", "新建分区…"]);
+    await modal.getByRole("textbox", { name: "分区名称" }).fill("Destination");
+    const creation = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/sections")
+      && response.request().method() === "POST");
+    await modal.getByRole("button", { name: "创建分区", exact: true }).click();
+    const response = await creation;
+    expect(response.ok()).toBe(true);
+    expect(response.request().postDataJSON()).toMatchObject({ item_keys: [`thread:${id}`] });
+    const section = page.getByRole("region", { name: "Destination", exact: true });
+    await expect(section.locator("[data-session-thread-id]")).toHaveAttribute("data-session-thread-id", id!);
+    await expect(pins).toHaveCount(0);
+    await capture("thread-section");
+    await thread.click({ button: "right" });
+    const moved = await nativeMenu.waitForMenu();
+    expect(moved.items.find(item => item.label === "移至分区")?.submenu?.filter(item => item.type !== "separator")
+      .map(item => item.label)).toEqual(["✓ Destination", "从“Destination”中移除", "新建分区…"]);
+    const movedMasks = await nativeMenu.readIconMasks(2);
+    await writeFile(info.outputPath("thread-menu.json"), JSON.stringify({ menu, masks, pinned, pinnedMasks, moved, movedMasks }));
+    await nativeMenu.choose(["移至分区", "从“Destination”中移除"]);
+    await expect(section.locator("[data-session-thread-id]")).toHaveCount(0);
+    await expect(row).toHaveAttribute("data-session-thread-id", id!);
+  } finally {
+    await owner.dispose();
+  }
+});
+
 test("sidebar project menus retain shortcuts, section placement and project actions", async ({ desktop: { app, page, profile }, nativeMenu }, info) => {
   test.setTimeout(90_000);
   const owner = await app.browserWindow(page);

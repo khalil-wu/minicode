@@ -1093,7 +1093,7 @@ describe("SidebarLeft session status", () => {
     render(<SidebarLeft />);
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "Restored pending prompt" }));
-    expect(screen.getByRole("menuitem", { name: "永久删除" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "删除" })).toBeTruthy();
     expect(sendConversationDeleteCommand).not.toHaveBeenCalled();
     expect(useAppStore.getState().conversations.map((c) => c.id)).toContain("conv-restored");
     expect(screen.getByText("Restored pending prompt")).toBeTruthy();

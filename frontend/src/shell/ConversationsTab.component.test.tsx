@@ -199,7 +199,7 @@ describe('ConversationsTab project navigation', () => {
     vi.stubGlobal('fetch', async () => Response.json({ sections: [] }))
     useAppStore.setState({ isConnected: true })
     const result = selectRecentChats()
-    const invoke = () => { result.open('middle'); result.choose('永久删除') }
+    const invoke = () => { result.open('middle'); result.choose('删除') }
     const writes = () => vi.mocked(sendClientCommandAwaitResult).mock.calls.map(([command]) => command)
       .filter(command => command.type === 'conversation.delete')
     const clickConfirm = async () => {
@@ -228,7 +228,7 @@ describe('ConversationsTab project navigation', () => {
         : change === 'aeon' ? { ...c, threadSource: 'aeon' } : { ...c, environment: 'remote' }) }))
       open('middle')
       expect(screen.getByRole('menuitem', { name: '归档' })).toBeTruthy()
-      expect(screen.queryByRole('menuitem', { name: '永久删除' })).toBeNull()
+      expect(screen.queryByRole('menuitem', { name: '删除' })).toBeNull()
       expect(writes()).toEqual([])
     })
 
@@ -275,7 +275,7 @@ describe('ConversationsTab project navigation', () => {
       expect(useAppStore.getState().conversationWorkbenchStates.last?.draft).toBe('Keep my draft')
       expect(writes()).toEqual([{ type: 'conversation.delete', conversation_id: 'first', cleanup_worktree: true, client_resource_cleanup: false }])
       open('middle')
-      expect(screen.queryByRole('menuitem', { name: '永久删除' })).toBeNull()
+      expect(screen.queryByRole('menuitem', { name: '删除' })).toBeNull()
       expect(writes()).toHaveLength(1)
       fireEvent.keyDown(document, { key: 'Escape' })
       await act(async () => { release() })
@@ -359,7 +359,7 @@ describe('ConversationsTab project navigation', () => {
     expect(screen.getByRole('menuitem', { name: '重命名' })).toBeTruthy()
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
     open('middle')
-    for (const name of ['重命名', '在新窗口中打开', '创建聊天分支', '复制']) expect(screen.queryByRole('menuitem', { name })).toBeNull()
+    for (const name of ['重命名', '在新窗口中打开', '分叉', '复制']) expect(screen.queryByRole('menuitem', { name })).toBeNull()
     choose('标记为已读')
     expect(calls.map(([command]) => command)).toEqual(['first', 'middle', 'last'].map((id, i) => ({
       type: 'conversation.read_state.set', conversation_id: id, has_unread_turn: false, expected_revision: 'rev-' + i,
@@ -1042,7 +1042,7 @@ describe('ConversationsTab project navigation', () => {
     const actions = within(row).getByRole('button', { name: target.title })
     actions.focus()
     fireEvent.keyDown(actions, { key: 'F10', shiftKey: true })
-    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: '永久删除', exact: true })))
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: '删除', exact: true })))
     const dialog = await screen.findByRole('dialog', { name: '要删除聊天吗？' })
     expect(within(dialog).getByText('此操作将永久删除该聊天、其子智能体聊天及所有关联的侧边聊天。删除后无法恢复。')).toBeTruthy()
     const confirm = within(dialog).getByRole('button', { name: '删除', exact: true })
@@ -2163,20 +2163,20 @@ describe('ConversationsTab project navigation', () => {
       requestConversationSwitch: switchMock,
       conversations: [
         { id: 'conv-active-1', title: 'Active chat', updatedAt: today },
-        { id: 'conv-other-2', title: 'Inactive fork target', updatedAt: today },
+        { id: 'conv-other-2', title: 'Inactive fork target', updatedAt: today, gitBranch: 'main' },
       ],
     })
     try {
       render(<ConversationsTab conversationId="conv-active-1" onSetConfirmDialog={vi.fn()} />)
       const targetBtn = screen.getByRole('button', { name: 'Inactive fork target' })
       const row = targetBtn.closest<HTMLElement>('[data-session-row="true"]')!
-      expect(within(row).queryByRole('button', { name: '创建聊天分支', exact: true })).toBeNull()
+      expect(within(row).queryByRole('button', { name: '分叉', exact: true })).toBeNull()
       fireEvent.keyDown(targetBtn, { key: 'ContextMenu' })
-      expect(screen.getByRole('menuitem', { name: '创建聊天分支', exact: true })).toBeTruthy()
+      expect(screen.getByRole('menuitem', { name: '分叉', exact: true })).toBeTruthy()
       fireEvent.keyDown(screen.getByRole('menu', { name: '会话操作' }), { key: 'Escape' })
       fireEvent.contextMenu(targetBtn)
-      fireEvent.click(await screen.findByRole('menuitem', { name: '创建聊天分支', exact: true }))
-      const forkChoices = screen.getByRole('menu', { name: '创建聊天分支' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: '分叉', exact: true }))
+      const forkChoices = screen.getByRole('menu', { name: '分叉' })
       fireEvent.click(within(forkChoices).getByRole('menuitem', { name: '创建聊天分支', exact: true }))
 
       await waitFor(() => expect(callOrder).toContain('context.fork:conv-other-2'))

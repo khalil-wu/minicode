@@ -288,7 +288,7 @@ describe("SessionRow hydration status", () => {
     render(<SessionRow {...callbacks} conversation={{ id: "thread", title: "Team chat", updatedAt: "today" }}
       sessionStatus="idle" active={false} menuOpen renaming={false} renameValue="" waitingLabel={null} onFork={vi.fn()} />);
     expect(screen.getByRole("menu", { name: "会话操作" })).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: "创建聊天分支" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "分叉" })).toBeNull();
   });
 
   it.each(["pointer", "keyboard"])("keeps actions hover-driven while the %s context menu owns focus", (source) => {
@@ -377,7 +377,7 @@ describe("SessionRow hydration status", () => {
     function MenuRow({ pinned }: { pinned: boolean }) {
       const [open, setOpen] = useState<string | null>(null);
       return <SessionRow {...callbacks} conversation={{ id: "thread", title: "Team chat", updatedAt: "today", pinned,
-        readState: { revision: "1", firstUnread: null }, workspaceRoot: "/test" }}
+        readState: { revision: "1", firstUnread: null }, workspaceRoot: "/test", gitBranch: "main" }}
         sessionStatus="idle" active={false} menuOpen={!!open} renaming={false} renameValue="" waitingLabel={null}
         projectOptions={[{ id: "p", name: "Project name" }]}
         sectionOptions={[{ id: "s", name: "Section name" }]} onNewSection={vi.fn()} onSectionChange={changeSection}
@@ -388,9 +388,10 @@ describe("SessionRow hydration status", () => {
     fireEvent.contextMenu(owner, { clientX: 76, clientY: 270 });
     const item = (name: string) => screen.getByRole("menuitem", { name, exact: true });
     const icon = (name: string) => item(name).querySelector(".mc-menu-leading-icon svg");
-    const labels = ["重命名", "置顶", "标记为未读", "移至项目", "移至分区", "创建聊天分支", "复制", "归档", "永久删除"];
+    const labels = ["置顶", "重命名", "复制", "标记为未读", "移至项目", "移至分区", "分叉", "归档", "删除"];
+    expect(screen.getAllByRole("menuitem")).toEqual(labels.map(item));
     for (const name of labels) expect(icon(name)?.getAttribute("viewBox"), name).toBe("0 0 16 16");
-    for (const name of ["移至项目", "移至分区", "创建聊天分支", "复制"]) {
+    for (const name of ["移至项目", "移至分区", "分叉", "复制"]) {
       expect(item(name).querySelector(":scope > svg")?.getAttribute("viewBox")).toBe("0 0 20 20");
     }
     const pin = icon("置顶")?.innerHTML;
@@ -436,7 +437,8 @@ describe("SessionRow hydration status", () => {
       expect(menu.style.margin).toBe("1px");
       expect(menu.style.translate).toBe("2px");
       expect(menu.style.padding).toBe("6px");
-      expect(screen.getAllByRole("separator")).toHaveLength(3);
+      expect(screen.getAllByRole("separator")).toHaveLength(2);
+      expect(screen.getByRole("menuitem", { name: "分叉" }).hasAttribute("aria-haspopup")).toBe(false);
       const copy = screen.getByRole("menuitem", { name: "复制", exact: true });
       expect(copy.nextElementSibling?.getAttribute("role")).toBe("separator");
       expect(copy.style.fontSize).toBe("var(--text-sm)");
