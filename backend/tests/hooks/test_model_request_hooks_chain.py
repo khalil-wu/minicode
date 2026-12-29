@@ -243,7 +243,7 @@ async def test_memory_consolidation_runs_policy_observers_and_stop_but_not_user_
     stop_script.write_text(
         "import json, pathlib, sys\n"
         "data=json.load(sys.stdin)\n"
-        "with (pathlib.Path(__file__).parents[1] / 'managed-stop').open('a') as out: out.write('called\\n')\n"
+        "with (pathlib.Path(__file__).parent / 'managed-stop').open('a') as out: out.write('called\\n')\n"
         "print(json.dumps({'decision':'block', 'reason':'managed rejection'}))\n",
         encoding="utf-8",
     )
@@ -367,7 +367,7 @@ async def test_async_post_model_request_hook_does_not_emit_duplicate_sync_feedba
     script = tmp_path / "async_failing_post.py"
     script.write_text(
         "import pathlib, sys\n"
-        "(pathlib.Path(__file__).parents[1] / 'async-ran').touch()\n"
+        "(pathlib.Path(__file__).parent / 'async-ran').touch()\n"
         "sys.stderr.write('async-post-stderr-only\\n')\n"
         "sys.exit(1)\n",
         encoding="utf-8",
