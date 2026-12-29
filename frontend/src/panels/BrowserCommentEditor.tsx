@@ -22,12 +22,15 @@ interface Props {
   onRemove: (anchor: BrowserOverlayAnchor) => void;
   onAdjust?: () => void;
   adjustments?: ReactNode;
+  changed?: boolean;
+  blocked?: boolean;
 }
 
 // Codex 26.1218.102019 (49173), webview 80172 nFeD.s / t3, k, O.VJ.
 // Browser selection and admission stay with the existing native overlay.
 export function BrowserCommentEditor({
   session, stage, value, busy, canSend, onChange, onSubmit, onCancel, onDelete, onHover, onRemove, onAdjust, adjustments,
+  changed = false, blocked = false,
 }: Props) {
   const { formatMessage } = useI18n();
   const card = useRef<HTMLFormElement>(null);
@@ -37,12 +40,14 @@ export function BrowserCommentEditor({
   const anchors = [session.primaryAnchor, ...session.additionalAnchors];
   const multi = anchors.length > 1;
   const editing = !!session.editCommentId;
-  const adjustable = !editing && !multi && !!onAdjust;
+  const adjustable = !multi && !!onAdjust;
   const adjusting = adjustable && !!adjustments;
   const adjustLabel = formatMessage({ id: "browserSidebarCommentOverlay.tweak" });
   const focus = anchors.find(anchor => anchor.id === session.focusAnchorId) ?? session.primaryAnchor;
   const label = formatMessage({ id: "browserSidebarCommentOverlay.comment" });
-  const placeholder = formatMessage({ id: "browserSidebarCommentOverlay.placeholder" });
+  const placeholder = formatMessage({ id: adjusting
+    ? "browserSidebarCommentOverlay.tweaksPlaceholder" : "browserSidebarCommentOverlay.placeholder" });
+  const ready = !busy && !blocked && (!!value.trim() || changed);
   const modifier = (event: { metaKey: boolean; ctrlKey: boolean }) => isMacShortcutPlatform() ? event.metaKey : event.ctrlKey;
 
   const offset = useRef({ x: 0, y: 0 });
@@ -99,7 +104,7 @@ export function BrowserCommentEditor({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
   };
   const submit = (direct: boolean) => {
-    if (!busy && value.trim() && (!direct || canSend)) onSubmit(direct && !editing ? "submit-direct" : "save");
+    if (ready && (!direct || canSend)) onSubmit(direct && !editing ? "submit-direct" : "save");
   };
   const direct = canSend && modified;
   let area = 0;
@@ -138,7 +143,7 @@ export function BrowserCommentEditor({
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          if (!busy) { if (adjusting) onAdjust(); else onCancel(); }
+          if (!busy) onCancel();
           return;
         }
         if (!(event.target instanceof HTMLTextAreaElement)) return;
@@ -191,6 +196,9 @@ export function BrowserCommentEditor({
         readOnly={busy}
       />
       {adjusting && adjustments}
+      {adjusting && !editing && <button type="button" className="mc-comment-tweak-cancel" disabled={busy} onClick={onCancel}>
+        {formatMessage({ id: "browserSidebarCommentOverlay.cancel" })}
+      </button>}
       {editing ? (
         <div className="mc-browser-comment-edit-actions">
           <button type="button" disabled={busy} onClick={onDelete}
@@ -200,16 +208,16 @@ export function BrowserCommentEditor({
           <button type="button" disabled={busy} onClick={onCancel}>
             {formatMessage({ id: "browserSidebarCommentOverlay.cancel" })}
           </button>
-          <button type="submit" disabled={busy || !value.trim()} data-browser-comment-submit="true">
+          <button type="submit" disabled={!ready} data-browser-comment-submit="true">
             {formatMessage({ id: "browserSidebarCommentOverlay.save" })}
           </button>
         </div>
       ) : (
         <button
           type="button"
-          aria-label={label}
+          aria-label={adjusting ? formatMessage({ id: "browserSidebarCommentOverlay.addTweaks" }) : label}
           data-browser-comment-submit="true"
-          disabled={!value.trim() || busy}
+          disabled={!ready}
           onMouseDown={event => event.preventDefault()}
           onClick={event => submit(canSend && (modified || modifier(event)))}
         >

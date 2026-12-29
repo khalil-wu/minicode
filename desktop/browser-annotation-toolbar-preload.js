@@ -43,6 +43,8 @@ function paint(state) {
   label("toggle", markersVisible ? labels.hide : labels.show);
   byId("toggle").setAttribute("aria-pressed", String(!markersVisible));
   byId("toggle").disabled = !count;
+  byId("original").disabled = !state.hasQueuedTweaks || state.busy;
+  byId("original").setAttribute("aria-pressed", String(!!state.original));
   byId("discard").disabled = !count || state.busy;
   byId("send").textContent = labels.send;
   label("send", count ? (count === 1 ? labels.one : labels.many).replace("#", String(count)) : labels.send);
@@ -62,6 +64,30 @@ window.addEventListener("DOMContentLoaded", () => {
       post(action);
     });
   }
+  // 49173 853387 r2/oJ/oQ. The original is a hold, not a toggle.
+  const original = byId("original");
+  const restore = () => post("restore");
+  original.addEventListener("pointerdown", event => {
+    if (!event.isTrusted || !event.isPrimary || event.button !== 0 || original.disabled) return;
+    original.setPointerCapture(event.pointerId);
+    post("original");
+  });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    original.addEventListener(type, event => {
+      if (!event.isTrusted || !event.isPrimary) return;
+      if (original.hasPointerCapture(event.pointerId)) original.releasePointerCapture(event.pointerId);
+      restore();
+    });
+  }
+  for (const type of ["keydown", "keyup"]) {
+    original.addEventListener(type, event => {
+      if (!event.isTrusted || event.repeat || event.isComposing || (event.key !== " " && event.key !== "Enter")) return;
+      event.preventDefault();
+      post(type === "keydown" ? "original" : "restore");
+    });
+  }
+  original.addEventListener("blur", restore);
+  window.addEventListener("blur", restore);
   const onModifiers = event => {
     modifier = addKey(event);
     updateSend();

@@ -29,9 +29,16 @@ function createAnnotationToolbars(WebContentsView, session) {
     return partition;
   }
 
+  function showOriginal(bar, held) {
+    if (!!bar.original === held) return;
+    bar.original = held;
+    bar.showOriginal?.(held);
+  }
+
   function dispose(entry) {
     const bar = byEntry.get(entry);
     if (!bar) return;
+    showOriginal(bar, false);
     byEntry.delete(entry);
     bySender.delete(bar.contents);
     bar.owner.off("closed", bar.close);
@@ -75,13 +82,14 @@ function createAnnotationToolbars(WebContentsView, session) {
 
   function paint(bar) {
     if (!bar.loaded || !current(bar)) return;
+    if (!bar.state.hasQueuedTweaks || !bar.entry.presented || bar.state.busy) showOriginal(bar, false);
     const zoom = bar.owner.webContents.getZoomFactor?.() || 1;
     const available = Math.max(0, bar.entry.view.getBounds().width / zoom - 2 * INSET);
     if (zoom !== bar.zoom) {
       bar.contents.setZoomFactor(zoom);
       bar.zoom = zoom;
     }
-    const command = { type: "annotation-toolbar", token: bar.token, available, suspended: bar.suspended, ...bar.state };
+    const command = { type: "annotation-toolbar", token: bar.token, available, suspended: bar.suspended, original: !!bar.original, ...bar.state };
     const serialized = JSON.stringify(command);
     if (bar.lastCommand !== serialized) {
       bar.lastCommand = serialized;
@@ -100,6 +108,7 @@ function createAnnotationToolbars(WebContentsView, session) {
     if (bar) {
       bar.state = descriptor.state;
       bar.notify = descriptor.notify;
+      bar.showOriginal = descriptor.showOriginal;
       paint(bar);
       return;
     }
@@ -152,7 +161,18 @@ function createAnnotationToolbars(WebContentsView, session) {
       place(bar);
       return true;
     }
+    if (action === "restore" && bar.original) {
+      showOriginal(bar, false);
+      paint(bar);
+      return true;
+    }
     if (!bar.entry.presented || !bar.width) return false;
+    if (action === "original") {
+      if (!bar.state.hasQueuedTweaks || bar.state.busy || !bar.state.count) return false;
+      showOriginal(bar, true);
+      paint(bar);
+      return true;
+    }
     if (action === "grab") bar.drag = bar.offset;
     else if (action === "release") bar.drag = undefined;
     else if (action === "reset") bar.offset = { x: 0, y: 0 };

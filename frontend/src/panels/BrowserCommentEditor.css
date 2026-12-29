@@ -169,11 +169,30 @@
 }
 .mc-browser-comment-editor .mc-browser-comment-adjust[aria-pressed="true"] { color: var(--text-primary); }
 .mc-browser-comment-editor .mc-browser-comment-adjust:active { background: var(--codex-background-secondary-ghost-active); }
-.mc-browser-comment-editor > .mc-browser-design-panel {
-  margin: 10px -16px 0 -48px;
-  max-height: min(244px, calc(var(--editor-limit, 336px) - 94px));
-  overflow: auto;
-  user-select: text;
+.mc-browser-comment-editor[data-adjusting="true"] {
+  padding-bottom: 48px;
+  --tray: 244px;
+}
+
+.mc-browser-comment-editor[data-adjusting="true"]::after {
+  z-index: 1;
+}
+
+#root .mc-browser-comment-editor .mc-comment-tweak-cancel {
+  position: absolute;
+  left: 8px;
+  bottom: 10px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--codex-border-default);
+  border-radius: 9999px;
+  color: var(--text-primary);
+  background: var(--codex-background-control);
+  line-height: 18px;
+}
+
+#root .mc-browser-comment-editor .mc-comment-tweak-cancel:not(:disabled):hover {
+  background: var(--codex-background-secondary-ghost-hover);
 }
 
 .mc-comment-selections [role="listitem"] {

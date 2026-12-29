@@ -1010,9 +1010,12 @@ test("toolbar clicks open the anchored editor immediately and cancellation stays
     await adjust.hover();
     await sample("dark-picked-hover", 44);
     await adjust.click();
-    const design = card.getByRole("region", { name: "样式调优" });
-    await expect(design.getByRole("textbox", { name: "目标元素选择器" })).toHaveValue("#target");
-    await design.getByRole("button", { name: "关闭样式调优" }).click();
+    // The full selector editor above remains in the advanced annotation flow.
+    // A normal pick uses 49173 nFeD.s and cannot retarget another selector.
+    await expect(card.locator(".mc-tweak-target")).toHaveText("<button>");
+    await expect(card.getByRole("textbox", { name: "文本", exact: true })).toHaveValue("Point at this");
+    await expect(card.getByRole("spinbutton", { name: "宽度", exact: true })).toHaveValue("145");
+    await adjust.click();
     await expect(input).toHaveValue(note);
     await input.press("Escape");
     await verifyPicker();
@@ -1795,6 +1798,188 @@ test("the native annotation toolbar stays over a live guest and follows only the
   }
 });
 
+test("selected browser adjustments share one saved comment and restore the original page on cancellation", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  page.setDefaultTimeout(6500);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/annotation");
+    await expect(guest).toHaveTitle("Annotate fixture");
+    const trigger = button(page, "提出修改要求");
+    const picker = guest.locator("[data-minicode-picker=annotation]");
+    const card = page.getByRole("dialog", { name: "评论" });
+    const action = (name: string) => card.getByRole("button", { name, exact: true });
+    const field = (name: string) => card.locator('input[aria-label="' + name + '"]');
+    const body = card.locator("textarea");
+    const target = guest.locator("#target");
+    const note = "Remember this comment";
+    const content = () => target.evaluate((el: HTMLElement) => {
+      const s = getComputedStyle(el);
+      return { text: el.textContent, color: s.color, width: s.width, height: s.height, opacity: s.opacity,
+        padding: s.padding, font: s.fontFamily, weight: s.fontWeight, radius: s.borderRadius };
+    });
+    const original = await content();
+    const notes = () => page.evaluate(() => (window as any).__zustandStore.getState().selectedMentions
+      .filter((item: any) => item.kind === "browser_annotation").map((item: any) => item.note));
+    const metrics: Record<string, unknown> = {};
+    const sample = async (key: string) => {
+      await settle(page);
+      const box = (await card.boundingBox())!;
+      metrics[key] = await card.locator("button,input").evaluateAll(nodes => nodes.map(e => {
+        const { x, y, width, height } = e.getBoundingClientRect();
+        return { label: e.getAttribute("aria-label"), box: { x, y, width, height } };
+      }));
+      await page.screenshot({ path: info.outputPath("tweaks-" + key + ".png"), clip: {
+        x: box.x - 12, y: box.y - 10, width: box.width + 24, height: box.height + 20,
+      } });
+      expect(box).toMatchObject({ width: 344, height: 336 });
+    };
+    const open = async () => {
+      await expect(picker).toBeVisible();
+      await guest.mouse.click(75, 80);
+      await expect(body).toBeFocused();
+      await action("调整").click();
+      await expect(field("文本")).toHaveValue("Point at this");
+      await expect(body).toHaveAttribute("placeholder", "描述这些更改…");
+    };
+    await trigger.click();
+    await open();
+    await expect(action("添加")).toBeDisabled();
+    const initial = (await card.boundingBox())!;
+    await page.mouse.move(initial.x + 48, initial.y + 58);
+    await page.mouse.down();
+    await page.mouse.move(initial.x + 154, initial.y + 190, { steps: 6 });
+    await page.mouse.up();
+    await page.mouse.move(15, 170);
+    for (const mode of ["light", "dark"]) {
+      await page.evaluate(mode => (window as any).__zustandStore.getState().setThemeMode(mode), mode);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
+      await body.fill(mode === "light" ? note : "");
+      await sample(mode);
+    }
+    await page.evaluate(() => (window as any).__zustandStore.getState().setThemeMode("light"));
+    await action("字体").click();
+    await page.getByRole("menuitem", { name: "System" }).click();
+    await expect.poll(content).toMatchObject({ font: "system-ui, sans-serif" });
+    await action("字重").click();
+    await page.getByRole("menuitem", { name: "700" }).click();
+    await expect.poll(content).toMatchObject({ weight: "700" });
+    await action("文本颜色").click();
+    const color = page.getByRole("dialog", { name: "文本颜色" });
+    await color.getByRole("textbox").fill("aaee44");
+    await color.getByRole("textbox").press("Enter");
+    await expect.poll(content).toMatchObject({ color: "rgb(170, 238, 68)" });
+    await color.getByRole("textbox").press("Escape");
+    await expect(color).toBeHidden();
+    await expect(card).toBeVisible();
+    await action("展开padding").click();
+    await field("Padding top").fill("7");
+    await expect(field("Padding bottom")).toHaveValue("7");
+    await action("解锁padding垂直值").click();
+    await field("Padding bottom").fill("3");
+    await expect.poll(content).toMatchObject({ padding: "7px 6px 3px" });
+    await field("文本").fill("Temporary text");
+    await field("文本").press("Escape");
+    await expect(field("文本")).toHaveValue("Temporary text");
+    await expect(action("添加")).toBeEnabled();
+    await action("调整").click();
+    await expect(field("文本")).toBeHidden();
+    await action("调整").click();
+    await expect(field("文本")).toHaveValue("Temporary text");
+    await action("取消").click();
+    await expect(picker).toBeVisible();
+    await expect.poll(content).toEqual(original);
+    expect(await notes()).toEqual([]);
+    await open();
+    await body.fill(note);
+    await field("文本").fill("New target");
+    await field("Opacity").fill("0.57");
+    await field("边框圆角半径").fill("6");
+    await action("锁定宽高比例").click();
+    await field("宽度").fill("215");
+    await expect(field("高度")).toHaveValue("66.72");
+    await expect(action("解除宽高比例锁定")).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(content).toMatchObject({ text: "New target", opacity: "0.57", radius: "6px", width: "215px" });
+    await action("添加").click();
+    await expect(picker).toBeVisible();
+    const saved = await content();
+    expect(Math.abs(parseFloat(saved.height) - 66.72)).toBeLessThan(0.02);
+    const changes = "text: Point at this -> New target\nborder-radius: 0px -> 6px\nwidth: 145px -> 215px\nheight: 45px -> 66.72px\nopacity: 1 -> 0.57";
+    await expect.poll(notes).toEqual([note + "\n" + changes]);
+    const bars = () => app.context().pages().filter(p => p.url().endsWith("/browser-annotation-toolbar.html"));
+    await expect.poll(() => bars().length).toBe(1);
+    const bar = bars()[0];
+    const hold = bar.getByRole("button", { name: "按住查看原始页面" });
+    await expect(hold).toBeEnabled();
+    await hold.hover();
+    await bar.mouse.down();
+    await expect(hold).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(content).toEqual(original);
+    await bar.mouse.move(5, 5);
+    await bar.mouse.up();
+    await expect.poll(content).toEqual(saved);
+    await hold.focus();
+    await bar.keyboard.down("Space");
+    await expect.poll(content).toEqual(original);
+    await bar.keyboard.up("Space");
+    await expect.poll(content).toEqual(saved);
+    await bar.keyboard.down("Enter");
+    await expect.poll(content).toEqual(original);
+    await bar.getByRole("button", { name: "移动工具栏" }).focus();
+    await expect.poll(content).toEqual(saved);
+    await bar.keyboard.up("Enter");
+    const edit = async () => {
+      // The closed shadow root fills the viewport. The marker follows the
+      // original fractional hit point after the dimensions have changed.
+      const frame = (await target.boundingBox())!;
+      const point = { x: frame.x + frame.width * 43 / 145 + 13, y: frame.y + frame.height * 20 / 45 - 13 };
+      await expect.poll(() => guest.evaluate(({ x, y }) =>
+        document.elementFromPoint(x, y)?.hasAttribute("data-minicode-browser-annotation-root"), point)).toBe(true);
+      await guest.mouse.click(point.x, point.y);
+      await expect(action("保存")).toBeVisible();
+      await action("调整").click();
+      await expect(field("文本")).toHaveValue("New target");
+    };
+    await edit();
+    await expect(body).toHaveValue(note);
+    await field("文本").fill("Not saved");
+    await expect.poll(content).toMatchObject({ text: "Not saved" });
+    await action("取消").click();
+    await expect.poll(content).toEqual(saved);
+    await expect.poll(notes).toEqual([note + "\n" + changes]);
+    await edit();
+    await body.fill("");
+    await action("保存").click();
+    await expect.poll(notes).toEqual([changes]);
+    await edit();
+    await action("删除").click();
+    await expect.poll(content).toEqual(original);
+    await expect.poll(notes).toEqual([]);
+    await open();
+    await field("文本").fill("Draft before reload");
+    await expect.poll(content).toMatchObject({ text: "Draft before reload" });
+    const before = await page.evaluate(async url => {
+      const { conversationId } = (window as any).__zustandStore.getState();
+      const { embeddedBrowser } = (window as any).__MINICODE_RUNTIME__.desktop;
+      const target = (await embeddedBrowser.list({ conversationId })).find((item: { url: string }) => item.url === url);
+      const { sessions } = await embeddedBrowser.commentOverlay({ id: target.id, conversationId, action: "list" });
+      return { id: target.id, conversationId, sessionId: sessions[0].sessionId, expectedUrl: url,
+        navigationGeneration: target.navigationGeneration, action: "preview-comment", revision: 999, values: { text: "Stale" } };
+    }, guest.url());
+    expect(await guest.evaluate(() => "__minicodeAdjustTarget" in window || "__minicodeBoundTargets" in window)).toBe(false);
+    await guest.reload({ waitUntil: "load" });
+    await expect(card).toHaveCount(0);
+    const stale = await page.evaluate(payload =>
+      (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.designOverlay(payload), before);
+    expect(stale).toMatchObject({ ok: false, stale: true });
+    await expect.poll(content).toEqual(original);
+    await expect.poll(notes).toEqual([]);
+    await writeFile(info.outputPath("actions.json"), JSON.stringify({ original, saved, changes, metrics, stale }));
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("batch comments replace one linked reference and preserve text, undo history and failed uploads", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   page.setDefaultTimeout(6000);
@@ -1993,6 +2178,17 @@ test("detached page comments go to their source only, including after a switch a
     };
     await batch("Saved in a separate window");
     await trigger.click();
+    await expect(pick).toBeVisible();
+    await guest.mouse.click(75, 80);
+    await inline.getByRole("button", { name: "调整" }).click();
+    await inline.getByRole("spinbutton", { name: "Opacity" }).fill("0.6");
+    await expect(guest.locator("#target")).toHaveCSS("opacity", "0.6");
+    await inline.getByRole("button", { name: "添加", exact: true }).click();
+    await expect.poll(() => state(page)).toMatchObject({ notes: ["opacity: 1 -> 0.6"] });
+    expect(await state(detached)).toMatchObject({ currentCount: 0, notes: [] });
+    await page.getByRole("button", { name: "从上下文中移除 Point at this", exact: true }).click();
+    await expect(guest.locator("#target")).toHaveCSS("opacity", "1");
+    await expect.poll(() => state(page)).toMatchObject({ notes: [] });
     await expect(pick).toBeVisible();
     await guest.mouse.click(75, 80);
     await input.fill("Remove this saved copy");
