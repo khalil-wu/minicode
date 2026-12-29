@@ -860,6 +860,7 @@
   "settings.browserUse.passwordManager.description": "Add, delete, and edit saved passwords",
   "settings.browserUse.profileImport.history": "Browsing history",
   "settings.browserUse.profileImport.open": "Import…",
+  "settings.browserUse.profileImport.profilesError": "We couldn't load browser profiles. Close and reopen this dialog to try again",
   "settings.browserUse.showFullUrl.label": "Show full URL",
   "settings.browserUse.showFullUrl.saveError": "Could not save full URL setting",
   "settings.browserUse.sitePermissions.addDialog.invalidOrigin": "Enter a valid origin, such as https://example.com or https://*.example.com",
