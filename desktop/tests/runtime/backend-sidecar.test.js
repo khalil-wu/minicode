@@ -4,6 +4,7 @@ const { desktopRoot } = require("../support/desktop");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
+const os = require("node:os");
 const path = require("node:path");
 const { PassThrough } = require("node:stream");
 
@@ -487,14 +488,14 @@ test("B36-W7: startBackendSidecar reads live port/URL getters after resolveBacke
       },
       config: {
         manageBackend: true,
-        pythonCommand: "/Volumes/D/MiniCode/.venv/bin/python3",
+        pythonCommand: "python3",
         backendHost: "127.0.0.1",
         get resolvedBackendPort() { return resolvedPort; },
         get resolvedApiBaseUrl() { return `http://127.0.0.1:${resolvedPort}`; },
         get resolvedWsBaseUrl() { return `ws://127.0.0.1:${resolvedPort}`; },
         get resolvedFrontendUrl() { return "http://127.0.0.1:5173"; },
         runtimeToken: "rt-b36-w7",
-        stateRoot: "/Volumes/D/MiniCode-worktrees/.minicode-runtime/b36/w7/state",
+        stateRoot: path.join(os.tmpdir(), "minicode-sidecar-state"),
       },
     });
     // Simulate resolveBackendRuntime() bumping a busy port before spawn

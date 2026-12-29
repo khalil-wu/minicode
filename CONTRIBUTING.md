@@ -30,7 +30,9 @@ git rev-list --left-right --count HEAD...desktop-updates
 | Python 集成、打包和跨模块测试 | [tests/](tests/) 下按功能放置 `test_*.py`。需单独运行的验收脚本放在 `tests/acceptance/`。 |
 | 后端模块测试 | 在 [backend/tests/](backend/tests/) 选择对应功能目录，例如 `tools/`、`ws/`。套件级 pytest 配置留在各自的 `conftest.py`。 |
 | 前端测试 | 组件测试与 `frontend/src/` 中的源码同目录。独立单测放在 [frontend/tests/unit/](frontend/tests/unit/)，Playwright 用例放在 [frontend/tests/e2e/](frontend/tests/e2e/)，专用夹具放在该目录下的 [fixtures/](frontend/tests/e2e/fixtures/)。 |
-| 桌面端测试 | [desktop/tests/](desktop/tests/) 按浏览器、窗口、工作区等功能分组。测试进程使用的样本程序放在 [fixtures/](desktop/tests/fixtures/)，共用的 JavaScript 辅助代码放在 [support/](desktop/tests/support/)。Electron 端到端用例放在 `e2e/`，安装包冒烟测试放在 `packaged/`。更新 `desktop/package.json` 中对应的测试命令。 |
+| 桌面端测试 | [desktop/tests/](desktop/tests/) 按浏览器、窗口、工作区等功能分组。测试进程使用的样本程序放在 [fixtures/](desktop/tests/fixtures/)，共用的 JavaScript 辅助代码放在 [support/](desktop/tests/support/)。端到端用例放在 `e2e/`，安装包冒烟测试放在 `packaged/`。更新 `desktop/package.json` 中对应的测试命令。 |
+
+在 `desktop/` 运行 `npm run test:unit` 和 `npm run test:e2e`。深链接冷启动使用 `npm run test:e2e:deep-link`。可视化生命周期测试使用 `npm run test:e2e:visualization`，需要在 D 盘设置独占的短临时路径。`npm run test:webview` 使用 `vendor/vscode/out/` 中的原版 Webview 资源。新增桌面测试时，把文件列入对应命令，仓库快速检查会报告缺失的路径和未登记的测试。
 
 [项目脚本](scripts/) 按用途分为 `checks/`（检查）、`platform/`（平台准备与验证）、`audit/`（审计与录制）、`evals/`（评测）和 `catalogs/`（插件与技能目录更新）。仓库检查、版本同步和缓存清理的入口保留在 `scripts/` 根目录。
 

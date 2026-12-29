@@ -16,7 +16,8 @@ def test_paths() -> dict[str, list[str]]:
     suites = {windows: (ROOT / windows).read_text(encoding="utf-8").splitlines()}
     desktop = json.loads((ROOT / "desktop/package.json").read_bytes())["scripts"]
     for name in (
-        "test:unit", "test:e2e", "test:packaged",
+        "test:unit", "test:e2e", "test:e2e:deep-link", "test:e2e:visualization",
+        "test:webview", "test:packaged",
         "test:source-access-inputs", "test:source-access-inputs:native",
     ):
         suites[f"desktop/package.json {name}"] = [
@@ -29,7 +30,8 @@ def main() -> int:
     index = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
     tracked = set(os.fsdecode(index).split("\0"))
     failures = []
-    for suite, paths in test_paths().items():
+    suites = test_paths()
+    for suite, paths in suites.items():
         if not paths:
             failures.append(f"{suite} has no explicit test files")
         if len(set(paths)) != len(paths):
@@ -38,6 +40,10 @@ def main() -> int:
             if path not in tracked or not (ROOT / path).is_file():
                 failures.append(f"{suite} references a missing or untracked test: {path!r}")
         print(f"{suite}: {len(paths)} test files")
+    registered = {path for name, paths in suites.items() if name.startswith("desktop/") for path in paths}
+    for path in sorted(tracked - registered):
+        if path.startswith("desktop/tests/") and path.endswith(".test.js"):
+            failures.append(f"No desktop/package.json test command includes {path!r}")
     for failure in failures:
         print(f"[FAIL] {failure}")
     return int(bool(failures))

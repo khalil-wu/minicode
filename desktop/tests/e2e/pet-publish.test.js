@@ -11,8 +11,8 @@ const vm = require("node:vm");
 const { spawn, spawnSync } = require("node:child_process");
 const { EventEmitter } = require("node:events");
 
-const PYTHON_BIN = "/Volumes/D/MiniCode/.venv/bin/python";
-const PUBLISH_SCRIPT = "/Volumes/D/MiniCode/bundled-skills/hatch-pet/scripts/publish_pet.py";
+const PYTHON_BIN = process.env.MINICODE_TEST_PYTHON || process.env.MINICODE_PYTHON || (process.platform === "win32" ? "python" : "python3");
+const PUBLISH_SCRIPT = path.resolve(desktopRoot, "../bundled-skills/hatch-pet/scripts/publish_pet.py");
 const ASSET_ROOT = path.resolve(desktopRoot, "../frontend/public/pets");
 const SPRITE_FIXTURE = path.join(ASSET_ROOT, "codex.webp");
 const EXPECTED_DIRECTION_LABELS = [
@@ -48,6 +48,7 @@ function buildIsolatedEnv(baseRoot, configRoot) {
     PATH: process.env.PATH || "/usr/bin:/bin",
     HOME: homeDir,
     CFFIXED_USER_HOME: homeDir,
+    PYTHONDONTWRITEBYTECODE: "1",
     TMPDIR: tmpDir,
     TMP: tmpDir,
     TEMP: tmpDir,
@@ -181,7 +182,8 @@ function createPetManagerHarness(configRoot, { watchDebounceMs = 150 } = {}) {
 }
 
 test("publish_pet.py atomically publishes a v2 pet into a live watched $MINICODE_CONFIG_DIR with a single debounced refresh and valid WebP bytes", async (t) => {
-  assert.ok(fs.existsSync(PYTHON_BIN), `Expected Python venv at ${PYTHON_BIN}`);
+  const probe = spawnSync(PYTHON_BIN, ["--version"], { encoding: "utf8" });
+  assert.equal(probe.status, 0, String(probe.error || probe.stderr));
   assert.ok(fs.existsSync(PUBLISH_SCRIPT), `Expected publish script at ${PUBLISH_SCRIPT}`);
 
   const baseRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mc-pet-e2e-"));
