@@ -1669,7 +1669,6 @@ function permissionCategories(permission, details) {
 
 const pendingGuestPermissionPrompts = new Map();
 const inlinePermissionPromptWindows = new Set();
-let guestPermissionPromptSeq = 0;
 
 function setPermissionPromptMode(webContentsId, mode) {
   if (typeof webContentsId !== "number") return { mode: "dialog" };
@@ -1686,8 +1685,7 @@ function respondGuestPermission(request, senderWebContentsId) {
     return { ok: false, handled: false };
   }
   const pending = pendingGuestPermissionPrompts.get(requestId);
-  if (!pending) return { ok: false, handled: false };
-  if (typeof senderWebContentsId === "number" && pending.ownerWebContentsId != null && pending.ownerWebContentsId !== senderWebContentsId) {
+  if (!pending || senderWebContentsId !== pending.ownerWebContentsId || !pending.isCurrent()) {
     return { ok: false, handled: false };
   }
   pendingGuestPermissionPrompts.delete(requestId);
@@ -1707,7 +1705,36 @@ function requestGuestPermission(contents, permission, callback, details) {
   void presentGuestPermission(entry);
 }
 
+// Codex 26.1218.102019 (49173), early-bootstrap-601, eyZ.matches and
+// transferPresentation. A prompt belongs to one visible mount. Moving the
+// page retires its presentation, while the original Chromium callback waits.
+function canPresentGuestPermission(entry) {
+  const guest = entry.view?.webContents;
+  return entry.presented && !entry.pendingTeardown && !entry.awaitingHandoff
+    && views.get(entry.key) === entry && activeViewIds.get(entry.windowInstanceId) === entry.id
+    && guest && !guest.isDestroyed() && entriesByWebContentsId.get(guest.id) === entry
+    && getWindowByInstanceId(entry.windowInstanceId) === entry.window
+    && !entry.window.isDestroyed() && !entry.window.webContents.isDestroyed?.();
+}
+
+function closeInlinePermission(entry, request) {
+  const requestId = request.promptId;
+  if (!requestId) return;
+  request.promptId = null;
+  pendingGuestPermissionPrompts.delete(requestId);
+  if (!entry.window.isDestroyed() && !entry.window.webContents.isDestroyed?.()) {
+    emit(entry, "permission-resolved", { requestId });
+  }
+}
+
+function pauseGuestPermission(entry, request = entry.permissionPrompt) {
+  if (!request) return;
+  request.controller?.abort();
+  closeInlinePermission(entry, request);
+}
+
 function settleGuestPermissions(entry) {
+  if (!entry.permissionRequests.size) return;
   const policy = readSitePolicy();
   for (const request of entry.permissionRequests) {
     const settings = request.categories.map(category => effectiveSiteSetting(request.origin, category, policy));
@@ -1716,11 +1743,7 @@ function settleGuestPermissions(entry) {
       || entry.documentGrants.get(request.origin)?.has(category));
     if (!blocked && !allowed) continue;
     entry.permissionRequests.delete(request);
-    request.controller?.abort();
-    if (request.promptId) {
-      pendingGuestPermissionPrompts.delete(request.promptId);
-      emit(entry, "permission-resolved", { requestId: request.promptId });
-    }
+    pauseGuestPermission(entry, request);
     request.callback(!blocked);
   }
 }
@@ -1728,20 +1751,15 @@ function settleGuestPermissions(entry) {
 function dismissGuestPermissions(entry) {
   for (const request of entry.permissionRequests) {
     entry.permissionRequests.delete(request);
-    request.controller?.abort();
-    if (request.promptId) {
-      pendingGuestPermissionPrompts.delete(request.promptId);
-      emit(entry, "permission-resolved", { requestId: request.promptId });
-    }
+    pauseGuestPermission(entry, request);
     request.callback(false);
   }
 }
 
 async function presentGuestPermission(entry) {
   settleGuestPermissions(entry);
-  if (!entry.presented || entry.permissionPrompt) return;
+  if (entry.permissionPrompt || !entry.permissionRequests.size || !canPresentGuestPermission(entry)) return;
   const request = entry.permissionRequests.values().next().value;
-  if (!request) return;
   const { origin, categories } = request;
   const description = categories.map(category => browserText(...PERMISSION_LABELS[category])).join(browserText(", ", "、"));
   // The callback remains owned by this page while its tab is hidden. Native
@@ -1749,12 +1767,17 @@ async function presentGuestPermission(entry) {
   const controller = new AbortController();
   request.controller = controller;
   entry.permissionPrompt = request;
-  const ownerWebContentsId = entry.window && !entry.window.isDestroyed() ? entry.window.webContents?.id : null;
+  const { window: owner, view, conversationId, mountGeneration, navigationVersion } = entry;
+  const ownerWebContentsId = owner.webContents.id;
+  const isCurrent = () => !controller.signal.aborted && entry.permissionRequests.has(request)
+    && entry.window === owner && entry.view === view && entry.conversationId === conversationId
+    && entry.mountGeneration === mountGeneration && entry.navigationVersion === navigationVersion
+    && canPresentGuestPermission(entry) && owner.webContents.id === ownerWebContentsId;
   const useInlineBar = typeof ownerWebContentsId === "number" && inlinePermissionPromptWindows.has(ownerWebContentsId);
   try {
     let response = 0;
     if (useInlineBar) {
-      const requestId = `perm-${++guestPermissionPromptSeq}`;
+      const requestId = randomUUID();
       request.promptId = requestId;
       response = (await new Promise((resolve) => {
         const onAbort = () => {
@@ -1768,7 +1791,7 @@ async function presentGuestPermission(entry) {
         controller.signal.addEventListener("abort", onAbort, { once: true });
         pendingGuestPermissionPrompts.set(requestId, {
           entry,
-          request,
+          isCurrent,
           ownerWebContentsId,
           resolve: (result) => {
             controller.signal.removeEventListener("abort", onAbort);
@@ -1783,14 +1806,13 @@ async function presentGuestPermission(entry) {
           description,
         });
       })).response;
-      pendingGuestPermissionPrompts.delete(requestId);
-      emit(entry, "permission-resolved", { requestId });
+      closeInlinePermission(entry, request);
     } else {
       ({ response } = await dialog.showMessageBox(entry.window, { type: "question", message: browserText(`Allow ${new URL(origin).hostname} to access ${description}?`, `允许 ${new URL(origin).hostname} 访问${description}吗？`),
         buttons: [browserText("Block", "阻止"), browserText("Allow this time", "本次允许"), browserText("Allow", "允许")], defaultId: 0, cancelId: 0, noLink: true,
         signal: controller.signal }));
     }
-    if (controller.signal.aborted || !entry.permissionRequests.has(request)) return;
+    if (!isCurrent()) return;
     const setting = categories.map(category => effectiveSiteSetting(origin, category));
     if (setting.includes("block")) { entry.permissionRequests.delete(request); request.callback(false); return; }
     if (response === 1) {
@@ -1807,11 +1829,12 @@ async function presentGuestPermission(entry) {
     entry.permissionRequests.delete(request);
     request.callback(response !== 0);
   } catch (error) {
-    if (entry.permissionRequests.delete(request)) {
+    if (!controller.signal.aborted && entry.permissionRequests.delete(request)) {
       request.callback(false);
       emit(entry, "error", { error: error instanceof Error ? error.message : String(error) });
     }
   } finally {
+    closeInlinePermission(entry, request);
     entry.permissionPrompt = null;
     void presentGuestPermission(entry);
   }
@@ -3844,7 +3867,7 @@ function syncViewPresentation(entry) {
     }
     void presentGuestPermission(entry);
   } else {
-    entry.permissionPrompt?.controller.abort();
+    pauseGuestPermission(entry);
     if (entry.occlusionCapture && !entry.occlusionCapture.settled) {
       settleOcclusionCapture(entry, entry.occlusionCapture, null, occlusionCaptureUnavailableError(), { flushDeferredHide: true });
     }
@@ -7238,6 +7261,7 @@ function transferOwner(fromOwner, toOwner, windowInstanceId) {
   let transferred = 0;
   for (const entry of views.values()) {
     if (entry.windowInstanceId !== windowInstanceId || entry.conversationId !== source) continue;
+    pauseGuestPermission(entry);
     entry.conversationId = target;
     pageSnapshotStore.reassociateAndFlush(entry);
     transferred++;
@@ -7271,6 +7295,7 @@ function transferViewToWindow({
     ? requireConversationId(toConversationId)
     : (entry.conversationId ? requireConversationId(entry.conversationId) : null);
   const liveUrl = getEffectiveViewUrl(entry);
+  pauseGuestPermission(entry);
   clearViewHandoffState(entry);
   if (sourceWindow && !sourceWindow.isDestroyed()) {
     try { sourceWindow.contentView.removeChildView(entry.view); } catch { /* already detached */ }
