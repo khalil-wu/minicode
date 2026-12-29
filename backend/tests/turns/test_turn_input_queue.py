@@ -447,37 +447,37 @@ def test_process_exit_releases_owner_lease_for_crash_recovery(tmp_path: Path) ->
         "print('ready', flush=True)",
         "input()",
     ])
-    process = subprocess.Popen(
+    with subprocess.Popen(
         [sys.executable, "-c", child_code, str(tmp_path)],
         cwd=Path(__file__).resolve().parents[3],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-    )
-    try:
-        assert process.stdout is not None
-        assert process.stdout.readline().strip() == "ready"
-        recovered = DurableUserMessageQueue(
-            session_id="process-crash",
-            root_dir=tmp_path,
-        )
-        recovered.load()
-        assert recovered.claim_client_command("cmd-process-crash") is None
+    ) as process:
+        try:
+            assert process.stdout is not None
+            assert process.stdout.readline().strip() == "ready"
+            recovered = DurableUserMessageQueue(
+                session_id="process-crash",
+                root_dir=tmp_path,
+            )
+            recovered.load()
+            assert recovered.claim_client_command("cmd-process-crash") is None
 
-        process.kill()
-        process.wait(timeout=10)
-        recovered_command = None
-        deadline = time.monotonic() + 2.0
-        while recovered_command is None and time.monotonic() < deadline:
-            recovered_command = recovered.claim_client_command("cmd-process-crash")
-            if recovered_command is None:
-                time.sleep(0.02)
-        assert recovered_command is not None
-    finally:
-        if process.poll() is None:
             process.kill()
             process.wait(timeout=10)
+            recovered_command = None
+            deadline = time.monotonic() + 2.0
+            while recovered_command is None and time.monotonic() < deadline:
+                recovered_command = recovered.claim_client_command("cmd-process-crash")
+                if recovered_command is None:
+                    time.sleep(0.02)
+            assert recovered_command is not None
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
 
 
 def test_inflight_follow_up_is_replayed_after_crash(tmp_path: Path, monkeypatch) -> None:

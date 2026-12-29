@@ -383,7 +383,8 @@ class MCPToolProxy(BaseTool):
                 if explicit_app_approval is not None:
                     approval_mode = explicit_app_approval
         self._approval_mode = approval_mode
-        self._approval_config = copy.deepcopy(server_config)
+        # The per-proxy copy above already owns this approval snapshot.
+        self._approval_config = server_config
         runtime = getattr(manager, "environment_runtime", None)
         self._permission_scope = runtime.permission_scope(server_config.environment_id) if runtime is not None else None
         self._plugin_id = (server_config.plugin_id or
@@ -588,7 +589,9 @@ class MCPToolProxy(BaseTool):
         return self.description
 
     def model_schema(self) -> ToolSchema:
-        schema = self.get_schema()
+        return self._model_schema_from(self.get_schema())
+
+    def _model_schema_from(self, schema: ToolSchema) -> ToolSchema:
         if self._model_input_schema is None:
             self._model_input_schema = parse_tool_input_schema(schema.parameters,
                 max_bytes=self._mcp_input_schema_max_bytes or DEFAULT_COMPACT_TOOL_SCHEMA_BYTES)
@@ -1186,17 +1189,17 @@ class MCPToolRegistry:
             if proxy._raw_tool_identity in seen:
                 continue
             seen.add(proxy._raw_tool_identity)
-            schema = proxy.get_schema().parameters
-            if schema.get("type", "object") != "object":
+            schema = proxy.get_schema()
+            if schema.parameters.get("type", "object") != "object":
                 logger.warning("[MCPRegistry] Skipped %s: input schema must describe an object", proxy.name)
                 continue
             try:
-                _check_input_schema(schema)
+                _check_input_schema(schema.parameters)
             except SchemaError as exc:
                 logger.warning("[MCPRegistry] Skipped %s: invalid input schema: %s", proxy.name, exc.message)
                 continue
             try:
-                proxy.model_schema()
+                proxy._model_schema_from(schema)
             except ToolInputSchemaError as exc:
                 # core/mcp_tool_exposure.rs::append_mcp_tools skips only this
                 # tool when its handler definition cannot build the source spec.

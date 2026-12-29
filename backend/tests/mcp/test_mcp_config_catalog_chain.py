@@ -127,6 +127,58 @@ async def test_registered_schema_and_permission_use_one_catalog_until_changed_de
     assert not tools.has_tool("mcp__fixture__read")
 
 
+@pytest.mark.asyncio
+async def test_registration_copies_each_approval_and_builds_each_schema_once(tmp_path, monkeypatch):
+    from backend.mcp import registry
+
+    config = MCPServerConfig(name="fixture", tool_approval_modes={"first": "prompt"},
+        tool_output_token_limits={"first": 128})
+    client = SimpleNamespace(connected=True, instructions="")
+    definitions = [
+        MCPToolDef(name=name, description="fixture", input_schema={"type": "object",
+            "properties": {"value": {"type": "string"}}})
+        for name in ("first", "second")
+    ]
+    manager = MCPServerManager(config_path=tmp_path / "mcp.json", workspace_root=None)
+    manager._servers["fixture"] = MCPServerState(config, client, ServerStatus.CONNECTED, tools=definitions)
+    tools = ToolRegistry()
+    bridge = MCPToolRegistry(tools, mcp_manager=manager)
+    copied, schemas = [], []
+    get_schema, deepcopy = MCPToolProxy.get_schema, registry.copy.deepcopy
+
+    def record_copy(value):
+        if isinstance(value, MCPServerConfig):
+            copied.append(value)
+        return deepcopy(value)
+
+    def record_schema(proxy):
+        schemas.append(proxy.name)
+        return get_schema(proxy)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(registry, "copy", SimpleNamespace(copy=registry.copy.copy, deepcopy=record_copy))
+        patch.setattr(MCPToolProxy, "get_schema", record_schema)
+        assert bridge.register_server_tools("fixture", manager.get_all_tools()["fixture"], client) == 2
+    assert [id(item) for item in copied] == [id(config), id(config)]
+    assert schemas == ["mcp__fixture__first", "mcp__fixture__second"]
+
+    frozen = tools.fork()
+    first = frozen.get_tool("mcp__fixture__first")
+    second = frozen.get_tool("mcp__fixture__second")
+    assert first._approval_config.tool_approval_modes is not second._approval_config.tool_approval_modes
+    config.tool_approval_modes["first"] = "approve"
+    config.tool_output_token_limits["first"] = 64
+    first.model_schema().parameters["properties"]["value"]["type"] = "number"
+    await manager._notify_status("fixture", ServerStatus.CONNECTED)
+    assert not first._catalog_is_current()
+    bridge.sync()
+    updated = tools.get_tool("mcp__fixture__first")
+    assert updated._approval_mode == "approve" and updated._output_token_limit == 64
+    assert first._approval_config.tool_approval_modes == {"first": "prompt"}
+    assert second._approval_config.tool_output_token_limits == {"first": 128}
+    assert first.model_schema().parameters["properties"]["value"]["type"] == "string"
+
+
 def test_requirement_regex_accepts_the_same_inline_flags_as_its_runtime_matcher():
     policy = mcp_policy_from_requirements(
         {"mcp_servers": {"fixture": {"identity": {"url": {
