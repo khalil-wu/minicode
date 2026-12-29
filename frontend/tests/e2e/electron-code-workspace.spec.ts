@@ -47,8 +47,8 @@ async function openFolder(app: ElectronApplication, page: Page, root: string) {
   }
 }
 
-async function clickSource(app: ElectronApplication, id: number, selector: string) {
-  await expect.poll(() => app.evaluate(async ({ webContents }, { id, selector }) => {
+async function sourcePointer(app: ElectronApplication, id: number, selector: string, action: "hover" | "click") {
+  await expect.poll(() => app.evaluate(async ({ webContents }, { id, selector, action }) => {
     const view = webContents.fromId(id)!;
     const position = await view.executeJavaScript("(" + ((selector: string) => {
       const target = document.querySelector<HTMLElement>(selector);
@@ -59,10 +59,15 @@ async function clickSource(app: ElectronApplication, id: number, selector: strin
     if (!position) return false;
     view.focus();
     view.sendInputEvent({ type: "mouseMove", ...position });
+    if (action === "hover") return true;
     view.sendInputEvent({ type: "mouseDown", ...position, button: "left", clickCount: 1 });
     view.sendInputEvent({ type: "mouseUp", ...position, button: "left", clickCount: 1 });
     return true;
-  }, { id, selector }), { timeout: 15_000 }).toBe(true);
+  }, { id, selector, action }), { timeout: 15_000 }).toBe(true);
+}
+
+function clickSource(app: ElectronApplication, id: number, selector: string) {
+  return sourcePointer(app, id, selector, "click");
 }
 
 async function captureSource(app: ElectronApplication, id: number, info: TestInfo, name: string) {
@@ -143,6 +148,51 @@ test("native Code workspace opens the selected folder, saves, undoes and closes 
     await expect.poll(content).toBe(saved.trimEnd());
     await expect.poll(editor.read).toEqual({ text: saved.trimEnd(), dirty: false });
     await snapshot("saved");
+
+    // Code OSS editor.contribution.ts binds the orthogonal action while Alt
+    // is held. The hovered hit area stays put through both icon changes.
+    const split = ".part.editor .editor-group-container > .title .action-label.codicon-split-horizontal";
+    const hoveredSplit = () => inspect(() => {
+      const button = document.querySelector(".part.editor .editor-group-container > .title .action-label:hover");
+      if (!button) return null;
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return { icon: Array.from(button.classList).find(name => name.startsWith("codicon-split-")),
+        label: button.getAttribute("aria-label"), x, y, width, height };
+    });
+    const setAlt = (down: boolean) => app.evaluate(({ webContents }, { id, down }) =>
+      webContents.fromId(id)!.sendInputEvent({ type: down ? "keyDown" : "keyUp", keyCode: "Alt",
+        modifiers: down ? ["alt"] : [] }), { id, down });
+    await sourcePointer(app, id, split, "hover");
+    await expect.poll(hoveredSplit).toMatchObject({ icon: "codicon-split-horizontal", width: 22, height: 22, label: expect.any(String) });
+    const normal = (await hoveredSplit())!;
+    await snapshot("split-hover");
+    try {
+      await setAlt(true);
+      await expect.poll(hoveredSplit).toEqual({ ...normal, icon: "codicon-split-vertical", label: expect.any(String) });
+      expect((await hoveredSplit())!.label).not.toBe(normal.label);
+      await snapshot("split-alt");
+    } finally {
+      await setAlt(false);
+    }
+    await expect.poll(hoveredSplit).toEqual(normal);
+    await click(split);
+    const groups = () => inspect(() => Array.from(document.querySelectorAll(".part.editor .editor-group-container"), group => {
+      const { x, y } = group.getBoundingClientRect();
+      return { x, y, file: group.querySelector(".tab.active .label-name")?.textContent,
+        uri: group.querySelector(".monaco-editor[data-uri]")?.getAttribute("data-uri") };
+    }));
+    await expect.poll(groups).toEqual(Array(2).fill({ x: expect.any(Number), y: expect.any(Number),
+      file: "README.md", uri: expect.any(String) }));
+    const [left, right] = await groups();
+    expect(right.x).toBeGreaterThan(left.x);
+    expect(right.y).toBe(left.y);
+    expect(right.uri).toBe(left.uri);
+    await snapshot("split-right");
+    await click(".part.editor .editor-group-container.active .tab.active .tab-actions .action-label");
+    await expect.poll(groups).toHaveLength(1);
+    await expect.poll(editor.read).toEqual({ text: saved.trimEnd(), dirty: false });
+    expect(await readFile(file, "utf8")).toBe(saved);
+
     await owner.evaluate((window, [width, height]) => window.setContentSize(width, height), hostSize);
     await expect.poll(sourceSize).toEqual(hostSize);
     await click(toggleChat);
