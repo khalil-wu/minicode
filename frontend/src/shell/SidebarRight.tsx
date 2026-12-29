@@ -37,7 +37,10 @@ import { currentFileWorkspaceOwner, fileWorkspaceScope } from "../protocol/file-
 import { chatFileIcon } from "../lib/chat-file-icons";
 import { workspaceFileTabMenuItems } from "./WorkspaceFileTabs";
 import { ContextMenu } from "../components/ContextMenu";
+import { DesktopContextMenu } from "./SidebarNativeMenu";
 import { MoveToWindowIcon } from "./DetachedWindowIcons";
+import { CopyUrlIcon, DuplicateTabIcon, MuteTabIcon, NewTabRightIcon, OpenExternalTabIcon, PinTabIcon, RenameTabIcon, UnpinTabIcon } from "./PanelTabMenuIcons";
+import { RefreshCw, SpeakerSoundWaveIcon, X as CloseTabIcon } from "../lib/codex-source-icons";
 import { PanelTabStrip } from "./PanelTabStrip";
 import { PanelTabCloseButton, PanelTabContent, PanelTabRename, type PanelTabRenameState } from "./PanelTabContent";
 import { setCodeMainChatVisible } from "./code-main-chat";
@@ -382,7 +385,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   const [launcherAnchor, setLauncherAnchor] = useState<HTMLButtonElement | null>(null);
   const [renamingTab, setRenamingTab] = useState<{ scope: string; key: string; value: string } | null>(null);
   const [tabActionWidths, setTabActionWidths] = useState<Record<string, number>>({});
-  const [tabMenu, setTabMenu] = useState<{ key: string; x: number; y: number } | null>(null);
+  const [tabMenu, setTabMenu] = useState<{ key: string; x: number; y: number; anchor: HTMLElement } | null>(null);
   const [pinnedTabKeysByScope, setPinnedTabKeysByScope] = useState<Record<string, string[]>>(() => {
     try {
       const raw = localStorage.getItem("minicode:right-pinned-tabs:v1");
@@ -752,7 +755,12 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
         || (suppressTabClick.current && document.activeElement !== (event.target as Element).closest('[role="tab"]'))) event.preventDefault();
     },
     onAuxClick: event => { if (event.button === 1) { event.preventDefault(); event.stopPropagation(); void closeSharedTabs([key]); } },
-    onContextMenu: event => { event.preventDefault(); event.stopPropagation(); setTabMenu({ key, x: event.clientX, y: event.clientY }); },
+    onContextMenu: event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const anchor = event.currentTarget.querySelector<HTMLElement>('button[role="tab"]') ?? event.currentTarget;
+      setTabMenu({ key, x: event.clientX, y: event.clientY, anchor });
+    },
     onPointerDown: event => {
       suppressTabClick.current = false;
       if (event.button !== 0 || (event.ctrlKey && isMacShortcutPlatform()) || !tabListRef.current) return;
@@ -1916,14 +1924,16 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
         const close = () => { void closeSharedTabs([frame.key]); };
         const closeOthers = () => { void closeSharedTabs(others, { kind: "others", anchor: frame.key }); };
         const closeRight = () => { void closeSharedTabs(right, { kind: "right", anchor: frame.key }); };
+        const closeIcon = <CloseTabIcon size={16} aria-hidden="true" />;
         const closeAllItem = {
           label: tr("关闭所有标签页"), disabled: orderedTabs.length <= 1 || eligible.length === 0,
+          icon: closeIcon,
           onClick: () => { void closeSharedTabs(eligible.map(tab => tab.key), { kind: "all", anchor: frame.key }); },
         };
         const closeItems = [
-          { label: tr("关闭"), onClick: close },
-          { label: tr("关闭其他标签页"), disabled: !others.length, onClick: closeOthers },
-          { label: tr("关闭右侧标签页"), disabled: !right.length, onClick: closeRight },
+          { label: tr("关闭"), menuShortcut: "W", icon: closeIcon, onClick: close },
+          { label: tr("关闭其他标签页"), menuShortcut: "O", icon: closeIcon, disabled: !others.length, onClick: closeOthers },
+          { label: tr("关闭右侧标签页"), icon: closeIcon, disabled: !right.length, onClick: closeRight },
           closeAllItem,
         ];
         const renameTab = () => beginTabRename(frame.key);
@@ -1931,11 +1941,13 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
           label: isPinned
             ? (isEn ? "Unpin from sidebar" : "从侧边栏取消置顶")
             : (isEn ? "Pin to sidebar" : "置顶到侧边栏"),
-          icon: <Pin size={14} aria-hidden="true" />,
+          menuShortcut: "P",
+          icon: isPinned ? <UnpinTabIcon aria-hidden="true" /> : <PinTabIcon aria-hidden="true" />,
           onClick: () => togglePinTabKey(tabScopeKey, frame.key),
         };
         const renameItem = {
           label: isEn ? "Rename…" : "重命名…",
+          icon: <RenameTabIcon aria-hidden="true" />,
           onClick: renameTab,
         };
         const insertBrowserTab = (command: "duplicate" | "newTabRight") => {
@@ -1957,18 +1969,22 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
           { label: "", separator: true },
           {
             label: isEn ? "New tab to the right" : "在右侧打开新标签页",
+            icon: <NewTabRightIcon aria-hidden="true" />, menuShortcut: "T",
             onClick: () => insertBrowserTab("newTabRight"),
           },
           {
             label: isEn ? "Reload" : "重新加载",
+            icon: <RefreshCw size={16} aria-hidden="true" />, menuShortcut: "R",
             onClick: () => { void browserPanelRef.current?.reload?.(frame.nativeId!); },
           },
           {
             label: isEn ? "Duplicate" : "复制标签页",
+            icon: <DuplicateTabIcon aria-hidden="true" />, menuShortcut: "D",
             onClick: () => insertBrowserTab("duplicate"),
           },
           ...(canCopyUrl(browserTabInfo?.url) ? [{
             label: isEn ? "Copy URL" : "复制 URL",
+            icon: <CopyUrlIcon aria-hidden="true" />, menuShortcut: "C",
             onClick: () => {
               const url = currentBrowserUrl();
               if (canCopyUrl(url)) void copyText(url, isEn ? "URL" : "网址");
@@ -1976,17 +1992,20 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
           }] : []),
           ...(browserTabInfo?.url ? [{
             label: isEn ? "Open in external browser" : "在外部浏览器中打开",
+            icon: <OpenExternalTabIcon aria-hidden="true" />,
             onClick: () => {
               const url = currentBrowserUrl();
               if (url) void openExternal(url);
             },
           }] : []),
           { label: "", separator: true },
-          { label: isEn ? "Rename" : "重命名", onClick: renameTab },
+          { ...renameItem, label: isEn ? "Rename" : "重命名", menuShortcut: "E" },
           ...(browserTabInfo?.url && !browserTabInfo.isSuspended ? [{
             label: browserTabInfo.muted
               ? (isEn ? "Unmute tab" : "取消标签页静音")
               : (isEn ? "Mute tab" : "将标签页静音"),
+            icon: browserTabInfo.muted ? <SpeakerSoundWaveIcon size={16} aria-hidden="true" /> : <MuteTabIcon aria-hidden="true" />,
+            menuShortcut: "M",
             onClick: () => { void browserPanelRef.current?.toggleMute?.(frame.nativeId!); },
           }] : []),
           // 49173 oHIl.B places native workspace transfers before Close.
@@ -2004,7 +2023,8 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
           { label: "", separator: true },
           ...closeItems,
         ] : null;
-        return <ContextMenu position={tabMenu} ariaLabel={tr("标签页操作")} onClose={() => setTabMenu(null)} items={file ? [
+        return <DesktopContextMenu menuShortcuts anchor={tabMenu.anchor} position={tabMenu}
+          ariaLabel={tr("标签页操作")} onClose={() => setTabMenu(null)} items={file ? [
           ...workspaceFileTabMenuItems(file, tr, {
             close, closeOthers, closeRight, otherCount: others.length, rightCount: right.length,
             move: pane => { useAppStore.getState().moveWorkspaceFileTab(file.id, pane); if (pane === "left") closeOpenTab(frame.panel.id, false); },

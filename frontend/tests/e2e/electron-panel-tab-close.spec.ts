@@ -1,42 +1,19 @@
-import { _electron, expect, test, type ElectronApplication } from "@playwright/test";
-import { createRequire } from "node:module";
+import { expect } from "@playwright/test";
 import { pathToFileURL } from "node:url";
-import { createServer } from "node:net";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { isolatedElectronArgs, electronFrontendEnv, pythonExecutable } from "./fixtures/electron";
+import { test } from "./fixtures/desktop-session";
+import { installNativeContextMenuProbe } from "./fixtures/native-context-menu";
 
-const root = path.resolve(import.meta.dirname, "../../..");
-const electron = createRequire(path.join(root, "desktop/package.json"))("electron") as string;
-
-test("pressing the upper half of a sidebar close button keeps the icon and hit target centered", async ({}, info) => {
+test("pressing the upper half of a sidebar close button keeps the icon and hit target centered", async ({ desktop: { app, page, profile } }, info) => {
   test.setTimeout(60_000);
-  const profile = await mkdtemp(path.join(tmpdir(), "minicode-tab-close-"));
   const workspace = path.join(profile, "workspace");
   const documentPath = path.join(workspace, "panel-audio.html");
-  let app: ElectronApplication | undefined;
+  const native = process.platform === "darwin" ? await installNativeContextMenuProbe(app) : null;
   try {
     await mkdir(workspace);
     // A workspace document exercises the native tab without a separate local network prompt.
     await writeFile(documentPath, "<!doctype html><title>Panel audio</title><h1>Panel audio</h1>");
-    await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({
-      localeOverride: "zh-CN", defaultTaskDirectory: workspace, confirmBeforeClose: "never", miniQuickChatEnabled: false,
-    }));
-    const socket = createServer();
-    await new Promise<void>(resolve => socket.listen(0, "127.0.0.1", resolve));
-    const port = (socket.address() as { port: number }).port;
-    await new Promise<void>(resolve => socket.close(() => resolve()));
-    const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
-    app = await _electron.launch({ executablePath: electron, cwd: path.join(root, "desktop"),
-      args: isolatedElectronArgs(path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs"), profile),
-      env: { ...environment, ...electronFrontendEnv(), MINICODE_PYTHON: pythonExecutable(),
-        MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(port), MINICODE_CONFIG_DIR: path.join(profile, "config"),
-        MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "requirements.toml"),
-        MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_API_KEY: "", CUSTOM_BASE_URL: "", CUSTOM_MODEL: "",
-      } });
-    const page = await app.firstWindow();
-    await page.waitForFunction(() => (window as any).__zustandStore?.getState().isConnected);
     const composer = page.locator("[data-composer-input]:visible").first();
     await composer.fill("Unsent draft");
     const tabs = page.locator('[data-panel-tab-present="true"] [data-sidebar-tab-frame="browser"]');
@@ -113,22 +90,50 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     await page.mouse.up();
     await expect.poll(keys).toEqual([second, first]);
     const tabMenu = page.getByRole("menu", { name: "标签页操作" });
+    const choose = async (label: string) => {
+      if (!native) return tabMenu.getByRole("menuitem", { name: label, exact: true }).click();
+      const menu = await native.waitForMenu();
+      expect(menu.items.find(item => item.label === label)).toMatchObject({ enabled: true, iconSize: { width: 16, height: 16 } });
+      if (label === "取消标签页静音") await writeFile(info.outputPath("tab-menu.json"), JSON.stringify(menu));
+      await native.choose(label);
+    };
     for (const shortcut of ["Shift+F10", "ContextMenu"]) {
       const activeTab = await selected.getAttribute("id");
       const button = tabs.first().getByRole("tab");
+      // Sample the button at the actual keyboard gesture. The preceding
+      // reorder animation may still be settling during native icon rendering.
+      const origin = await button.evaluateHandle(node => {
+        const point = { x: -1, y: -1 };
+        node.addEventListener("contextmenu", () => {
+          const bounds = node.getBoundingClientRect();
+          point.x = Math.trunc(bounds.left);
+          point.y = Math.trunc(bounds.bottom);
+        }, { once: true });
+        return point;
+      });
       await button.press(shortcut);
-      await expect(tabMenu).toBeFocused();
-      await expect(tabMenu.getByRole("menuitem", { name: "在右侧打开新标签页" })).toBeVisible();
+      if (native) {
+        const menu = await native.waitForMenu();
+        expect(menu).toMatchObject(await origin.jsonValue());
+        expect(menu.items.find(item => item.label === "在右侧打开新标签页")).toMatchObject({ enabled: true, accelerator: "T" });
+        expect(menu.items.find(item => item.label === "移至新窗口")).toMatchObject({ enabled: false });
+        await expect(button).toBeFocused();
+      } else {
+        await expect(tabMenu).toBeFocused();
+        await expect(tabMenu.getByRole("menuitem", { name: "在右侧打开新标签页" })).toBeVisible();
+      }
       await expect(selected).toHaveAttribute("id", activeTab!);
-      await page.keyboard.press("Escape");
+      if (native) await native.dismiss();
+      else await page.keyboard.press("Escape");
       await expect(tabMenu).toHaveCount(0);
+      await origin.dispose();
       await expect(button).toBeFocused();
       await expect.poll(keys).toEqual([second, first]);
     }
     for (const label of ["在右侧打开新标签页", "复制标签页"]) {
       const before = await keys();
       await tabs.first().click({ button: "right" });
-      await page.getByRole("menuitem", { name: label, exact: true }).click();
+      await choose(label);
       await expect(tabs).toHaveCount(before.length + 1);
       await expect(tabs.nth(1).getByRole("tab")).toHaveAttribute("aria-selected", "true");
       const after = await keys();
@@ -143,19 +148,19 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     const audioTab = tabs.filter({ has: page.getByRole("tab", { name: "Panel audio" }) });
     await expect(audioTab).toHaveCount(1);
     // Observe the actual guest, independently of the toolbar and the tab badge.
-    const nativeMute = () => app!.evaluate(({ webContents }) => webContents.getAllWebContents()
+    const nativeMute = () => app.evaluate(({ webContents }) => webContents.getAllWebContents()
       .filter(view => view.getTitle() === "Panel audio").map(view => view.isAudioMuted()));
     await expect.poll(nativeMute).toEqual([false]);
     await audioTab.getByRole("tab").click({ button: "right" });
-    await tabMenu.getByRole("menuitem", { name: "将标签页静音", exact: true }).click();
+    await choose("将标签页静音");
     await expect(audioTab.locator('[data-muted="true"]')).toBeVisible();
     await expect.poll(nativeMute).toEqual([true]);
     await page.screenshot({ path: info.outputPath("browser-muted.png") });
     // Use the tab menu to reverse and then reapply the browser action via its owner.
     for (const [label, muted] of [["取消标签页静音", false], ["将标签页静音", true]] as const) {
       await audioTab.getByRole("tab").press("Shift+F10");
-      if (!muted) await page.screenshot({ path: info.outputPath("tab-menu.png") });
-      await tabMenu.getByRole("menuitem", { name: label, exact: true }).click();
+      if (!native && !muted) await page.screenshot({ path: info.outputPath("tab-menu.png") });
+      await choose(label);
       await expect.poll(nativeMute).toEqual([muted]);
       await expect(audioTab.locator('[data-muted="true"]')).toHaveCount(muted ? 1 : 0);
     }
@@ -194,7 +199,6 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     await expect(composer).toHaveText("Unsent draft");
     await page.screenshot({ path: info.outputPath("draft-restored.png") });
   } finally {
-    await app?.close();
-    await rm(profile, { recursive: true, force: true });
+    await native?.dispose();
   }
 });

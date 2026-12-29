@@ -3,6 +3,7 @@ import path from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { test } from "./fixtures/desktop-session";
+import { installNativeContextMenuProbe } from "./fixtures/native-context-menu";
 
 test.describe.configure({ timeout: 100_000 });
 const button = (page: Page, name: string) => page.locator(".mc-browser-panel").getByRole("button", { name, exact: true });
@@ -633,6 +634,7 @@ test("modified navigation copies the native history next to its opener and Shift
 
 test("the tab menu moves a live page to a new window and returns its unsaved form", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
+  const native = process.platform === "darwin" ? await installNativeContextMenuProbe(app) : null;
   try {
     const guest = await fixture.start();
     await fixture.navigate("/move");
@@ -642,14 +644,22 @@ test("the tab menu moves a live page to a new window and returns its unsaved for
     await tab.click({ button: "right" });
     const menu = page.getByRole("menu", { name: "标签页操作" });
     const move = menu.getByRole("menuitem", { name: "移至新窗口" });
-    await expect(move).toBeEnabled();
-    await screenshot(page, info, "move-window-menu");
-    await page.keyboard.press("Escape");
+    if (native) {
+      const state = await native.waitForMenu();
+      expect(state.items.find(item => item.label === "移至新窗口")).toMatchObject({ enabled: true, iconSize: { width: 16, height: 16 } });
+      await writeFile(info.outputPath("move-window-menu.json"), JSON.stringify(state));
+      await native.dismiss();
+    } else {
+      await expect(move).toBeEnabled();
+      await screenshot(page, info, "move-window-menu");
+      await page.keyboard.press("Escape");
+    }
     await expect(menu).toBeHidden();
     await expect(tab).toHaveAttribute("aria-selected", "true");
     await tab.press("Shift+F10");
-    await expect(move).toBeVisible();
-    const [detached] = await Promise.all([app.waitForEvent("window"), move.press("Enter")]);
+    if (native) await native.waitForMenu();
+    else await expect(move).toBeVisible();
+    const [detached] = await Promise.all([app.waitForEvent("window"), native ? native.choose("移至新窗口") : move.press("Enter")]);
     const restore = detached.getByRole("button", { name: "还原到主窗口", exact: true });
     await expect(restore).toBeEnabled({ timeout: 15_000 });
     await expect(tab).toHaveCount(0);
@@ -662,6 +672,7 @@ test("the tab menu moves a live page to a new window and returns its unsaved for
     expect(fixture.hits.filter(route => route === "/move")).toHaveLength(1);
     await screenshot(page, info, "move-window-returned");
   } finally {
+    await native?.dispose();
     await fixture.close();
   }
 });
