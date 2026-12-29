@@ -9,6 +9,43 @@ const test = require("node:test");
 const preferences = require("../../preferences");
 const { RemoteDesktop } = require("../../remote-desktop");
 
+test("per-plugin link switches survive restart and never modify saved URL origins", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-plugin-links-"));
+  const file = path.join(dir, "preferences.json");
+  const local = 'mcp-plugin-links:["local","owned"]';
+  const remote = 'mcp-plugin-links:["remote","owned"]';
+  const standalone = 'mcp-plugin-links:{"hostId":"local","serverName":"standalone","projectConfigScope":null}';
+  const origins = { "mcp-deep-link-server:https://owned.invalid": '["owned"]' };
+  try {
+    preferences.init(file);
+    preferences.setPreferences({ preferredUrlViewers: origins, [local]: false });
+    preferences.setPreferences({ [remote]: true, [standalone]: false });
+    preferences.init(file);
+    assert.equal(preferences.getPreferences()[local], false);
+    assert.equal(preferences.getPreferences()[remote], true);
+    assert.equal(preferences.getPreferences()[standalone], false);
+    assert.deepEqual(preferences.getPreferences().preferredUrlViewers, origins);
+    for (const patch of [
+      { [local]: "true" },
+      { 'mcp-plugin-links:["local",""]': true },
+      { "mcp-plugin-links:bad": true },
+      { "mcp-plugin-links:": false },
+      { 'mcp-plugin-links:["local","owned","extra"]': false },
+      { 'mcp-plugin-links:{"hostId":"local","serverName":"standalone"}': true },
+    ]) assert.throws(() => preferences.setPreferences(patch), /Unsupported desktop preference/);
+    preferences.setPreferences({ [local]: true });
+    preferences.init(file);
+    assert.equal(preferences.getPreferences()[local], true);
+    assert.deepEqual(preferences.getPreferences().preferredUrlViewers, origins);
+    fs.writeFileSync(file, JSON.stringify({ [local]: "bad", preferredUrlViewers: origins }));
+    preferences.init(file);
+    assert.equal(preferences.getPreferences()[local], false);
+    assert.deepEqual(preferences.getPreferences().preferredUrlViewers, origins);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("desktop preferences persist preferredViewers and preferredUrlViewers separately from general openers", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-viewer-prefs-"));
   const file = path.join(dir, "preferences.json");

@@ -1,11 +1,16 @@
+import { lazy, Suspense } from "react";
 import { SelectMenu } from "../components/SelectMenu";
 import type { DesktopPreferences, DesktopPreferencesPatch } from "../desktop/runtime";
 import { useI18n } from "../i18n";
 import { BrowserSettingsToolbar } from "./BrowserHistorySettings";
 import { BROWSER_LINK_SETTINGS } from "./settings-search";
 
-type LinkPreferences = Pick<DesktopPreferences, "urlOpenTarget" | "localUrlOpenTarget">;
+type LinkPreferences = Pick<DesktopPreferences, "urlOpenTarget" | "localUrlOpenTarget" | "preferredUrlViewers">;
 type UpdatePreference = (patch: DesktopPreferencesPatch) => void;
+
+const BrowserPluginLinks = lazy(() =>
+  import("./BrowserPluginLinks").then(module => ({ default: module.BrowserPluginLinks })),
+);
 
 // 49173 CBcf.ta and CBcf.tt use the same menu, including the order of the
 // destinations. Only the web default is nested under qAOP.l.
@@ -37,7 +42,9 @@ function DestinationRow({ local = false, preferences, update }: {
         popoverClassName="settings-browser-destination-menu"
         value={preferences[key]}
         onValueChange={value => {
-          if (value === "in-app-browser" || value === "external-browser") update({ [key]: value });
+          if (value === "in-app-browser" || value === "external-browser") {
+            update(local ? { localUrlOpenTarget: value } : { urlOpenTarget: value });
+          }
         }}
       >
         <option value="in-app-browser">MiniCode</option>
@@ -89,5 +96,7 @@ export function BrowserLinkDestinations({ active, preferences, error, update, pa
     </header>
     {error && <p role="alert">{error}</p>}
     {preferences && <div className="settings-card"><DestinationRow preferences={preferences} update={update} /></div>}
+    {active && preferences?.preferredUrlViewers && Object.keys(preferences.preferredUrlViewers).length > 0 &&
+      <Suspense fallback={null}><BrowserPluginLinks /></Suspense>}
   </section>;
 }

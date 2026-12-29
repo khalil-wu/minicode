@@ -14,6 +14,7 @@ import {
   BUILT_IN_VIEWER_SELECTION,
   matchingFileViewers,
   MCP_DEEP_LINK_SERVER_PREFIX,
+  pluginLinkPreferenceKey,
   pluginViewerIdentity,
   resolvePreferredFileViewer,
   resolvePreferredUrlViewer,
@@ -180,11 +181,18 @@ async function tryOpenWithPluginUrlViewer(
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
   const originKey = `${MCP_DEEP_LINK_SERVER_PREFIX}${parsed.origin}`;
   if (!preferredUrlViewers[originKey]) return false;
+  const isCurrent = captureViewerOwner();
   const hostId = currentSettingsHost().id;
   const workspaceRoot = useAppStore.getState().workingDirectory || null;
   const catalog = await resolveHostViewerCatalog(hostId, workspaceRoot);
   const resolved = resolvePreferredUrlViewer(url, catalog.urlViewers, preferredUrlViewers);
-  if (!resolved) return false;
+  // A catalog request can outlive a plugin switch, an origin binding or the
+  // initiating conversation. Revalidate before handing off the URL.
+  const current = resolved && isDesktop() ? await getDesktopPreferences() : null;
+  if (!isCurrent()) throw new Error("会话已切换，请回到原请求后打开链接。");
+  if (!resolved || resolved.viewer.hostId !== hostId) return false;
+  if (current && (current.preferredUrlViewers?.[originKey] !== resolved.viewer.serverKey
+    || current[pluginLinkPreferenceKey(resolved.viewer)] === false)) return false;
   await openPluginUrlViewerApp(resolved.viewer, {
     url,
     workspaceRoot: workspaceRoot || undefined,

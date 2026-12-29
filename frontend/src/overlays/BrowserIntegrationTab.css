@@ -107,6 +107,11 @@
 .settings-center .settings-browser-history { display: flex; flex-direction: column; gap: 0; min-width: 0; }
 :is(.settings-browser-history, .settings-browser-destinations) > header.settings-page-heading { margin: 0; padding-bottom: 32px; }
 :is(.settings-browser-history, .settings-browser-destinations) .settings-page-heading h1 { margin: 0; }
+.settings-browser-link-plugins { margin-top: 40px; gap: 0; }
+.settings-browser-link-plugins .settings-row-copy { display: flex; flex-direction: row; align-items: center; gap: 12px; }
+.settings-browser-link-plugins .settings-row-copy > svg { flex-shrink: 0; }
+.settings-browser-link-plugins .settings-row-title { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; overflow-wrap: anywhere; }
+.settings-browser-link-plugins .settings-row-title span { color: var(--text-secondary); }
 .settings-history-sticky {
   position: sticky;
   top: calc(-1 * var(--padding-panel));

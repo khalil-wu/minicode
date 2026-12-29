@@ -68,7 +68,7 @@ function MaskedLogo({ src, fallback }: { src: string; fallback: ReactNode }) {
 }
 
 // sPQ7.N → viGm.K → tnXU.X defaults to the 16px monochrome variant.
-export function FileViewerOptionIcon({ viewer }: { viewer: PluginFileViewer }) {
+export function FileViewerOptionIcon({ viewer }: { viewer: Pick<PluginFileViewer, "icons" | "icon" | "serverIcons"> }) {
   const theme = useAppStore(state => state.resolvedTheme === "dark" ? "logoDarkUrl" : "logoUrl");
   const icon = pluginViewerIcon(viewer);
   const server = icon && "serverIcon" in icon ? icon.serverIcon[theme] : undefined;

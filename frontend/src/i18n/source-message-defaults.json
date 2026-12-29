@@ -880,6 +880,8 @@
   "settings.browserUse.localUrlOpenTarget.externalBrowser.label": "Default browser",
   "settings.browserUse.localUrlOpenTarget.label": "Local URL open destination",
   "settings.browserUse.localUrlOpenTarget.saveError": "Could not save local URL open destination",
+  "settings.browserUse.pluginLinks": "Supported by plugins",
+  "settings.browserUse.pluginLinks.name": "{name} plugin",
   "settings.browserUse.passwordManager.description": "Add, delete, and edit saved passwords",
   "settings.browserUse.profileImport.history": "Browsing history",
   "settings.browserUse.profileImport.open": "Import…",

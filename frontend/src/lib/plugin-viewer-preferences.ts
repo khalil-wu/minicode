@@ -70,6 +70,8 @@ export interface PluginUrlViewerServer {
   pluginId: string | null;
   title: string;
   patterns: string[];
+  icon?: ViewerIconSource | null;
+  icons?: ViewerIconSource[];
 }
 
 export interface PluginViewerCatalog {
@@ -80,6 +82,39 @@ export interface PluginViewerCatalog {
 
 export type PreferredViewersMap = Record<string, string>;
 export type PreferredUrlViewersMap = Record<string, string>;
+
+// webview.asar 49173, 509236.JqMS.A / n. This never grants a URL association.
+export function pluginLinkPreferenceKey(viewer: PluginUrlViewerServer): `mcp-plugin-links:${string}` {
+  const key = viewer.pluginId == null
+    ? { hostId: viewer.hostId, serverName: viewer.server, projectConfigScope: null }
+    : [viewer.hostId, viewer.pluginId];
+  return `mcp-plugin-links:${JSON.stringify(key)}`;
+}
+
+export function pluginLinkGroups(catalog: PluginViewerCatalog, preferences: PreferredUrlViewersMap) {
+  type Row = { viewer: PluginUrlViewerServer; sites: Set<string> };
+  const origins = new Map<string, URL[]>();
+  for (const { serverKey, origin } of savedUrlOrigins(preferences)) {
+    let url: URL;
+    try { url = new URL(origin); } catch { continue; }
+    if (url.origin !== origin || (url.protocol !== "https:" && url.protocol !== "http:")) continue;
+    const saved = origins.get(serverKey);
+    if (saved) saved.push(url);
+    else origins.set(serverKey, [url]);
+  }
+  const groups = new Map<ReturnType<typeof pluginLinkPreferenceKey>, Row>();
+  for (const viewer of catalog.urlViewers) {
+    if (viewer.hostId !== catalog.hostId || !Array.isArray(viewer.patterns)) continue;
+    const key = pluginLinkPreferenceKey(viewer);
+    for (const url of origins.get(viewer.serverKey) ?? []) {
+      if (!viewer.patterns.some(pattern => matchDeepLinkPattern(pattern, url.origin, "origin"))) continue;
+      const row = groups.get(key) ?? { viewer, sites: new Set<string>() };
+      row.sites.add(url.protocol === "https:" ? url.host : url.origin);
+      groups.set(key, row);
+    }
+  }
+  return Array.from(groups, ([key, { viewer, sites }]) => ({ key, viewer, sites: Array.from(sites).sort() }));
+}
 
 export function emptyPluginViewerCatalog(hostId = "local"): PluginViewerCatalog {
   return { hostId, fileViewers: [], urlViewers: [] };

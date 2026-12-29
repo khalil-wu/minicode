@@ -858,6 +858,7 @@ export interface DesktopPreferences extends DictationPreferences {
   fileOpenTargetPerPath: Record<string, FileOpenTargetId>;
   preferredViewers?: Record<string, string>;
   preferredUrlViewers?: Record<string, string>;
+  [key: `mcp-plugin-links:${string}`]: boolean | undefined;
   terminalShell: "powershell" | "pwsh" | "cmd" | "gitBash" | "wsl" | "system";
   confirmBeforeClose: "never" | "keyboardOnly" | "always";
   turnCompletionNotifications: "never" | "onlyWhenUnfocused" | "always";
