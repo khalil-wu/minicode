@@ -4,7 +4,15 @@ const { randomUUID } = require("node:crypto");
 // Values are resolved only after the owner selects a native menu item. The
 // browser bridge and guest renderer never receive a personal-data IPC surface.
 function fillBrowserForm(kind, values, expectedOrigin, handle) {
-  if (kind === "release") { delete globalThis[handle]; return true; }
+  const selection = globalThis[handle];
+  if (kind !== "prepare" && kind !== "check") {
+    if (selection) {
+      selection.document.removeEventListener("input", selection.edited, true);
+      selection.document.removeEventListener("change", selection.edited, true);
+    }
+    delete globalThis[handle];
+  }
+  if (kind === "release") return true;
   if (location.origin !== expectedOrigin) return false;
   const writable = field => !field.disabled && !field.readOnly && field.type !== "hidden";
   const contactToken = field => field.autocomplete.trim().split(/\s+/).at(-1);
@@ -22,15 +30,30 @@ function fillBrowserForm(kind, values, expectedOrigin, handle) {
       && (contactTokens.includes(contactToken(field)) || field.type === "email" || field.type === "tel"));
     const choices = { password: Boolean(password && (active === password || active === username)), contact: contacts.includes(active) };
     if (!choices.password && !choices.contact) return null;
-    Object.defineProperty(globalThis, handle, { configurable: true, value: { document, active, scope, password, username, contacts, choices } });
+    // Keep identities and attributes only. Never snapshot values already typed
+    // into a login or contact form while the native picker is open.
+    const targets = new Map();
+    for (const field of [password, username, ...contacts]) {
+      if (field) targets.set(field, { name: field.name, type: field.type, autocomplete: field.autocomplete });
+    }
+    const edited = event => targets.delete(event.target);
+    Object.defineProperty(globalThis, handle, { configurable: true,
+      value: { document, active, scope, password, username, contacts, choices, targets, edited } });
+    document.addEventListener("input", edited, true);
+    document.addEventListener("change", edited, true);
     return choices;
   }
-  const selection = globalThis[handle];
-  delete globalThis[handle];
-  if (!selection || selection.document !== document || !selection.active.isConnected || selection.active.ownerDocument !== document
-    || selection.scope !== (selection.active.form || document) || !selection.choices[kind]) return false;
-  const owned = field => field.isConnected && field.ownerDocument === document
-    && (field.form || document) === selection.scope && writable(field);
+  const choice = kind === "check" ? values : kind;
+  if (!selection || selection.document !== document || !selection.choices[choice]) return false;
+  const owned = field => {
+    const target = selection.targets.get(field);
+    return target && field.isConnected && field.ownerDocument === document
+      && (field.form || document) === selection.scope && writable(field)
+      && field.name === target.name && field.type === target.type && field.autocomplete === target.autocomplete;
+  };
+  const fieldsToFill = choice === "password" ? [selection.password, selection.username].filter(Boolean) : selection.contacts;
+  if (!owned(selection.active) || !fieldsToFill.every(owned)) return false;
+  if (kind === "check") return true;
   const assign = (field, value) => {
     const prototype = field instanceof HTMLSelectElement ? HTMLSelectElement.prototype
       : field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -39,8 +62,9 @@ function fillBrowserForm(kind, values, expectedOrigin, handle) {
     field.dispatchEvent(new Event("change", { bubbles: true }));
   };
   if (kind === "password") {
+    if (selection.username) assign(selection.username, values.username);
+    // Username input handlers can synchronously rebuild the login form.
     if (!owned(selection.password) || selection.password.type !== "password" || selection.password.autocomplete === "new-password") return false;
-    if (selection.username && owned(selection.username)) assign(selection.username, values.username);
     assign(selection.password, values.password);
     return true;
   }
@@ -300,6 +324,9 @@ function attachGuestAutofill(entry, getRepository, {
       });
       if (!selected || !ownsMenu()) return;
       if (!current() || sequence !== menuSequence) throw new Error(text("The browser page changed.", "浏览器页面已变化。"));
+      const matches = await evaluate("check", selected.kind);
+      if (sequence !== menuSequence || !current()) return;
+      if (!matches) throw new Error(text("This form has no matching fields.", "此表单没有可填写的字段。"));
       values = selected.kind === "password" ? repository.passwordForFill(selected.id, parsed.origin) : repository.contactForFill(selected.id);
       if (sequence !== menuSequence || !current()) return;
       const filled = await evaluate(selected.kind, values);

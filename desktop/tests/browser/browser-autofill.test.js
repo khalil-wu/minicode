@@ -23,12 +23,16 @@ function formFixture(origin = "https://example.test") {
   const fields = [username, password, email, address, hidden];
   const form = { querySelectorAll: () => fields };
   for (const field of fields) field.form = form;
-  const document = { activeElement: password, querySelectorAll: () => fields };
+  const listeners = new Map();
+  const document = { activeElement: password, querySelectorAll: () => fields,
+    addEventListener(type, listener) { listeners.set(type, listener); },
+    removeEventListener(type, listener) { if (listeners.get(type) === listener) listeners.delete(type); } };
   for (const field of fields) field.ownerDocument = document;
   const globals = { location: { origin }, document, HTMLInputElement: Input, HTMLTextAreaElement: Textarea, HTMLSelectElement: Select,
     Event: class { constructor(type) { this.type = type; } } };
   const run = (kind, values, expectedOrigin = origin, handle = "fixture-form") => vm.runInNewContext(`(${fillBrowserForm.toString()})(${JSON.stringify(kind)},${JSON.stringify(values)},${JSON.stringify(expectedOrigin)},${JSON.stringify(handle)})`, globals);
   return { globals, username, password, email, address, hidden, run,
+    changed: (type, target) => listeners.get(type)?.({ target }), pending: () => listeners.size,
     fill: (kind, values, expectedOrigin = origin) => { run("prepare", null, expectedOrigin); return run(kind, values, expectedOrigin); } };
 }
 
@@ -235,6 +239,71 @@ test("form target identity survives focus changes and refuses a replaced form or
   assert.equal(another.password.value, "");
 });
 
+test("changing a prepared form expires the selection before contact lookup", async () => {
+  for (const mutate of [
+    h => { h.form.email.isConnected = false; },
+    h => { h.form.email.autocomplete = "username"; },
+    h => { h.form.address.name = "other-address"; },
+    h => { h.form.address.disabled = true; },
+    h => { h.form.address.form = {}; },
+    h => { h.form.address.value = "Keep me"; h.form.changed("input", h.form.address); },
+  ]) {
+    const h = menuFixture();
+    h.form.globals.document.activeElement = h.form.email;
+    let lookups = 0;
+    h.repository.contactForFill = () => { lookups++; return { fullName: "Test", email: "fixture@example.invalid" }; };
+    await h.open();
+    mutate(h);
+    await h.choose("contact");
+    assert.equal(lookups, 0);
+    assert.equal(h.form.email.value, "");
+    assert.equal(h.form.pending(), 0);
+    assert.match(h.prompts[0].detail, /no matching fields/);
+  }
+});
+
+test("credential fill refuses edits to the paired login controls without snapshotting their values", async () => {
+  const h = menuFixture();
+  await h.open();
+  h.form.username.value = "New login";
+  h.form.changed("input", h.form.username);
+  await h.choose();
+  assert.equal(h.resolved(), 0);
+  assert.equal(h.form.username.value, "New login");
+  assert.equal(h.form.password.value, "");
+  assert.equal(h.form.pending(), 0);
+
+  // Edits to separate contact fields leave the login pair eligible.
+  await h.open();
+  h.form.changed("input", h.form.address);
+  await h.choose();
+  assert.equal(h.resolved(), 1);
+  assert.equal(h.form.pending(), 0);
+});
+
+test("an input event that removes the paired password field interrupts the fill", () => {
+  const h = formFixture();
+  h.username.dispatchEvent = () => { h.password.isConnected = false; };
+  assert.equal(h.fill("password", { username: "demo", password: "synthetic" }), false);
+  assert.equal(h.password.value, "");
+  assert.equal(h.pending(), 0);
+});
+
+test("changes while resolving a contact do not overwrite the new form values", async () => {
+  const h = menuFixture();
+  h.form.globals.document.activeElement = h.form.email;
+  h.repository.contactForFill = () => {
+    h.form.address.value = "Keep me";
+    h.form.changed("change", h.form.address);
+    return { fullName: "Test", email: "fixture@example.invalid", addressLine1: "Test address" };
+  };
+  await h.open();
+  await h.choose("contact");
+  assert.equal(h.form.address.value, "Keep me");
+  assert.equal(h.form.email.value, "");
+  assert.equal(h.form.pending(), 0);
+});
+
 test("new-password-only and unrelated editable fields do not get saved-credential menu entries", async () => {
   const h = menuFixture(); h.form.password.autocomplete = "new-password";
   const first = await h.open();
@@ -253,9 +322,14 @@ test("cancel closes the menu target and Chinese errors retain no password value"
   assert.equal(h.templates[0][0].label, "密码");
   h.selections.find(value => typeof value === "object").callback();
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.form.pending(), 0);
   assert.equal(Object.getOwnPropertyNames(h.form.globals).some(key => key.startsWith("__minicode_autofill_")), false);
   await h.open();
-  h.frame.executeJavaScript = async () => { throw new Error("target failure test-secret"); };
+  const evaluate = h.frame.executeJavaScript;
+  h.frame.executeJavaScript = async (script, userGesture) => {
+    if (userGesture) throw new Error("target failure test-secret");
+    return evaluate(script);
+  };
   await h.choose();
   assert.equal(h.prompts[0].message, "无法填写此表单。");
   assert.equal(h.prompts[0].detail.includes("test-secret"), false);
