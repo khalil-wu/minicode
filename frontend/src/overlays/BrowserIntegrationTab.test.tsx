@@ -28,7 +28,10 @@ vi.mock("../desktop/runtime", () => ({ desktop: () => ({ pickDirectory, preferen
   onDesktopBrowserBookmarkLibraryChanged: () => () => {},
   onEmbeddedBrowserEvent: () => () => {},
   onEmbeddedBrowserSettingsChanged: (listener: (settings: EmbeddedBrowserSettingsSnapshot) => void) => { settingsListeners.add(listener); return () => { settingsListeners.delete(listener); }; } }));
-vi.mock("../lib/browser-data", () => ({ clearBrowserData: clearData }));
+vi.mock("../lib/browser-data", async load => ({
+  ...await load<typeof import("../lib/browser-data")>(),
+  clearBrowserData: clearData,
+}));
 beforeEach(() => {
   vi.clearAllMocks();
   extensionsBridge.current = null;
@@ -501,7 +504,7 @@ it("opens the real global download-history consumer from More while preserving t
   useAppStore.setState({ settingsOpen: false, draft: "keep unsent text" });
   render(<SettingsWithPageMenu />);
   expect(await screen.findByText("125%")).toBeTruthy();
-  fireEvent.click(screen.getByRole("menuitem", { name: "下载", exact: true }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "下载", exact: true }));
   await screen.findByRole("textbox", { name: "搜索下载历史记录" });
   expect(downloadList).toHaveBeenCalledOnce();
   expect(useAppStore.getState()).toMatchObject({ browserSettingsSection: "downloads", settingsOpen: true, settingsTab: "browser", draft: "keep unsent text" });
@@ -513,7 +516,7 @@ it("opens the real global download-history consumer from More while preserving t
 it.each([["密码管理器", "passwords"], ["联系信息", "contacts"]] as const)("routes the nested %s menu to its existing native data consumer", async (title, section) => {
   useAppStore.setState({ browserSettingsSection: "downloads", settingsOpen: false, draft: "keep unsent text" });
   render(<SettingsWithPageMenu />);
-  const trigger = screen.getByRole("menuitem", { name: "密码和自动填充" });
+  const trigger = await screen.findByRole("menuitem", { name: "密码和自动填充" });
   fireEvent.mouseEnter(trigger);
   fireEvent.mouseMove(trigger);
   fireEvent.click(await screen.findByRole("menuitem", { name: title, exact: true }));

@@ -24,12 +24,14 @@ const host = vi.hoisted(() => ({
   setSettings: vi.fn(async () => ({})),
   listeners: new Set<(settings: EmbeddedBrowserSettingsSnapshot) => void>(),
   clear: vi.fn(async () => true),
+  summary: vi.fn(),
   toast: vi.fn(),
 }));
 vi.mock("../desktop/runtime", async importActual => ({
   ...await importActual<typeof import("../desktop/runtime")>(),
   desktop: () => ({ preferences: sidebarWidthHost, embeddedBrowser: host.api, browserProfileImport: host.profiles }),
   embeddedBrowserGetSettings: host.getSettings,
+  embeddedBrowserGetBrowsingDataSummary: host.summary,
   embeddedBrowserSetSettings: host.setSettings,
   onEmbeddedBrowserSettingsChanged: (fn: (settings: EmbeddedBrowserSettingsSnapshot) => void) => {
     host.listeners.add(fn);
@@ -37,7 +39,10 @@ vi.mock("../desktop/runtime", async importActual => ({
   },
 }));
 vi.mock("../lib/desktop-debug", () => ({ allowDebugMenu: () => host.debug }));
-vi.mock("../lib/browser-data", () => ({ clearBrowserData: host.clear }));
+vi.mock("../lib/browser-data", async load => ({
+  ...await load<typeof import("../lib/browser-data")>(),
+  clearBrowserData: host.clear,
+}));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: host.toast }));
 
 function openMenu(props: Partial<React.ComponentProps<typeof BrowserOptionsMenu>> = {}) {
@@ -135,6 +140,51 @@ describe("browser options", () => {
       fireEvent.keyDown(trigger, { key: "ArrowRight" });
       fireEvent.click(await screen.findByRole("menuitem", { name }));
       expect(host.clear).toHaveBeenCalledWith(type);
+    },
+  );
+
+  it("does not expose destinations before capabilities settle or leak backend errors", async () => {
+    let reject!: (err: Error) => void;
+    host.getSettings.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    openMenu();
+    expect(screen.queryByRole("menuitem", { name: "密码和自动填充" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "历史记录" })).toBeNull();
+    await act(async () => reject(new Error("Error invoking remote method '/private/profile'")));
+    expect(host.toast).toHaveBeenCalledWith("无法加载浏览器设置", "error");
+    expect(screen.queryByRole("menuitem", { name: "下载" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "浏览器设置" })).toBeTruthy();
+  });
+
+  it("disables newly opened menus while the real clear dialog loads and when it is pending", async () => {
+    const service = await vi.importActual<typeof import("../lib/browser-data")>("../lib/browser-data");
+    let release!: (value: unknown) => void;
+    host.summary.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    const clearing = service.clearBrowserData();
+    const menu = openMenu();
+    const clear = within(menu).getByRole("menuitem", { name: "清除浏览数据" });
+    expect(clear.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(clear);
+    expect(host.clear).not.toHaveBeenCalled();
+    await act(async () => release({
+      history: { firstSite: null, siteCount: 0 }, siteData: { siteCount: 0 }, downloads: { count: 0 }, cache: { sizeBytes: 0 },
+    }));
+    const dialog = await screen.findByRole("dialog", { name: "清除浏览数据" });
+    expect(clear.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(await clearing).toBe(false);
+    await waitFor(() => expect(clear.getAttribute("aria-disabled")).not.toBe("true"));
+    expect(host.summary).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["清除 Cookie", "无法清除浏览器 Cookie"], ["清除缓存", "无法清除浏览器缓存"], ["删除下载历史记录", "无法清除浏览器下载历史记录"]])(
+    "localizes scoped failures for %s without renderer paths", async (item, message) => {
+      host.api.getBrowsingDataSummary = undefined;
+      host.clear.mockRejectedValueOnce(new Error("private browser profile path"));
+      openMenu();
+      const trigger = screen.getByRole("menuitem", { name: "清除浏览数据" });
+      fireEvent.click(trigger);
+      fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+      await waitFor(() => expect(host.toast).toHaveBeenCalledWith(message, "error"));
     },
   );
 

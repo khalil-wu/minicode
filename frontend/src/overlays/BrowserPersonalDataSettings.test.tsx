@@ -537,7 +537,10 @@ describe("clearBrowserData dialog and localization", () => {
 
     // 1. Open dialog, verify defaults (lastHour + 4 categories), switch time range, cancel -> zero clears
     const cancelPromise = clearBrowserData();
+    expect(await clearBrowserData()).toBe(false);
+    expect(await clearBrowserData("cookies")).toBe(false);
     const dialog = await screen.findByRole("dialog", { name: "清除浏览数据" });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect(within(dialog).getByRole("button", { name: "最近 1 小时" }).getAttribute("aria-pressed")).toBe("true");
     expect((within(dialog).getByLabelText(/浏览历史/) as HTMLInputElement).checked).toBe(true);
     expect((within(dialog).getByLabelText(/Cookie 和网站数据/) as HTMLInputElement).checked).toBe(true);
@@ -623,7 +626,7 @@ describe("clearBrowserData dialog and localization", () => {
     fireEvent.click(within(confirmDialog).getByRole("button", { name: "Clear" }));
     expect(await singlePromise).toBe(true);
     expect(clearBrowsingDataMock).toHaveBeenLastCalledWith({ dataTypes: ["cookies"], timeRange: "allTime" });
-    expect(toastSpy).toHaveBeenCalledWith("Cookies cleared", "success");
+    expect(toastSpy).toHaveBeenCalledWith("Browser cookies cleared", "success");
 
     // Reset global locale back to default zh-CN cleanly
     langView.rerender(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
