@@ -13,11 +13,16 @@
 //                            off so app-update.yml carries no publisherName,
 //                            and an UNSIGNED_BUILD marker tells the desktop
 //                            updater which policy it runs under.
-const base = require("./package.json").build;
+// electron-builder normalizes file selectors in place. Keep this build
+// independent from the package metadata and the manual installer config.
+const base = structuredClone(require("./package.json").build);
 
 const codeSigned = process.env.MINICODE_CODE_SIGNING === "1";
 
-module.exports = codeSigned ? base : {
+module.exports = codeSigned ? {
+  ...base,
+  win: { ...base.win, forceCodeSigning: true },
+} : {
   ...base,
   extraResources: [
     ...base.extraResources,
