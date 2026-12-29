@@ -1,8 +1,12 @@
 import { expect, type ElectronApplication, type Page } from "@playwright/test";
+import { createRequire } from "node:module";
 import { realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "../../../..");
+
+export const { isolatedElectronArgs }: { isolatedElectronArgs(entry: string, profile: string): string[] } =
+  createRequire(import.meta.url)(path.join(root, "desktop/tests/support/isolated-electron.js"));
 
 /** Select the exact build under test without replacing a running app's dist. */
 export function frontendFile(specFile?: string): string {

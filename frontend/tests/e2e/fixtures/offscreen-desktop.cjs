@@ -3,6 +3,14 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
+// Fail before loading the desktop or creating a session. Redirecting HOME
+// alone does not isolate macOS Keychain services.
+if (process.platform === "darwin" && (!app.commandLine.hasSwitch("use-mock-keychain")
+  || !process.env.MINICODE_USER_DATA_DIR
+  || app.commandLine.getSwitchValue("user-data-dir") !== process.env.MINICODE_USER_DATA_DIR)) {
+  throw new Error("Offscreen desktop tests require an isolated profile and the macOS test keychain");
+}
+
 // Keep every Electron path in the test run when running on a mounted volume.
 const isolationRoot = process.env.MINICODE_E2E_ISOLATION_ROOT;
 if (isolationRoot) {

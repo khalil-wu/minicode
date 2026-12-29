@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv, pythonExecutable } from "./electron";
+import { electronFrontendEnv, isolatedElectronArgs, pythonExecutable } from "./electron";
 
 const root = path.resolve(import.meta.dirname, "../../../..");
 const electron = createRequire(path.join(root, "desktop/package.json"))("electron") as string;
@@ -23,7 +23,7 @@ export const test = base.extend<{ desktop: Desktop }>({
       }));
       const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
       const launch = () => _electron.launch({
-        executablePath: electron, args: [path.join(import.meta.dirname, "offscreen-desktop.cjs")],
+        executablePath: electron, args: isolatedElectronArgs(path.join(import.meta.dirname, "offscreen-desktop.cjs"), profile),
         cwd: path.join(root, "desktop"),
         env: { ...environment, ...electronFrontendEnv(), MINICODE_PYTHON: pythonExecutable(),
           MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(port), MINICODE_CONFIG_DIR: path.join(profile, "config"),
@@ -33,6 +33,13 @@ export const test = base.extend<{ desktop: Desktop }>({
       });
       const errors: string[] = [];
       const ready = async (app: ElectronApplication) => {
+        if (process.platform === "darwin") {
+          const isolation = await app.evaluate(({ app }) => ({
+            testKeychain: app.commandLine.hasSwitch("use-mock-keychain"),
+            profile: app.getPath("userData"),
+          }));
+          expect(isolation).toEqual({ testKeychain: true, profile });
+        }
         const page = await app.firstWindow();
         page.on("pageerror", error => errors.push(error.message));
         await page.waitForFunction(() => (window as any).__zustandStore?.getState().isConnected, null, { timeout: 45_000 });
