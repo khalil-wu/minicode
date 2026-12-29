@@ -896,6 +896,8 @@ function getWindowState(win) {
     isFocused: !(typeof systemFocusSuppressed === "boolean" && systemFocusSuppressed) && win.isFocused(),
     isFullScreen: win.isFullScreen(),
     zoomFactor: win.webContents.getZoomFactor(),
+    ...(mainWindows.get(win.webContents)?.detached && typeof win.isAlwaysOnTop === "function"
+      ? { isAlwaysOnTop: win.isAlwaysOnTop() } : {}),
   };
 }
 

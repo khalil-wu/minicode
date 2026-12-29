@@ -1889,6 +1889,13 @@ export interface MiniCodeDesktop {
     getState(): Promise<DesktopWindowState>;
     setTitle?(title: string): Promise<string>;
     setAlwaysOnTop?(flag: boolean): Promise<boolean>;
+    focusSource?(): Promise<boolean>;
+    restoreDetachedTarget?(payload: {
+      viewId?: string;
+      url?: string;
+      conversationId?: string;
+      closeWindow?: boolean;
+    }): Promise<{ restored: boolean; transferred?: boolean; viewId?: string; targetWindowInstanceId?: string }>;
     returnToMain?(payload?: string | { conversationId?: string | null }): Promise<boolean>;
     getAppearance(): Promise<WindowAppearanceState>;
     setAppearance(options: { themeMode: "system" | "light" | "dark"; opaqueWindows: boolean }): Promise<WindowAppearanceState>;
