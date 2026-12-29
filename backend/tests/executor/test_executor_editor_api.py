@@ -769,7 +769,9 @@ async def test_local_compare_write_reports_the_opened_alias_without_retargeting_
     assert outside.read_bytes() == original.read_bytes() == b"second,001\r\n"
 
 
-@pytest.mark.parametrize("switch", ["conversation", "session"])
+@pytest.mark.parametrize("switch", [
+    "conversation", "session", "archive", "workspace", "permission", "deny", "override", "title",
+])
 @pytest.mark.asyncio
 async def test_compare_write_rechecks_conversation_after_waiting_for_trust(editor_server, monkeypatch, switch):
     import threading
@@ -797,13 +799,34 @@ async def test_compare_write_rechecks_conversation_after_waiting_for_trust(edito
     write = asyncio.create_task(server.client.put(file_url + "/compare-write", params=server.params, json=save))
     try:
         await asyncio.wait_for(entered.wait(), timeout=10)
+        repo = server.session.conversation_repo
         if switch == "conversation":
             server.session.active_conversation_id = replacement.id
-        else:
+        elif switch == "session":
             server.manager._sessions.pop(server.session.session_id)
+        elif switch == "archive":
+            repo.set_archived(owner, True)
+        elif switch == "workspace":
+            repo.update_workspace_binding(owner, workspace_root=str(server.host.workspace))
+        elif switch == "permission":
+            repo.update_permission_mode(owner, "plan")
+        elif switch == "deny":
+            repo.update_permission_rules(owner, deny_rules=["write_file"])
+        elif switch == "override":
+            repo.update_permission_rules(owner, overrides={"write_file": "deny"})
+        else:
+            repo.rename_conversation(owner, "Unrelated title edit")
         resume.set()
-        rejected = await write
-        assert rejected.status_code == 409 and "owner is stale" in rejected.text
+        response = await write
+        if switch == "title":
+            assert response.status_code == 200
+            assert (server.host.workspace / "same.txt").read_text() == save["content"]
+            assert (server.view / "same.txt").read_text() == "controller must remain untouched\n"
+            return
+        if switch == "archive":
+            assert response.status_code == 404
+        else:
+            assert response.status_code == 409 and "owner is stale" in response.text
         assert (server.host.workspace / "same.txt").read_bytes() == b"actual executor\r\n"
         assert (server.view / "same.txt").read_text() == "controller must remain untouched\n"
     finally:
@@ -811,8 +834,33 @@ async def test_compare_write_rechecks_conversation_after_waiting_for_trust(edito
         await asyncio.gather(write, return_exceptions=True)
         server.manager._sessions[server.session.session_id] = server.session
         server.session.active_conversation_id = owner
+        repo = server.session.conversation_repo
+        if switch == "archive":
+            repo.set_archived(owner, False)
+        elif switch == "workspace":
+            repo.update_workspace_binding(owner, workspace_root=str(server.view))
+        elif switch == "permission":
+            repo.update_permission_mode(owner, "bypass")
+        elif switch in ("deny", "override"):
+            repo.update_permission_rules(owner, deny_rules=[], overrides={})
     retry = await server.client.put(file_url + "/compare-write", params=server.params, json=save)
     assert retry.status_code == 200 and (server.host.workspace / "same.txt").read_text() == save["content"]
+
+
+@pytest.mark.parametrize("executor_host", ["local"], indirect=True)
+@pytest.mark.asyncio
+async def test_missing_environment_preserves_bound_workspace_for_local_operations(editor_server, monkeypatch):
+    server = editor_server
+    monkeypatch.setattr(server.session, "environment_manager", None)
+    params = {key: value for key, value in server.params.items() if key != "environment_id"}
+    assert (await server.client.get("/api/workspace/tree", params=params)).status_code == 200
+    other = {**params, "workspace_root": str(server.host.workspace)}
+    assert (await server.client.get("/api/workspace/tree", params=other)).status_code == 409
+    body = {"path": "new-local.txt", "content": "stale owner"}
+    rejected = await server.client.put("/api/workspace/file", params=other, json=body)
+    assert rejected.status_code == 409
+    assert not (server.host.workspace / body["path"]).exists()
+    assert not (server.view / body["path"]).exists()
 
 
 @pytest.mark.parametrize("executor_host", ["source"], indirect=True)

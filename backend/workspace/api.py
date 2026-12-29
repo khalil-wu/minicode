@@ -262,7 +262,7 @@ def create_workspace_router() -> APIRouter:
         from backend.api import _state
         from backend.environments.errors import ExecutorError, ExecutorRpcError
         from backend.sandbox.runner import SandboxUnavailableError
-        from backend.services.workspace_api_service import capture_workspace_execution
+        from backend.services.workspace_api_service import capture_workspace_execution, workspace_owner_key
         from backend.workspace.executor_editor import ExecutorEditorService
         from backend.workspace.executor_paths import ExecutorPath
         from backend.workspace.trust import is_workspace_trusted
@@ -299,24 +299,34 @@ def create_workspace_router() -> APIRouter:
             raise HTTPException(404, "The target conversation is not available.")
         bound = conversation.execution_cwd or conversation.worktree_path or conversation.workspace_root
 
-        def recheck_owner():
-            # Session lookup, trust and configuration can outlive the active
-            # conversation. Check again before admitting an operation.
+        async def recheck_owner():
+            # Trust, environment selection and configuration are asynchronous.
+            # A thread can be archived, rebound or restricted without changing
+            # its ID. Re-read just its summary at the point of admission.
+            current = await asyncio.to_thread(session.conversation_repo.get_conversation_summary, conversation_id)
             if _state.ws_manager.get_session(session_id) is not session or session.active_conversation_id != conversation_id:
+                raise HTTPException(409, "Workspace conversation owner is stale.")
+            if current is None or current.archived:
+                raise HTTPException(404, "The target conversation is not available.")
+            if workspace_owner_key(current) != workspace_owner_key(conversation):
                 raise HTTPException(409, "Workspace conversation owner is stale.")
 
         try:
-            async with capture_workspace_execution(session, conversation_id, environment_id=params.get("environment_id")) as context:
+            async with capture_workspace_execution(
+                session, conversation_id, environment_id=params.get("environment_id"), conversation_summary=conversation,
+            ) as context:
                 if context is None:
                     if root.startswith("file:"):
                         raise HTTPException(409, "No usable execution environment is attached to this workspace URI.")
-                    if _editor_file_api(request):
-                        if not bound or bound.startswith("file:") or Path(bound).resolve() != Path(root).expanduser().resolve():
-                            raise HTTPException(409, "Workspace execution owner is stale.")
-                        service = WorkspaceService(get_workspace_root=lambda: Path(root).expanduser().resolve())
+                    if browser:
+                        service = _browser_service(session_id, conversation_id, root, browser_root)
                     else:
-                        service = _browser_service(session_id, conversation_id, root, browser_root) if browser else _service(root)
-                    recheck_owner()
+                        local_root = Path(root).expanduser().resolve()
+                        if not bound or bound.startswith("file:") or Path(bound).expanduser().resolve() != local_root:
+                            raise HTTPException(409, "Workspace execution owner is stale.")
+                        service = (WorkspaceService(get_workspace_root=lambda: local_root) if _editor_file_api(request)
+                                   else await to_thread_cancel_safe(_service, str(local_root)))
+                    await recheck_owner()
                     yield service
                     return
                 scope = context.permission.environment_scope
@@ -350,7 +360,7 @@ def create_workspace_router() -> APIRouter:
                     from backend.config import load_config
                     workspace_root = session.session_lifecycle.workspace_root_for_conversation(conversation)
                     application_config = await to_thread_cancel_safe(load_config, cwd=workspace_root)
-                recheck_owner()
+                await recheck_owner()
                 service = ExecutorEditorService(context, application_config=application_config, editor_root=editor_root)
                 try:
                     yield service

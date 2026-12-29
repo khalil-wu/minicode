@@ -16,9 +16,18 @@ from backend.runtime_env import sanitized_git_env
 from backend.async_cleanup import to_thread_cancel_safe
 
 
+def workspace_owner_key(conversation):
+    """Only execution and permission changes invalidate a pending editor request."""
+    return tuple(getattr(conversation, field, None) for field in (
+        "id", "workspace_binding_revision", "workspace_root", "worktree_path", "execution_cwd",
+        "project_id", "projectless_browser_root", "permission_mode_revision", "permission_mode",
+        "permission_previous_mode", "permission_deny_rules", "permission_overrides", "app_server_policy",
+    ))
+
+
 @asynccontextmanager
 async def capture_workspace_execution(session, conversation_id: str, *, environment_id: str | None = None,
-        allow_archived: bool = False):
+        allow_archived: bool = False, conversation_summary=None):
     """Borrow the receiving conversation's actual thread environment owner."""
     from backend.agent.environment_runtime import capture_conversation_environments
     from backend.agent.environment_selection import bind_tool_execution_environment, close_tool_execution_environment, select_turn_environment
@@ -33,7 +42,13 @@ async def capture_workspace_execution(session, conversation_id: str, *, environm
         yield None
         return
 
-    conversation = await asyncio.to_thread(session.conversation_repo.get_conversation_summary, conversation_id)
+    # The HTTP router already read the binding. Build the environment from
+    # that same record and let the router recheck it after any slow work.
+    conversation = conversation_summary
+    if conversation is None:
+        conversation = await asyncio.to_thread(session.conversation_repo.get_conversation_summary, conversation_id)
+    elif conversation.id != conversation_id:
+        raise HTTPException(409, "Workspace conversation owner is stale.")
     if conversation is not None and conversation.permission_mode == "plan":
         conversation = await asyncio.to_thread(session.conversation_repo.get_conversation, conversation_id)
     if conversation is None or conversation.archived and not allow_archived:
