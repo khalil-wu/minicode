@@ -25,7 +25,7 @@ from backend.mcp.manager import MCPServerConfig, MCPServerManager
 from backend.mcp.registry import MCPToolProxy, MCPToolRegistry
 from backend.mcp.result_projection import budget_mcp_output, estimate_audio_tokens, mcp_output_visible_bytes
 from backend.tests.code_execution.test_code_execution import ScriptModel, run_model
-from backend.tests.harness.test_harness_mcp_services_regressions import MCPPeer, manager_fixture
+from backend.tests.support.mcp_peer import MCPPeer, manager_fixture
 from backend.tools.base import ToolResult
 from backend.tools.registry import ToolRegistry
 

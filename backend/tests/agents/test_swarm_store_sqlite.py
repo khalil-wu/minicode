@@ -618,3 +618,25 @@ def test_crash_recovery_migrates_claimed_unacked_mail_to_next_epoch_without_dupl
         "never-claimed-pending-for-b",
     ]
 
+
+def test_swarm_reads_close_connections_and_preserve_forward_dependencies(tmp_path, monkeypatch):
+    store = FileSwarmStore(tmp_path / "swarm")
+    store.create_task({"task_id": "a", "title": "A", "conversation_id": "conv", "blocks": ["b"]})
+    store.create_task({"task_id": "b", "title": "B", "conversation_id": "conv"})
+    assert store.get_task("a", conversation_id="conv")["blocks"] == ["b"]
+    assert store.get_task("b", conversation_id="conv")["blocked_by"] == ["a"]
+    opened = []
+    connect = store._connect
+
+    def tracking_connect():
+        connection = connect()
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(store, "_connect", tracking_connect)
+    store.get_task("a", conversation_id="conv")
+    store.list_tasks(conversation_id="conv")
+    store.list_subagents()
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")

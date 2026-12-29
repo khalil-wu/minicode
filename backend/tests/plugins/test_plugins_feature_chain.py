@@ -107,7 +107,7 @@ async def test_mid_turn_plugin_disable_blocks_plugin_mcp_and_preserves_plain_mcp
     from backend.mcp.manager import MCPServerConfig
     from backend.mcp.registry import MCPToolProxy
     from backend.permissions.context import PermissionContext, ToolExecutionContext
-    from backend.tests.harness.test_harness_mcp_services_regressions import MCPPeer, manager_fixture
+    from backend.tests.support.mcp_peer import MCPPeer, manager_fixture
 
     settings = tmp_path / "settings.json"
     settings.write_text(json.dumps({"plugins": {"docs@local": {"enabled": True}}, "feature_flags": {"plugins": True}}), encoding="utf8")

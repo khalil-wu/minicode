@@ -10,7 +10,7 @@ from backend.mcp.client import MCPCallResult, MCPToolDef
 from backend.mcp.manager import MCPServerConfig
 from backend.mcp.registry import MCPToolProxy, MCPToolRegistry
 from backend.tools.registry import ToolRegistry
-from backend.tests.harness.test_harness_mcp_services_regressions import MCPPeer, manager_fixture
+from backend.tests.support.mcp_peer import MCPPeer, manager_fixture
 
 
 @pytest.mark.asyncio

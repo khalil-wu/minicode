@@ -11,6 +11,8 @@ from backend.mcp.client import MCPCallResult, MCPToolDef
 from backend.mcp.manager import MCPServerConfig, MCPServerManager, MCPServerState, ServerStatus
 from backend.mcp.policy import mcp_policy_from_requirements
 from backend.mcp.registry import MCPToolProxy, MCPToolRegistry
+from backend.services import mcp_service
+from backend.skills.marketplace import registry_server_to_marketplace_mcp
 from backend.tools.base import PermissionLevel
 from backend.tools.registry import ToolRegistry
 
@@ -152,3 +154,12 @@ def test_project_approval_normalizes_at_read_boundary_and_keeps_rejection_preced
     path.write_text('{"enabled_servers": "fixture"}', encoding="utf-8")
     with pytest.raises(ValueError):
         project_settings.approve_project_mcp_server("fixture", tmp_path)
+
+
+def test_mcp_cwd_removal_and_sse_registry_protocol():
+    data = {"name": "demo", "transport": "stdio", "command": "python", "cwd": ""}
+    entry = mcp_service._updated_server_entry({"transport": "stdio", "command": "python", "cwd": "old"}, data)
+    assert "cwd" not in entry
+    assert "cwd" not in mcp_service._server_entry_from_payload(mcp_service._manual_config_from_payload(data), data)
+    entry = registry_server_to_marketplace_mcp({"name": "sse", "remotes": [{"type": "sse", "url": "https://server.invalid/sse"}]})
+    assert entry["config_snippet"]["server"]["transport"] == "sse"

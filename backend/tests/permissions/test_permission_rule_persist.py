@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import importlib
-import pytest
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
 
 import backend.config as config_mod
 from backend.services.permission_content_service import add_permission_content_rule as add_rule_command
+from backend.ws.handlers import conversation as conversation_handlers
 
 
 def test_add_content_allow_rule_appends_and_dedups(monkeypatch):
@@ -98,3 +102,17 @@ def test_content_rule_command_reports_global_scope(monkeypatch):
     assert saved.outcome.level == "success"
     assert saved.outcome.data["scope"] == "global"
     assert saved.should_emit_config_change is True
+
+
+@pytest.mark.asyncio
+async def test_permission_rule_hook_can_prevent_the_write(monkeypatch):
+    from backend.hooks.manager import HookResult
+    from unittest.mock import Mock
+    writer = Mock()
+    monkeypatch.setattr("backend.services.permission_content_service.add_permission_content_rule", writer)
+    monkeypatch.setattr("backend.hooks.runtime.run_config_change_hook", AsyncMock(return_value=HookResult(blocked=True, feedback="veto")))
+    emit = AsyncMock()
+    session = SimpleNamespace(emit_command_result=emit)
+    await conversation_handlers.handle_permissions_content_rule_add(session, {"rule": "run_command(*)"})
+    writer.assert_not_called()
+    assert emit.await_args.kwargs["level"] == "error"
