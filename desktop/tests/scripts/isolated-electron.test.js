@@ -66,9 +66,23 @@ test("explicit isolation roots cannot be empty, relative, files or redirected th
   for (const value of [alias, path.join(alias, "nested"), file]) {
     assert.throws(() => launcher(value)(path.join(value, "profile")), /test root directory without symlinks/);
   }
-  const profile = path.join(alias, "profile");
-  assert.deepEqual(launcher(undefined, { tmp: alias })(profile),
-    ["--use-mock-keychain", "--user-data-dir=" + profile, "desktop/main.js"]);
+});
+
+test("macOS default temp aliases allow the same canonical child but no redirected descendants", t => {
+  const { temp, root } = fixture(t);
+  const alias = path.join(temp, "alias");
+  fs.symlinkSync(root, alias, "junction");
+  const launch = launcher(undefined, { tmp: alias });
+  const child = fs.mkdtempSync(path.join(alias, "profile-"));
+  for (const profile of [child, fs.realpathSync(child)]) {
+    assert.deepEqual(launch(profile), ["--use-mock-keychain", "--user-data-dir=" + profile, "desktop/main.js"]);
+  }
+  const link = path.join(root, "link");
+  fs.symlinkSync(fs.realpathSync(child), link, "junction");
+  assert.throws(() => launch(link), /test volume without symlinks/);
+  assert.throws(() => launch(alias), /under the test root/);
+  assert.throws(() => launch(root), /under the test root/);
+  assert.throws(() => launch(root + "-backup"), /under the test root/);
 });
 
 test("macOS rejects links, files and cross-volume ancestors before Electron starts", t => {

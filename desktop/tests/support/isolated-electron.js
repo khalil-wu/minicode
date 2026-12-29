@@ -14,14 +14,15 @@ function isolatedElectronArgs(entry, profile) {
   if (root !== undefined && !path.isAbsolute(root)) throw new Error("Expected an absolute test root");
   const directory = path.resolve(profile);
   const allowed = path.resolve(root ?? os.tmpdir());
-  const relative = path.relative(allowed, directory);
+  const base = fs.realpathSync(allowed);
+  // Some fixtures canonicalize os.tmpdir() before creating their profile.
+  // Allow both spellings of the default only, never links inside it.
+  const parent = root === undefined && directory.startsWith(base + path.sep) ? base : allowed;
+  const relative = path.relative(parent, directory);
   if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
     throw new Error("Expected a disposable Electron profile under the test root");
   }
-  const base = fs.realpathSync(allowed);
   const stats = fs.statSync(base);
-  // macOS may alias its default temp directory. An explicit isolation root
-  // must itself be a real directory, including all of its ancestors.
   if (!stats.isDirectory() || (root !== undefined && base !== allowed)) {
     throw new Error("Expected a test root directory without symlinks");
   }
