@@ -5059,7 +5059,7 @@ function getTransferableViewInfo({ id, windowInstanceId, conversationId = null }
   if (!windowInstanceId || typeof id !== "string" || !id.trim()) return null;
   const requestedId = assertViewId(id);
   const entry = views.get(viewKey(windowInstanceId, requestedId));
-  if (!entry || entry.view?.webContents?.isDestroyed?.()) return null;
+  if (!entry?.view || entry.isSuspended || entry.pendingTeardown || entry.view.webContents.isDestroyed()) return null;
   const normalizedOwner = typeof conversationId === "string" && conversationId.trim()
     ? requireConversationId(conversationId)
     : null;
@@ -7770,12 +7770,35 @@ function transferViewToWindow({
   const liveUrl = getEffectiveViewUrl(entry);
   if (entry.deepLinkHandoff || entry.pendingTeardown || (deepLinkUrl !== null && (deepLinkUrl !== liveUrl
     || !expectedConversationId || expectedConversationId.startsWith("client-draft:")))) return null;
+  if (!sourceWindow || sourceWindow.isDestroyed() || sourceWindow.webContents?.isDestroyed?.()
+    || targetWindow.webContents?.isDestroyed?.()) return null;
+
+  // Attach before publishing a new owner. A window can close while another
+  // renderer is starting. A failed native attach must not consume the page,
+  // its navigation, or a pending permission decision in the source window.
+  const view = entry.view;
+  const bounds = view.getBounds?.();
+  const visible = view.getVisible?.() ?? entry.presented;
+  try {
+    sourceWindow.contentView.removeChildView(view);
+    targetWindow.contentView.addChildView(view);
+    view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    view.setVisible(false);
+    if (targetWindow.isDestroyed() || targetWindow.webContents?.isDestroyed?.() || view.webContents.isDestroyed()) {
+      throw new Error("Browser window closed while transferring the page.");
+    }
+  } catch (error) {
+    try { targetWindow.contentView.removeChildView(view); } catch { /* never attached */ }
+    if (!sourceWindow.isDestroyed() && !view.webContents.isDestroyed()) {
+      sourceWindow.contentView.addChildView(view);
+      if (bounds) view.setBounds(bounds);
+      view.setVisible(Boolean(visible));
+    }
+    throw error;
+  }
   pauseGuestPermission(entry);
   navigationMenus.delete(entry.view?.webContents);
   clearViewHandoffState(entry);
-  if (sourceWindow && !sourceWindow.isDestroyed()) {
-    try { sourceWindow.contentView.removeChildView(entry.view); } catch { /* already detached */ }
-  }
   if (activeViewIds.get(fromWindowInstanceId) === entry.id) {
     activeViewIds.delete(fromWindowInstanceId);
   }
@@ -7822,9 +7845,6 @@ function transferViewToWindow({
   entry.layoutBound = false;
   entry.presented = false;
   views.set(nextKey, entry);
-  targetWindow.contentView.addChildView(entry.view);
-  entry.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
-  entry.view.setVisible(false);
   activeViewIds.set(toWindowInstanceId, entry.id);
   const ttl = Number.isFinite(Number(handoffTtlMs)) ? Math.max(0, Number(handoffTtlMs)) : DEFAULT_VIEW_HANDOFF_TTL_MS;
   if (ttl > 0) {
