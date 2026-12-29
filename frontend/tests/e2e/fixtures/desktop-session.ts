@@ -1,7 +1,7 @@
 import { _electron, expect, test as base, type Dialog, type ElectronApplication, type Page } from "@playwright/test";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { electronFrontendEnv, isolatedElectronArgs, pythonExecutable } from "./electron";
@@ -19,6 +19,10 @@ export const test = base.extend<{ desktop: Desktop }>({
       if (existing) return existing;
       const directory = await mkdtemp(path.join(tmpdir(), "mc-desktop-"));
       profiles.set(target, directory);
+      await Promise.all([
+        mkdir(path.join(directory, "codex"), { recursive: true }),
+        mkdir(path.join(directory, "claude"), { recursive: true }),
+      ]);
       await writeFile(path.join(directory, "desktop-preferences.json"), JSON.stringify({
         localeOverride: "zh-CN", defaultTaskDirectory: directory, confirmBeforeClose: "never", miniQuickChatEnabled: false,
       }));
@@ -31,16 +35,23 @@ export const test = base.extend<{ desktop: Desktop }>({
       const port = (socket.address() as { port: number }).port;
       await new Promise<void>(resolve => socket.close(() => resolve()));
       const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
-      const launch = () => _electron.launch({
-        executablePath: electron, args: isolatedElectronArgs(path.join(import.meta.dirname, "offscreen-desktop.cjs"), profile),
-        cwd: path.join(root, "desktop"),
-        env: { ...environment, ...electronFrontendEnv(), MINICODE_PYTHON: pythonExecutable(),
-          MINICODE_USER_DATA_DIR: profile, MINICODE_STATE_ROOT: profile, MINICODE_BACKEND_PORT: String(port),
-          MINICODE_CONFIG_DIR: path.join(profile, "config"),
-          MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "requirements.toml"),
-          MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_MODEL: "", CUSTOM_BASE_URL: "",
-          CUSTOM_API_KEY: "", OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "" },
-      });
+      const launch = () => {
+        const launchEnv = {
+          ...environment,
+          CODEX_HOME: path.join(profile, "codex"),
+          CLAUDE_CONFIG_DIR: path.join(profile, "claude"),
+        };
+        return _electron.launch({
+          executablePath: electron, args: isolatedElectronArgs(path.join(import.meta.dirname, "offscreen-desktop.cjs"), profile),
+          cwd: path.join(root, "desktop"),
+          env: { ...launchEnv, ...electronFrontendEnv("", undefined, launchEnv), MINICODE_PYTHON: pythonExecutable(),
+            MINICODE_USER_DATA_DIR: profile, MINICODE_STATE_ROOT: profile, MINICODE_BACKEND_PORT: String(port),
+            MINICODE_CONFIG_DIR: path.join(profile, "config"),
+            MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "requirements.toml"),
+            MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_MODEL: "", CUSTOM_BASE_URL: "",
+            CUSTOM_API_KEY: "", OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "" },
+        });
+      };
       const errors: string[] = [];
       const ready = async (app: ElectronApplication) => {
         const isolation = await app.evaluate(({ app }) => ({

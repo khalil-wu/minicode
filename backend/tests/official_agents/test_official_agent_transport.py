@@ -768,3 +768,31 @@ for line in sys.stdin:
         else:
             assert session_methods == ["session/new", "session/set_config_option", "session/prompt"]
             assert calls[3]["params"]["value"] == "gemini-4-neon-medium"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_code", [126, 127])
+async def test_rpc_startup_exit_126_127_reports_safe_message_without_stderr_leak(tmp_path, exit_code):
+    from backend.services.official_agents_service import _safe_message
+
+    script = tmp_path / f"fail_{exit_code}.sh"
+    script.write_text(f"#!/bin/sh\necho 'SECRET_TOKEN_sk-test-123' >&2\nexit {exit_code}\n")
+    script.chmod(0o755)
+    spec = {
+        "command": str(script),
+        "args": [],
+        "cwd": str(tmp_path),
+        "provider": "codex",
+        "env": {"PATH": os.environ.get("PATH", "")},
+    }
+    async with JsonRpcClient(spec) as client:
+        with pytest.raises(AgentProtocolError) as exc_info:
+            await client.request("initialize", {}, timeout=5)
+    assert exc_info.value.safe is True
+    assert exc_info.value.code == exit_code
+    msg = _safe_message(exc_info.value)
+    assert f"退出码 {exit_code}" in msg
+    assert "无法启动" in msg
+    assert "SECRET_TOKEN" not in msg
+    assert "sk-test-123" not in msg
+

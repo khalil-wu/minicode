@@ -20,7 +20,7 @@ import { MaskedEmail, OfficialQuotaMeter } from "../components/OfficialQuotaMete
 import { maskEmailForPrivacy } from "../lib/official-quota";
 import { showConfirm } from "./DialogService";
 import { OfficialAgentRegistry } from "./OfficialAgentRegistry";
-import { pushToast } from "./ToastContainer";
+import { dismissToast, pushToast } from "./ToastContainer";
 import "./OfficialAgentsSettings.css";
 
 type Provider = {
@@ -98,6 +98,7 @@ export type OfficialAgentConnection = {
 type Draft = { name: string; binary_path: string; arguments: string };
 type VerifyFeedback = { tone: "ok" | "warn" | "error"; text: string };
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+const errorToastId = (connectionId: string) => `official-agent-error:${connectionId}`;
 const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? value : []);
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   Boolean(value && typeof value === "object" && !Array.isArray(value))
@@ -684,6 +685,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       for (const [connId, tracker] of Array.from(pendingVerifications.current.entries())) {
         const conn = safeConnections.find(row => row.id === connId);
         if (!conn || !conn.enabled || conn.state === "disabled") {
+          dismissToast(errorToastId(connId));
           clearConnectionVerification(connId);
           continue;
         }
@@ -705,7 +707,12 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
           if (op.status === "cancelled") continue;
           const summary = summarizeVerifyResult(conn, tr);
           setFeedback(prev => ({ ...prev, [connId]: summary }));
-          pushToast(summary.text, summary.tone === "ok" ? "success" : summary.tone === "error" ? "error" : "warning");
+          if (summary.tone === "error") {
+            pushToast(summary.text, "error", undefined, undefined, { id: errorToastId(connId) });
+          } else {
+            dismissToast(errorToastId(connId));
+            pushToast(summary.text, summary.tone === "ok" ? "success" : "warning");
+          }
         }
       }
     }
@@ -767,9 +774,10 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
           void focusDesktopWindow();
         }
         if (op.status === "completed") {
+          dismissToast(errorToastId(conn.id));
           pushToast(`${maskEmailForPrivacy(conn.name)} ${tr("已登录")}`, "success", 3500);
         } else if (op.message) {
-          pushToast(op.message, "error", 5000);
+          pushToast(op.message, "error", 5000, undefined, { id: errorToastId(conn.id) });
         }
       }
     }
@@ -795,7 +803,12 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     if (op?.status === "cancelled") return;
     const summary = summarizeVerifyResult(conn, tr);
     setFeedback(prev => ({ ...prev, [conn.id]: summary }));
-    pushToast(summary.text, summary.tone === "ok" ? "success" : summary.tone === "error" ? "error" : "warning");
+    if (summary.tone === "error") {
+      pushToast(summary.text, "error", undefined, undefined, { id: errorToastId(conn.id) });
+    } else {
+      dismissToast(errorToastId(conn.id));
+      pushToast(summary.text, summary.tone === "ok" ? "success" : "warning");
+    }
   }, [clearConnectionVerification, tr]);
 
   const operate = async (key: string, run: (signal: AbortSignal, current: () => boolean) => Promise<void>): Promise<boolean> => {
@@ -815,7 +828,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
           setVerifyingIds(prev => { const next = { ...prev }; delete next[key]; return next; });
           const text = tr("验证失败：{reason}", { reason: message });
           setFeedback(prev => ({ ...prev, [key]: { tone: "error", text } }));
-          pushToast(text, "error");
+          pushToast(text, "error", undefined, undefined, { id: errorToastId(key) });
         }
       }
     } finally {
@@ -847,6 +860,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         if (id === "add") setExpanded(rows => ({ ...rows, [nextConnection.id]: true }));
         if (clearDraft) { setEditor(value => value === id ? null : value); setDrafts(rows => { const next = { ...rows }; delete next[id]; return next; }); }
         if (!nextConnection.enabled || nextConnection.state === "disabled") {
+          dismissToast(errorToastId(nextConnection.id));
           clearConnectionVerification(nextConnection.id);
           clearConnectionLoginTracking(nextConnection.id);
         }
@@ -900,6 +914,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     const result = await request<{ removed: boolean }>(`/${encodeURIComponent(connection.id)}`, { method: "DELETE", signal });
     if (current() && result.removed) {
       const prefix = `${connection.id}:`;
+      dismissToast(errorToastId(connection.id));
       clearConnectionVerification(connection.id);
       clearConnectionLoginTracking(connection.id);
       setConnections(rows => rows.filter(row => row.id !== connection.id));

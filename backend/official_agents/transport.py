@@ -6,6 +6,7 @@ turn execution use the launch specification supplied by the connection owner.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from contextlib import asynccontextmanager
 import json
 import os
@@ -115,6 +116,16 @@ class JsonRpcClient:
                     # A bounded queue prevents a failed consumer from retaining
                     # unbounded tool output. Fail closed rather than drop events.
                     self.notifications.put_nowait(payload)
+            returncode = self.process.returncode
+            if returncode is None:
+                with contextlib.suppress(TimeoutError, ProcessLookupError):
+                    returncode = await asyncio.wait_for(self.process.wait(), 0.25)
+            if returncode in (126, 127):
+                failure = AgentProtocolError(
+                    f"官方智能体程序无法启动（退出码 {returncode}），请检查可执行文件路径或环境依赖。",
+                    code=returncode,
+                    safe=True,
+                )
         except asyncio.CancelledError:
             raise
         except Exception as exc:

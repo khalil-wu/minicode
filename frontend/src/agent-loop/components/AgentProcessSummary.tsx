@@ -65,7 +65,7 @@ export function AgentProcessSummary({
       ? durationLabel
         ? formatMessage({
             id: UNTH_MESSAGES.userStoppedAfter.id,
-            defaultMessage: isZh ? "你在 {time} 后停止了" : UNTH_MESSAGES.userStoppedAfter.defaultMessage,
+            defaultMessage: isZh ? "你已停止，已用时 {time}" : UNTH_MESSAGES.userStoppedAfter.defaultMessage,
           }, { time: durationLabel })
         : formatMessage({
             id: UNTH_MESSAGES.userStopped.id,

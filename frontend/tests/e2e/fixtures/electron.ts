@@ -7,7 +7,7 @@ const root = path.resolve(import.meta.dirname, "../../../..");
 
 const { isolatedElectronArgs, isolatedCredentialEnv }: {
   isolatedElectronArgs(entry: string, profile: string): string[];
-  isolatedCredentialEnv(): Record<string, string>;
+  isolatedCredentialEnv(launch?: NodeJS.ProcessEnv): Record<string, string>;
 } = createRequire(import.meta.url)(path.join(root, "desktop/tests/support/isolated-electron.js"));
 
 export { isolatedElectronArgs };
@@ -19,10 +19,10 @@ export function frontendFile(specFile?: string): string {
 }
 
 /** A file override takes precedence over the development URL in desktop's loader. */
-export function electronFrontendEnv(developmentUrl = "", specFile?: string) {
+export function electronFrontendEnv(developmentUrl = "", specFile?: string, launchEnv?: NodeJS.ProcessEnv) {
   const override = specFile || process.env.MINICODE_E2E_FRONTEND_FILE || process.env.MINICODE_FRONTEND_DIST_FILE;
   return {
-    ...isolatedCredentialEnv(),
+    ...isolatedCredentialEnv(launchEnv),
     MINICODE_FRONTEND_URL: override ? "" : developmentUrl,
     MINICODE_FRONTEND_DIST_FILE: frontendFile(specFile),
   };
