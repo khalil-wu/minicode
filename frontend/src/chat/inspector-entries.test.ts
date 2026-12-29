@@ -2,7 +2,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { addInspectorPayload, focusInspectorEntry } from "./inspector-entries";
 import { useAppStore } from "../stores";
-import { hasFocusedInspectorRecord, MAX_INSPECTOR_ENTRIES_PER_OWNER } from "../stores/inspector-slice";
+import type { InspectorEntry } from "../stores/types";
+import { hasFocusedInspectorRecord, MAX_INSPECTOR_ENTRIES_GLOBAL, MAX_INSPECTOR_ENTRIES_PER_OWNER } from "../stores/inspector-slice";
 import { registerWebSocketSender } from "../protocol/ws-outbox";
 
 describe("inspector entries", () => {
@@ -51,6 +52,57 @@ describe("inspector entries", () => {
       state.addInspectorEntries([]);
       expect(notifications).toBe(1);
     } finally { stop(); }
+  });
+
+  it("restores a long transcript in order without rescanning retained entries for every target", () => {
+    const state = useAppStore.getState();
+    const existing: InspectorEntry[] = Array.from({ length: 110 }, (_, index) => ({
+      targetKind: "provider", targetId: `old:${index}`, timestamp: index, payload: {},
+      conversationId: index % 3 === 0 ? "other" : "conversation-1",
+    }));
+    const entries: InspectorEntry[] = Array.from({ length: 1400 }, (_, index) => ({
+      targetKind: index % 2 === 0 ? "provider" : "message", targetId: `trace:${index % 229}`,
+      timestamp: index, payload: index % 2 === 0 ? { conversation_id: " conversation-1 " } : { conversationId: "conversation-1" },
+    }));
+    entries.push({ targetKind: "provider", targetId: "old:109", conversationId: "conversation-1", payload: { updated: true }, timestamp: 1500 });
+    useAppStore.setState({ inspectorEntries: existing });
+    entries.forEach(state.addInspectorEntry);
+    const expected = useAppStore.getState().inspectorEntries;
+    let reads = 0;
+    const foreign: InspectorEntry = { ...existing[0], get conversationId() { reads++; return "other"; } };
+    useAppStore.setState({ inspectorEntries: [foreign, ...existing.slice(1)] });
+    state.addInspectorEntries(entries);
+    const actual = useAppStore.getState().inspectorEntries;
+    expect(reads).toBeLessThan(5);
+    expect(actual).toEqual(expected);
+    expect(actual[0]).toBe(foreign);
+    expect(actual.filter(entry => entry.conversationId === "conversation-1")).toHaveLength(MAX_INSPECTOR_ENTRIES_PER_OWNER);
+    expect(actual.at(-1)).toMatchObject({ targetId: "old:109", payload: { updated: true } });
+  });
+
+  it("retains another owner even when the newest 500 targets all belong to one conversation", () => {
+    const entries: InspectorEntry[] = Array.from({ length: 600 }, (_, index) => ({
+      targetKind: "message", targetId: String(index), conversationId: "conversation-1", payload: {}, timestamp: index,
+    }));
+    const other: InspectorEntry = { ...entries[0], conversationId: "conversation-2" };
+    const state = useAppStore.getState();
+    state.addInspectorEntries([other, ...entries]);
+    expect(useAppStore.getState().inspectorEntries).toEqual([other, ...entries.slice(-MAX_INSPECTOR_ENTRIES_PER_OWNER)]);
+  });
+
+  it("evicts the oldest inactive targets when restoring a new owner into a full inspector", () => {
+    const existing: InspectorEntry[] = Array.from({ length: MAX_INSPECTOR_ENTRIES_GLOBAL }, (_, index) => ({
+      targetKind: "provider", targetId: String(index), timestamp: index, payload: {},
+      conversationId: `conversation-${1 + Math.floor(index / MAX_INSPECTOR_ENTRIES_PER_OWNER)}`,
+    }));
+    const incoming = existing.slice(0, 2).map(entry => ({ ...entry, conversationId: "new-owner" }));
+    useAppStore.setState({ inspectorEntries: existing });
+    useAppStore.getState().addInspectorEntries(incoming);
+    expect(useAppStore.getState().inspectorEntries).toEqual([
+      ...existing.slice(0, MAX_INSPECTOR_ENTRIES_PER_OWNER),
+      ...existing.slice(MAX_INSPECTOR_ENTRIES_PER_OWNER + incoming.length),
+      ...incoming,
+    ]);
   });
 
   it("records inspector payloads without opening or switching a panel", () => {

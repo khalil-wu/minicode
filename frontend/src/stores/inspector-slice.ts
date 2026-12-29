@@ -43,6 +43,43 @@ export function hasFocusedInspectorRecord(
 export const MAX_INSPECTOR_ENTRIES_PER_OWNER = 500;
 export const MAX_INSPECTOR_ENTRIES_GLOBAL = 2000;
 
+function inspectorOwner(entry: InspectorEntry): string | undefined {
+  const raw = entry.conversationId ?? entry.payload.conversation_id ?? entry.payload.conversationId;
+  return typeof raw === "string" ? raw.trim() || undefined : undefined;
+}
+
+const targetKey = (entry: InspectorEntry) => `${entry.targetKind}:${entry.targetId}`;
+
+// Transcript restores and trace imports normally belong to one conversation.
+// Without a pinned item or global eviction, upserting in order is equivalent
+// to retaining the last occurrence of each target, newest first up to the cap.
+function restoreOwnerBatch(current: InspectorEntry[], entries: InspectorEntry[]): InspectorEntry[] | null {
+  if (current.length + Math.min(entries.length, MAX_INSPECTOR_ENTRIES_PER_OWNER) > MAX_INSPECTOR_ENTRIES_GLOBAL) return null;
+  const owner = inspectorOwner(entries[0]);
+  if (!owner || !entries.every(entry => inspectorOwner(entry) === owner)) return null;
+
+  const seen = new Set<string>();
+  const newest: InspectorEntry[] = [];
+  for (let i = entries.length - 1; i >= 0 && seen.size < MAX_INSPECTOR_ENTRIES_PER_OWNER; i--) {
+    const entry = entries[i];
+    const key = targetKey(entry);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    newest.push({ ...entry, conversationId: owner });
+  }
+
+  let remaining = MAX_INSPECTOR_ENTRIES_PER_OWNER - seen.size;
+  for (let i = current.length - 1; i >= 0; i--) {
+    const entry = current[i];
+    if (entry.conversationId === owner) {
+      if (!remaining || seen.has(targetKey(entry))) continue;
+      remaining--;
+    }
+    newest.push(entry);
+  }
+  return newest.reverse();
+}
+
 export const createInspectorSlice: StateCreator<AppStore, [], [], InspectorSlice> = (set, get) => ({
   inspectorEntries: [],
   inspectorFocus: null,
@@ -50,10 +87,13 @@ export const createInspectorSlice: StateCreator<AppStore, [], [], InspectorSlice
   addInspectorEntries: (entries) => {
     if (!entries.length) return;
     set((s) => {
+      if (entries.length > 1 && !s.inspectorFocus) {
+        const restored = restoreOwnerBatch(s.inspectorEntries, entries);
+        if (restored) return { inspectorEntries: restored };
+      }
       let next = s.inspectorEntries;
       for (const entry of entries) {
-        const rawOwner = entry.conversationId ?? entry.payload.conversation_id ?? entry.payload.conversationId;
-        const conversationId = typeof rawOwner === "string" ? rawOwner.trim() || undefined : undefined;
+        const conversationId = inspectorOwner(entry);
         const ownedEntry = conversationId ? { ...entry, conversationId } : entry;
         const deduped = next.filter((candidate) => !(
           candidate.conversationId === conversationId
