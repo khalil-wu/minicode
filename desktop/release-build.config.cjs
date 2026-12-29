@@ -24,12 +24,12 @@ module.exports = codeSigned ? {
   win: { ...base.win, forceCodeSigning: true },
 } : {
   ...base,
-  extraResources: [
-    ...base.extraResources,
-    { from: "build/UNSIGNED_BUILD", to: "UNSIGNED_BUILD" },
-  ],
   win: {
     ...base.win,
+    extraResources: [
+      ...base.win.extraResources,
+      { from: "build/UNSIGNED_BUILD", to: "UNSIGNED_BUILD" },
+    ],
     signExecutable: false,
     verifyUpdateCodeSignature: false,
   },

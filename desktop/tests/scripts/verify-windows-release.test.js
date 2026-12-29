@@ -51,6 +51,19 @@ test("signed, unsigned and offline installers have independent validated update 
   for (const [config, marker] of [[signed, null], [unsigned, "UNSIGNED_BUILD"], [offline, "UNSIGNED_TEST_BUILD"]]) {
     await validateConfiguration(config, { isEnabled: false });
     assert.equal(windowsUpdateMarker(config), marker);
+    for (const platform of ["win", "mac"]) {
+      const resources = path.join(root, "copied", marker || "signed", platform, "resources");
+      fs.mkdirSync(resources, { recursive: true });
+      const matchers = getFileMatchers(config, "extraResources", resources, {
+        defaultSrc: desktopRoot, customBuildOptions: config[platform], macroExpander: x => x, globalOutDir: resources,
+      }).filter(m => ["UNSIGNED_BUILD", "UNSIGNED_TEST_BUILD"].includes(path.basename(m.to)));
+      await copyFiles(matchers);
+      // Authenticode applies only to Windows. Manual installers must stay
+      // offline on every target, even with a runtime feed override.
+      const expected = platform === "win" || config === offline ? marker : null;
+      assert.deepEqual(fs.readdirSync(resources), expected ? [expected] : [], platform);
+      if (platform === "win") verifyWindowsUpdateMarker(resources, config);
+    }
     if (marker) {
       const output = path.join(root, marker);
       assert.throws(() => verifyWindowsUpdateMarker(root, config), /packaged Windows update marker/);
@@ -65,8 +78,10 @@ test("signed, unsigned and offline installers have independent validated update 
     fs.unlinkSync(stale);
     if (marker) fs.unlinkSync(path.join(root, marker));
   }
-  assert.throws(() => windowsUpdateMarker({ ...signed, extraResources: unsigned.extraResources }), /update marker/);
+  assert.throws(() => windowsUpdateMarker({ ...signed, win: { ...signed.win, extraResources: unsigned.win.extraResources } }), /update marker/);
   assert.throws(() => windowsUpdateMarker({ ...unsigned, extraResources: offline.extraResources }), /update marker/);
+  const leaked = unsigned.win.extraResources.find(resource => resource.to === "UNSIGNED_BUILD");
+  assert.throws(() => windowsUpdateMarker({ ...signed, extraResources: [...signed.extraResources, leaked] }), /update marker/);
   assert.throws(() => windowsUpdateMarker({ ...signed, win: { ...signed.win, verifyUpdateCodeSignature: false } }), /Conflicting/);
 });
 

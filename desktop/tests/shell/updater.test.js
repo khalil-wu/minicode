@@ -201,6 +201,20 @@ test("a signed build keeps electron-updater's own signature verification", async
   assert.equal(updater.getStatus().codeSigned, true);
 });
 
+test("macOS ignores a Windows signing marker and still honors the offline test marker", async t => {
+  const options = { platform: "darwin", unsigned: true, bundledFeed: true, runtimeFeed: "https://updates.example.com/minicode" };
+  const desktop = updaterConfigurationFixture(t, options);
+  await desktop.updater.init({ app: desktop.app });
+  assert.equal(desktop.fakeUpdater.verifyUpdateCodeSignature, undefined);
+  assert.equal(desktop.updater.getStatus().codeSigned, true);
+  assert.equal(desktop.calls.feeds.length, 1);
+  const offline = updaterConfigurationFixture(t, { ...options, unsignedTest: true });
+  await offline.updater.init({ app: offline.app });
+  assert.equal(offline.updater.getStatus().status, "disabled");
+  assert.equal(offline.updater.getStatus().codeSigned, false);
+  assert.deepEqual(offline.calls, { imports: 0, timers: 0, feeds: [], checks: 0 });
+});
+
 test("automatic download follows the desktop preference at every check", async (t) => {
   const { updater, app, calls, fakeUpdater } = updaterConfigurationFixture(t, { bundledFeed: true });
   let autoDownloadUpdates = false;
