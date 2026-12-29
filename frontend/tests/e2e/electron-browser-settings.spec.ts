@@ -599,6 +599,111 @@ test("adding a website preserves untouched in-app decisions including hidden CDP
   await expect(restored.getByRole("button", { name: /的下载权限/ })).toHaveText("阻止");
 });
 
+test("the Chrome settings page writes only the authenticated extension and refreshes after a conflict", async ({ desktop: { app, page } }) => {
+  test.setTimeout(70_000);
+  page.on("dialog", dialog => { if (dialog.type() !== "beforeunload") void dialog.dismiss(); });
+  const embedded = () => page.evaluate(async () =>
+    (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSettings({ url: "" })).browserUse);
+  const before = await embedded();
+  // Use the actual preload, guarded IPC, extension service, revision cache
+  // and component. Replace native browser detection and cloud I/O only.
+  const probe = await app.evaluateHandle(() => {
+    const load = process.getBuiltinModule("node:module").createRequire(process.cwd() + "/main.js");
+    const { ChromiumBrowserService } = load("./chromium-browser-service.js");
+    const service = load("./source-browser-extension-settings.js");
+    const { AccessInputs, AuthenticatedFetchError } = load("./source-access-inputs.js");
+    const { AppServerConnectionRegistry } = load("./source-app-server-auth.js");
+    const registry = new AppServerConnectionRegistry();
+    const identity = { accountId: "test-extension", userId: "test-user" };
+    const local = {
+      getRequestAuthenticatedPrincipal: async () => identity,
+      getCachedAuthenticatedPrincipal: () => identity,
+      registerInternalAuthenticatedPrincipalChangeHandler: () => () => {},
+      registerInternalNotificationHandler: () => () => {},
+      registerInternalConnectionStateHandler: () => () => {},
+    };
+    registry.addConnection("local", local);
+    const writes: any[] = [];
+    const doc = { revision: 1, preferences: { history_approval_mode: "always_ask" }, rules: {} as Record<string, Record<string, string>> };
+    let unavailable = true;
+    const fake = new AccessInputs(registry, local, async () => ({ executionHostKey: "test", identity: { kind: "chatgpt", ...identity } }),
+      async (endpoint: string, request: any) => {
+        if (endpoint !== "/wham/browser/settings") throw new Error("Unrecognized fixture endpoint");
+        if (unavailable) { unavailable = false; throw new Error("Test-only unavailable response"); }
+        if (request.method === "PATCH") {
+          const body = request.body;
+          writes.push(body);
+          if (doc.revision++ === 1) throw new AuthenticatedFetchError(409);
+          Object.assign(doc.preferences, body.preferences);
+          for (const { resource, pattern, decision } of body.rule_updates ?? []) {
+            doc.rules[resource] ??= {};
+            if (decision == null) delete doc.rules[resource][pattern];
+            else doc.rules[resource][pattern] = decision;
+          }
+        }
+        return structuredClone(doc);
+      });
+    fake.readAccountInfo = async () => ({ status: "ready", data: {
+      hasChatGptToken: true, accountId: identity.accountId, authenticatedUserId: identity.userId, plan: "plus",
+    } });
+    fake.readAccounts = async () => ({ status: "ready", data: { accounts: [{ id: identity.accountId, structure: "personal" }] } });
+    const target = ChromiumBrowserService.prototype;
+    const { getInstalledBrowserFamilies, getExtensionStatus } = target;
+    const request = service.requestBrowserExtensionSettings;
+    target.getInstalledBrowserFamilies = async () => ["chrome"];
+    target.getExtensionStatus = async ({ browserFamily }: { browserFamily: string }) =>
+      ({ installedExtensionId: browserFamily === "chrome" ? "test-extension" : null });
+    service.requestBrowserExtensionSettings = (_inputs: unknown, ...args: unknown[]) => request(fake, ...args);
+    return { writes, restore() {
+      target.getInstalledBrowserFamilies = getInstalledBrowserFamilies;
+      target.getExtensionStatus = getExtensionStatus;
+      service.requestBrowserExtensionSettings = request;
+      fake.dispose();
+    } };
+  });
+  try {
+    const accepted = await page.evaluate(() =>
+      (window as any).__MINICODE_RUNTIME__.desktop.openDeepLink("minicode://settings/computer-use/google-chrome"));
+    expect(accepted).toBe(true);
+    const panel = page.getByTestId("computer-use-subpage-chrome");
+    await expect(panel.getByText("无法加载浏览器扩展程序设置")).toBeVisible();
+    await panel.getByRole("button", { name: "重试", exact: true }).click();
+    const history = panel.getByRole("button", { name: /^浏览器历史记录权限/ });
+    await history.click();
+    await page.getByRole("option", { name: "永不允许" }).click();
+    await expect(panel.getByRole("alert")).toContainText("浏览器设置已在其他位置更改");
+    await expect(history).toHaveText("始终询问");
+    await history.click();
+    await page.getByRole("option", { name: "永不允许" }).click();
+    await expect(history).toHaveText("永不允许");
+    const add = panel.getByRole("button", { name: "添加", exact: true });
+    await add.click();
+    const dialog = page.getByRole("dialog", { name: "添加网站权限" });
+    await dialog.getByRole("textbox").fill("*.example.test");
+    await dialog.getByRole("button", { name: /网站的浏览权限/ }).click();
+    await expect(page.getByRole("option", { name: "需要批准" })).toHaveCount(0);
+    await page.getByRole("option", { name: "阻止" }).click();
+    await dialog.getByRole("button", { name: "添加", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(panel.getByText("*.example.test", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await page.getByTestId("computer-use-open-chrome").click();
+    await expect(history).toHaveText("永不允许");
+    await expect(panel.getByText("*.example.test", { exact: true })).toBeVisible();
+    expect(await probe.evaluate(state => state.writes)).toEqual([
+      { expected_revision: 1, preferences: { history_approval_mode: "disabled" } },
+      { expected_revision: 2, preferences: { history_approval_mode: "disabled" } },
+      { expected_revision: 3, rule_updates: [{ resource: "origin", pattern: "*.example.test", decision: "deny" }] },
+    ]);
+    expect(await embedded()).toEqual(before);
+  } finally {
+    await page.keyboard.press("Escape").catch(() => {});
+    await probe.evaluate(state => state.restore());
+    await probe.dispose();
+  }
+});
+
 test("browser deep links switch between the default and local URL rows without duplicate landmarks", async ({ desktop: { page } }) => {
   const open = async (path: string) => {
     const accepted = await page.evaluate(path =>

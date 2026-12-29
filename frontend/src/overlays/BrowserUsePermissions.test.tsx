@@ -7,7 +7,8 @@ import type { BrowserUseSettings, BrowserUseSettingsMutation } from "../desktop/
 import { BrowserUsePermissions } from "./BrowserUsePermissions";
 
 const validateOrigin = vi.hoisted(() => vi.fn<(origin: string) => Promise<string | null> | undefined>());
-vi.mock("../desktop/runtime", () => ({ embeddedBrowserValidateUseOrigin: validateOrigin, desktop: () => null }));
+const openExternal = vi.hoisted(() => vi.fn());
+vi.mock("../desktop/runtime", () => ({ embeddedBrowserValidateUseOrigin: validateOrigin, desktop: () => null, openExternal }));
 
 let resize: (width: number) => void;
 beforeEach(() => {
@@ -24,6 +25,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); useAppStore.getState().setReducedMotionPreference("system"); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const values = { origin: "default", download: "default", upload: "default", webMcp: "default", fullCdp: "default" } as const;
+const extension = { history: true, autoApproveHistory: true, autoApprove: true, tools: true };
 const show = (settings: BrowserUseSettings = browserUseSettings(), onChange = vi.fn(async (_mutation: BrowserUseSettingsMutation) => {})) => {
   const onManageSites = vi.fn();
   const view = render(<BrowserUsePermissions settings={settings} active saving={false} onChange={onChange} onManageSites={onManageSites} />);
@@ -42,11 +44,59 @@ const addDialog = () => {
 describe("Browser Use permission preferences and exceptions", () => {
   it("reads and writes Chrome history through its actual preference while hiding IAB device settings", async () => {
     const onChange = vi.fn(async (_mutation: BrowserUseSettingsMutation) => {});
-    render(<BrowserUsePermissions backend="chrome" settings={browserUseSettings({ iabHistoryApprovalMode: "disabled", chromeHistoryApprovalMode: "neverAsk" })} active saving={false} onChange={onChange} />);
-    expect(trigger("浏览器历史记录权限").textContent).toBe("始终允许");
+    const settings = { ...browserUseSettings({ iabHistoryApprovalMode: "disabled", chromeHistoryApprovalMode: "neverAsk" }), extension };
+    render(<BrowserUsePermissions backend="chrome" settings={settings} active saving={false} onChange={onChange} />);
+    expect(trigger("浏览器历史记录权限").textContent).toBe("自动批准");
     expect(screen.queryByRole("button", { name: "管理网站设置" })).toBeNull();
-    choose("浏览器历史记录权限", "禁用");
+    expect(screen.queryByRole("button", { name: /Chrome 历史记录权限/ })).toBeNull();
+    choose("浏览器历史记录权限", "永不允许");
     await waitFor(() => expect(onChange).toHaveBeenCalledWith({ operation: "preferences", chromeHistoryApprovalMode: "disabled" }));
+    fireEvent.click(screen.getByRole("link", { name: "了解更多" }));
+    expect(openExternal).toHaveBeenCalledWith("https://help.openai.com/articles/20001423");
+    expect(screen.queryByRole("button", { name: /完整 CDP 审批模式/ })).toBeNull();
+  });
+
+  it("keeps Chrome domain rules, menus, full CDP and automatic approval independent of the embedded browser", async () => {
+    const onChange = vi.fn(async (_mutation: BrowserUseSettingsMutation) => {});
+    const permissions = { ...extension, autoApprove: false };
+    const settings = { ...browserUseSettings({ fullCdpAccessEnabled: true }), extension: permissions };
+    render(<BrowserUsePermissions backend="chrome" settings={settings} active saving={false} onChange={onChange} />);
+    expect(screen.getByRole("switch", { name: "启用完整的 CDP 访问权限" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByRole("columnheader", { name: /调试/ })).toBeNull();
+    fireEvent.click(trigger("默认浏览权限"));
+    expect(screen.getByRole("option", { name: "始终允许" })).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("option", { name: "阻止" })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    const dialog = addDialog();
+    const field = within(dialog).getByRole("textbox", { name: "网站" });
+    fireEvent.change(field, { target: { value: "invalid host" } });
+    await within(dialog).findByRole("alert");
+    fireEvent.change(field, { target: { value: "*.example.test" } });
+    await within(dialog).findByRole("status");
+    fireEvent.click(trigger("网站的浏览权限"));
+    expect(screen.queryByRole("option", { name: "需要批准" })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "阻止" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "更多选项" }));
+    expect(within(dialog).queryByRole("button", { name: /CDP/ })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加", exact: true }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ operation: "site", origin: "*.example.test", values: { origin: "block" } }));
+    expect(validateOrigin).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes unavailable site tools from an enterprise lock and explains the disabled trigger to keyboard users", () => {
+    const settings = {
+      ...browserUseSettings({ webMcpEnabled: false, blockingRules: [{ resource: "webMcp", managed: true }] }),
+      extension: { ...extension, tools: false },
+    };
+    const { rerender } = render(<BrowserUsePermissions backend="chrome" settings={settings} active saving={false} onChange={vi.fn()} />);
+    expect(screen.queryByTestId("browser-use-managed-legend")).toBeNull();
+    const unavailable = screen.getByRole("button", { name: "此账户无法使用网站工具" });
+    expect(unavailable.tabIndex).toBe(0);
+    expect(unavailable.querySelector('svg[data-source-icon="lock-light-12"]')).toBeTruthy();
+    expect(trigger("默认网站工具权限")).toHaveProperty("disabled", true);
+    rerender(<BrowserUsePermissions backend="chrome" settings={{ ...settings, managedByPolicy: true }} active saving={false} onChange={vi.fn()} />);
+    expect(screen.getByTestId("browser-use-managed-legend")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "由企业管理员管理" })).toHaveLength(3);
   });
 
   it("saves history, website tools and full CDP as independent preferences", async () => {
@@ -164,7 +214,7 @@ describe("Browser Use permission preferences and exceptions", () => {
     const onChange = vi.fn(async (_mutation: BrowserUseSettingsMutation) => {});
     const origin = "https://existing.example";
     const settings = browserUseSettings({ sites: [{ origin, values: { ...values, download: "block", fullCdp: "block" } }] });
-    render(<BrowserUsePermissions backend="chrome" settings={settings} active saving={false} onChange={onChange} />);
+    render(<BrowserUsePermissions backend="chrome" settings={{ ...settings, extension }} active saving={false} onChange={onChange} />);
     const dialog = addDialog();
     fireEvent.change(within(dialog).getByRole("textbox", { name: "网站" }), { target: { value: origin } });
     const add = within(dialog).getByRole("button", { name: "添加", exact: true });
