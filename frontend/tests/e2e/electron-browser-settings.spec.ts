@@ -393,6 +393,58 @@ test("settings search focuses the current browser breadcrumb and site history fo
   await expect(page.getByRole("button", { name: "管理网站设置" })).toBeVisible();
 });
 
+test("browser site category search and deep links open the correct policy without changing it", async ({ desktop: { page } }) => {
+  test.setTimeout(90_000);
+  const policy = () => page.evaluate(() => (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSitePolicy());
+  const before = await policy();
+  await page.keyboard.press("ControlOrMeta+,");
+  const sidebar = page.locator(".settings-workspace-sidebar");
+  const toolbar = page.locator(".settings-panel-toolbar");
+  const current = toolbar.locator('[aria-current="page"]');
+  const pane = page.locator(".settings-browser-personal-data");
+  const search = async (label: string) => {
+    await sidebar.getByRole("searchbox").fill(label);
+    await sidebar.locator(".settings-search-result").filter({
+      has: page.locator(".settings-search-result-panel", { hasText: /^浏览器$/ }),
+    }).getByText(label, { exact: true }).click({ timeout: 4_000 });
+    await expect(current).toHaveText(label);
+  };
+  for (const label of [
+    "摄像头", "麦克风", "位置", "剪贴板", "本地网络", "设备上的应用", "干扰性广告", "自动下载", "后台同步", "第三方 Cookie",
+    "嵌入内容", "图像", "JavaScript", "通知", "弹出式窗口和重定向", "协议处理程序", "受保护内容 ID", "声音", "USB 设备",
+  ]) {
+    await search(label);
+    await expect(toolbar.getByRole("button", { name: "网站设置" })).toBeVisible();
+    await expect(pane.getByText("默认行为", { exact: true })).toBeVisible();
+  }
+  await search("网站设置");
+  await expect(toolbar.locator("#browser-site-settings")).toBeFocused();
+  await expect(toolbar.getByRole("button", { name: "前进", exact: true })).toBeEnabled();
+  const open = async (suffix: string, title: string) => {
+    expect(await page.evaluate(suffix => (window as any).__MINICODE_RUNTIME__.desktop.openDeepLink(
+      "minicode://settings/browser-use/site-settings" + suffix), suffix)).toBe(true);
+    await expect(current).toHaveText(title);
+  };
+  await open("/third-party-cookies", "第三方 Cookie");
+  await open("/protocol-handlers", "协议处理程序");
+  await open("/geolocation", "位置");
+  await open("/automaticDownloads", "自动下载");
+  await open("/clipboard", "剪贴板");
+  await open("/camera?site=" + encodeURIComponent("https://fixture.invalid:7443/a?b=1"), "https://fixture.invalid:7443");
+  await expect(pane.getByRole("button", { name: "重置权限" })).toBeVisible();
+  await toolbar.getByRole("button", { name: "返回", exact: true }).click();
+  await expect(current).toHaveText("网站设置");
+  await toolbar.getByRole("button", { name: "前进", exact: true }).click();
+  await expect(current).toHaveText("https://fixture.invalid:7443");
+  await open("?site=" + encodeURIComponent("file:///example"), "网站设置");
+  await open("#browser-site-usb-devices", "USB 设备");
+  await open("", "网站设置");
+  await toolbar.getByRole("button", { name: "浏览器", exact: true }).click();
+  await page.getByRole("button", { name: "管理网站设置" }).click();
+  await expect(toolbar.getByRole("button", { name: "前进", exact: true })).toBeDisabled();
+  expect(await policy()).toEqual(before);
+});
+
 test("browser deep links switch between the default and local URL rows without duplicate landmarks", async ({ desktop: { page } }) => {
   const open = async (path: string) => {
     const accepted = await page.evaluate(path =>

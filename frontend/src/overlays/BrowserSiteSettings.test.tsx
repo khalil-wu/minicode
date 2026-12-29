@@ -128,6 +128,11 @@ it("rewinds from a site to its category, jumps to the overview and discards stal
   expect(nav.getByText("摄像头")).toBeTruthy();
   fireEvent.click(forward);
   fireEvent.click(nav.getByRole("button", { name: "网站设置" }));
+  fireEvent.click(screen.getByRole("button", { name: "摄像头 询问" }));
+  expect(forward).toHaveProperty("disabled", false);
+  fireEvent.click(forward);
+  expect(nav.getByText("https://example.test")).toBeTruthy();
+  fireEvent.click(nav.getByRole("button", { name: "网站设置" }));
   fireEvent.click(forward);
   expect(nav.getByText("摄像头")).toBeTruthy();
   fireEvent(window, new CustomEvent("settings:browser-subpage-back"));

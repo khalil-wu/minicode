@@ -28,6 +28,7 @@ import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
 import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
+import { browserSitePageForRoute, browserSiteSearchCategory, type BrowserSitePage } from "./browser-site-navigation";
 import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, BROWSER_LINK_SETTINGS, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, browserSectionForSearch, browserToolbarSection, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
@@ -442,6 +443,10 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const [environmentsDeepLink, setEnvironmentsDeepLink] = useState<SettingsDeepLinkIntent | null>(null);
   const [instructionsRequest, setInstructionsRequest] = useState(0);
   const [computerUseSubpath, setComputerUseSubpath] = useState<string | null>(null);
+  const [sitePage, setSitePage] = useState<BrowserSitePage>();
+  useEffect(() => {
+    if (browserSettingsSection !== "sites") setSitePage(undefined);
+  }, [browserSettingsSection]);
   const isRemoteSettingsHost = Boolean(selectedHost && selectedHost.kind !== "local");
   useEffect(() => {
     if (!settingsOpen) return;
@@ -474,6 +479,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       } else if (intent.section === "browser") {
         setExtraSection(null);
         const section = browserSettingsSectionForPath(subpath.split("/")[0] || "general");
+        if (section === "sites") setSitePage(browserSitePageForRoute(rawSubpath.split("/").slice(1).join("/"), intent.params?.site));
         if (section) useAppStore.getState().setBrowserSettingsSection(section);
       } else if (intent.section === "computerUse" && rawSubpath) {
         setExtraSection(null);
@@ -511,7 +517,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
         const entry = intent.hash && SETTINGS_OPTIONS.find(option => option.tab === intent.section && option.settingId === anchor);
         if (entry) {
           if (entry.tab === "browser") {
-            useAppStore.getState().setBrowserSettingsSection(browserSectionForSearch(anchor));
+            const section = browserSectionForSearch(anchor);
+            if (section === "sites") setSitePage({ category: browserSiteSearchCategory(anchor) ?? null, origin: "" });
+            useAppStore.getState().setBrowserSettingsSection(section);
           }
           if (!isRemoteSettingsHost || anchor !== STORAGE_SETTINGS.cleanup.settingId) {
             if (entry.tab === "shortcuts") setShortcutNavigationKey(key => key + 1);
@@ -577,6 +585,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
 
   useLayoutEffect(() => {
     if (!settingsOpen || !searchTarget || searchTarget.tab !== activeTab) return;
+    // CBcf.e8 gives child pages no root search anchor. Their own route
+    // request changes the page without trying to focus a missing element.
+    if (activeTab === "browser" && browserSiteSearchCategory(searchTarget.settingId)) return;
     if (activeTab === "general" && licensesOpen) return;
     if (isRemoteSettingsHost && searchTarget.settingId === STORAGE_SETTINGS.cleanup.settingId) {
       setSearchTarget(null);
@@ -874,6 +885,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       if (option.settingId === "browser-browsing-history" && !isDesktop()) return false;
       if (option.tab === "browser") {
         const section = browserToolbarSection(option.settingId);
+        if ((section === "sites" || browserSiteSearchCategory(option.settingId)) && !desktop()?.embeddedBrowser?.getSitePolicy) return false;
         if ((section === "sites" || section === "passwords" || section === "contacts" || section === "extensions") && !isDesktop()) return false;
         if (section === "extensions" && !desktop()?.embeddedBrowser?.listExtensions) return false;
       }
@@ -944,7 +956,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     }
     dismissModelsOverlayIfOpen();
     if (option.tab === "browser") {
-      useAppStore.getState().setBrowserSettingsSection(browserSectionForSearch(option.target?.settingId));
+      const section = browserSectionForSearch(option.target?.settingId);
+      if (section === "sites") setSitePage({ category: browserSiteSearchCategory(option.target?.settingId) ?? null, origin: "" });
+      useAppStore.getState().setBrowserSettingsSection(section);
     }
     if (option.tab === "plugins" && (option.target?.sourceTitle === "插件来源" || option.target?.sourceTitle === "添加插件市场")) {
       setMarketplaceRequest(request => request + 1);
@@ -1295,7 +1309,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
               {tab === "connectors" && <ConnectorsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} search={integrationSearch} editorRequest={mcpEditorRequest}
                 onEditorChange={onMcpEditorChange} />}
               {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} deepLinkIntent={connectionsDeepLink} onDeepLinkHandled={() => setConnectionsDeepLink(null)} />}
-              {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} panelToolbar={panelToolbar} pluginLinks={pluginLinks} importPolicy={browserImportPolicy} />}
+              {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} sitePage={sitePage} panelToolbar={panelToolbar} pluginLinks={pluginLinks} importPolicy={browserImportPolicy} />}
               {tab === "scheduler" && <SchedulerTab active={settingsOpen && tab === activeTab} title={tr("定时任务")} description={tr("自动运行的任务和最近结果。")} />}
               {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} />}
               {tab === "features" && <FeatureFlagsTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "features" ? searchTarget.title : undefined} />}

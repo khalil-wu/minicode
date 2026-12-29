@@ -3,6 +3,7 @@ import { ChevronRight, Globe2, Search, X } from "../lib/icons";
 import { desktop, type BrowserSiteCategory, type BrowserSiteCategoryGroup, type BrowserSiteDecision, type BrowserSitePolicy } from "../desktop/runtime";
 import { SelectMenu } from "../components/SelectMenu";
 import { useI18n } from "../i18n";
+import { browserSiteEntries, type BrowserSitePage } from "./browser-site-navigation";
 
 const CATEGORY_LABELS: Record<BrowserSiteCategory, { zh: string; en: string }> = {
   camera: { zh: "摄像头", en: "Camera" },
@@ -133,10 +134,19 @@ export type SiteBreadcrumb = (current: string, navigation?: {
   onForward?: () => void;
 }) => ReactNode;
 
-type SitePage = { category: BrowserSiteCategory | null; origin: string };
-const overview: SitePage = { category: null, origin: "" };
+const overview: BrowserSitePage = { category: null, origin: "" };
 
-export function BrowserSiteSettings({ active, breadcrumb }: { active: boolean; breadcrumb: SiteBreadcrumb }) {
+// 49173 CBcf.sa: revisiting a page moves the history index without
+// discarding its forward entries. A different branch truncates them.
+function visitSitePage(history: { pages: BrowserSitePage[]; index: number }, page: BrowserSitePage) {
+  const { pages, index } = history;
+  const known = pages.findIndex(item => item.category === page.category && item.origin === page.origin);
+  if (known === index) return history;
+  if (known !== -1) return { pages, index: known };
+  return { pages: [...pages.slice(0, index + 1), page], index: index + 1 };
+}
+
+export function BrowserSiteSettings({ active, breadcrumb, page }: { active: boolean; breadcrumb: SiteBreadcrumb; page?: BrowserSitePage }) {
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
   const categoryLabel = (id: BrowserSiteCategory) => {
@@ -150,11 +160,14 @@ export function BrowserSiteSettings({ active, breadcrumb }: { active: boolean; b
   // 49173 CBcf.e8: site details have a single Site settings ancestor. The
   // arrows retain intermediate categories independently of that breadcrumb.
   const root = useRef<HTMLElement>(null);
-  const [history, setHistory] = useState({ pages: [overview], index: 0 });
+  const [history, setHistory] = useState(() => visitSitePage({ pages: [overview], index: 0 }, page ?? overview));
   const { pages, index } = history;
   const { category, origin } = pages[index];
-  const navigate = (page: SitePage) => setHistory({ pages: [...pages.slice(0, index + 1), page], index: index + 1 });
+  const navigate = (page: BrowserSitePage) => setHistory(current => visitSitePage(current, page));
   const goTo = (position: number) => setHistory({ pages, index: position });
+  useLayoutEffect(() => {
+    if (page) setHistory(current => visitSitePage({ pages: current.pages, index: 0 }, page));
+  }, [page]);
   const [query, setQuery] = useState("");
   const [newSiteOrigin, setNewSiteOrigin] = useState("");
   const [newSiteSetting, setNewSiteSetting] = useState<BrowserSiteDecision>("allow");
@@ -228,7 +241,8 @@ export function BrowserSiteSettings({ active, breadcrumb }: { active: boolean; b
     ?? categoryDefinition(id)?.allowedSettings[0]
     ?? "block";
   const decisionMenu = (id: BrowserSiteCategory, site?: string, locked = false) => {
-    const definition = categoryDefinition(id)!;
+    const definition = categoryDefinition(id);
+    if (!definition) return null;
     const value = site ? policy!.sites.find(item => item.origin === site)?.settings[id] ?? "default" : defaultDecision(id);
     const currentDefault = defaultDecision(id);
     return <SelectMenu ariaLabel={categoryLabel(id)} value={value} onValueChange={setting => setDecision(id, setting as BrowserSiteDecision | "default", site)} disabled={busy || locked} className="settings-select settings-select-regular" align="end">
@@ -350,8 +364,10 @@ export function BrowserSiteSettings({ active, breadcrumb }: { active: boolean; b
     : t("尚未保存网站权限");
 
   const title = origin || (category ? categoryLabel(category) : t("网站设置"));
+  const entry = category && browserSiteEntries.find(item => item.category === category);
+  const breadcrumbTitle = entry ? isEn ? entry.enTitle : entry.title : title;
   return <section ref={root} className="settings-browser-personal-data" aria-label={t("网站设置")} data-browser-subpage={index > 0 || undefined}>
-    {breadcrumb(title, {
+    {breadcrumb(breadcrumbTitle, {
       ancestor: index > 0 ? { label: t("网站设置"), onClick: () => goTo(0) } : undefined,
       onBack: index > 0 ? () => goTo(index - 1) : undefined,
       onForward: index < pages.length - 1 ? () => goTo(index + 1) : undefined,

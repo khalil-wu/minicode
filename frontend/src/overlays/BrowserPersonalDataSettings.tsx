@@ -9,6 +9,7 @@ import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { ContextMenu } from "../components/ContextMenu";
 import { registerActiveSurfaceUndoHandler } from "../composer/composer-edit-history";
 import { BrowserSiteSettings, type SiteBreadcrumb } from "./BrowserSiteSettings";
+import type { BrowserSitePage } from "./browser-site-navigation";
 import {
   getContactAddressFormat,
   getContactCountryOptions,
@@ -226,8 +227,8 @@ function formatPersonalDataError(
   };
 }
 
-export function BrowserPersonalDataSettings(props: { section: ManagementSection; active: boolean; breadcrumb: SiteBreadcrumb }) {
-  return props.section === "sites" ? <BrowserSiteSettings active={props.active} breadcrumb={props.breadcrumb} /> : <BrowserPersonalDataManagement section={props.section} active={props.active} breadcrumb={current => props.breadcrumb(current)} />;
+export function BrowserPersonalDataSettings(props: { section: ManagementSection; active: boolean; breadcrumb: SiteBreadcrumb; sitePage?: BrowserSitePage }) {
+  return props.section === "sites" ? <BrowserSiteSettings active={props.active} breadcrumb={props.breadcrumb} page={props.sitePage} /> : <BrowserPersonalDataManagement section={props.section} active={props.active} breadcrumb={current => props.breadcrumb(current)} />;
 }
 
 function BrowserPersonalDataManagement({ section, active, breadcrumb }: { section: "passwords" | "contacts"; active: boolean; breadcrumb: (current: string) => ReactNode }) {
