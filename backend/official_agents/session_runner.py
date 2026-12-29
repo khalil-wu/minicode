@@ -87,29 +87,19 @@ async def run_official_conversation(host, *, conversation_id, binding, prompt, m
     cwd = conversation.execution_cwd or conversation.worktree_path or conversation.workspace_root
     if not cwd or cwd.startswith("file:") or not Path(cwd).is_dir():
         raise ValueError("Official coding agents require an available local workspace")
-    config = service.get_connection_config(binding["connection_id"])
-    if not config.get("enabled", True):
-        raise ValueError("Official agent connection is disabled")
-    spec = service.connection_launch_spec(binding["connection_id"], cwd)
-    spec["permission_mode"] = conversation.permission_mode
-    if binding.get("reasoning_effort") is not None:
-        from .reasoning import validate_reasoning_effort
-        connection = service.get_connection(binding["connection_id"])["connection"]
-        spec["reasoning_effort"] = validate_reasoning_effort(connection.get("models", []),
-            binding.get("model", ""), binding["reasoning_effort"])
     # Generic ACP agents without loadSession can receive an explicit context
     # handoff when reconnected. No hidden LLM adapter is involved.
     rewind = metadata.get("_retry_projection")
     previous_messages = rewind["transcript"] if rewind is not None else conversation.transcript
-    spec["history"] = [{"role": m.get("role"), "content": m.get("content", ""),
+    prior_messages = [{"role": m.get("role"), "content": m.get("content", ""),
                         **({"tool_calls": m["tool_calls"]} if m.get("tool_calls") else {})}
                        for m in previous_messages if m.get("role") in {"user", "assistant"}]
     native_session_id = binding.get("native_session_id", "")
     if rewind is not None or not previous_messages:
         native_session_id = ""
     native_prompt = prompt
-    if not native_session_id and spec["history"]:
-        history = json.dumps(spec["history"], ensure_ascii=False)
+    if not native_session_id and prior_messages:
+        history = json.dumps(prior_messages, ensure_ascii=False)
         if len(history) > 400000:
             raise ValueError("Conversation is too large to restart this official agent; start a new conversation")
         native_prompt = "Continue this conversation in the current workspace. Quoted prior conversation:\n" + history + "\n\nCurrent user message:\n" + prompt
@@ -117,6 +107,18 @@ async def run_official_conversation(host, *, conversation_id, binding, prompt, m
         # Native media formats differ across agents. Refuse rather than discard
         # attachments while reporting a successful text-only turn.
         raise ValueError("Official agent attachments are not yet available; reference files in the workspace instead.")
+    if cancel_event is not None and cancel_event.is_set():
+        raise asyncio.CancelledError
+    spec = await service.turn_launch_spec(binding, cwd)
+    if cancel_event is not None and cancel_event.is_set():
+        raise asyncio.CancelledError
+    spec["permission_mode"] = conversation.permission_mode
+    spec["history"] = prior_messages
+    if binding.get("reasoning_effort") is not None:
+        from .reasoning import validate_reasoning_effort
+        connection = service.get_connection(binding["connection_id"])["connection"]
+        spec["reasoning_effort"] = validate_reasoning_effort(connection.get("models", []),
+            binding.get("model", ""), binding["reasoning_effort"])
     state = AgentTurnState(now_ms=lambda: int(time.time() * 1000))
     runtime = default_runtime()
     record = runtime.start_run(conversation_id=conversation_id, session_id=host.session_id,
@@ -327,6 +329,7 @@ async def run_official_conversation(host, *, conversation_id, binding, prompt, m
             "data": {
                 "admitted": True, "conversation_id": conversation_id, "user_message_id": user_id,
                 "assistant_message_id": assistant_id, "run_id": record.run_id,
+                **({"official_account_verified": True} if spec.pop("verified_on_use", False) else {}),
                 **({"retry_from_message_id": metadata["retry_from_message_id"]} if metadata.get("retry_from_message_id") else {}),
             },
         }
@@ -345,7 +348,7 @@ async def run_official_conversation(host, *, conversation_id, binding, prompt, m
             await save_session("")
         # Registration checks the latest connection state. Keep it adjacent to
         # task creation so logout/disable cannot miss a not-yet-started driver.
-        unregister = service.register_session(binding["connection_id"], stop)
+        unregister = service.register_session(binding["connection_id"], stop, catalog_owner=spec.get("catalog_owner"))
         driver_task = asyncio.create_task(run_official_turn(spec, prompt=native_prompt, model=binding.get("model", ""),
             session_id=native_session_id, emit=emit, approve=approve, save_session=save_session))
         if cancel_event is not None:

@@ -76,7 +76,7 @@ def _snapshot(session, conversation_id):
     return {"binding": {**{k: binding[k] for k in ("connection_id", "provider", "label", "model", "reasoning_effort") if k in binding}, "label": connection["name"]},
         "models": connection.get("models", []),
         "connection": {k: connection[k] for k in ("id", "name", "enabled", "can_run", "state")},
-        "unavailable_reason": None if connection["can_run"] else connection["state"]}
+        "unavailable_reason": None if connection["can_run"] or connection.get("verify_on_use") else connection["state"]}
 
 
 @router.get("/conversations/{conversation_id}")
@@ -181,7 +181,7 @@ async def rebind_official_conversation(
                 connection = (await asyncio.to_thread(service.get_connection, connection_id))["connection"]
             except OfficialAgentError as error:
                 raise HTTPException(error.status_code, str(error)) from error
-            if not connection.get("can_run"):
+            if not (connection.get("can_run") or connection.get("verify_on_use")):
                 raise HTTPException(409, "Install, sign in and refresh this official agent before starting a conversation")
             models = connection.get("models", [])
             if request.model and request.model not in {m["id"] for m in models}:
@@ -264,7 +264,7 @@ async def new_official_conversation(connection_id: str, request: NewOfficialConv
             connection = (await asyncio.to_thread(service.get_connection, connection_id))["connection"]
         except OfficialAgentError as error:
             raise HTTPException(error.status_code, str(error)) from error
-        if not connection.get("can_run"):
+        if not (connection.get("can_run") or connection.get("verify_on_use")):
             raise HTTPException(409, "Install, sign in and refresh this official agent before starting a conversation")
         if request.model and request.model not in {m["id"] for m in connection.get("models", [])}:
             raise HTTPException(422, "Model is not available from this official agent")

@@ -18,6 +18,7 @@ const wsMock = vi.hoisted(() => ({
   clientCommands: [] as unknown[],
   throwOnSend: false,
   acceptSend: true,
+  sessionId: "session-test",
   listeners: new Set<(event: unknown) => void>(),
 }));
 const sent = wsMock.sent;
@@ -33,7 +34,7 @@ vi.mock("../hooks/useWebSocket", () => ({
       sent.push(command);
       return true;
     },
-    sessionId: "session-test",
+    sessionId: wsMock.sessionId,
     subscribe: (listener: (event: unknown) => void) => {
       wsMock.listeners.add(listener);
       return () => { wsMock.listeners.delete(listener); };
@@ -112,6 +113,7 @@ describe("sendChatMessage attachment feedback", () => {
     clientCommands.length = 0;
     wsMock.throwOnSend = false;
     wsMock.acceptSend = true;
+    wsMock.sessionId = "session-test";
     useAppStore.setState({
       conversationId: "conv-test",
       activeConversationDraftId: null,
@@ -137,6 +139,31 @@ describe("sendChatMessage attachment feedback", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each(["accepted", "ordinary", "other-owner", "old-session", "failed", "cancelled"] as const)(
+    "refreshes official accounts only once on a newly verified, owned receipt (%s)", async outcome => {
+      const refresh = vi.fn();
+      window.addEventListener("official-agents:connections-changed", refresh);
+      try {
+        const rejected = outcome === "failed" || outcome === "cancelled";
+        const receipt: CommandResultEvent = {
+          type: "command.result", command: "user_message", level: rejected ? "error" : "success", message: "",
+          data: { admitted: !rejected, conversation_id: outcome === "other-owner" ? "another" : "conv-test",
+            official_account_verified: outcome !== "ordinary", cancelled: outcome === "cancelled" },
+        };
+        vi.mocked(sendClientCommandAwaitResult).mockImplementationOnce(async command => {
+          receipt.client_command_id = command.client_command_id;
+          if (outcome === "old-session") wsMock.sessionId = "session-next";
+          return receipt;
+        });
+        await sendChatMessage({ conversationId: "conv-test", displayContent: "synthetic", awaitAdmission: true });
+        handleUserMessageAdmission(receipt);
+        expect(refresh).toHaveBeenCalledTimes(outcome === "accepted" ? 1 : 0);
+      } finally {
+        window.removeEventListener("official-agents:connections-changed", refresh);
+      }
+    },
+  );
 
   it.each(["active", "hidden", "side"] as const)("applies the public source admission to the %s owner exactly once", async location => {
     const owner = location === "active" ? "conv-test" : `delegation-${location}`;

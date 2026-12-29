@@ -70,6 +70,8 @@ export type OfficialAgentConnection = {
   registry_agent_id?: string;
   enabled: boolean;
   can_run: boolean;
+  /** A local ACP catalog is selectable. The first turn verifies the live account. */
+  verify_on_use?: boolean;
   state?: OfficialAgentConnectionState;
   runtime: {
     available: boolean;
@@ -132,7 +134,10 @@ export function formatManagedSize(bytes?: number | null): string {
 }
 
 export function isOfficialAccountReady(connection: OfficialAgentConnection) {
-  return connection.enabled && connection.can_run && (!connection.state || connection.state === "ready")
+  const verified = connection.can_run && (!connection.state || connection.state === "ready");
+  const pending = connection.verify_on_use && connection.state === "unverified"
+    && connection.runtime.available && connection.auth.status === "unknown";
+  return connection.enabled && (verified || Boolean(pending))
     && !(connection.operation?.type === "login" && connection.operation.status === "pending")
     && connection.auth.status !== "signed_out" && connection.auth.status !== "error";
 }
