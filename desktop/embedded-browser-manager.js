@@ -7593,7 +7593,7 @@ async function captureOverlayPreview(entry, rect, viewport) {
   }
 }
 
-async function commentOverlay(payload = {}) {
+async function commentOverlay(payload = {}, sendToSource) {
   const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
   const contents = entry.view.webContents;
   if (!contents || contents.isDestroyed?.()) {
@@ -7668,6 +7668,34 @@ async function commentOverlay(payload = {}) {
   if (action === "clear-highlight") {
     contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
     return { highlighted: false };
+  }
+
+  if (entry.pendingCommentSubmission && action !== "cancel" && action !== "close") {
+    return { ok: false, pending: true };
+  }
+
+  // Only the main process can supply this callback. Retain a detached
+  // editor until the originating renderer claims the exact page and note.
+  const handoff = async (comment, mode, current) => {
+    if (typeof sendToSource !== "function") return { routedToSource: false, comment };
+    const pending = {};
+    entry.pendingCommentSubmission = pending;
+    try {
+      const routed = await sendToSource({
+        id: entry.id, conversationId: entry.conversationId, comment, mode,
+        transferredFrom: entry.transferredFromWindowInstanceId,
+        active: () => !stale() && current() && comment.url === contents.getURL(),
+      });
+      return routed ? { routedToSource: true } : { ok: false, sourceUnavailable: true };
+    } finally {
+      if (entry.pendingCommentSubmission === pending) delete entry.pendingCommentSubmission;
+    }
+  };
+
+  if (action === "attach") {
+    const comment = entry.savedComments.get(payload.commentId);
+    if (!comment || comment.url !== contents.getURL()) return staleResult();
+    return handoff(comment, "attach", () => entry.savedComments.get(comment.id) === comment);
   }
 
   if (action === "delete-comment") {
@@ -7746,13 +7774,19 @@ async function commentOverlay(payload = {}) {
       updatedAt: sessionRecord.updatedAt,
       submitDirectly,
     };
+    let result;
+    if (submitDirectly && sendToSource) {
+      result = await handoff(comment, "send", () => entry.commentOverlaySessions.get(sessionId) === sessionRecord
+        && sessionRecord.text === nextText);
+      if (!result.routedToSource) return result;
+    }
     if (!contents.isDestroyed?.()) {
       contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
     }
     entry.commentOverlaySessions.delete(sessionId);
     if (submitDirectly) {
       emit(entry, "comment-overlay-direct-submit", { comment });
-      return { submittedDirectly: true, comment, comments: Array.from(entry.savedComments.values()) };
+      return { submittedDirectly: true, comment, ...result, comments: Array.from(entry.savedComments.values()) };
     }
     entry.savedComments.set(comment.id, comment);
     syncGuestCommentMarkers(entry);

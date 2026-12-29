@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useAppStore } from "../stores";
 import { desktop, desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type BrowserAttachImagePayload, type DesktopHelpTraceState, type ManagedSettingsTarget, type RegionScreenshotSelectionPayload } from "../desktop/runtime";
 import { uploadComposerFiles } from "../composer/uploads";
+import { claimBrowserComment } from "../chat/browser-comment-submit";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/open-web-in-browser";
 import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/open-workspace-folder";
 import { browserSettingsSectionForPath, openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishSettingsDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
@@ -534,6 +535,10 @@ export const useDesktopEvents = () => {
     });
     document.addEventListener("visibilitychange", hideViewedNotifications);
     const removeBrowserListener = onEmbeddedBrowserEvent((event) => {
+      if (event.type === "comment-overlay-direct-submit" && event.commentTransferId) {
+        void claimBrowserComment(event);
+        return;
+      }
       projectBrowserRequestEvent(event);
       if (event.type === "presentation-requested") presentExistingBrowserPage(event);
       if (event.type === "closed") discardClosedBrowserPresentation(event);

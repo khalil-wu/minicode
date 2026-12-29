@@ -1,4 +1,4 @@
-import type { BrowserSavedComment } from "../desktop/runtime";
+import { desktop, type BrowserSavedComment, type EmbeddedBrowserState } from "../desktop/runtime";
 import { translateApp } from "../i18n";
 import { captureSteerTurnId } from "../lib/steer-command";
 import { useAppStore } from "../stores";
@@ -6,6 +6,20 @@ import { isComposerConversationDeleted } from "../stores/composer-drafts";
 import type { BrowserAnnotationContextRef } from "../stores/types";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 import { sendChatMessage } from "./send-chat-message";
+
+export async function claimBrowserComment(event: EmbeddedBrowserState) {
+  const transferId = event.commentTransferId;
+  if (!transferId || event.type !== "comment-overlay-direct-submit") return;
+  const owner = event.conversationId;
+  const result = await desktop()?.embeddedBrowser?.commentOverlay?.({
+    action: "claim-submission", transferId, id: event.id, conversationId: owner, expectedUrl: event.url,
+    decline: isComposerConversationDeleted(owner),
+  }).catch(() => null);
+  if (!result?.ok || !result.comment || (result.mode !== "attach" && result.mode !== "send")) return;
+  const comment = result.comment as BrowserSavedComment;
+  if (comment.url !== event.url) return;
+  await submitBrowserComment({ owner, comment, mode: result.mode });
+}
 
 interface BrowserCommentSubmission {
   owner: string;

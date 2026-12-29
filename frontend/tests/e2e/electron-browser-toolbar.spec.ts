@@ -1061,6 +1061,121 @@ test("declined direct comments return to the owning draft once without overwriti
   }
 });
 
+test("detached page comments go to their source only, including after a switch and a closed source", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  let popout: Page | undefined;
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/annotation");
+    await expect(guest).toHaveTitle("Annotate fixture");
+    const [detached, transfer] = await Promise.all([
+      app.waitForEvent("window"),
+      page.evaluate(async url => {
+        const { conversationId } = (window as any).__zustandStore.getState();
+        const { embeddedBrowser, windowControls } = (window as any).__MINICODE_RUNTIME__.desktop;
+        const tab = (await embeddedBrowser.list({ conversationId })).find((item: { url: string }) => item.url === url);
+        const result = await windowControls.detachTarget({ kind: "browser", url, viewId: tab.id, conversationId, requireTransfer: true });
+        return { conversationId, transferred: result.transferred };
+      }, guest.url()),
+    ]);
+    popout = detached;
+    expect(transfer.transferred).toBe(true);
+    await expect(detached.getByRole("button", { name: "还原到主窗口" })).toBeEnabled({ timeout: 15000 });
+    await detached.waitForFunction(id => {
+      const state = (window as any).__zustandStore.getState();
+      return state.conversationId === id && state.isConnected;
+    }, transfer.conversationId, { timeout: 10000 });
+    const blockAdmission = (target: Page) => target.evaluate(() => {
+      const store = (window as any).__zustandStore;
+      store.setState({ composerDraftsReady: false });
+    });
+    const state = (target: Page) => target.evaluate(id => {
+      const { conversationId, draft, conversationWorkbenchStates, selectedMentions } = (window as any).__zustandStore.getState();
+      const owner = conversationId === id ? selectedMentions : conversationWorkbenchStates[id]?.selectedMentions ?? [];
+      return { draft, currentCount: selectedMentions.length, notes: owner.map((ref: any) => ref.note) };
+    }, transfer.conversationId);
+    await blockAdmission(page);
+    await blockAdmission(detached);
+    await button(detached, "提出修改要求").click();
+    await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
+    await guest.mouse.click(75, 80);
+    const editor = detached.getByRole("region", { name: "页面批注" });
+    const comments = detached.getByRole("region", { name: "页内评论气泡" });
+    const body = comments.getByRole("textbox", { name: "评论气泡内容" });
+    const open = async (note: string) => {
+      await editor.getByRole("button", { name: "评论", exact: true }).click();
+      await body.fill(note, { timeout: 5000 });
+    };
+    const send = comments.getByRole("button", { name: "立即发送到聊天" });
+    const first = "Return to source draft";
+    await open(first);
+    await send.click();
+    await expect.poll(() => state(page), { timeout: 6000 }).toMatchObject({ currentCount: 1, notes: [first] });
+    expect(await state(detached)).toMatchObject({ currentCount: 0, notes: [] });
+    await expect(comments).toBeHidden();
+    await screenshot(page, info, "comment-source");
+    await page.getByRole("button", { name: "从上下文中移除 Point at this", exact: true }).click();
+
+    const saved = "Add this saved comment";
+    await open(saved);
+    await comments.getByRole("button", { name: "保存气泡" }).click();
+    const attach = comments.getByRole("button", { name: "加入对话", exact: true });
+    await attach.click();
+    await expect.poll(() => state(page)).toMatchObject({ currentCount: 1, notes: [saved], draft: "[#target] " + saved });
+    expect(await state(detached)).toMatchObject({ currentCount: 0, notes: [] });
+    await attach.click();
+    await expect(attach).toBeEnabled();
+    expect(await state(page)).toMatchObject({ currentCount: 1, notes: [saved], draft: "[#target] " + saved });
+    await comments.getByRole("button", { name: "删除评论气泡" }).click();
+    await expect(attach).toHaveCount(0);
+    await comments.getByRole("button", { name: "关闭评论气泡" }).click();
+    await page.getByRole("button", { name: "从上下文中移除 Point at this", exact: true }).click();
+
+    const second = "Original source after switch";
+    await open(second);
+    await page.evaluate(() => {
+      const store = (window as any).__zustandStore;
+      store.setState({ composerDraftsReady: true });
+      return store.getState().createConversation({ bindWorkspace: false, appMode: "cowork" });
+    });
+    await page.waitForFunction(id => {
+      const state = (window as any).__zustandStore.getState();
+      return state.conversationId && state.conversationId !== id && !state.pendingConversationSwitchId;
+    }, transfer.conversationId);
+    await page.locator(".workbench-primary [data-composer-input]").fill("Leave this new chat alone");
+    await blockAdmission(page);
+    await send.click();
+    await expect.poll(() => state(page), { timeout: 6000 }).toMatchObject({
+      draft: "Leave this new chat alone", currentCount: 0, notes: [second],
+    });
+    expect(await state(detached)).toMatchObject({ currentCount: 0, notes: [] });
+
+    const third = "Owner closed, keep this editable";
+    await open(third);
+    const sourceWindow = await app.browserWindow(page);
+    try { await sourceWindow.evaluate(win => win.destroy()); } finally { await sourceWindow.dispose(); }
+    await expect.poll(() => page.isClosed()).toBe(true);
+    await send.click();
+    await expect(comments.getByRole("alert")).toBeVisible({ timeout: 6000 });
+    await expect(body).toHaveValue(third);
+    await expect(body).toBeEditable();
+    expect(await state(detached)).toMatchObject({ currentCount: 0, notes: [] });
+    await screenshot(detached, info, "comment-source-closed");
+    await comments.getByRole("button", { name: "保存气泡" }).click();
+    await expect(comments.locator("[data-saved-comments]")).toContainText(third);
+    await writeFile(info.outputPath("actions.json"), JSON.stringify({ moved: true, recovered: first, saved, retainedByOwner: second, pinned: third }));
+  } finally {
+    try {
+      if (popout && !popout.isClosed()) {
+        const target = await app.browserWindow(popout);
+        try { await target.evaluate(win => win.destroy()); } finally { await target.dispose(); }
+      }
+    } finally {
+      await fixture.close();
+    }
+  }
+});
+
 test("full browser toggles the same floating composer and releases native guest space without losing drafts", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   const host = await app.browserWindow(page);
