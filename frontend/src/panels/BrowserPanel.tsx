@@ -1,4 +1,5 @@
 import { BrowserTab as BrowserTabFace, type BrowserTabSummary } from "./BrowserTab";
+import { DetachedBrowserTitlebar } from "../shell/DetachedBrowserTitlebar";
 export type { BrowserTabSummary } from "./BrowserTab";
 import { translateApp, useI18n } from "../i18n";
 import { BrowserNavigationButton } from "./BrowserNavigationButton";
@@ -19,7 +20,6 @@ import {
   Minus,
   Network,
   PanelRight,
-  Pin,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -172,9 +172,10 @@ const parseOriginSafe = (url: string): string | null => {
 const isDetachedBrowserWindow = (): boolean => {
   const nav = window.__MINICODE_RUNTIME__?.initialNavigation as {
     detached?: boolean;
+    detachedKind?: string;
     sourceWindowInstanceId?: string;
   } | undefined;
-  return Boolean(nav?.detached || nav?.sourceWindowInstanceId);
+  return Boolean((nav?.detached || nav?.sourceWindowInstanceId) && (!nav.detachedKind || nav.detachedKind === "browser"));
 };
 
 type InspectorKind = "console" | "network";
@@ -542,7 +543,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [tabs, setRenderedTabs] = useState<BrowserTab[]>(() => [blankTab()]);
   const [activeId, setActiveId] = useState(() => tabs[0].id);
   const [blockedAudioOrigins, setBlockedAudioOrigins] = useState<Set<string>>(() => new Set());
-  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const isTabAudioMuted = useCallback((tab: BrowserTab): boolean => {
     if (tab.isSuspended) return false;
     if (typeof tab.audioMuted === "boolean") return tab.audioMuted;
@@ -2104,48 +2104,24 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     });
   }, [closeTab, removeClosedTab]);
 
-  const restoreDetachedTab = useCallback((tab: BrowserTab) => {
-    const controls = desktop()?.windowControls as {
-      restoreDetachedTarget?: (payload: {
-        viewId?: string;
-        url?: string;
-        conversationId?: string;
-        closeWindow?: boolean;
-      }) => Promise<{ restored?: boolean; transferred?: boolean } | void>;
-    } | undefined;
-    const restore = controls?.restoreDetachedTarget;
-    if (!restore || tab.isSuspended || !tab.url) return;
+  const restoreDetachedTab = useCallback(async (tab: BrowserTab) => {
+    const restore = desktop()?.windowControls?.restoreDetachedTarget;
+    if (!restore || tab.isSuspended || !tab.url) return false;
+    const owner = ownerRef.current;
     const shouldCloseWindow = tabsRef.current.length <= 1;
-    void Promise.resolve(restore({
+    const result = await restore({
       viewId: tab.id,
       url: tab.url,
-      conversationId: ownerRef.current || undefined,
+      conversationId: owner || undefined,
       closeWindow: shouldCloseWindow,
-    })).then((result) => {
-      if (!result || result.restored === false) {
-        pushToast(locale === "en-US" ? "Unable to move tab back to sidebar." : "无法将标签页移回侧栏。", "error");
-        return;
-      }
-      if (!shouldCloseWindow) {
-        if (result.transferred) removeClosedTab(tab.id);
-        else void closeTab(tab.id);
-      }
-    }).catch((error) => {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
     });
-  }, [closeTab, locale, removeClosedTab]);
-
-  const handleToggleAlwaysOnTop = useCallback(async () => {
-    const setPin = desktop()?.windowControls?.setAlwaysOnTop;
-    if (typeof setPin !== "function") return;
-    const desired = !alwaysOnTop;
-    try {
-      const confirmed = await Promise.resolve(setPin(desired));
-      setAlwaysOnTop(typeof confirmed === "boolean" ? confirmed : desired);
-    } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
+    if (!result?.restored) return false;
+    if (!shouldCloseWindow && owner === ownerRef.current) {
+      if (result.transferred) removeClosedTab(tab.id);
+      else return closeTab(tab.id);
     }
-  }, [alwaysOnTop]);
+    return true;
+  }, [closeTab, removeClosedTab]);
 
   useEffect(() => {
     const owner = ownerRef.current || conversationId || "__global__";
@@ -2514,10 +2490,18 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     );
   }
 
+  const titlebar = isDetachedBrowserWindow() && (
+    <DetachedBrowserTitlebar
+      title={activeTab.title || activeTab.url || t("浏览器")}
+      restore={browserHydrated && !activeTab.isSuspended && activeTab.url && desktop()?.windowControls?.restoreDetachedTarget
+        ? () => restoreDetachedTab(activeTab) : undefined}
+    />
+  );
+
   if (!conversationId) {
     return (
       <div className="mc-browser-panel">
-
+        {titlebar}
         <div className="mc-browser-surface" data-empty="true">
           <div className="mc-browser-empty" role="status" tabIndex={0}>
             <Globe2 size={24} strokeWidth={1.8} aria-hidden="true" />
@@ -2535,7 +2519,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   if (!browserHydrated) {
     return (
       <div className="mc-browser-panel">
-
+        {titlebar}
         <div className="mc-browser-surface">
           <div className="mc-browser-empty" role="status">
             <LoaderCircle className="mc-browser-spin" size={24} />
@@ -2551,6 +2535,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       if (!(event.ctrlKey || event.metaKey) || !activeTab.url) return;
         if (matchesShortcut(event.nativeEvent, useAppStore.getState().shortcutBindings.find)) { event.preventDefault(); event.stopPropagation(); window.dispatchEvent(new CustomEvent("browser:find", { detail: activeTab.id })); }
     }}>
+      {titlebar}
       {!externalTabs && <div className="mc-browser-tabs" role="tablist" aria-label={t("浏览器标签页")} onKeyDown={navigateTabList}>
         <div className="mc-browser-tabs-scroll">
           {tabs.map(tab => {
@@ -2595,7 +2580,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         if (!targetTab) return null;
         const detachedWindow = isDetachedBrowserWindow();
         const canDetach = Boolean(!detachedWindow && !targetTab.isSuspended && targetTab.url && /^https?:\/\//i.test(targetTab.url) && desktop()?.windowControls?.detachTarget);
-        const canRestore = Boolean(detachedWindow && !targetTab.isSuspended && targetTab.url && (desktop()?.windowControls as { restoreDetachedTarget?: unknown } | undefined)?.restoreDetachedTarget);
+        const canRestore = Boolean(detachedWindow && !targetTab.isSuspended && targetTab.url && desktop()?.windowControls?.restoreDetachedTarget);
         const targetMuted = isTabAudioMuted(targetTab);
         return (
           <ContextMenu
@@ -2611,9 +2596,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
                 onClick: () => { void toggleTabAudioMute(targetTab.id); },
               }] : []),
               ...(canRestore ? [{
-                label: locale === "en-US" ? "Move to sidebar" : "移回侧栏",
+                label: locale === "en-US" ? "Restore to main window" : "还原到主窗口",
                 icon: <PanelRight size={15} />,
-                onClick: () => { restoreDetachedTab(targetTab); },
+                onClick: () => {
+                  void restoreDetachedTab(targetTab).catch(() => false).then(restored => {
+                    if (!restored) pushToast(locale === "en-US" ? "Couldn’t return this tab to the main window" : "无法将此标签页移回主窗口", "error");
+                  });
+                },
               }] : []),
               ...(canDetach ? [{
                 label: t("在新窗口中打开"),
@@ -2746,36 +2735,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             </div>
           )}
         </form>
-        {isDetachedBrowserWindow() && typeof desktop()?.windowControls?.setAlwaysOnTop === "function" && (
-          <button
-            type="button"
-            className="mc-browser-always-on-top"
-            data-browser-always-on-top="true"
-            aria-pressed={alwaysOnTop}
-            aria-label={alwaysOnTop
-              ? (locale === "en-US" ? "Unpin window from top" : "取消窗口置顶")
-              : (locale === "en-US" ? "Keep window on top" : "窗口置顶")}
-            title={alwaysOnTop
-              ? (locale === "en-US" ? "Unpin window from top" : "取消窗口置顶")
-              : (locale === "en-US" ? "Keep window on top" : "窗口置顶")}
-            onClick={() => void handleToggleAlwaysOnTop()}
-          >
-            <Pin size={15} />
-          </button>
-        )}
-        {isDetachedBrowserWindow() && activeTab.url && typeof (desktop()?.windowControls as { restoreDetachedTarget?: unknown } | undefined)?.restoreDetachedTarget === "function" && (
-          <button
-            type="button"
-            className="mc-browser-move-to-sidebar"
-            data-browser-move-to-sidebar="true"
-            aria-label={locale === "en-US" ? "Move to sidebar" : "移回侧栏"}
-            title={locale === "en-US" ? "Move to sidebar" : "移回侧栏"}
-            onClick={() => restoreDetachedTab(activeTab)}
-          >
-            <PanelRight size={15} />
-            <span>{locale === "en-US" ? "Move to sidebar" : "移回侧栏"}</span>
-          </button>
-        )}
         <BrowserDownloadsControl onPopoverChange={schedulePopoverBounds} />
         <BrowserCuaPipControl conversationId={conversationId} onPopoverChange={schedulePopoverBounds} />
         <Tip content={moreMenu ? null : t("浏览器选项")} side="bottom">
