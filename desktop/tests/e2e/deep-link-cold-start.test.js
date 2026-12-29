@@ -8,9 +8,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { externalPeerEnvironment } = require("../support/test-peer-env");
+const { externalPeerEnvironment } = require("../support/external-peer");
 
-test("real Electron cold argv, late subscription, ack and responsive cleanup", { timeout: 60000 }, async () => {
+test("real Electron cold argv, late subscription, ack and responsive cleanup", { timeout: 60000 }, async t => {
   const peer = await externalPeerEnvironment();
   let receive;
   const stages = [];
@@ -93,8 +93,13 @@ test("real Electron cold argv, late subscription, ack and responsive cleanup", {
     }
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
   const origin = `http://127.0.0.1:${server.address().port}`;
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-cold-link-oracle-"));
+  t.after(() => fs.rmSync(userData, { recursive: true, force: true, maxRetries: 3 }));
   const env = { ...process.env, ...peer.env, MINICODE_USER_DATA_DIR: userData, MINICODE_SKIP_BACKEND: "1", MINICODE_API_BASE_URL: origin, MINICODE_WS_BASE_URL: origin.replace("http:", "ws:"), MINICODE_FRONTEND_URL: origin, MINICODE_BACKEND_STARTUP_TIMEOUT_MS: "10000" };
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawn(require("electron"), [desktopRoot, "minicode://conversation/cold-oracle"], { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -122,12 +127,11 @@ test("real Electron cold argv, late subscription, ack and responsive cleanup", {
     console.log(JSON.stringify({ electronColdArgvReceipt: result, stages, exit, userData }));
   } finally {
     clearTimeout(timer);
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.signalCode === null && child.pid) {
       if (process.platform === "win32") {
         await new Promise((resolve) => spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).once("close", resolve));
       } else { child.kill("SIGKILL"); }
+      await exited;
     }
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
   }
 });

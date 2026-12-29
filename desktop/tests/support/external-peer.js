@@ -1,5 +1,6 @@
 "use strict";
 const net = require("node:net");
+const os = require("node:os");
 const crypto = require("node:crypto");
 const { hostContractFingerprint } = require("../../backend-host-contract");
 
@@ -14,8 +15,10 @@ async function availablePort() {
 async function externalPeerEnvironment() {
   const endpoint = `http://127.0.0.1:${await availablePort()}`;
   const token = crypto.randomBytes(32).toString("hex");
-  return { env: { MINICODE_EMBEDDED_BROWSER_ENDPOINT: endpoint, MINICODE_EMBEDDED_BROWSER_TOKEN: token },
-    fingerprint: hostContractFingerprint(endpoint, token) };
+  const env = { MINICODE_EMBEDDED_BROWSER_ENDPOINT: endpoint, MINICODE_EMBEDDED_BROWSER_TOKEN: token };
+  // On macOS Chromium chooses the singleton socket directory separately from Node.
+  if (process.platform === "darwin") env.MAC_CHROMIUM_TMPDIR = os.tmpdir();
+  return { env, fingerprint: hostContractFingerprint(endpoint, token) };
 }
 
 module.exports = { availablePort, externalPeerEnvironment };
