@@ -87,7 +87,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-describe("file mode projection chain", () => {
+describe("Git actions and terminal output", () => {
   it("surfaces Git action errors and unlocks the same button for a retry", async () => {
     vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({
       type: "command.result", command: "diff.git_stage_file", level: "error", message: "index.lock exists",
