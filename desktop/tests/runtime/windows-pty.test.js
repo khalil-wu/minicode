@@ -1,5 +1,5 @@
 "use strict";
-const { desktopRoot, requireDesktop } = require("../support/desktop");
+const { desktopRoot, fixturesRoot, requireDesktop } = require("../support/desktop");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -100,7 +100,7 @@ function transportFixture() {
   if (fixture) return fixture;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-pty-owner-fixture-"));
   fixture = path.join(directory, "owner.exe");
-  const source = path.join(desktopRoot, "test-fixtures", "windows-pty-owner.cs");
+  const source = path.join(fixturesRoot, "windows-pty-owner.cs");
   const command = `$ProgressPreference = 'SilentlyContinue'; Add-Type -Path '${source.replaceAll("'", "''")}' -OutputAssembly '${fixture.replaceAll("'", "''")}' -OutputType ConsoleApplication`;
   execFileSync(path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")], { windowsHide: true });
   return fixture;

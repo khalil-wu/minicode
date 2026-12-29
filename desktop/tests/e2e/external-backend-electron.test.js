@@ -1,5 +1,5 @@
 "use strict";
-const { desktopRoot } = require("../support/desktop");
+const { desktopRoot, fixturesRoot } = require("../support/desktop");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -204,7 +204,7 @@ require(${JSON.stringify(path.join(desktopRoot, "main.js"))});
     PYTHONPATH:[projectRoot, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter), PYTHONUTF8:"1", PYTHONIOENCODING:"utf-8"};
   delete env.ELECTRON_RUN_AS_NODE;
   const backend = spawn(process.env.MINICODE_PYTHON || (process.platform === "win32" ? "python" : "python3"),
-    ["-u", path.join(desktopRoot, "fixtures", "external_backend_oracle.py")], {cwd:workspace, env, windowsHide:true, stdio:["ignore", "pipe", "pipe"]});
+    ["-u", path.join(fixturesRoot, "external_backend_oracle.py")], {cwd:workspace, env, windowsHide:true, stdio:["ignore", "pipe", "pipe"]});
   const backendOutput = captureOutput(backend);
   let desktop, desktopOutput = () => "";
   const request = async resource => {
