@@ -2206,7 +2206,6 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
 
 const resizeHandleStyle: React.CSSProperties = {
   position: "absolute",
-  top: 0,
   bottom: 0,
   // The document overlay is anchored to this centered separator.
   left: 0,
