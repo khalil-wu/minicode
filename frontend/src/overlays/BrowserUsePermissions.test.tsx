@@ -6,7 +6,7 @@ import { useAppStore } from "../stores";
 import type { BrowserUseSettings, BrowserUseSettingsMutation } from "../desktop/runtime";
 import { BrowserUsePermissions } from "./BrowserUsePermissions";
 
-const validateOrigin = vi.hoisted(() => vi.fn<(origin: string) => Promise<string | null>>());
+const validateOrigin = vi.hoisted(() => vi.fn<(origin: string) => Promise<string | null> | undefined>());
 vi.mock("../desktop/runtime", () => ({ embeddedBrowserValidateUseOrigin: validateOrigin, desktop: () => null }));
 
 let resize: (width: number) => void;
@@ -119,7 +119,7 @@ describe("Browser Use permission preferences and exceptions", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "添加", exact: true }));
     expect((await screen.findByRole("alert")).textContent).toContain("Native permission write failed");
     expect(screen.getByRole("dialog")).toBe(dialog);
-    expect(onChange).toHaveBeenLastCalledWith({ operation: "site", origin: "https://*.example.com", values: { ...values, origin: "block", upload: "allow" } });
+    expect(onChange).toHaveBeenLastCalledWith({ operation: "site", origin: "https://*.example.com", values: { origin: "block", upload: "allow" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "添加", exact: true }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
@@ -137,10 +137,10 @@ describe("Browser Use permission preferences and exceptions", () => {
     await act(async () => oldReply(null));
     expect(origin.getAttribute("aria-invalid")).toBe("false");
     fireEvent.click(within(dialog).getByRole("button", { name: "添加", exact: true }));
-    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ operation: "site", origin: "https://new.example", values: { ...values, origin: "block" } }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ operation: "site", origin: "https://new.example", values: { origin: "block" } }));
   });
 
-  it("allows all-default values to clear an existing exception and keeps an invalid origin uncommitted", async () => {
+  it("keeps untouched permissions when adding a second in-app rule and rejects an all-default submission", async () => {
     const { onChange } = show(browserUseSettings({ sites: [{ origin: "https://existing.example", values: { ...values, download: "block" } }] }));
     const dialog = addDialog();
     validateOrigin.mockResolvedValueOnce(null).mockResolvedValueOnce("https://existing.example");
@@ -151,9 +151,93 @@ describe("Browser Use permission preferences and exceptions", () => {
     expect(within(dialog).getByRole("button", { name: "添加", exact: true })).toHaveProperty("disabled", true);
     expect(onChange).not.toHaveBeenCalled();
     fireEvent.change(origin, { target: { value: "https://existing.example/" } });
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "添加", exact: true })).toHaveProperty("disabled", false));
+    await within(dialog).findByRole("status");
+    expect(within(dialog).getByRole("button", { name: "添加", exact: true })).toHaveProperty("disabled", true);
+    fireEvent.submit(origin.closest("form")!);
+    expect(onChange).not.toHaveBeenCalled();
+    choose("网站的浏览权限", "需要批准");
     fireEvent.click(within(dialog).getByRole("button", { name: "添加", exact: true }));
-    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ operation: "site", origin: "https://existing.example", values }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ operation: "site", origin: "https://existing.example", values: { origin: "ask" } }));
+  });
+
+  it("allows the Chrome form to clear visible custom decisions using all-default values", async () => {
+    const onChange = vi.fn(async (_mutation: BrowserUseSettingsMutation) => {});
+    const origin = "https://existing.example";
+    const settings = browserUseSettings({ sites: [{ origin, values: { ...values, download: "block", fullCdp: "block" } }] });
+    render(<BrowserUsePermissions backend="chrome" settings={settings} active saving={false} onChange={onChange} />);
+    const dialog = addDialog();
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "网站" }), { target: { value: origin } });
+    const add = within(dialog).getByRole("button", { name: "添加", exact: true });
+    await waitFor(() => expect(add).toHaveProperty("disabled", false));
+    fireEvent.click(add);
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ operation: "site", origin, values: { download: "default" } }));
+  });
+
+  it("requires a current privileged validation even if the same address was validated before", async () => {
+    const { onChange } = show();
+    const dialog = addDialog();
+    const origin = within(dialog).getByRole("textbox", { name: "网站" });
+    const commit = () => fireEvent.submit(origin.closest("form")!);
+    const address = "https://known.example";
+    fireEvent.change(origin, { target: { value: address } });
+    await within(dialog).findByRole("status");
+    choose("网站的浏览权限", "阻止");
+    fireEvent.change(origin, { target: { value: "" } });
+    commit();
+    let reject!: (error: Error) => void;
+    validateOrigin.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    fireEvent.change(origin, { target: { value: address } });
+    commit();
+    expect(onChange).not.toHaveBeenCalled();
+    await act(async () => reject(new Error("validation unavailable")));
+    expect(within(dialog).getByRole("alert").textContent).toBe("无法加载网站权限");
+    commit();
+    expect(onChange).not.toHaveBeenCalled();
+    validateOrigin.mockReturnValueOnce(undefined);
+    fireEvent.change(origin, { target: { value: "https://other.example" } });
+    await within(dialog).findByRole("alert");
+    commit();
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.change(origin, { target: { value: address } });
+    const add = within(dialog).getByRole("button", { name: "添加", exact: true });
+    await waitFor(() => expect(add).toHaveProperty("disabled", false));
+    commit();
+    await waitFor(() => expect(onChange.mock.calls).toEqual([[{ operation: "site", origin: address, values: { origin: "block" } }]]));
+  });
+
+  it("ignores duplicate submits and a late completion after the dialog owner unmounts", async () => {
+    let done!: () => void;
+    const onChange = vi.fn(() => new Promise<void>(resolve => { done = resolve; }));
+    const settings = browserUseSettings();
+    const view = (active: boolean) => <BrowserUsePermissions active={active} settings={settings} saving={false} onChange={onChange} />;
+    const { rerender } = render(view(true));
+    const dialog = addDialog();
+    const input = within(dialog).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "https://a.example" } });
+    await within(dialog).findByRole("status");
+    choose("网站的浏览权限", "阻止");
+    fireEvent.submit(input.closest("form")!);
+    fireEvent.submit(input.closest("form")!);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    rerender(view(false));
+    rerender(view(true));
+    const next = addDialog();
+    await act(async () => done());
+    expect(screen.getByRole("dialog")).toBe(next);
+  });
+
+  it("rechecks management when an open confirmation is submitted", () => {
+    const site = { origin: "https://a.example", values: { ...values, origin: "block" as const } };
+    const { rerender, onChange } = show(browserUseSettings({ sites: [site] }));
+    fireEvent.click(screen.getByRole("button", { name: "移除 https://a.example 的自定义权限" }));
+    const dialog = screen.getByRole("dialog");
+    rerender(<BrowserUsePermissions active settings={browserUseSettings({ sites: [{ ...site, managed: true }] })} saving={false} onChange={onChange} />);
+    const remove = within(dialog).getByRole("button", { name: "移除", exact: true });
+    expect(remove).toHaveProperty("disabled", true);
+    fireEvent.submit(remove.closest("form")!);
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("removes only the selected exception and retains the confirmation when the write fails", async () => {
