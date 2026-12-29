@@ -134,15 +134,20 @@ async function verifyBrowserExtensionEntrypoints(root) {
   return entries;
 }
 
-async function prepareSignatureVerification(snapshot, node, env, buildRoot, signal) {
-  const pin = production.signatureVerification;
+async function readPinnedLock(snapshot, node, env, signal, pin) {
   const lock = await fs.readFile(path.join(snapshot, pin.lockfile));
-  if (sha256(lock) !== pin.lockfileSHA256) throw new Error("Original signature dependency lockfile differs.");
+  if (sha256(lock) !== pin.lockfileSHA256) throw new Error("Original VS Code dependency lockfile differs.");
   // Read the pinned lock with the original pnpm parser. The original distro
   // dependency consumer, not a separate server dependency loader, packages it.
   const { stdout } = await execute(node, ["--input-type=module", "-e",
-    "import fs from 'node:fs'; import {parsePnpmLockfile} from './build/lib/pnpmLock.ts'; console.log(JSON.stringify(parsePnpmLockfile(fs.readFileSync(process.argv[1], 'utf8'))));", pin.lockfile], { cwd: snapshot, env });
-  const parsed = JSON.parse(stdout), key = `${pin.packageName}@${pin.version}`;
+    "import fs from 'node:fs'; import {parsePnpmLockfile} from './build/lib/pnpmLock.ts'; console.log(JSON.stringify(parsePnpmLockfile(fs.readFileSync(process.argv[1], 'utf8'))));", pin.lockfile],
+  { cwd: snapshot, env, signal, maxBuffer: 8 * 1024 * 1024 });
+  return JSON.parse(stdout);
+}
+
+async function prepareSignatureVerification(snapshot, node, env, buildRoot, signal) {
+  const pin = production.signatureVerification;
+  const parsed = await readPinnedLock(snapshot, node, env, signal, pin), key = `${pin.packageName}@${pin.version}`;
   const nativeName = `${pin.packageName}-${process.platform}-${process.arch}`;
   const nativeVersion = parsed.snapshots[key]?.optionalDependencies?.[nativeName];
   if (!nativeVersion) throw new Error("Original signature verifier does not support this platform.");
@@ -488,7 +493,7 @@ async function buildProductionArtifact(sourceRoot, node, buildRoot, tmp, signal)
   const mixin = path.join(snapshot, ".build/distro/mixin/minicode"); await fs.mkdir(mixin, { recursive: true });
   const mixedProduct = { ...original, ...gallery, builtInExtensions: undefined };
   await fs.writeFile(path.join(mixin, "product.json"), JSON.stringify(mixedProduct, null, 2) + "\n", { flag: "wx" });
-  let mixedProductHash, signatureVerification;
+  let mixedProductHash, signatureVerification, nativeOutputs;
   const started = Date.now();
   try {
     env.VSCODE_QUALITY = "minicode";
@@ -499,6 +504,10 @@ async function buildProductionArtifact(sourceRoot, node, buildRoot, tmp, signal)
       throw new Error("Original product mixin did not preserve the fixed built-in extensions.");
     }
     signatureVerification = await prepareSignatureVerification(snapshot, node, env, buildRoot, signal);
+    if (process.platform === "darwin" && process.arch === "arm64") {
+      nativeOutputs = await require("./rebuild-vscode-mac-native").rebuildMacWorkbench(buildRoot, node, env, signal,
+        pin => readPinnedLock(snapshot, node, env, signal, pin), runProductionCommand);
+    }
     // The REH web bundler includes every manifest with a browser entry in its
     // original built-in web registry. Build those entries with the original
     // browser task before REH's vsce packaging collects their dist directories.
@@ -525,6 +534,10 @@ async function buildProductionArtifact(sourceRoot, node, buildRoot, tmp, signal)
     originalProductSHA256: sha256(originalProduct), mixedProductSHA256: mixedProductHash,
     facadeModule: production.facadeModule, signatureVerificationSHA256: sha256(JSON.stringify(production.signatureVerification)), signatureVerification,
     browserExtensionEntries: await verifyBrowserExtensionEntrypoints(artifact), files: await productionArtifactFiles(artifact) };
+  if (nativeOutputs) {
+    require("./rebuild-vscode-mac-native").verifyMacWorkbenchOutputs(receipt.files, nativeOutputs);
+    require("./release-identity").verifyMacWorkbenchBuildPaths(artifact);
+  }
   receipt.browserExtensionEntriesSHA256 = sha256(JSON.stringify(receipt.browserExtensionEntries));
   receipt.artifactSHA256 = sha256(JSON.stringify(receipt.files));
   await fs.writeFile(path.join(artifact, production.receiptFile), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
@@ -613,5 +626,5 @@ if (require.main === module) {
     .finally(() => { for (const signal of signals) process.off(signal, cancel); });
 }
 
-module.exports = { prepare, prepareProduction, withProductionWorkspace, runProductionCommand, withWorkbenchConfigurationDefaults, withLegacyDraftRecoveryPatch,
+module.exports = { prepare, prepareProduction, withProductionWorkspace, runProductionCommand, readPinnedLock, withWorkbenchConfigurationDefaults, withLegacyDraftRecoveryPatch,
   withWorkbenchFacadeExports, productionArtifactFiles, verifyBrowserExtensionEntrypoints, installProductionArtifact, resolveBuildNodeExecutable, resolveProductionTemporaryRoot };
