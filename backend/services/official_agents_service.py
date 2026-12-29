@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass, field
 import hashlib
 import inspect
 import json
@@ -305,6 +306,14 @@ def _authorization_url(value: Any, provider: str) -> str:
     return value
 
 
+@dataclass
+class _ConnectionSessions:
+    # A new permission scope starts whenever login, account or executable
+    # changes retire the connection's sessions, even between two turns.
+    approval_scope: str = field(default_factory=lambda: uuid.uuid4().hex)
+    stops: set[Callable] = field(default_factory=set)
+
+
 class OfficialAgentsService:
     def __init__(self, *, state_dir: Path | None = None, client_factory: Callable | None = None):
         self.state_dir = Path(state_dir) if state_dir is not None else STATE_ROOT / ".minicode"
@@ -322,7 +331,7 @@ class OfficialAgentsService:
         self._uninstall_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._uninstalling_connections: dict[str, int] = {}
         self._uninstalling_runtimes: dict[tuple[str, str], dict[str, Any]] = {}
-        self._sessions: dict[str, set[Callable]] = {}
+        self._sessions: dict[str, _ConnectionSessions] = {}
         self._quota_semaphore = asyncio.Semaphore(_QUOTA_MAX_CONCURRENCY)
         self._closed = False
         self._registry = None
@@ -1176,9 +1185,14 @@ class OfficialAgentsService:
             or self._matches_uninstalling_runtime(row)
         ):
             raise OfficialAgentError("官方智能体连接正在更新，请稍后重试。", 409)
-        stops = self._sessions.setdefault(connection_id, set())
-        stops.add(stop)
-        return lambda: stops.discard(stop)
+        group = self._sessions.get(connection_id)
+        if group is None:
+            group = self._sessions[connection_id] = _ConnectionSessions()
+        group.stops.add(stop)
+        return lambda: group.stops.discard(stop)
+
+    def session_approval_scope(self, connection_id: str) -> str:
+        return self._sessions[connection_id].approval_scope
 
     async def _invalidate_codex_pool(self, connection_id: str) -> None:
         from backend.official_agents.codex_pool import default_codex_pool
@@ -1188,7 +1202,10 @@ class OfficialAgentsService:
         await pool.invalidate(str(self.state_dir / "official-agents" / "codex" / connection_id))
 
     async def _stop_sessions(self, connection_id: str) -> None:
-        for stop in tuple(self._sessions.get(connection_id, ())):
+        group = self._sessions.get(connection_id)
+        if group is None:
+            return
+        for stop in tuple(group.stops):
             result = stop()
             if inspect.isawaitable(result):
                 await result

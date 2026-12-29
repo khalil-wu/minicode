@@ -34,6 +34,35 @@ async def test_concurrent_approval_cancel_owners_share_one_request_claim():
 
 
 @pytest.mark.asyncio
+async def test_interrupt_during_cached_notification_cleans_up_without_a_waiter():
+    host = ApprovalHost()
+    sent = asyncio.Event()
+
+    async def blocked_send(event):
+        host.events.append(event)
+        sent.set()
+        await asyncio.Event().wait()
+
+    host.send_event = blocked_send
+    payload = {"type": "control_request", "request_id": "cached", "conversation_id": "owned",
+        "request": {"subtype": "can_use_tool", "tool_name": "sample", "input": {}}}
+    host.turn_wait_state.pending_approval_payloads["cached"] = payload
+    host.turn_wait_state.pending_approval_inputs["cached"] = {}
+    host._mark_session_approved("sample", {}, payload=payload)
+    task = asyncio.create_task(host.approval_handler("cached"))
+    try:
+        await asyncio.wait_for(sent.wait(), 2)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert [event.data["reason"] for event in host.events] == ["session_approved"]
+    assert host.turn_wait_state.waiter_ids() == set()
+    assert not host.turn_wait_state.pending_approval_inputs
+    assert not host.turn_wait_state.approval_notification_claims
+
+
+@pytest.mark.asyncio
 async def test_approval_notification_retention_tracks_live_requests_only():
     host = ApprovalHost()
     for index in range(128):

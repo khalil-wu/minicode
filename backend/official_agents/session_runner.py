@@ -11,6 +11,7 @@ from typing import Any
 import uuid
 
 from backend.agent.execution_journal import execution_journal_owner, turn_input_consumption_id, turn_user_prompt_id
+from backend.agent.final_tool_request import canonical_tool_request_digest
 from backend.agent.message import AgentEvent
 from backend.agent.runtime import default_runtime
 from backend.agent.turn_state import AgentTurnState
@@ -251,7 +252,15 @@ async def run_official_conversation(host, *, conversation_id, binding, prompt, m
         elif conversation.permission_mode == "plan":
             return {"action": "reject", "guidance": "Plan mode allows no changes or commands."}
         else:
-            event = AgentEvent.approval_request(request_id, tool_name, args, source_agent=binding["provider"])
+            # A remembered tool decision belongs to this account and binding,
+            # not to equal arguments from a replacement connection.
+            digest = canonical_tool_request_digest(tool_name, {
+                "store_id": store_id, "conversation_id": conversation_id,
+                "provider": binding["provider"], "connection_id": binding["connection_id"],
+                "scope": approval_scope, "input": args,
+            })
+            event = AgentEvent.approval_request(request_id, tool_name, args,
+                source_agent=binding["provider"], request_digest=digest)
         try:
             await emit(event)
             return await host.approval_handler(request_id)
@@ -349,6 +358,7 @@ async def run_official_conversation(host, *, conversation_id, binding, prompt, m
         # Registration checks the latest connection state. Keep it adjacent to
         # task creation so logout/disable cannot miss a not-yet-started driver.
         unregister = service.register_session(binding["connection_id"], stop, catalog_owner=spec.get("catalog_owner"))
+        approval_scope = service.session_approval_scope(binding["connection_id"])
         driver_task = asyncio.create_task(run_official_turn(spec, prompt=native_prompt, model=binding.get("model", ""),
             session_id=native_session_id, emit=emit, approve=approve, save_session=save_session))
         if cancel_event is not None:
