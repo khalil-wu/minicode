@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+import asyncio
+import os
+from contextlib import contextmanager
+from pathlib import Path
+
+from backend.config import PermissionSettings
+from backend.permissions.checker import PermissionChecker
+from backend.permissions.context import PermissionContext, ToolExecutionContext
+from backend.sandbox import SandboxPolicy
+from backend.tools.list_files import ListFilesTool
+
+
+def context_for(root: Path) -> ToolExecutionContext:
+    return ToolExecutionContext(
+        permission=PermissionContext(mode="bypass", workspace_root=root),
+        workspace_root=root, permission_checker=PermissionChecker(PermissionSettings(), root),
+        sandbox_policy=SandboxPolicy.bypass(),
+    )
+
+
+def test_recursive_listing_stops_before_opening_the_unrequested_subtree(tmp_path, monkeypatch):
+    (tmp_path / "a.txt").write_text("a")
+    expensive = tmp_path / "z-tree"
+    expensive.mkdir()
+    (expensive / "child.txt").write_text("child")
+    original = os.scandir
+    @contextmanager
+    def guarded(path):
+        assert Path(path) != expensive, "limit must stop before traversing the tail"
+        with original(path) as entries:
+            yield iter(sorted(entries, key=lambda entry: entry.name))
+    monkeypatch.setattr(os, "scandir", guarded)
+    result = asyncio.run(ListFilesTool().execute({"path": ".", "recursive": True, "limit": 1}, context_for(tmp_path)))
+    assert not result.is_error, result.content
+    assert "a.txt" in result.content
+    assert "child.txt" not in result.content
+    assert "limit was reached" in result.content
+
+
+def test_model_visible_listing_contract_has_the_executed_options():
+    properties = ListFilesTool().model_schema().parameters["properties"]
+    assert "recursive" in properties and "directory" in properties
+
+
+def test_listing_applies_allowlist_even_when_the_configured_denylist_is_empty(tmp_path):
+    (tmp_path / "allowed.txt").write_text("allowed")
+    (tmp_path / "private.txt").write_text("private")
+    context = ToolExecutionContext(
+        permission=PermissionContext(mode="confirm", workspace_root=tmp_path),
+        workspace_root=tmp_path,
+        permission_checker=PermissionChecker(PermissionSettings(path_denylist=[], path_allowlist=["allowed.txt"]), tmp_path),
+    )
+    result = asyncio.run(ListFilesTool().execute({"path": "."}, context))
+    assert not result.is_error, result.content
+    assert "allowed.txt" in result.content
+    assert "private.txt" not in result.content
+
+
+def test_recursive_listing_does_not_open_a_directory_after_it_fills_the_limit(tmp_path, monkeypatch):
+    branch = tmp_path / "branch"
+    branch.mkdir()
+    (branch / "unrequested.txt").write_text("unrequested")
+    original = os.scandir
+    def guarded(path):
+        assert Path(path) != branch, "returning the directory itself must not open its descendants after the limit"
+        return original(path)
+    monkeypatch.setattr(os, "scandir", guarded)
+    result = asyncio.run(ListFilesTool().execute({"path": ".", "recursive": True, "limit": 1}, context_for(tmp_path)))
+    assert not result.is_error, result.content
+    assert "branch/" in result.content
+    assert "unrequested.txt" not in result.content

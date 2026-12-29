@@ -1,4 +1,6 @@
-backend/tests/regressions/test_history_accounting_and_replay_publication.py
+backend/tests/context/test_history_token_accounting.py
+backend/tests/conversations/test_concurrent_history_projection.py
+backend/tests/ws/test_replay_and_terminal_publication.py
 backend/tests/protocol/test_projection_log.py
 backend/tests/compaction/test_native_compaction.py
 backend/tests/code_execution/test_code_execution.py

@@ -10,7 +10,7 @@ import pytest
 
 from backend.environments import EnvironmentManager, ExecutorClosed
 
-PEER = Path(__file__).parents[1] / "fixtures" / "_environments_stdio_peer.py"
+PEER = Path(__file__).parents[1] / "fixtures" / "environments_stdio_peer.py"
 
 
 @pytest.mark.asyncio
