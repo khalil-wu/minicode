@@ -1,3 +1,23 @@
+/* Codex 49173 webview c1686baad7bb.css, @keyframes shake.
+   Keep its transform independent of the draggable card's translate. */
+@keyframes mc-browser-comment-shake {
+  0%, to { transform: translate(0) rotate(0); }
+  12% { transform: translate(6px) rotate(.75deg); }
+  26% { transform: translate(-12px) rotate(-1.5deg); }
+  40% { transform: translate(16px) rotate(2deg); }
+  54% { transform: translate(-16px) rotate(-2deg); }
+  68% { transform: translate(12px) rotate(1.5deg); }
+  82% { transform: translate(-6px) rotate(-.75deg); }
+}
+
+.mc-browser-comment-backdrop {
+  position: absolute;
+  z-index: 15;
+  background: transparent;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
 /* Codex 49173 nFeD.s, source 7132d46ae795 and 9bb8457dc0e4. */
 .mc-browser-comment-editor {
   position: absolute;

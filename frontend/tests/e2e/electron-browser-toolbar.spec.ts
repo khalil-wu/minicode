@@ -1017,7 +1017,43 @@ test("toolbar clicks open the anchored editor immediately and cancellation stays
     await expect(card.getByRole("spinbutton", { name: "宽度", exact: true })).toHaveValue("145");
     await adjust.click();
     await expect(input).toHaveValue(note);
+    const backdrop = page.locator(".mc-browser-comment-backdrop");
+    const cover = (await backdrop.boundingBox())!;
+    expect(cover.x).toBe(frame.x);
+    expect(cover.y).toBe(frame.y);
+    expect(cover.width).toBeGreaterThanOrEqual(frame.width - 8);
+    expect(cover.height).toBeGreaterThanOrEqual(frame.height - 8);
+    const outside = () => page.mouse.click(cover.x + 65, cover.y + 80);
+    const beforeShake = (await card.boundingBox())!;
     await input.press("Escape");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue(note);
+    const shake = await card.evaluate(el => {
+      const animation = el.getAnimations()[0];
+      if (!animation) return null;
+      animation.pause();
+      animation.currentTime = 360;
+      const effect = animation.effect as KeyframeEffect;
+      return { duration: effect.getTiming().duration, frames: effect.getKeyframes().map(key => [key.offset, key.transform]) };
+    });
+    expect(shake?.duration).toBe(900);
+    expect(shake?.frames.map(key => key[0])).toEqual([0, .12, .26, .4, .54, .68, .82, 1]);
+    await page.mouse.move(15, 170);
+    await page.screenshot({ path: info.outputPath("card-protected.png"), clip: {
+      x: beforeShake.x - 32, y: beforeShake.y - 20, width: beforeShake.width + 64, height: beforeShake.height + 40,
+    } });
+    await card.evaluate(el => el.getAnimations().forEach(animation => animation.finish()));
+    await expect.poll(() => card.boundingBox()).toEqual(beforeShake);
+    await input.fill("Edited while protected");
+    await outside();
+    await expect(input).toHaveValue("Edited while protected");
+    await expect(input).toBeFocused();
+    await expect(guest.locator("output")).toHaveText("0");
+    await outside();
+    await verifyPicker();
+    await guest.mouse.click(75, 80);
+    await expect(input).toBeFocused();
+    await outside();
     await verifyPicker();
     await guest.mouse.move(42, 52);
     await guest.mouse.down();
@@ -1049,7 +1085,7 @@ test("toolbar clicks open the anchored editor immediately and cancellation stays
     await expect(trigger).toHaveAttribute("aria-pressed", "false");
     await expect(manual).toBeHidden();
     await expect(guest.locator("output")).toHaveText("0");
-    await writeFile(info.outputPath("actions.json"), JSON.stringify({ before, originalFrame, frame, initial }));
+    await writeFile(info.outputPath("actions.json"), JSON.stringify({ before, originalFrame, frame, initial, cover, beforeShake, shake }));
   } finally {
     await fixture.close();
   }
@@ -1872,6 +1908,13 @@ test("selected browser adjustments share one saved comment and restore the origi
     await color.getByRole("textbox").press("Escape");
     await expect(color).toBeHidden();
     await expect(card).toBeVisible();
+    await action("文本颜色").click();
+    await expect(color).toBeVisible();
+    const backdrop = page.locator(".mc-browser-comment-backdrop");
+    await backdrop.click({ position: { x: 20, y: 20 } });
+    await expect(color).toBeHidden();
+    await expect(card).toBeVisible();
+    expect(await card.evaluate(node => node.style.animation)).toBe("");
     await action("展开padding").click();
     await field("Padding top").fill("7");
     await expect(field("Padding bottom")).toHaveValue("7");

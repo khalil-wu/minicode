@@ -339,6 +339,9 @@ export function BrowserCommentOverlay({
           key={session.sessionId}
           session={session}
           stage={stage}
+          inline={inline}
+          edits={tweaks.state?.edits}
+          saved={savedComments.find(comment => comment.id === session.editCommentId)}
           value={draftText}
           busy={busy !== null}
           canSend={canSubmitToChat}
