@@ -19,7 +19,9 @@ function fixture() {
   for (const method of ["readLocalChatGptAuth", "readAccountInfo", "readAccounts", "readWorkspaceSettings", "publishChatGptRequestProfile", "invalidate", "invalidateWorkspaceSettings", "invalidateQueryCache"]) inputs[method] = async (...args) => { calls.push({ method, args }); return method.startsWith("read") ? { status: "ready", data: null } : method === "publishChatGptRequestProfile" ? true : undefined; };
   const box = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(desktopRoot, "ipc-handlers.js"), "utf8"), { module: box, process, console, require: name => name === "electron" ? { ipcMain: { on() {}, handle: (channel, handler) => handlers.set(channel, handler) } } : requireDesktop(name) });
-  box.exports.init({ getWindowForSender: sender => [main, other].find(win => win.webContents === sender) ?? null, getWindowRecord: () => ({ windowInstanceId: "source-window", remoteHostId: "" }), getAccessInputs: () => inputs });
+  box.exports.init({ getWindowForSender: sender => [main, other].find(win => win.webContents === sender) ?? null,
+    getRemoteDesktop: () => ({ invokes: () => false }),
+    getWindowRecord: win => ({ windowInstanceId: "source-window", remoteHostId: win === other ? "remote" : "" }), getAccessInputs: () => inputs });
   box.exports.registerIpcHandlers();
   let runtime;
   const ipcRenderer = Object.assign(new EventEmitter(), { send() {}, sendSync: () => null, invoke: async (channel, ...args) => handlers.get(channel)(event(main), ...args) });
@@ -30,7 +32,7 @@ function fixture() {
 test("actual preload and guarded main IPC carry only the source account-input projection and exact request arguments", async () => {
   const f = fixture();
   try {
-    assert.deepEqual(Object.keys(f.api).sort(), ["readLocalChatGptAuth", "readAccountInfo", "readAccounts", "readWorkspaceSettings", "publishChatGptRequestProfile", "invalidate", "invalidateWorkspaceSettings", "invalidateQueryCache", "onEvent"].sort());
+    assert.deepEqual(Object.keys(f.api).sort(), ["readLocalChatGptAuth", "readAccountInfo", "readAccounts", "readWorkspaceSettings", "publishChatGptRequestProfile", "invalidate", "invalidateWorkspaceSettings", "invalidateQueryCache", "onEvent", "readBrowserExtensionSettings", "updateBrowserExtensionSettings"].sort());
     await f.api.readLocalChatGptAuth(); await f.api.readAccountInfo(true); await f.api.readAccounts("zh-CN", true);
     await f.api.readWorkspaceSettings({ accountId: "source-account", profile: { kind: "codex", language: "en" } }, true);
     await f.api.publishChatGptRequestProfile({ accountId: "source-account", userId: "source-user", profile: { kind: "chatgpt-browser", language: "en", deviceId: "source-device" } });
@@ -41,6 +43,25 @@ test("actual preload and guarded main IPC carry only the source account-input pr
       assert.throws(() => handler({ ...f.event(f.main), senderFrame: {} }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
       assert.throws(() => handler({ sender: Object.assign(new EventEmitter(), { mainFrame: {} }), senderFrame: {} }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
     }
+  } finally { f.dispose(); }
+});
+
+test("browser settings channels reject remote windows and re-check the local renderer after a pending read", async () => {
+  const f = fixture();
+  try {
+    let calls = 0;
+    const principal = { accountId: "account", userId: "user" };
+    f.inputs.localConnection = {
+      getRequestAuthenticatedPrincipal: async () => { calls++; f.main.webContents.mainFrame = {}; return principal; },
+    };
+    f.inputs.registry = { getMaybeConnection: () => f.inputs.localConnection };
+    for (const method of ["readBrowserExtensionSettings", "updateBrowserExtensionSettings"]) {
+      const result = await f.handlers.get("minicode:accessInputs:" + method)(f.event(f.other), { language: "zh-CN" });
+      assert.deepEqual(result, { status: "unavailable", reason: "connection" });
+    }
+    assert.equal(calls, 0);
+    assert.deepEqual(await f.api.readBrowserExtensionSettings({ language: "zh-CN" }), { status: "unavailable", reason: "identity" });
+    assert.equal(calls, 1);
   } finally { f.dispose(); }
 });
 

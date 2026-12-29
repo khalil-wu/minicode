@@ -304,6 +304,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:accessInputs:readLocalChatGptAuth", "minicode:accessInputs:readAccountInfo", "minicode:accessInputs:readAccounts", "minicode:accessInputs:readWorkspaceSettings",
   "minicode:accessInputs:publishChatGptRequestProfile", "minicode:accessInputs:invalidate", "minicode:accessInputs:invalidateWorkspaceSettings", "minicode:accessInputs:invalidateQueryCache",
   "minicode:accessInputs:subscribe", "minicode:accessInputs:unsubscribe",
+  "minicode:accessInputs:readBrowserExtensionSettings", "minicode:accessInputs:updateBrowserExtensionSettings",
   "minicode:quickChat:open",
   "minicode:miniQuickChat:runtime", "minicode:miniQuickChat:preferences",
   "minicode:miniQuickChat:unload:capture", "minicode:miniQuickChat:unload:resume",

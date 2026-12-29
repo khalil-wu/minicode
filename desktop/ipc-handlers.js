@@ -554,7 +554,11 @@ function registerIpcHandlers() {
   const resolveFallbackValue = (fallbackValue) =>
     typeof fallbackValue === "function" ? fallbackValue() : fallbackValue;
 
-  disposeAccessInputsSubscriptions = registerAccessInputsIpc({ ipcMain, withMainSender, getAccessInputs: () => ctx.getAccessInputs?.() });
+  disposeAccessInputsSubscriptions = registerAccessInputsIpc({ ipcMain, withMainSender, getAccessInputs: () => ctx.getAccessInputs?.(),
+    isLocalSender: event => {
+      const record = getWindowRecord(getWin(event));
+      return Boolean(record && !record.remoteHostId);
+    } });
   registerThreadReadStateIpc({ ipcMain, withMainSender, isLocalSender: event => !getWindowRecord(getWin(event))?.remoteHostId,
     getThreadReadState: () => ctx.getThreadReadState?.() });
 
