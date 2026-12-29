@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useI18n } from "../i18n";
 import type { ChatMessage } from "../stores/types";
 import { ThreadNavigation } from "./ThreadNavigation";
 import { createNavigationUserSelector, groupNavigationItems, hasNavigationGutter, threadNavigationItems, waitForNavigationMessage, type ThreadNavigationItem } from "./thread-navigation";
@@ -293,6 +294,48 @@ describe("ThreadNavigation native behavior chain", () => {
     fireEvent.pointerOver(marker(items[128].id));
     expect([63, 64, 127, 128, 131].map(distance)).toEqual([null, null, "1", "0", "3"]);
     expect(screen.getByRole("tooltip").textContent).toContain("Answer 128");
+  });
+
+  it("updates only affected marker groups and reveals the latest item even when its ID is unchanged", () => {
+    const language = renderHook(useI18n);
+    const translate = vi.spyOn(language.result.current, "t");
+    const items = navigationItems(130);
+    const fixture = transcript(items.slice(-8));
+    const onRevealItem = vi.fn(async () => null);
+    const props = { getScrollElement: fixture.getScrollElement, reducedMotion: false, onBeforeScroll: vi.fn(), onRevealItem };
+    const view = render(<ThreadNavigation {...props} items={items} />);
+    flushFrames();
+    const stable = marker("user-3");
+    const translatedPositions = () => translate.mock.calls.flatMap(([, values]) => values?.position ?? []);
+    expect(translatedPositions()).toContain(4);
+
+    translate.mockClear();
+    const updated = items.map((item, index) => ({ ...item, isBookmarked: index === 64,
+      getLabel: () => "Revised " + index, getPreview: () => ({ response: "Updated answer " + index, outputs: [] }) }));
+    view.rerender(<ThreadNavigation {...props} items={updated} />);
+    expect(marker("user-64").querySelector("[data-bookmarked]")).toBeTruthy();
+    expect(translatedPositions()).toContain(65);
+    expect(translatedPositions()).not.toContain(4);
+    expect(translatedPositions()).not.toContain(129);
+
+    translate.mockClear();
+    const appended = [...updated, ...navigationItems(1, "appended")];
+    view.rerender(<ThreadNavigation {...props} items={appended} />);
+    expect(marker("appended-0").getAttribute("aria-label")).toContain("131");
+    expect(translatedPositions()).not.toContain(4);
+    expect(translatedPositions()).not.toContain(65);
+    expect(marker("user-3")).toBe(stable);
+
+    fireEvent.click(stable);
+    expect(onRevealItem).toHaveBeenCalledWith(updated[3], expect.anything());
+    expect(screen.getByRole("tooltip").textContent).toContain("Updated answer 3");
+
+    const reordered = appended.slice();
+    [reordered[2], reordered[3]] = [reordered[3], reordered[2]];
+    view.rerender(<ThreadNavigation {...props} items={reordered} />);
+    expect(marker("user-3").getAttribute("aria-label")).toContain("3");
+    expect(marker("user-2").getAttribute("aria-label")).toContain("4");
+    expect(marker("user-64").querySelector("[data-bookmarked]")).toBeTruthy();
   });
 
   it("retains 64-item group and marker identities while prepending history", () => {

@@ -154,6 +154,23 @@ export const ThreadNavigation = memo(function ThreadNavigation(props: Props) {
   return (showFullRail || showBookmarkEntry) ? <NavigationRail {...props} showMarkers={showFullRail} onJump={jump} /> : null;
 });
 
+interface MarkerGroupState extends NavigationGroup {
+  bookmarked: boolean[];
+}
+
+// Buttons show position and bookmark state. Previews and jumps use the live
+// item, so replacing a message need not invalidate every group in the rail.
+function markerGroupState(group: NavigationGroup, items: ThreadNavigationItem[], previous?: MarkerGroupState): MarkerGroupState {
+  const { key, startIndex, itemIds } = group;
+  const bookmarked = (offset: number) => Boolean(items[startIndex + offset].isBookmarked);
+  if (previous && previous.key === key && previous.startIndex === startIndex
+    && previous.itemIds.length === itemIds.length
+    && itemIds.every((id, i) => previous.itemIds[i] === id && previous.bookmarked[i] === bookmarked(i))) {
+    return previous;
+  }
+  return { ...group, bookmarked: itemIds.map((_, i) => bookmarked(i)) };
+}
+
 function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChange, hasPartialCoverage = false, showMarkers = true, onJump: jump }: Props & { showMarkers?: boolean; onJump: (item: ThreadNavigationItem, behavior: ScrollBehavior) => Promise<void> }) {
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
@@ -174,7 +191,8 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   const topicRailRef = useRef<HTMLDivElement>(null);
   // Keep refs only for current and preview markers. Scrolling must not query the full rail.
   const markerAnchors = useRef(new Map<string, HTMLButtonElement>());
-  const groupRef = useRef<NavigationGroup[]>([]);
+  const groupRef = useRef<MarkerGroupState[]>([]);
+  const committedItems = useRef(items);
   const hoveringRef = useRef(false);
   const pointerRef = useRef<{ id: number; itemId: string; target: HTMLElement } | null>(null);
   const suppressClickRef = useRef(false);
@@ -195,10 +213,12 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
     }
     return next;
   }, [items, bookmarkedOnly, activeTopic]);
-  const groups = useMemo(() => {
-    groupRef.current = groupNavigationItems(ids, groupRef.current);
-    return groupRef.current;
-  }, [ids]);
+  const layout = useMemo(() => groupNavigationItems(ids, groupRef.current), [ids]);
+  const groups = useMemo(() => layout.map((group, i) => markerGroupState(group, items, groupRef.current[i])), [layout, items]);
+  useLayoutEffect(() => {
+    groupRef.current = groups;
+    committedItems.current = items;
+  }, [groups, items]);
   const previewIndex = positions.get(previewId ?? "") ?? -1;
   const previewItem = items[previewIndex];
   const targetIndex = positions.get(scrubId ?? hoverId ?? "") ?? -1;
@@ -386,22 +406,28 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
     };
   }, [topicRailOpen]);
 
-  const renderButton = useCallback(({ item, index, current, preview, scrubbing, hovered, distance }: MarkerProps) => {
-    return <button key={item.id} type="button"
+  const renderButton = useCallback(({ id, bookmarked, index, current, preview, scrubbing, hovered, distance }: MarkerProps) => {
+    return <button key={id} type="button"
       ref={current || preview ? node => {
-        if (node) markerAnchors.current.set(item.id, node);
-        else markerAnchors.current.delete(item.id);
+        if (node) markerAnchors.current.set(id, node);
+        else markerAnchors.current.delete(id);
       } : undefined}
-      className="thread-navigation-button" data-thread-user-message-navigation-item-id={item.id}
+      className="thread-navigation-button" data-thread-user-message-navigation-item-id={id}
       data-scrub-target={scrubbing || undefined} data-preview-target={hovered || undefined}
       aria-current={current ? "true" : undefined} aria-describedby={preview ? tooltipId : undefined}
-      aria-label={item.isBookmarked ? t("跳转到用户消息 {position}，已添加书签", { position: index + 1 }) : t("跳转到用户消息 {position}", { position: index + 1 })}
-      onPointerEnter={() => { setPreviewId(item.id); setHoverId(item.id); }}
-      onFocus={() => { setPreviewId(item.id); }}
+      aria-label={bookmarked ? t("跳转到用户消息 {position}，已添加书签", { position: index + 1 }) : t("跳转到用户消息 {position}", { position: index + 1 })}
+      onPointerEnter={() => { setPreviewId(id); setHoverId(id); }}
+      onFocus={() => { setPreviewId(id); }}
       onBlur={event => { if (!navRef.current?.contains(event.relatedTarget as Node) && !previewRef.current?.contains(event.relatedTarget as Node)) setPreviewId(null); }}
       onKeyDown={event => { if (event.key === "ArrowRight" && onBookmarkChange) { event.preventDefault(); previewRef.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus(); } }}
-      onClick={() => { if (suppressClickRef.current) { suppressClickRef.current = false; return; } setPreviewId(item.id); void jump(item, "smooth"); }}>
-      <span className="thread-navigation-marker" data-bookmarked={item.isBookmarked || undefined}
+      onClick={() => {
+        if (suppressClickRef.current) { suppressClickRef.current = false; return; }
+        const item = committedItems.current[index];
+        if (item?.id !== id) return;
+        setPreviewId(id);
+        void jump(item, "smooth");
+      }}>
+      <span className="thread-navigation-marker" data-bookmarked={bookmarked || undefined}
         data-neighbor-distance={distance} />
     </button>;
   }, [jump, onBookmarkChange, t, tooltipId]);
@@ -464,7 +490,7 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
         const start = group.startIndex;
         const end = start + group.itemIds.length;
         const nearTarget = targetIndex >= 0 && targetIndex >= start - 3 && targetIndex < end + 3;
-        return <MarkerGroup key={group.key} group={group} items={items} renderButton={renderButton}
+        return <MarkerGroup key={group.key} group={group} renderButton={renderButton}
           currentIds={currentIndexes.first < end && currentIndexes.last >= start ? currentIds : undefined}
           previewIndex={previewIndex >= start && previewIndex < end ? previewIndex : -1}
           targetIndex={nearTarget ? targetIndex : -1}
@@ -586,7 +612,8 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
 }
 
 interface MarkerProps {
-  item: ThreadNavigationItem;
+  id: string;
+  bookmarked: boolean;
   index: number;
   current: boolean;
   preview: boolean;
@@ -597,9 +624,8 @@ interface MarkerProps {
 
 // Only groups intersecting the visible range, preview or three-marker hover
 // neighborhood receive new props as the user scrolls and scrubs.
-const MarkerGroup = memo(function MarkerGroup({ group, items, currentIds, previewIndex, targetIndex, scrubId, hoverId, renderButton }: {
-  group: NavigationGroup;
-  items: ThreadNavigationItem[];
+const MarkerGroup = memo(function MarkerGroup({ group, currentIds, previewIndex, targetIndex, scrubId, hoverId, renderButton }: {
+  group: MarkerGroupState;
   currentIds?: Set<string>;
   previewIndex: number;
   targetIndex: number;
@@ -612,7 +638,7 @@ const MarkerGroup = memo(function MarkerGroup({ group, items, currentIds, previe
       const index = group.startIndex + offset;
       const distance = Math.abs(index - targetIndex);
       return renderButton({
-        item: items[index], index, current: currentIds?.has(id) ?? false, preview: index === previewIndex,
+        id, bookmarked: group.bookmarked[offset], index, current: currentIds?.has(id) ?? false, preview: index === previewIndex,
         scrubbing: scrubId === id, hovered: hoverId === id,
         distance: targetIndex >= 0 && distance <= 3 ? distance : undefined,
       });
