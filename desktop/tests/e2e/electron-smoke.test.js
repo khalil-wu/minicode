@@ -9,7 +9,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
-const { externalPeerEnvironment } = require("../support/test-peer-env");
+const { externalPeerEnvironment } = require("../support/external-peer");
 
 const electronPath = require("electron");
 

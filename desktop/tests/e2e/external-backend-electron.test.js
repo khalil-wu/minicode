@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
-const { availablePort, externalPeerEnvironment } = require("../support/test-peer-env");
+const { availablePort, externalPeerEnvironment } = require("../support/external-peer");
 
 function oraclePage(workspace) {
   return `<!doctype html><meta charset="utf-8"><title>MiniCode external backend oracle</title><p>Real backend and native ownership verification</p><script>
