@@ -1,13 +1,6 @@
-import { _electron, expect, test, type Locator, type Page } from "@playwright/test";
-import { createRequire } from "node:module";
-import { createServer } from "node:net";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { electronFrontendEnv, pythonExecutable } from "./fixtures/electron";
+import { expect, type Locator, type Page } from "@playwright/test";
+import { test } from "./fixtures/desktop-session";
 
-const root = path.resolve(import.meta.dirname, "../../..");
-const electron = createRequire(path.join(root, "desktop/package.json"))("electron") as string;
 const navigation = "button[data-settings-panel]";
 const sections = [
   "general", "appearance", "notifications", "voice", "config", "personalization", "pets", "shortcuts",
@@ -124,54 +117,21 @@ async function checkBrowserPages(pane: Locator) {
   });
 }
 
-test("desktop settings navigation, menus, browser subpages and shortcut bindings", async ({}, info) => {
-  test.setTimeout(240_000);
-  const profile = await mkdtemp(path.join(tmpdir(), "mc-settings-"));
-  try {
-    const socket = createServer();
-    await new Promise<void>((resolve, reject) => socket.once("error", reject).listen(0, "127.0.0.1", resolve));
-    const port = (socket.address() as { port: number }).port;
-    await new Promise<void>(resolve => socket.close(() => resolve()));
-    await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({
-      localeOverride: "zh-CN", defaultTaskDirectory: profile, confirmBeforeClose: "never", miniQuickChatEnabled: false,
-    }));
-    const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
-    const app = await _electron.launch({
-      executablePath: electron, args: [path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs")],
-      cwd: path.join(root, "desktop"),
-      env: { ...environment, ...electronFrontendEnv(), MINICODE_PYTHON: pythonExecutable(),
-        MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(port), MINICODE_CONFIG_DIR: path.join(profile, "config"),
-        MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "requirements.toml"),
-        MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_MODEL: "", CUSTOM_BASE_URL: "",
-        CUSTOM_API_KEY: "", OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "" },
-    });
-    try {
-      const page = await app.firstWindow();
-      const errors: string[] = [];
-      page.on("pageerror", error => errors.push(error.message));
-      await page.waitForFunction(() => (window as any).__zustandStore?.getState().isConnected, null, { timeout: 45_000 });
-      await page.keyboard.press("ControlOrMeta+,");
-      await expect(page.locator("main.settings-center")).toBeVisible();
-      const tabs = await page.locator(navigation + ":visible").evaluateAll(buttons => buttons.map(b => b.getAttribute("data-settings-panel")!));
-      expect(new Set(tabs).size).toBe(tabs.length);
-      expect(tabs).toEqual(expect.arrayContaining(sections));
-      for (const tab of tabs) await test.step(tab, async () => {
-        const pane = await openSection(page, tab);
-        await checkMenus(page, pane);
-        if (tab === "browser") await checkBrowserPages(pane);
-        if (tab === "shortcuts") await checkShortcutRows(page, pane);
-      });
-      await page.locator(".settings-back-button").click();
-      await expect(page.locator("main.settings-center")).toBeHidden();
-      await expect(page.getByRole("textbox", { name: "消息输入" })).toBeVisible();
-      expect(errors).toEqual([]);
-    } catch (error) {
-      await app.windows()[0]?.screenshot({ path: info.outputPath("settings-failure.png"), timeout: 3000 }).catch(() => {});
-      throw error;
-    } finally {
-      await app.close();
-    }
-  } finally {
-    await rm(profile, { recursive: true, force: true });
-  }
+test.describe.configure({ timeout: 240_000 });
+
+test("desktop settings navigation, menus, browser subpages and shortcut bindings", async ({ desktop: { page } }) => {
+  await page.keyboard.press("ControlOrMeta+,");
+  await expect(page.locator("main.settings-center")).toBeVisible();
+  const tabs = await page.locator(navigation + ":visible").evaluateAll(buttons => buttons.map(b => b.getAttribute("data-settings-panel")!));
+  expect(new Set(tabs).size).toBe(tabs.length);
+  expect(tabs).toEqual(expect.arrayContaining(sections));
+  for (const tab of tabs) await test.step(tab, async () => {
+    const pane = await openSection(page, tab);
+    await checkMenus(page, pane);
+    if (tab === "browser") await checkBrowserPages(pane);
+    if (tab === "shortcuts") await checkShortcutRows(page, pane);
+  });
+  await page.locator(".settings-back-button").click();
+  await expect(page.locator("main.settings-center")).toBeHidden();
+  await expect(page.getByRole("textbox", { name: "消息输入" })).toBeVisible();
 });

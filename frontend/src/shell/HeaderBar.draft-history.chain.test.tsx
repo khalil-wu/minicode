@@ -15,7 +15,7 @@ import { ComposerTextarea } from "../composer/ComposerTextarea";
 import { richComposerSchema as schema, richDocumentState } from "../composer/rich-composer-document";
 import { SidebarLeft } from "./SidebarLeft";
 import { visitNavigationRoot } from "../lib/page-navigation";
-import { closeAutomations } from "../lib/automations-navigation";
+import { closeAutomations, getAutomationsPageState } from "../lib/automations-navigation";
 import { publishWorkbenchEditorStatus } from "./workbench-status-store";
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: null }) }));
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(), fetchDraftModelSelection: vi.fn(async () => ({
@@ -199,6 +199,47 @@ it("visits settings and catalog pages in the active root and preserves the chat 
   fireEvent.click(forward);
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, skillsMarketplaceOpen: true, skillsMarketplaceReturnTarget: "settings" });
   expect(sendClientCommand).not.toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.switch" }));
+});
+
+it("opens Scheduled on the first click after New Chat and Projects, keeping the draft on Home", async () => {
+  navigation();
+  const click = (name: string) => fireEvent.click(screen.getAllByRole("button", { name, exact: true })[0]);
+  click("定时任务");
+  expect(getAutomationsPageState().open).toBe(true);
+  await act(async () => { click("新聊天"); });
+  const id = useAppStore.getState().activeConversationDraftId;
+  expect(id).toBeTruthy();
+  act(() => useAppStore.getState().setDraft("Keep the scheduled page separate"));
+  click("项目");
+  expect(useAppStore.getState().projectsOpen).toBe(true);
+  click("定时任务");
+  expect(getAutomationsPageState().open).toBe(true);
+  expect(useAppStore.getState()).toMatchObject({ projectsOpen: false, pageNavigation: {
+    activeRoot: "automations", pending: null, roots: { automations: { entries: [{ kind: "automations" }], index: 0 } },
+  } });
+  act(() => visitNavigationRoot("home"));
+  expect(getAutomationsPageState().open).toBe(false);
+  expect(useAppStore.getState()).toMatchObject({ activeConversationDraftId: id, draft: "Keep the scheduled page separate" });
+});
+
+it.each(["draft", "conversation"])("resumes the plugin tab after returning to the same %s and visiting Projects", async kind => {
+  const { back, forward } = navigation();
+  const click = (name: string) => fireEvent.click(screen.getAllByRole("button", { name, exact: true })[0]);
+  if (kind === "draft") await act(async () => { click("新聊天"); });
+  act(() => useAppStore.getState().setDraft("unsent before catalog"));
+  const { activeConversationDraftId, conversationId } = useAppStore.getState();
+  click("插件");
+  click("技能");
+  click("返回应用");
+  expect(useAppStore.getState()).toMatchObject({ skillsMarketplaceOpen: false, activeConversationDraftId, conversationId,
+    draft: "unsent before catalog", pageNavigation: { activeRoot: "home" } });
+  click("项目");
+  click("插件");
+  expect(useAppStore.getState()).toMatchObject({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "skills", projectsOpen: false });
+  fireEvent.click(back);
+  expect(useAppStore.getState()).toMatchObject({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "plugins" });
+  fireEvent.click(forward);
+  expect(useAppStore.getState()).toMatchObject({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "skills" });
 });
 
 it("resumes independent root histories including settings and plugin detail routes", () => {
