@@ -418,6 +418,7 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
   };
 
   let markerContext;
+  let markerZoom = 1;
   let markerLayout = [];
   let markerFrame = 0;
   const findTarget = selector => {
@@ -484,6 +485,7 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "mc-marker";
+      if (markerZoom !== 1) button.style.transform = `translate(0,-100%) scale(${1 / markerZoom})`;
       button.setAttribute("aria-label", marker.label || "Browser comment " + marker.index);
       button.setAttribute("data-browser-comment-marker", "true");
       button.setAttribute("data-selected", String(Boolean(marker.selected)));
@@ -498,9 +500,22 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
       label.textContent = marker.index == null ? "" : String(marker.index);
       motion.append(icon, label);
       button.appendChild(motion);
+      const live = event => event.isTrusted && button.isConnected && !screenshotHidden && markersVisible && token === markerContext;
+      const preview = (event, show) => {
+        if (!live(event) || marker.draft || marker.selected) return;
+        const bounds = button.getBoundingClientRect();
+        ipcRenderer.send("minicode:browserAnnotation:event", {
+          type: show ? "browser-sidebar-runtime-open-comment-preview" : "browser-sidebar-runtime-close-comment-preview",
+          id: marker.id, anchorId: marker.anchorId, markerContext: token,
+          point: show ? { x: bounds.left, y: bounds.bottom, width: window.innerWidth, height: window.innerHeight } : null,
+          documentUrl: location.href,
+        });
+      };
+      button.addEventListener("mouseenter", event => preview(event, true));
+      button.addEventListener("mouseleave", event => preview(event, false));
       button.addEventListener("mousedown", event => event.preventDefault());
       button.addEventListener("click", event => {
-        if (!event.isTrusted || screenshotHidden || !markersVisible || token !== markerContext) return;
+        if (!live(event)) return;
         event.preventDefault();
         event.stopPropagation();
         ipcRenderer.send("minicode:browserAnnotation:event", {
@@ -644,6 +659,7 @@ if (typeof window !== "undefined") (function mountBrowserCommentRuntime() {
       if (Array.isArray(command.markers)) {
         markers = command.markers;
         markerContext = command.markerContext;
+        markerZoom = Number.isFinite(command.zoom) && command.zoom > 0 ? command.zoom : 1;
       }
       renderMarkers();
       return;

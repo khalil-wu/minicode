@@ -171,7 +171,7 @@ test("BROWSER-01, W8DT1-03 & W8DT1-04: preload pierces ShadowDOM for annotations
     hasAttribute(name) { return name in this.attrs; }
     setAttribute(name, val) { this.attrs[name] = String(val); }
     getRootNode() { return this._rootNode || fakeDocument; }
-    getBoundingClientRect() { return { left: 10, top: 20, width: 120, height: 40 }; }
+    getBoundingClientRect() { return { left: 10, top: 20, right: 130, bottom: 60, width: 120, height: 40 }; }
     appendChild(child) { this.children.push(child); child.parentElement = this; return child; }
     append(...items) { for (const item of items) this.appendChild(item); }
     attachShadow() { this.closedRoot = new FakeElement("SHADOW-ROOT"); return this.closedRoot; }
@@ -214,6 +214,7 @@ test("BROWSER-01, W8DT1-03 & W8DT1-04: preload pierces ShadowDOM for annotations
   vm.runInNewContext(fs.readFileSync(path.join(desktopRoot, "browser-password-preload.js"), "utf8"), {
     document: fakeDocument,
     window: {
+      innerWidth: 800, innerHeight: 600,
       addEventListener() {},
       getSelection: () => null,
     },
@@ -290,6 +291,21 @@ test("BROWSER-01, W8DT1-03 & W8DT1-04: preload pierces ShadowDOM for annotations
   assert.equal(marker.style.top, "80px");
   const markerClicks = () => sent.filter(item => item.payload?.type === "annotation-marker-clicked");
   const click = { isTrusted: true, preventDefault() {}, stopPropagation() {} };
+  const previews = () => sent.filter(item => item.payload?.type?.endsWith("-comment-preview"));
+  marker.handlers.mouseenter({ isTrusted: false });
+  marker.handlers.mouseleave({ isTrusted: false });
+  assert.equal(previews().length, 0);
+  marker.handlers.mouseenter({ isTrusted: true });
+  marker.handlers.mouseleave({ isTrusted: true });
+  const [opened, closed] = previews();
+  assert.deepEqual({ ...opened.payload, point: { ...opened.payload.point } }, {
+    type: "browser-sidebar-runtime-open-comment-preview", id: "note-id", anchorId: "target-id",
+    markerContext: "visible-mount", documentUrl: "https://shadow.example/app",
+    point: { x: 10, y: 60, width: 800, height: 600 },
+  });
+  assert.deepEqual({ ...closed.payload }, {
+    ...opened.payload, type: "browser-sidebar-runtime-close-comment-preview", point: null,
+  });
   marker.handlers.click({ ...click, isTrusted: false });
   assert.equal(markerClicks().length, 0);
   marker.handlers.click(click);
@@ -299,10 +315,13 @@ test("BROWSER-01, W8DT1-03 & W8DT1-04: preload pierces ShadowDOM for annotations
     markerContext: "visible-mount", documentUrl: "https://shadow.example/app",
   });
   markerState(null, { type: "prepare-comment-screenshot" });
+  marker.handlers.mouseenter({ isTrusted: true });
   marker.handlers.click(click);
   markerState(null, { type: "clear-comment-screenshot" });
   markerState(null, { type: "set-state", markersVisible: false, markers: [] });
   marker.handlers.click(click);
+  marker.handlers.mouseenter({ isTrusted: true });
+  assert.equal(previews().length, 2, "invisible and obsolete markers have no hover preview");
   assert.equal(markerClicks().length, 1, "invisible and obsolete markers are inert");
 
   // 2) Image dragstart captures inline dataUrl & monotonic dragId, dragend sends matching dragId

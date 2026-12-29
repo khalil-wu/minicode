@@ -1270,6 +1270,154 @@ test("saved browser markers follow their targets and reopen exactly one editable
   }
 });
 
+test("hover previews use a click-through owner window scoped to a live browser marker", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  page.setDefaultTimeout(6000);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/annotation");
+    await expect(guest).toHaveTitle("Annotate fixture");
+    await guest.waitForLoadState("load");
+    const trigger = button(page, "提出修改要求");
+    const editor = page.getByRole("region", { name: "页面批注" });
+    const comments = page.getByRole("region", { name: "页内评论气泡" });
+    const card = comments.getByRole("dialog", { name: "评论" });
+    const input = card.getByRole("textbox", { name: "添加评论…" });
+    const snapshot = page.locator(".mc-browser-occluded-snapshot");
+    const note = "Remember this comment";
+    const previews = () => app.windows().filter(win => win.url().startsWith("data:text/html;charset=utf-8,"));
+    const idle = async () => {
+      await expect(snapshot).toHaveCount(0);
+      await expect.poll(() => guest.evaluate(() =>
+        document.elementFromPoint(86, 67)?.hasAttribute("data-minicode-browser-annotation-root"))).toBe(true);
+    };
+    const enter = async (text: string) => {
+      await guest.mouse.move(500, 170);
+      await idle();
+      await guest.mouse.move(86, 67);
+      await expect.poll(() => previews().length).toBe(1);
+      const preview = previews()[0];
+      await expect(preview.locator("#body")).toHaveText(text);
+      expect(decodeURIComponent(preview.url())).not.toContain(text);
+      await expect(snapshot).toHaveCount(0);
+      await expect(guest.locator("body")).not.toContainText(text);
+      return preview;
+    };
+    const windowDetails = () => app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().startsWith("data:text/html;charset=utf-8,"));
+      if (!win) throw Error("missing preview");
+      const parent = win.getParentWindow();
+      return { parent: !!parent, bounds: win.getBounds(), content: parent?.getContentBounds(),
+        focusable: win.isFocusable(), focused: win.isFocused(), visible: win.isVisible() };
+    });
+    await trigger.click();
+    await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
+    await guest.mouse.click(75, 80);
+    await editor.getByRole("button", { name: "评论", exact: true }).click();
+    await input.fill(note);
+    await input.press("Enter");
+    await expect(comments.locator("[data-saved-comments]")).toContainText(note);
+    await comments.getByRole("button", { name: "关闭评论气泡" }).click();
+    const samples: Record<string, unknown> = {};
+    for (const mode of ["light", "dark"] as const) {
+      await page.evaluate(mode => (window as any).__zustandStore.getState().setThemeMode(mode), mode);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
+      await settle(page);
+      const preview = await enter(note);
+      const bubble = preview.locator("#bubble");
+      await expect(bubble).toHaveCSS("border-radius", "22px");
+      await expect(bubble).toHaveCSS("background-color", mode === "light" ? "rgb(255, 255, 255)" : "rgb(45, 45, 45)");
+      await expect.poll(windowDetails).toMatchObject({ parent: true, focused: false, focusable: false, bounds: { width: 209, height: 64 } });
+      const details = await windowDetails();
+      const box = await bubble.boundingBox();
+      expect(box).toMatchObject({ x: 12, y: 10, width: 184.5703125, height: 44 });
+      samples[mode] = { box, details };
+      await preview.screenshot({ path: info.outputPath("card-" + mode + "-preview.png") });
+      await guest.mouse.move(500, 170);
+      await expect.poll(() => previews().length).toBe(0);
+    }
+    await enter(note);
+    await guest.mouse.click(86, 67);
+    await expect(input).toHaveValue(note);
+    await expect.poll(() => previews().length).toBe(0);
+    const lines = note + "\nSecond line";
+    await input.fill(lines);
+    await input.press("Enter");
+    await expect(comments).toBeHidden();
+    const multi = await enter(lines);
+    await expect.poll(windowDetails).toMatchObject({ bounds: { width: 209, height: 88 } });
+    await multi.screenshot({ path: info.outputPath("card-dark-preview-lines.png") });
+    // A subframe navigation must neither dismiss the main page's preview nor
+    // acquire a second one. Owner movement keeps the same point in the page.
+    const before = await windowDetails();
+    const originalAddress = await address(page).inputValue();
+    await guest.evaluate(() => new Promise<void>(resolve => {
+      const frame = document.createElement("iframe");
+      frame.style.cssText = "position:fixed;right:0;bottom:0;width:110px;height:80px";
+      frame.onload = () => resolve();
+      frame.src = "/subframe";
+      document.body.append(frame);
+    }));
+    await expect(multi.locator("#body")).toHaveText(lines);
+    await guest.locator("iframe").evaluate(element => { (element as HTMLIFrameElement).src = "/subframe#second"; });
+    await expect.poll(() => guest.frames().some(frame => frame.url().endsWith("/subframe#second"))).toBe(true);
+    await expect(address(page)).toHaveValue(originalAddress);
+    await expect(guest).toHaveURL(fixture.origin + "/annotation");
+    await expect(multi.locator("#body")).toHaveText(lines);
+    expect(previews()).toHaveLength(1);
+    await app.evaluate(({ BrowserWindow }) => {
+      const child = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().startsWith("data:text/html;charset=utf-8,"));
+      const owner = child?.getParentWindow();
+      if (!owner || owner.isVisible() || owner.getBounds().x > -2000) throw Error("Expected a hidden test owner");
+      const { x, y } = owner.getBounds();
+      owner.setPosition(x - 42, y - 21);
+    });
+    await expect.poll(windowDetails).toMatchObject({
+      bounds: { x: before.bounds.x - 42, y: before.bounds.y - 21 }, focusable: false, focused: false,
+    });
+    samples.moved = await windowDetails();
+    // Native test windows remain hidden, so deliver blur without focusing any
+    // real application, and check the same destruction path as a real blur.
+    await app.evaluate(({ BrowserWindow }) => {
+      const child = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().startsWith("data:text/html;charset=utf-8,"));
+      child?.getParentWindow()?.emit("blur");
+    });
+    await expect.poll(() => previews().length).toBe(0);
+    const zoom = (factor: number) => page.evaluate(async ({ url, factor }) => {
+      const { conversationId } = (window as any).__zustandStore.getState();
+      const { embeddedBrowser } = (window as any).__MINICODE_RUNTIME__.desktop;
+      const target = (await embeddedBrowser.list({ conversationId })).find((tab: { url: string }) => tab.url === url);
+      return embeddedBrowser.pageCommand({ id: target.id, conversationId, action: "zoom", zoomFactor: factor, showBanner: false });
+    }, { url: guest.url(), factor });
+    await guest.mouse.move(300, 170);
+    expect(await zoom(1.25)).toMatchObject({ zoomPercent: 125 });
+    const hit = (x: number) => guest.evaluate(x => document.elementFromPoint(x, 70)?.hasAttribute("data-minicode-browser-annotation-root"), x);
+    await expect.poll(() => hit(95)).toBe(true);
+    await expect.poll(() => hit(97)).toBe(false);
+    await enter(lines);
+    await expect.poll(windowDetails).toMatchObject({ bounds: { width: 209, height: 88 } });
+    const enlarged = await windowDetails();
+    const moved = samples.moved as typeof before;
+    expect(Math.abs(enlarged.bounds.x - moved.bounds.x - 75 * .25)).toBeLessThan(2);
+    expect(Math.abs(enlarged.bounds.y - moved.bounds.y - 80 * .25)).toBeLessThan(2);
+    samples.enlarged = enlarged;
+    await guest.mouse.move(300, 170);
+    expect(await zoom(1)).toMatchObject({ zoomPercent: 100 });
+    await expect.poll(() => hit(97)).toBe(true);
+    await enter(lines);
+    await trigger.click();
+    await expect.poll(() => previews().length).toBe(0);
+    await trigger.click();
+    await enter(lines);
+    await fixture.navigate("/second");
+    await expect(guest).toHaveURL(fixture.origin + "/second");
+    await expect.poll(() => previews().length).toBe(0);
+    await writeFile(info.outputPath("actions.json"), JSON.stringify({ samples }));
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("page comments keep picked anchors, previews and drafts through the native session echo", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   try {

@@ -2177,6 +2177,7 @@ export interface MiniCodeDesktop {
       visible?: boolean;
       markerLabel?: string;
       draftMarkerLabel?: string;
+      theme?: "light" | "dark";
       action:
         | "set-markers"
         | "list"
