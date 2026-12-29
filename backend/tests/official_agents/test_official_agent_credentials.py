@@ -346,3 +346,73 @@ async def test_newer_legacy_file_survives_a_stale_in_flight_save(isolated):
     assert error.value.status_code == 409
     assert index.read_text() == replacement and not store.data
     await service.close()
+
+
+@pytest.mark.asyncio
+async def test_only_the_refreshed_connection_reads_each_credential_once(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    store = Store()
+    monkeypatch.setattr(agents, "resolve_credential_store_mode", lambda: "auto")
+    monkeypatch.setattr(agents, "load_credential_backend", store.backend)
+    started = []
+
+    @asynccontextmanager
+    async def client(spec):
+        started.append(spec["profile_path"])
+        assert spec["env"][FIRST] == "value-a"
+        assert spec["env"][SECOND] == "value-b"
+
+        class Agent:
+            initialize_result = {"agentInfo": {"version": "1.0"}}
+
+            async def request(self, method, params=None, **kwargs):
+                assert method == "session/new"
+                assert params["cwd"] == spec["cwd"]
+                return {"models": {"availableModels": [{"modelId": "model-one"}]}}
+
+        yield Agent()
+
+    service = agents.OfficialAgentsService(state_dir=tmp_path / "state", client_factory=client)
+    try:
+        owners = []
+        scopes = []
+        for _ in range(3):
+            cid = await create(service)
+            owners.append(cid)
+            await service.set_env_secrets(cid, {FIRST: "value-a", SECOND: "value-b"})
+            await service._tasks[cid]
+            assert service.get_connection(cid)["connection"]["can_run"]
+            scopes.append(store.calls[-1][1])
+        assert len(set(scopes)) == len(owners)
+        started.clear()
+        store.calls.clear()
+        for _ in range(3):
+            assert len(service.list_connections()["connections"]) == 3
+            for cid in owners:
+                assert service.get_connection(cid)["connection"]["models"][0]["id"] == "model-one"
+        await service.refresh_all_quotas(force=True)
+        # ACP agents without a quota API require no credential reads.
+        await service.refresh_quota(owners[0], force=True)
+        assert store.calls == [] and started == []
+        await service.start(owners[1], "refresh")
+        await service._tasks[owners[1]]
+        assert started == [str(service.state_dir / "official-agents" / "glm" / owners[1])]
+        expected = [("get", scopes[1], FIRST), ("get", scopes[1], SECOND)]
+        assert store.calls == expected
+        store.calls.clear()
+        store.deny_read = True
+        await service.start(owners[1], "refresh")
+        await service._tasks[owners[1]]
+        assert store.calls == expected[:1]
+        assert len(started) == 1
+        assert service.get_connection(owners[1])["connection"]["state"] == "error"
+        assert service.get_connection(owners[0])["connection"]["can_run"]
+        store.calls.clear()
+        store.deny_read = False
+        await service.start(owners[1], "refresh")
+        await service._tasks[owners[1]]
+        assert store.calls == expected and len(started) == 2
+        assert service.get_connection(owners[1])["connection"]["can_run"]
+    finally:
+        await service.close()

@@ -48,6 +48,7 @@ from backend.runtime_env import _NON_INHERITABLE_ENV_NAMES
 from backend.secret_redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
+_QUOTA_PROVIDERS = frozenset({"codex", "antigravity", "claude", "cursor"})
 _QUOTA_MAX_CONCURRENCY = 4
 _QUOTA_FETCH_TIMEOUT_SECONDS = 20.0
 _ACP_INSTALL_TIMEOUT_SECONDS = 1800.0
@@ -1215,8 +1216,17 @@ class OfficialAgentsService:
             "provider": row["provider"], "profile_path": str(profile), "protocol": PROVIDERS[row["provider"]]["protocol"],
             **({"auth_method_id": row["auth_method_id"]} if row.get("auth_method_id") else {})}
 
-    def _client(self, connection_id: str, *, auth_setup=False):
-        spec = self.connection_launch_spec(connection_id)
+    async def _setup_spec(self, connection_id: str) -> dict:
+        # Only connections with a credential index may need to wait for an OS
+        # prompt. Keep the original login and cancellation ordering otherwise.
+        if self._secret_file(connection_id).exists():
+            from backend.async_cleanup import to_thread_cancel_safe
+            return await to_thread_cancel_safe(self.connection_launch_spec, connection_id)
+        return self.connection_launch_spec(connection_id)
+
+    def _client(self, spec: dict, *, auth_setup=False):
+        # The launch and its ACP handshake must see one credential snapshot.
+        # Do not keep it in the public connection state or across operations.
         if auth_setup:
             spec["auth_setup"] = True
         if self._client_factory is not None:
@@ -1413,10 +1423,11 @@ class OfficialAgentsService:
                     )
                     try:
                         async with asyncio.timeout(12):
-                            async with self._client(connection_id) as client:
+                            spec = await self._setup_spec(connection_id)
+                            async with self._client(spec) as client:
                                 self._operation_clients[connection_id] = client
                                 self._capture_version(connection_id, client)
-                                await self._antigravity_refresh(connection_id, client)
+                                await self._antigravity_refresh(connection_id, client, spec)
                         self._finish_operation(connection_id, operation_id, connect=False)
                     except Exception:
                         self._publish(connection_id, auth={"status": "signed_out"}, models=[], error=None, probe_succeeded=False)
@@ -1466,11 +1477,12 @@ class OfficialAgentsService:
                 )
                 try:
                     async with asyncio.timeout(15):
-                        async with self._client(connection_id) as client:
+                        spec = await self._setup_spec(connection_id)
+                        async with self._client(spec) as client:
                             self._operation_clients[connection_id] = client
                             self._capture_version(connection_id, client)
-                            self._capture_auth_methods(connection_id, client)
-                            await self._other_refresh(connection_id, client)
+                            self._capture_auth_methods(connection_id, client, spec)
+                            await self._other_refresh(connection_id, client, spec)
                     self._finish_operation(connection_id, operation_id, connect=False)
                 except Exception:
                     self._publish(connection_id, auth={"status": "signed_out"}, models=[], error=None, probe_succeeded=False)
@@ -1511,7 +1523,8 @@ class OfficialAgentsService:
                     await self._antigravity_login(connection_id, operation_id)
                     await self._stop_sessions(connection_id)
                     await self._clear_quota_cache(connection_id)
-                async with self._client(connection_id, auth_setup=kind == "login" and _is_native_acp(row["provider"])) as client:
+                spec = await self._setup_spec(connection_id)
+                async with self._client(spec, auth_setup=kind == "login" and _is_native_acp(row["provider"])) as client:
                     self._operation_clients[connection_id] = client
                     self._capture_version(connection_id, client)
                     if row["provider"] == "codex":
@@ -1526,13 +1539,13 @@ class OfficialAgentsService:
                         elif not connect:
                             await self._codex_refresh(connection_id, client)
                     elif row["provider"] == "antigravity":
-                        await self._antigravity_refresh(connection_id, client)
+                        await self._antigravity_refresh(connection_id, client, spec)
                     else:
                         if _is_native_acp(row["provider"]):
-                            self._capture_auth_methods(connection_id, client)
+                            self._capture_auth_methods(connection_id, client, spec)
                             if kind == "login":
                                 if connect and row["provider"] != "acp":
-                                    await self._other_refresh(connection_id, client)
+                                    await self._other_refresh(connection_id, client, spec)
                                     auth_status = (self._snapshots.get(connection_id, {}).get("auth") or {}).get("status")
                                     if auth_status != "signed_out" and not self._snapshots.get(connection_id, {}).get("error"):
                                         self._finish_operation(connection_id, operation_id, connect=False)
@@ -1543,13 +1556,13 @@ class OfficialAgentsService:
                                     method_id = preferred["id"] if preferred else usable[0]["id"] if len(usable) == 1 else None
                                     if method_id is None:
                                         if row["provider"] == "acp":
-                                            await self._other_refresh(connection_id, client)
+                                            await self._other_refresh(connection_id, client, spec)
                                         self._finish_operation(connection_id, operation_id, connect=True)
                                         return
                                 await self._acp_login(connection_id, operation_id, client, method_id)
                                 await self._stop_sessions(connection_id)
                                 await self._clear_quota_cache(connection_id)
-                        await self._other_refresh(connection_id, client)
+                        await self._other_refresh(connection_id, client, spec)
             self._finish_operation(connection_id, operation_id, connect=connect)
         except asyncio.CancelledError:
             self._operation(connection_id, operation_id, status="cancelled", authorization_url=None, requires_code=False, requires_consent=False)
@@ -1576,10 +1589,9 @@ class OfficialAgentsService:
         runtime = self._snapshots.get(connection_id, {}).get("runtime", {})
         self._publish(connection_id, runtime={**runtime, "version": str(version)[:100] if version else None})
 
-    def _capture_auth_methods(self, connection_id: str, client: Any) -> None:
+    def _capture_auth_methods(self, connection_id: str, client: Any, spec: dict) -> None:
         methods = []
         initialized = getattr(client, "initialize_result", {}) or {}
-        spec = self.connection_launch_spec(connection_id)
         seen = set()
         for entry in initialized.get("authMethods", [])[:32]:
             if not isinstance(entry, dict): continue
@@ -1764,7 +1776,7 @@ class OfficialAgentsService:
             for name in filenames
         ]
 
-    async def _antigravity_refresh(self, connection_id: str, client: Any) -> None:
+    async def _antigravity_refresh(self, connection_id: str, client: Any, spec: dict) -> None:
         initialized = getattr(client, "initialize_result", {}) or {}
         version = str((initialized.get("agentInfo") or {}).get("version", ""))
         numbers = re.match(r"(\d+)\.(\d+)", version)
@@ -1773,7 +1785,7 @@ class OfficialAgentsService:
         has_saved_creds = any(path.is_file() for path in self._antigravity_credential_files(connection_id))
         try:
             await client.request("authenticate", {"methodId": "oauth-personal"}, timeout=15)
-            result = await client.request("session/new", {"cwd": self.connection_launch_spec(connection_id)["cwd"], "mcpServers": []})
+            result = await client.request("session/new", {"cwd": spec["cwd"], "mcpServers": []})
         except Exception as exc:
             msg = str(exc).lower()
             is_timeout = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
@@ -1790,7 +1802,7 @@ class OfficialAgentsService:
         if self._client_factory is None:
             try:
                 from backend.services.official_agent_quotas import fetch_antigravity_quota
-                quota = await fetch_antigravity_quota(self.connection_launch_spec(connection_id))
+                quota = await fetch_antigravity_quota(spec)
                 self._set_quota(connection_id, quota)
             except Exception:
                 pass
@@ -1828,7 +1840,7 @@ class OfficialAgentsService:
             unique[current]["reasoning_efforts"] = [choice["value"] for choice in config_choices(thought.get("options"))]
         return list(unique.values())
 
-    async def _other_refresh(self, connection_id: str, client: Any) -> None:
+    async def _other_refresh(self, connection_id: str, client: Any, spec: dict | None = None) -> None:
         probe = getattr(client, "probe", None)
         if callable(probe):
             result = await probe()
@@ -1863,14 +1875,13 @@ class OfficialAgentsService:
                 ingest(connection_id, provider, result)
             return
         row = self.get_connection_config(connection_id)
-        if PROVIDERS[row["provider"]]["protocol"] != "acp":
+        if spec is None or PROVIDERS[row["provider"]]["protocol"] != "acp":
             raise OfficialAgentError("该智能体的原生连接组件尚未就绪。", 503)
         try:
             if row["provider"] == "grok":
-                spec = self.connection_launch_spec(connection_id)
                 await client.request("authenticate", {"methodId": "xai.api_key" if spec["env"].get("XAI_API_KEY") else "cached_token"})
             try:
-                result = await client.request("session/new", {"cwd": self.connection_launch_spec(connection_id)["cwd"], "mcpServers": []})
+                result = await client.request("session/new", {"cwd": spec["cwd"], "mcpServers": []})
             except Exception as exc:
                 if (
                     getattr(exc, "code", None) == -32000
@@ -1882,7 +1893,7 @@ class OfficialAgentsService:
                     )
                 ):
                     await client.request("authenticate", {"methodId": row["auth_method_id"]}, timeout=15)
-                    result = await client.request("session/new", {"cwd": self.connection_launch_spec(connection_id)["cwd"], "mcpServers": []})
+                    result = await client.request("session/new", {"cwd": spec["cwd"], "mcpServers": []})
                 else:
                     raise
         except Exception as exc:
@@ -1928,7 +1939,7 @@ class OfficialAgentsService:
         else:
             from backend.official_agents.pi_runtime import probe_pi
             probe = probe_pi
-        result = await probe(self.connection_launch_spec(connection_id))
+        result = await probe(await self._setup_spec(connection_id))
         # Reuse the whitelisted publication boundary used by native clients.
         class ProbeResult:
             async def probe(self): return result
@@ -1965,18 +1976,19 @@ class OfficialAgentsService:
         if not snapshot.get("can_run") or (snapshot.get("auth") or {}).get("status") == "signed_out":
             return
         provider = row["provider"]
-        try:
-            spec = self.connection_launch_spec(connection_id)
-        except OfficialAgentError:
+        if provider not in _QUOTA_PROVIDERS:
+            return
+        if provider == "claude" and (snapshot.get("auth") or {}).get("type") in {"relay", "api_key"}:
             return
         quota: dict | None = None
         try:
             async with self._quota_semaphore:
                 async with asyncio.timeout(_QUOTA_FETCH_TIMEOUT_SECONDS):
+                    spec = await self._setup_spec(connection_id)
                     if provider == "codex":
                         from backend.services.official_agent_quotas import parse_codex_quota
                         if self._client_factory is not None:
-                            async with self._client(connection_id) as client:
+                            async with self._client(spec) as client:
                                 acc = await client.request("account/read", {}, timeout=6)
                                 rl = await client.request("account/rateLimits/read", {}, timeout=8)
                         else:
@@ -1990,8 +2002,6 @@ class OfficialAgentsService:
                         from backend.services.official_agent_quotas import fetch_antigravity_quota
                         quota = await fetch_antigravity_quota(spec)
                     elif provider == "claude":
-                        if (snapshot.get("auth") or {}).get("type") in {"relay", "api_key"}:
-                            return
                         from backend.official_agents.claude_runtime import probe_claude
                         from backend.services.official_agent_quotas import parse_claude_quota
                         res = await probe_claude(spec)
@@ -2046,7 +2056,7 @@ class OfficialAgentsService:
         rows = self._read()
         ready_ids = [
             row["id"] for row in rows
-            if row.get("enabled") and row["provider"] in {"codex", "antigravity", "claude", "cursor"}
+            if row.get("enabled") and row["provider"] in _QUOTA_PROVIDERS
             and self._snapshot(row).get("can_run")
         ]
         if ready_ids:
@@ -2200,7 +2210,7 @@ class OfficialAgentsService:
                     await self._clear_quota_cache(connection_id)
                     self._publish(connection_id, auth={"status": "signed_out"}, models=[], error=None, operation=None)
                     return self.get_connection(connection_id)
-                async with self._client(connection_id) as client:
+                async with self._client(await self._setup_spec(connection_id)) as client:
                     if row["provider"] == "codex":
                         await client.request("account/logout", {})
                     else:
