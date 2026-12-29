@@ -37,7 +37,8 @@ from backend.llm.openai_adapter import OpenAIAdapter
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext
 from backend.services.checkpoint_service import prepare_run_checkpoint_resume
-from backend.tests.harness import test_queryengine_process_mail_recovery as chain
+from backend.tests.harness import test_query_engine_process_mail_recovery as chain
+from backend.tests.support.recovery_process import recovery_process_env
 from backend.tools.registry import ToolRegistry
 from backend.tools.read_file import ReadFileTool
 
@@ -98,9 +99,7 @@ def _make_receiptless_fixture(root):
 
 
 def _run_worker(root, phase):
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "PYTHONPATH": str(Path(__file__).resolve().parents[3]), "PYTHONUNBUFFERED": "1",
-        "MINICODE_STATE_ROOT": str(root / "isolated-app-state"), "LANG": "en_US.UTF-8"}
+    env = recovery_process_env(root)
     command = [sys.executable, str(Path(__file__).resolve()), "--process", str(root), phase]
     result = subprocess.run(command, cwd=Path(__file__).resolve().parents[3], env=env,
         capture_output=True, text=True, timeout=35)

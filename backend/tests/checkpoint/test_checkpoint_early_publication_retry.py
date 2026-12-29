@@ -39,7 +39,8 @@ from backend.permissions.context import PermissionContext
 from backend.services.checkpoint_service import prepare_run_checkpoint_resume
 from backend.tests.checkpoint import test_checkpoint_latest_progress_retry as latest
 from backend.tests.checkpoint import test_checkpoint_legacy_process_boundaries as legacy
-from backend.tests.harness import test_queryengine_process_mail_recovery as chain
+from backend.tests.harness import test_query_engine_process_mail_recovery as chain
+from backend.tests.support.recovery_process import recovery_process_env
 from backend.tools.read_file import ReadFileTool
 from backend.tools.registry import ToolRegistry
 from backend.ws.handlers.misc import handle_agent_resume
@@ -231,9 +232,7 @@ async def _denied_process(root: Path, boundary: str):
 
 def _run_worker(root, phase):
     command = [sys.executable, str(Path(__file__).resolve()), "--process", str(root), phase]
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "PYTHONPATH": str(Path(__file__).resolve().parents[3]), "PYTHONUNBUFFERED": "1",
-        "MINICODE_STATE_ROOT": str(root / "isolated-app-state"), "LANG": "en_US.UTF-8"}
+    env = recovery_process_env(root)
     result = subprocess.run(command, cwd=Path(__file__).resolve().parents[3], env=env,
         capture_output=True, text=True, timeout=40)
     (root / f"{phase}.stdout").write_text(result.stdout)

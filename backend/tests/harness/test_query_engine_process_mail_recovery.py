@@ -32,6 +32,7 @@ from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext
 from backend.services.checkpoint_service import prepare_run_checkpoint_resume
 from backend.tests.compaction.test_local_compaction_agent_inputs_chain import chat_receiver
+from backend.tests.support.recovery_process import recovery_process_env
 from backend.tools.registry import ToolRegistry
 
 CONVERSATION = "process-mail-recovery"
@@ -239,9 +240,8 @@ def _run_process(root, phase):
     (codex_home / "config.toml").write_text(
         "model_context_window = 100000\nmodel_auto_compact_token_limit = 8000\n"
     )
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": str(Path(__file__).resolve().parents[3]),
-        "PYTHONUNBUFFERED": "1", "MINICODE_STATE_ROOT": str(root / "isolated-app-state"),
-        "CODEX_HOME": str(codex_home), "LANG": "en_US.UTF-8"}
+    env = recovery_process_env(root)
+    env["CODEX_HOME"] = str(codex_home)
     command = [sys.executable, str(Path(__file__).resolve()), "--process", str(root), phase]
     result = subprocess.run(command, cwd=Path(__file__).resolve().parents[3], env=env, capture_output=True, text=True, timeout=35)
     (root / f"{phase}.stdout").write_text(result.stdout)
