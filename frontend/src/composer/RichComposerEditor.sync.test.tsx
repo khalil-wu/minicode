@@ -246,3 +246,79 @@ it("AUDIT261205-FE-030: RichComposerEditor.isCursorAtEnd accurately distinguishe
   act(() => ref.current!.setSelectionRange(14, 14));
   expect(ref.current!.isCursorAtEnd()).toBe(true);
 });
+
+it("keeps edits separated across blur/focus boundaries when browser annotations are added or replaced within newGroupDelay", () => {
+  const ref = createRef<RichComposerInputHandle>();
+  const onContextSuggestionChange = vi.fn();
+  let latestValue = "";
+  let latestDoc: unknown;
+  const onChange = vi.fn((value: string, _selection?: unknown, doc?: unknown) => {
+    latestValue = value;
+    latestDoc = doc;
+  });
+  const baseProps = {
+    disabled: false,
+    placeholder: "Write",
+    ariaLabel: "Prompt",
+    enterBehavior: "enter",
+    plainTextMode: false,
+    initialSelection: { start: 0, end: 0 },
+    initialFocus: true,
+    references: [] as [],
+    onChange,
+    onSelectionChange: vi.fn(),
+    onFocusChange: vi.fn(),
+    onKeyDown: vi.fn(),
+    onPaste: vi.fn(),
+    onDrop: vi.fn(),
+    onCompositionChange: vi.fn(),
+    onContextSuggestionChange,
+  };
+
+  // Mirrors Composer.tsx: browser_annotation mentions are stored outside inlineReferences
+  // and do not mutate the ProseMirror document, while interacting with the browser card
+  // blurs and refocuses the composer within ProseMirror's default 500ms newGroupDelay.
+  const view = render(<RichComposerEditor ref={ref} {...baseProps} value={latestValue} document={latestDoc as never} />);
+  const input = screen.getByRole("textbox", { name: "Prompt" });
+  const original = "Keep this existing text";
+
+  act(() => {
+    expect(ref.current!.insertTextAtCursor(original)).toBe(true);
+  });
+  expect(latestValue).toBe(original);
+  view.rerender(<RichComposerEditor ref={ref} {...baseProps} value={latestValue} document={latestDoc as never} />);
+
+  // User leaves composer to add a browser annotation comment.
+  const suggestionsBeforeBlur = onContextSuggestionChange.mock.calls.length;
+  fireEvent.blur(input);
+  expect(onContextSuggestionChange.mock.calls.length).toBe(suggestionsBeforeBlur);
+  view.rerender(<RichComposerEditor ref={ref} {...baseProps} value={latestValue} document={latestDoc as never} references={[]} />);
+
+  // User returns within <500ms, moves to end, and appends "!".
+  fireEvent.focus(input);
+  act(() => {
+    ref.current!.setSelectionRange(original.length, original.length);
+    expect(ref.current!.insertTextAtCursor("!")).toBe(true);
+  });
+  expect(latestValue).toBe(original + "!");
+  view.rerender(<RichComposerEditor ref={ref} {...baseProps} value={latestValue} document={latestDoc as never} />);
+
+  // User leaves composer to edit & save the browser annotation comment, then returns.
+  fireEvent.blur(input);
+  view.rerender(<RichComposerEditor ref={ref} {...baseProps} value={latestValue} document={latestDoc as never} references={[]} />);
+  fireEvent.focus(input);
+
+  // First Undo must revert only "!", NOT coalesce back to "".
+  fireEvent.keyDown(input, { key: "z", ctrlKey: true });
+  expect(latestValue).toBe(original);
+
+  // Redo restores "!".
+  fireEvent.keyDown(input, { key: "z", ctrlKey: true, shiftKey: true });
+  expect(latestValue).toBe(original + "!");
+
+  // Two Undos revert back to "".
+  fireEvent.keyDown(input, { key: "z", ctrlKey: true });
+  expect(latestValue).toBe(original);
+  fireEvent.keyDown(input, { key: "z", ctrlKey: true });
+  expect(latestValue).toBe("");
+});

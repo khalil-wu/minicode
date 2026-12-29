@@ -319,7 +319,8 @@ function convertMode(
 
 export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props, ref) => {
   const host = useRef<HTMLDivElement>(null);
-  const { t, formatMessage } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
+  const isEn = locale === "en-US";
   const formatter = useRef(formatMessage); formatter.current = formatMessage;
   const composerSpellCheck = useAppStore(state => state.workbenchPreferences.composerSpellCheck);
   const viewRef = useRef<EditorView>();
@@ -664,7 +665,9 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
           sourceRichRef.current = null;
         }
         view.updateState(view.state.apply(transaction));
-        publishContextSuggestion();
+        if (transaction.docChanged || transaction.selectionSet || transaction.getMeta(contextSuggestionKey)) {
+          publishContextSuggestion();
+        }
         if (transaction.docChanged) publishDocument();
         else if (transaction.selectionSet) latest.current.onSelectionChange(committed.current, readSelection());
         if (transaction.docChanged || transaction.selectionSet) {
@@ -732,7 +735,16 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
       clipboardTextSerializer: slice => slice.content.textBetween(0, slice.content.size, plainTextMode.current ? "\n" : "\n\n"),
       handleDOMEvents: {
         focus() { latest.current.onFocusChange(true); return false; },
-        blur() { latest.current.onFocusChange(false); return false; },
+        blur(view) {
+          // Close the active ProseMirror history group on blur so edits made
+          // after returning focus (e.g. picking a browser annotation comment
+          // within newGroupDelay) never coalesce into the pre-blur group.
+          if (!disposed && !view.isDestroyed && !composing.current && !view.composing) {
+            view.dispatch(closeHistory(view.state.tr));
+          }
+          latest.current.onFocusChange(false);
+          return false;
+        },
         drop(_view, event) { latest.current.onDrop(event); return event.defaultPrevented; },
         compositionstart() { composing.current = true; publishContextSuggestion(); latest.current.onCompositionChange(true); return false; },
         compositionend() {
@@ -1137,7 +1149,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
     <div
       className="composer-format-toolbar"
       role="toolbar"
-      aria-label={t("富文本格式工具栏")}
+      aria-label={formatMessage({ id: "composer.formatToolbar.label", defaultMessage: isEn ? "Text formatting" : "富文本格式工具栏" })}
       style={{ top: `${selectionToolbar.top}px`, left: `${selectionToolbar.left}px` }}
     >
       <div className="composer-format-toolbar-row">
@@ -1249,13 +1261,13 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
         >
           <input
             type="text"
-            aria-label={t("链接地址")}
+            aria-label={formatMessage({ id: "composer.formatToolbar.linkUrl", defaultMessage: "Link URL" })}
             placeholder={t("https://example.com 或 mailto:user@example.com")}
             value={toolbarLinkDraft.href}
             autoFocus
             onChange={event => setToolbarLinkDraft(current => current ? { ...current, href: event.target.value, error: "" } : null)}
           />
-          <button type="submit" className="composer-format-link-apply">{t("应用")}</button>
+          <button type="submit" className="composer-format-link-apply">{formatMessage({ id: "composer.formatToolbar.applyLink", defaultMessage: isEn ? "Apply" : "应用" })}</button>
           <button type="button" className="composer-format-link-cancel" aria-label={t("取消插入链接")} onClick={() => setToolbarLinkDraft(null)}>
             <X size={12} aria-hidden="true" />
           </button>
@@ -1268,7 +1280,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
     <div
       className="composer-link-popover"
       role="dialog"
-      aria-label={t("编辑链接")}
+      aria-label={formatMessage({ id: "composer.richLinkPopover.label", defaultMessage: isEn ? "Link options" : "编辑链接" })}
       style={{ top: `${linkPopover.top}px`, left: `${linkPopover.left}px` }}
       onKeyDown={event => {
         if (isImeComposingEvent(event)) {
@@ -1300,7 +1312,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
           <button
             type="button"
             className="composer-link-popover-icon-btn"
-            aria-label={t("移除链接")}
+            aria-label={formatMessage({ id: "composer.richLinkPopover.removeLink", defaultMessage: isEn ? "Remove link" : "移除链接" })}
             onClick={removeLinkFromPopover}
           >
             <Unlink size={13} aria-hidden="true" />
@@ -1326,7 +1338,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
           <span>{t("显示文本")}</span>
           <input
             type="text"
-            aria-label={t("链接文本")}
+            aria-label={formatMessage({ id: "composer.richLinkPopover.textInputLabel", defaultMessage: isEn ? "Text" : "链接文本" })}
             value={linkPopover.text}
             onChange={event => setLinkPopover(current => current ? { ...current, text: event.target.value } : null)}
           />
@@ -1335,7 +1347,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
           <span>{t("链接地址")}</span>
           <input
             type="text"
-            aria-label={t("编辑链接地址")}
+            aria-label={formatMessage({ id: "composer.richLinkPopover.urlInputLabel", defaultMessage: isEn ? "URL" : "编辑链接地址" })}
             value={linkPopover.href}
             onChange={event => setLinkPopover(current => current ? { ...current, href: event.target.value, error: "" } : null)}
           />

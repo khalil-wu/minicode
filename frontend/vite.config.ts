@@ -126,10 +126,13 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
   if (command === "serve" && !isVitest && !isPreview) {
     console.info(`[MiniCode] Vite dev backend: ${backendOrigin} (${wsOrigin})`);
   }
+  const viteCacheDir =
+    process.env.VITE_CACHE_DIR?.trim()
+    || (command === "serve" ? process.env.MINICODE_E2E_VITE_CACHE_DIR?.trim() : undefined)
+    || undefined;
   return {
     base: "./",
-    ...(command === "serve" && process.env.MINICODE_E2E_VITE_CACHE_DIR
-      ? { cacheDir: process.env.MINICODE_E2E_VITE_CACHE_DIR } : {}),
+    ...(viteCacheDir ? { cacheDir: viteCacheDir } : {}),
     worker: { format: "es" },
     plugins: [react(), devCspRelaxPlugin, miniEntryIsolation, desktopRendererFiles],
     // The workspace TypeScript service lives behind a Worker URL. Include its

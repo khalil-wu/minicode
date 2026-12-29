@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { getAppLocale } from "../i18n";
 
-export const PLUGIN_MAX_FILE_BYTES = 5 * 1024 * 1024;
+export const PLUGIN_MAX_FILE_BYTES = 1024 * 1024; // 1 MiB text editor limit (matches backend MAX_PLUGIN_FILE_BYTES)
+export const PLUGIN_MAX_RAW_DOWNLOAD_BYTES = 25 * 1024 * 1024; // 25 MiB raw single-file download limit (matches backend MAX_PLUGIN_RAW_DOWNLOAD_BYTES)
 export const PLUGIN_MAX_ARCHIVE_FILES = 1000;
 export const PLUGIN_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 
@@ -115,8 +116,8 @@ export function validatePluginContentSize(
       bytes,
       code: "file_too_large",
       message: isEn
-        ? `File exceeds the 5 MiB per-file plugin package limit (${bytes} bytes).`
-        : `单个文件超过 5 MiB 插件打包上限（当前 ${bytes} 字节）。`,
+        ? `File exceeds the 1 MiB per-file text editor limit (${bytes} bytes).`
+        : `单个文件超过 1 MiB 文本编辑上限（当前 ${bytes} 字节）。`,
     };
   }
   const nextCount = stats.currentFileCount + (stats.isNewFile ? 1 : 0);

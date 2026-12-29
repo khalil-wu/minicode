@@ -284,7 +284,7 @@ export function BrowserCommentEditor({
       ) : (
         <button
           type="button"
-          aria-label={adjusting ? formatMessage({ id: "browserSidebarCommentOverlay.addTweaks" }) : label}
+          aria-label={!direct && (adjusting || changed) ? formatMessage({ id: "browserSidebarCommentOverlay.addTweaks" }) : label}
           data-browser-comment-submit="true"
           disabled={!ready}
           onMouseDown={event => event.preventDefault()}

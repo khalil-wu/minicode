@@ -1,10 +1,13 @@
 """Allowlisted file CRUD operations for editable installed/local plugins."""
 from __future__ import annotations
 
+import errno
 import hashlib
+import mimetypes
 import os
 from pathlib import Path
 import shutil
+import stat
 import tempfile
 from typing import Any
 
@@ -15,6 +18,7 @@ from backend.services.plugin_settings_service import PluginSettingsError
 from backend.workspace import trust as _workspace_trust
 
 MAX_PLUGIN_FILE_BYTES = 1024 * 1024  # 1 MiB per text file
+MAX_PLUGIN_RAW_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25 MiB per raw file download
 MAX_PLUGIN_FILES = 200
 MAX_TREE_DEPTH = 8
 
@@ -247,6 +251,57 @@ def read_plugin_file(
         "content_hash": etag,
         "mtime_ns": st.st_mtime_ns,
     }
+
+
+def read_plugin_file_raw(
+    plugin_id: str,
+    relative_path: str,
+    *,
+    config_stack: Any,
+    workspace_root: Path | None = None,
+) -> tuple[str, str, bytes]:
+    """Read raw bytes of a single file inside an installed/local plugin directory."""
+    _, plugin_root, _ = resolve_editable_plugin_root(
+        plugin_id,
+        config_stack=config_stack,
+        workspace_root=workspace_root,
+        require_writable=False,
+    )
+    rel, target = _resolve_relative_plugin_path(plugin_root, relative_path)
+    _check_no_symlink_escape(plugin_root, plugin_root / rel)
+    if not target.is_file():
+        raise PluginSettingsError(f"Plugin file not found: {rel}", status_code=404)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(target, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise PluginSettingsError(
+                "Symbolic links inside editable plugin directories are forbidden.",
+                status_code=403,
+            ) from exc
+        if exc.errno == errno.ENOENT:
+            raise PluginSettingsError(f"Plugin file not found: {rel}", status_code=404) from exc
+        raise
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise PluginSettingsError(f"Plugin file not found: {rel}", status_code=404)
+        if st.st_size > MAX_PLUGIN_RAW_DOWNLOAD_BYTES:
+            raise PluginSettingsError(
+                f"Plugin file exceeds raw download limit ({st.st_size} bytes > {MAX_PLUGIN_RAW_DOWNLOAD_BYTES} bytes).",
+                status_code=413,
+            )
+        data = fh.read(MAX_PLUGIN_RAW_DOWNLOAD_BYTES + 1)
+    if len(data) > MAX_PLUGIN_RAW_DOWNLOAD_BYTES:
+        raise PluginSettingsError(
+            f"Plugin file exceeds raw download limit ({len(data)} bytes > {MAX_PLUGIN_RAW_DOWNLOAD_BYTES} bytes).",
+            status_code=413,
+        )
+    filename = Path(rel).name or "download"
+    guessed, _ = mimetypes.guess_type(filename)
+    media_type = guessed or "application/octet-stream"
+    return filename, media_type, data
 
 
 def write_plugin_file(

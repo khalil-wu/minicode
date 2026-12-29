@@ -34,17 +34,21 @@ const CONNECTION_VALIDATION_MESSAGES = {
   "Only disconnected connections can be removed": "只能移除未连接的远程连接",
 } as const;
 
-type ConnectionErrorKey =
-  | (typeof CONNECTION_VALIDATION_MESSAGES)[keyof typeof CONNECTION_VALIDATION_MESSAGES]
-  | "无法保存远程连接";
-
-const formatConnectionSaveError = (reason: unknown, tr: ReturnType<typeof useI18n>["t"]): string => {
+const formatConnectionSaveError = (
+  reason: unknown,
+  tr: ReturnType<typeof useI18n>["t"],
+  locale: ReturnType<typeof useI18n>["locale"],
+  formatMessage: ReturnType<typeof useI18n>["formatMessage"],
+): string => {
   const raw = reason instanceof Error ? reason.message : String(reason || "");
   const normalized = stripIpcErrorPrefix(raw);
-  const mappedKey: ConnectionErrorKey = Object.hasOwn(CONNECTION_VALIDATION_MESSAGES, normalized)
-    ? CONNECTION_VALIDATION_MESSAGES[normalized as keyof typeof CONNECTION_VALIDATION_MESSAGES]
-    : "无法保存远程连接";
-  return tr(mappedKey);
+  if (Object.hasOwn(CONNECTION_VALIDATION_MESSAGES, normalized)) {
+    return tr(CONNECTION_VALIDATION_MESSAGES[normalized as keyof typeof CONNECTION_VALIDATION_MESSAGES]);
+  }
+  return formatMessage({
+    id: "settings.remoteConnections.save.error",
+    defaultMessage: locale === "en-US" ? "Failed to save remote connections" : "无法保存远程连接",
+  });
 };
 
 const isImeComposing = (event: KeyboardEvent<HTMLElement>): boolean =>
@@ -131,25 +135,40 @@ const connectionStatusText = (
   connection: ExtendedRemoteConnection,
   tr: ReturnType<typeof useI18n>["t"],
   locale: ReturnType<typeof useI18n>["locale"],
+  formatMessage: ReturnType<typeof useI18n>["formatMessage"],
 ): string => {
   if (connection.busy) {
     if (connection.busyOperation === "logout") return locale === "en-US" ? "Logging out…" : "正在登出…";
     if (connection.busyOperation === "disconnect") return locale === "en-US" ? "Disconnecting…" : "正在断开…";
-    return locale === "en-US" ? "Busy" : "忙碌中";
+    return formatMessage({
+      id: "settings.remoteControlConnections.availability.busy",
+      defaultMessage: locale === "en-US" ? "Busy" : "忙碌中",
+    });
   }
   if (connection.status === "connected") return tr("已连接");
-  if (connection.status === "connecting") return tr("正在连接");
+  if (connection.status === "connecting") {
+    return formatMessage({
+      id: "settings.remoteControlConnections.availability.connecting",
+      defaultMessage: locale === "en-US" ? "Connecting" : "正在连接",
+    });
+  }
   if (isUpdateRequired(connection)) {
     return locale === "en-US" ? "Update required" : "需要升级";
   }
   if (isAuthRequired(connection)) {
-    return locale === "en-US" ? "Login required" : "需要登录";
+    return formatMessage({
+      id: "settings.remoteConnections.auth.title",
+      defaultMessage: locale === "en-US" ? "Login required" : "需要登录",
+    });
   }
   if (isSshAuthPaused(connection)) {
     return locale === "en-US" ? "SSH authentication paused" : "SSH 鉴权已暂停";
   }
   if (isConnectionFailed(connection)) {
-    return locale === "en-US" ? "Connection failed" : "连接失败";
+    return formatMessage({
+      id: "settings.remoteControlConnections.availability.connectionFailed",
+      defaultMessage: locale === "en-US" ? "Connection failed" : "连接失败",
+    });
   }
   return tr("未连接");
 };
@@ -166,16 +185,23 @@ const remoteLoginCommand = (connection: ExtendedRemoteConnection): string => {
 const formatRemotePathValidationError = (
   result: RemotePathValidationResult,
   locale: ReturnType<typeof useI18n>["locale"],
+  formatMessage: ReturnType<typeof useI18n>["formatMessage"],
 ): string => {
   if (result.code === "connect_first") {
-    return locale === "en-US"
-      ? "Connect to this remote host before choosing a remote project path."
-      : "请先连接到此远程主机，再选择远程项目路径。";
+    return formatMessage({
+      id: "settings.remoteConnections.remoteProjectPath.connectFirst",
+      defaultMessage: locale === "en-US"
+        ? "Connect to the SSH host to finish adding this project"
+        : "请先连接到此远程主机，再选择远程项目路径。",
+    });
   }
   return result.error?.trim()
-    || (locale === "en-US"
-      ? "Enter a valid absolute remote project path."
-      : "请输入有效的远程项目绝对路径。");
+    || formatMessage({
+      id: "settings.remoteConnections.remoteProjectPath.invalid",
+      defaultMessage: locale === "en-US"
+        ? "Remote project folder must be an absolute path"
+        : "请输入有效的远程项目绝对路径。",
+    });
 };
 
 export const ConnectionsTab = ({
@@ -469,7 +495,7 @@ export const ConnectionsTab = ({
     if (busy.has(connection.id) || !isRemovableConnection(connection)) return;
     await operate(connection.id, () => api!.remove(connection.id), (reason) => {
       console.error("[connections] remove_failed", { id: connection.id, reason });
-      return formatConnectionSaveError(reason, tr);
+      return formatConnectionSaveError(reason, tr, locale, formatMessage);
     });
   };
   if (!api) return <p className="settings-note">{tr("请在 MiniCode 桌面端管理连接。")}</p>;
@@ -485,7 +511,12 @@ export const ConnectionsTab = ({
       await api.connect(connection.id);
     } catch (reason) {
       console.error("[connections] post_save_connect_failed", { id: connection.id, reason });
-      setError(tr("已保存 {name}，但无法通过 SSH 连接", { name: connection.displayName }));
+      setError(formatMessage({
+        id: "settings.remoteConnections.connectAfterSave.error",
+        defaultMessage: locale === "en-US"
+          ? "Saved {name}, but couldn’t connect over SSH"
+          : "已保存 {name}，但无法通过 SSH 连接",
+      }, { name: connection.displayName }));
     }
   };
   const saveDiscovered = async () => {
@@ -501,7 +532,7 @@ export const ConnectionsTab = ({
       await Promise.all(saved.map(connectSaved));
     } catch (reason) {
       console.error("[connections] save_many_failed", reason);
-      setDiscoveryError(formatConnectionSaveError(reason, tr));
+      setDiscoveryError(formatConnectionSaveError(reason, tr, locale, formatMessage));
     } finally {
       setSavingAliases(false);
     }
@@ -519,7 +550,7 @@ export const ConnectionsTab = ({
       if (mode === "add" && saved) await connectSaved(saved);
     } catch (reason) {
       console.error("[connections] save_failed", reason);
-      const message = formatConnectionSaveError(reason, tr);
+      const message = formatConnectionSaveError(reason, tr, locale, formatMessage);
       setEditor(current => current?.draft === draft ? { ...current, error: message } : current);
     } finally {
       markBusy(connection.id, false);
@@ -566,9 +597,18 @@ export const ConnectionsTab = ({
         </div>
       </section>
     )}
-    {desktop()?.platformInfo.platform === "win32" && <nav className="settings-integration-tabs" aria-label={tr("连接类型")}>
-      <button type="button" aria-pressed={kind === "ssh"} onClick={() => setKind("ssh")}>SSH</button>
-      <button type="button" aria-pressed={kind === "wsl"} onClick={() => setKind("wsl")}>WSL</button>
+    {desktop()?.platformInfo.platform === "win32" && <nav className="settings-integration-tabs" aria-label={formatMessage({
+      id: "settings.remoteConnections.tabs.ariaLabel",
+      defaultMessage: locale === "en-US" ? "Connections view" : "连接类型",
+    })}>
+      <button type="button" aria-pressed={kind === "ssh"} onClick={() => setKind("ssh")}>{formatMessage({
+        id: "settings.remoteConnections.tabs.ssh",
+        defaultMessage: "SSH",
+      })}</button>
+      <button type="button" aria-pressed={kind === "wsl"} onClick={() => setKind("wsl")}>{formatMessage({
+        id: "settings.remoteConnections.tabs.wsl",
+        defaultMessage: "WSL",
+      })}</button>
     </nav>}
     <section className="settings-group remote-connections">
       <header className="remote-connections-heading"><h3 className="settings-group-title">{formatMessage({ id: kind === "wsl"
@@ -576,10 +616,26 @@ export const ConnectionsTab = ({
         : desktop()?.platformInfo.platform === "darwin"
           ? "settings.remoteConnections.ssh.header.title"
           : "settings.remoteConnections.ssh.header.title.windows" })}</h3>
-        {kind === "ssh" && visible.length > 0 && <button ref={addTrigger} type="button" className="settings-action-button" disabled={adding} aria-busy={discovering} onClick={add}><Plus size={14} />{tr("添加")}</button>}</header>
-      {loading ? <p className="settings-note">{tr("正在读取连接…")}</p> : visible.length === 0 && availableWsl.length === 0 ? <div className="remote-connections-empty">
-        <div className="remote-connections-empty-icon" aria-hidden="true"><Laptop size={24} /><MoreHorizontal size={14} /><Server size={24} /></div><p>{kind === "ssh" ? tr("通过 SSH 连接到远程设备") : tr("未发现 WSL 连接")}</p>
-        {kind === "ssh" && <button ref={addTrigger} type="button" className="settings-action-button" data-primary="true" disabled={adding} aria-busy={discovering} onClick={add}>{tr("添加")}</button>}</div> : <div className="settings-card">{[
+        {kind === "ssh" && visible.length > 0 && <button ref={addTrigger} type="button" className="settings-action-button" disabled={adding} aria-busy={discovering} onClick={add}><Plus size={14} />{formatMessage({
+          id: "settings.remoteConnections.add.short",
+          defaultMessage: locale === "en-US" ? "Add" : "添加",
+        })}</button>}</header>
+      {loading ? <p className="settings-note remote-connections-loading" role="status">{formatMessage({
+        id: kind === "wsl" ? "settings.remoteConnections.wsl.loading" : "settings.remoteConnections.ssh.loading",
+        defaultMessage: locale === "en-US"
+          ? (kind === "wsl" ? "Loading WSL connections…" : "Loading SSH connections…")
+          : "正在读取连接…",
+      })}</p> : visible.length === 0 && availableWsl.length === 0 ? <div className="remote-connections-empty" role="status">
+        <div className="remote-connections-empty-icon" aria-hidden="true"><Laptop size={24} /><MoreHorizontal size={14} /><Server size={24} /></div><p>{kind === "ssh" ? formatMessage({
+          id: "settings.remoteConnections.ssh.empty",
+          defaultMessage: locale === "en-US"
+            ? "Connect to a remote device through SSH connection"
+            : "通过 SSH 连接到远程设备",
+        }) : tr("未发现 WSL 连接")}</p>
+        {kind === "ssh" && <button ref={addTrigger} type="button" className="settings-action-button" data-primary="true" disabled={adding} aria-busy={discovering} onClick={add}>{formatMessage({
+          id: "settings.remoteConnections.add.short",
+          defaultMessage: locale === "en-US" ? "Add" : "添加",
+        })}</button>}</div> : <div className="settings-card">{[
         ...visible.map(connection => {
           const updateNeeded = isUpdateRequired(connection);
           const authNeeded = isAuthRequired(connection);
@@ -588,15 +644,27 @@ export const ConnectionsTab = ({
           const guidance = connection.upgradeGuidance;
           const versionTooltip = guidance?.versionTooltip
             || (guidance?.minRequiredVersion
-              ? (locale === "en-US"
-                ? `Remote app-server version ${guidance.currentVersion || "unknown"} is below minimum required ${guidance.minRequiredVersion}.`
-                : `远程 app-server 版本（${guidance.currentVersion || "未知"}）低于最低要求版本 ${guidance.minRequiredVersion}。`)
+              ? formatMessage({
+                id: "settings.remoteConnections.updateRequiredInline.tooltip",
+                defaultMessage: locale === "en-US"
+                  ? "Minimum required: {minRequiredVersion}. Currently installed: {currentVersion}"
+                  : "最低要求版本：{minRequiredVersion}。当前版本：{currentVersion}。",
+              }, {
+                minRequiredVersion: guidance.minRequiredVersion,
+                currentVersion: guidance.currentVersion || (locale === "en-US" ? "unknown" : "未知"),
+              })
               : (connection.error || ""));
           const wslHint = guidance?.wslTooltip
             || (connection.kind === "wsl" && guidance?.minRequiredVersion
-              ? (locale === "en-US"
-                ? `Open the ${connection.distribution || "WSL"} distribution and upgrade MiniCode CLI to ${guidance.minRequiredVersion} or newer.`
-                : `请打开 ${connection.distribution || "WSL"} 发行版并将 MiniCode CLI 升级至 ${guidance.minRequiredVersion} 或更高版本。`)
+              ? formatMessage({
+                id: "settings.remoteConnections.updateRequiredInline.wslTooltip",
+                defaultMessage: locale === "en-US"
+                  ? "Open your WSL distro and update the MiniCode CLI to {minRequiredVersion} or newer. Currently installed: {currentVersion}"
+                  : "请打开 WSL 发行版并将 MiniCode CLI 升级至 {minRequiredVersion} 或更高版本。当前版本：{currentVersion}。",
+              }, {
+                minRequiredVersion: guidance.minRequiredVersion,
+                currentVersion: guidance.currentVersion || (locale === "en-US" ? "unknown" : "未知"),
+              })
               : "");
           const upgradeCmd = guidance?.upgradeCommand || (connection.kind === "wsl" && connection.distribution
             ? `wsl.exe -d ${connection.distribution} -- minicode-host upgrade`
@@ -608,9 +676,12 @@ export const ConnectionsTab = ({
             : updateNeeded
               ? [versionTooltip, wslHint].filter(Boolean).join(" ")
               : authNeeded
-                ? (connection.authMessage || (locale === "en-US"
-                  ? "Login required: Authenticate the MiniCode CLI on this remote machine to continue."
-                  : "需要登录：请在此远程主机上认证 MiniCode CLI 以继续。"))
+                ? (connection.authMessage || formatMessage({
+                  id: "settings.remoteConnections.auth.description",
+                  defaultMessage: locale === "en-US"
+                    ? "Authenticate the MiniCode CLI on this remote machine to continue"
+                    : "请在此远程主机上认证 MiniCode CLI 以继续。",
+                }))
                 : failed
                   ? connection.error
                   : undefined;
@@ -622,9 +693,12 @@ export const ConnectionsTab = ({
               <div className="remote-connection-inline-notice-copy">
                 <AlertTriangle size={14} aria-hidden="true" />
                 <span>
-                  {locale === "en-US"
-                    ? `CLI update required${guidance?.minRequiredVersion ? ` (>= ${guidance.minRequiredVersion})` : ""}${guidance?.currentVersion ? ` · current ${guidance.currentVersion}` : ""}`
-                    : `远程 CLI 需要升级${guidance?.minRequiredVersion ? `（最低 ${guidance.minRequiredVersion}）` : ""}${guidance?.currentVersion ? ` · 当前 ${guidance.currentVersion}` : ""}`}
+                  {formatMessage({
+                    id: "settings.remoteConnections.updateRequiredInline",
+                    defaultMessage: locale === "en-US" ? "Update your CLI version" : "远程 CLI 需要升级",
+                  })}
+                  {guidance?.minRequiredVersion ? (locale === "en-US" ? ` (>= ${guidance.minRequiredVersion})` : `（最低 ${guidance.minRequiredVersion}）`) : ""}
+                  {guidance?.currentVersion ? (locale === "en-US" ? ` · current ${guidance.currentVersion}` : ` · 当前 ${guidance.currentVersion}`) : ""}
                 </span>
               </div>
               {wslHint && <p className="remote-connection-inline-hint">{wslHint}</p>}
@@ -635,7 +709,10 @@ export const ConnectionsTab = ({
                   className="settings-action-button"
                   aria-label={locale === "en-US" ? "Copy upgrade command" : "复制升级命令"}
                   onClick={() => void copyText(upgradeCmd, locale === "en-US" ? "Upgrade command" : "升级命令").then((copied) => {
-                    if (copied) pushToast(tr("已复制到剪贴板"), "info");
+                    if (copied) pushToast(formatMessage({
+                      id: "settings.remoteConnections.details.copySuccess",
+                      defaultMessage: locale === "en-US" ? "Copied to clipboard" : "已复制到剪贴板",
+                    }), "info");
                   })}
                 >
                   <Copy size={13} />
@@ -648,9 +725,12 @@ export const ConnectionsTab = ({
               <div className="remote-connection-inline-notice-copy">
                 <LogIn size={14} aria-hidden="true" />
                 <span>
-                  {connection.authMessage || (locale === "en-US"
-                    ? "Authenticate the MiniCode CLI on this remote machine to continue."
-                    : "请在此远程主机上认证 MiniCode CLI 以继续。")}
+                  {connection.authMessage || formatMessage({
+                    id: "settings.remoteConnections.auth.description",
+                    defaultMessage: locale === "en-US"
+                      ? "Authenticate the MiniCode CLI on this remote machine to continue"
+                      : "请在此远程主机上认证 MiniCode CLI 以继续。",
+                  })}
                 </span>
               </div>
               <button
@@ -659,7 +739,10 @@ export const ConnectionsTab = ({
                 disabled={rowBusy}
                 onClick={() => setLoginDialog({ connectionId: connection.id, error: "" })}
               >
-                {locale === "en-US" ? "Login required" : "需要登录"}
+                {formatMessage({
+                  id: "settings.remoteConnections.auth.title",
+                  defaultMessage: locale === "en-US" ? "Login required" : "需要登录",
+                })}
               </button>
             </div>
           )}
@@ -672,15 +755,24 @@ export const ConnectionsTab = ({
             </div>
           )}
         </div>
-        <div className="settings-row-control remote-connection-actions"><span className="remote-connection-status" data-auth-paused={isSshAuthPaused(connection) ? "true" : undefined} data-update-required={updateNeeded ? "true" : undefined} data-auth-required={authNeeded ? "true" : undefined} data-connection-failed={failed ? "true" : undefined} data-busy={connection.busy ? "true" : undefined} title={statusTooltip}>{connectionStatusText(connection, tr, locale)}</span>
+        <div className="settings-row-control remote-connection-actions"><span className="remote-connection-status" data-auth-paused={isSshAuthPaused(connection) ? "true" : undefined} data-update-required={updateNeeded ? "true" : undefined} data-auth-required={authNeeded ? "true" : undefined} data-connection-failed={failed ? "true" : undefined} data-busy={connection.busy ? "true" : undefined} title={statusTooltip}><span className="remote-connection-status-dot" data-connected={connection.status === "connected" ? "true" : undefined} aria-hidden="true" />{connectionStatusText(connection, tr, locale, formatMessage)}</span>
           <button type="button" className="settings-action-button" disabled={rowBusy || connection.status === "connecting"} onClick={() => {
             if (authNeeded) {
               setLoginDialog({ connectionId: connection.id, error: "" });
               return;
             }
             void operate(connection.id, () => api.open(connection.id));
-          }}>{busy.has(connection.id) ? tr("正在连接") : connection.busy ? (locale === "en-US" ? "Busy" : "忙碌中") : connection.status === "connected" ? tr("打开") : tr("connections.action.connect")}</button>
-          <button type="button" className="mc-icon-btn" aria-label={tr("{name}的连接操作", { name: connection.displayName })} aria-haspopup="menu" onClick={event => setMenu({ connection, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button></div>
+          }}>{busy.has(connection.id) ? formatMessage({
+            id: "settings.remoteControlConnections.availability.connecting",
+            defaultMessage: locale === "en-US" ? "Connecting" : "正在连接",
+          }) : connection.busy ? formatMessage({
+            id: "settings.remoteControlConnections.availability.busy",
+            defaultMessage: locale === "en-US" ? "Busy" : "忙碌中",
+          }) : connection.status === "connected" ? tr("打开") : tr("connections.action.connect")}</button>
+          <button type="button" className="mc-icon-btn" aria-label={formatMessage({
+            id: "settings.remoteConnections.table.actions.ariaLabel",
+            defaultMessage: locale === "en-US" ? "{connectionName} actions" : "{connectionName}的连接操作",
+          }, { connectionName: connection.displayName })} aria-haspopup="menu" onClick={event => setMenu({ connection, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button></div>
       </div> };
         }),
         ...availableWsl.map(name => ({ displayName: name, row: <div className="settings-row settings-row-compact remote-connection-row" key={`wsl:${name}`}><Monitor size={20} /><div className="settings-row-copy"><div className="settings-row-title">{name}</div></div>
@@ -688,19 +780,28 @@ export const ConnectionsTab = ({
           const connection = await api.save({ id: crypto.randomUUID(), displayName: name, kind: "wsl", distribution: name }); if (connection) await api.open(connection.id);
         })}>{tr("connections.action.connect")}</button></div></div> })),
       ].sort((left, right) => left.displayName.localeCompare(right.displayName)).map(item => item.row)}</div>}
-      {(error || listError) && !editor && !discoveryOpen && <p className="settings-note remote-connection-error" role="alert">{error || listError}</p>}
+      {(error || listError) && !editor && !discoveryOpen && <div className="remote-connection-error-banner" role="alert"><AlertTriangle size={14} aria-hidden="true" /><p className="settings-note remote-connection-error">{error || listError}</p></div>}
     </section>
     {active && menu && <ContextMenu anchor={menu.anchor} position={{ x: menu.anchor.getBoundingClientRect().left, y: menu.anchor.getBoundingClientRect().bottom }} onClose={() => setMenu(null)} items={[
-      { label: tr("详情"), icon: <Info size={16} />, onClick: () => setDetailsId(menu.connection.id) },
+      { label: formatMessage({
+        id: "settings.remoteConnections.detailsMenu",
+        defaultMessage: locale === "en-US" ? "Details" : "详情",
+      }), icon: <Info size={16} />, onClick: () => setDetailsId(menu.connection.id) },
       ...(isAuthRequired(menu.connection) ? [{
-        label: locale === "en-US" ? "Login required" : "登录认证",
+        label: formatMessage({
+          id: "settings.remoteConnections.auth.title",
+          defaultMessage: locale === "en-US" ? "Login required" : "需要登录",
+        }),
         icon: <LogIn size={16} />,
         disabled: busy.has(menu.connection.id) || Boolean(menu.connection.busy),
         onClick: () => setLoginDialog({ connectionId: menu.connection.id, error: "" }),
       }] : []),
       ...(menu.connection.status === "connected" ? [{ label: tr("断开连接"), disabled: busy.has(menu.connection.id) || Boolean(menu.connection.busy), onClick: () => void operate(menu.connection.id, () => api.disconnect(menu.connection.id)) }] : []),
       ...(typeof api.logout === "function" && (menu.connection.status === "connected" || menu.connection.authStatus === "authenticated") ? [{
-        label: locale === "en-US" ? "Logout" : "登出",
+        label: formatMessage({
+          id: "settings.remoteConnections.logout",
+          defaultMessage: locale === "en-US" ? "Logout" : "登出",
+        }),
         icon: <LogOut size={16} />,
         disabled: busy.has(menu.connection.id) || Boolean(menu.connection.busy),
         onClick: () => void handleLogout(menu.connection),
@@ -737,7 +838,7 @@ function ConnectionDetails({ active = true, connection, defaultColor, api, editD
   onClose(): void;
   onEdit(): void;
 }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const focus = useFocusTrap(active);
   useWorkbenchFocusGuard(active);
   useEscapeKey(onClose, active, focus);
@@ -753,21 +854,39 @@ function ConnectionDetails({ active = true, connection, defaultColor, api, editD
     return () => { pathCheck.current++; };
   }, [active, connection.id, connection.kind, connection.status, connection.alias, connection.sshHost,
     connection.sshPort, connection.identity, connection.distribution, remotePathInput]);
-  const fields: Array<{ label: string; value: string | null | undefined }> = connection.kind === "wsl" ? [{ label: tr("发行版"), value: connection.distribution }] : [
-    ...(connection.source === "discovered" && connection.alias?.trim() ? [{ label: tr("别名"), value: connection.alias.trim() }] : []),
-    { label: tr("主机"), value: connection.sshHost },
-    { label: tr("端口"), value: connection.sshPort == null ? null : String(connection.sshPort) },
-    { label: tr("身份"), value: connection.identity },
+  const fields: Array<{ label: string; value: string | null | undefined }> = connection.kind === "wsl" ? [{ label: formatMessage({
+    id: "settings.remoteConnections.details.wslDistro",
+    defaultMessage: locale === "en-US" ? "Distro" : "发行版",
+  }), value: connection.distribution }] : [
+    ...(connection.source === "discovered" && connection.alias?.trim() ? [{ label: formatMessage({
+      id: "settings.remoteConnections.details.alias",
+      defaultMessage: locale === "en-US" ? "Alias" : "别名",
+    }), value: connection.alias.trim() }] : []),
+    { label: formatMessage({
+      id: "settings.remoteConnections.details.host",
+      defaultMessage: locale === "en-US" ? "Host" : "主机",
+    }), value: connection.sshHost },
+    { label: formatMessage({
+      id: "settings.remoteConnections.details.port",
+      defaultMessage: locale === "en-US" ? "Port" : "端口",
+    }), value: connection.sshPort == null ? null : String(connection.sshPort) },
+    { label: formatMessage({
+      id: "settings.remoteConnections.details.identity",
+      defaultMessage: locale === "en-US" ? "Identity" : "身份",
+    }), value: connection.identity },
   ];
   const version = connection.appServerVersion?.trim() || connection.upgradeGuidance?.currentVersion?.trim();
-  if ((connection.status === "connected" || isUpdateRequired(connection)) && version) fields.push({ label: tr("版本"), value: version });
+  if ((connection.status === "connected" || isUpdateRequired(connection)) && version) fields.push({ label: formatMessage({
+    id: "settings.remoteConnections.details.version",
+    defaultMessage: locale === "en-US" ? "Version" : "版本",
+  }), value: version });
   if (isUpdateRequired(connection) && connection.upgradeGuidance?.minRequiredVersion) {
     fields.push({
       label: locale === "en-US" ? "Minimum version" : "最低要求版本",
       value: connection.upgradeGuidance.minRequiredVersion,
     });
   }
-  const status = connectionStatusText(connection, tr, locale);
+  const status = connectionStatusText(connection, tr, locale, formatMessage);
   const validateRemotePath = async () => {
     if (typeof api.validatePath !== "function" || validatingPath) return;
     const check = ++pathCheck.current;
@@ -798,14 +917,23 @@ function ConnectionDetails({ active = true, connection, defaultColor, api, editD
         onClose();
       }}>
       <header><h3>{connection.displayName}</h3><div className="remote-connection-details-actions">
-        {connection.kind === "ssh" && <button type="button" className="mc-icon-btn" aria-label={tr("编辑连接")} disabled={editDisabled} onClick={onEdit}><Pencil size={16} /></button>}
-        <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} onClick={onClose}><X size={16} /></button>
+        {connection.kind === "ssh" && <button type="button" className="mc-icon-btn" aria-label={formatMessage({
+          id: "settings.remoteConnections.editConnection",
+          defaultMessage: locale === "en-US" ? "Edit connection" : "编辑连接",
+        })} disabled={editDisabled} onClick={onEdit}><Pencil size={16} /></button>}
+        <button type="button" className="mc-icon-btn" aria-label={formatMessage({
+          id: "settings.remoteConnections.dialog.close",
+          defaultMessage: locale === "en-US" ? "Close" : "关闭",
+        })} onClick={onClose}><X size={16} /></button>
       </div></header>
       <div className="remote-connection-details-marker"><ConnectionMarker color={connection.color} defaultColor={defaultColor} size={28} /></div>
       <div className="remote-connection-details-kind"><span className="remote-connection-details-status" data-connected={connection.status === "connected"} role="img" aria-label={status} title={status} />{connection.kind === "wsl" ? "WSL" : "SSH"}</div>
       <dl className="remote-connection-details-fields">{fields.map(({ label, value }) => <div className="remote-connection-detail-row" key={label}>
         <dt>{label}</dt><dd>{value == null ? <span>—</span> : <button type="button" className="remote-connection-detail-value" aria-label={tr("复制 {label}", { label })} title={value} onClick={() => {
-          void copyText(value, label).then(copied => { if (copied) pushToast(tr("已复制到剪贴板"), "info"); });
+          void copyText(value, label).then(copied => { if (copied) pushToast(formatMessage({
+            id: "settings.remoteConnections.details.copySuccess",
+            defaultMessage: locale === "en-US" ? "Copied to clipboard" : "已复制到剪贴板",
+          }), "info"); });
         }}>{value.trim() || "—"}</button>}</dd>
       </div>)}</dl>
       {typeof api.validatePath === "function" && (
@@ -844,7 +972,7 @@ function ConnectionDetails({ active = true, connection, defaultColor, api, editD
               </p>
             ) : (
               <p className="remote-connection-path-feedback is-invalid" data-path-validation="invalid" role="alert">
-                {formatRemotePathValidationError(pathValidation, locale)}
+                {formatRemotePathValidationError(pathValidation, locale, formatMessage)}
               </p>
             )
           )}
@@ -862,18 +990,22 @@ function RemoteLoginDialog({ active = true, connection, busy, error, onClose, on
   onClose(): void;
   onRetry(): void;
 }) {
-  const { t: tr, locale } = useI18n();
+  const { locale, formatMessage } = useI18n();
   const focus = useFocusTrap(active);
   useWorkbenchFocusGuard(active);
   useEscapeKey(() => { if (!busy) onClose(); }, active, focus);
   if (!active) return null;
   const cmd = remoteLoginCommand(connection);
+  const loginTitle = formatMessage({
+    id: "settings.remoteConnections.auth.title",
+    defaultMessage: locale === "en-US" ? "Login required" : "需要登录",
+  });
   return createPortal(<div ref={focus} className="mc-dialog-backdrop remote-connection-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
     <section
       className="mc-dialog-panel remote-connection-dialog remote-connection-login-dialog"
       role="dialog"
       aria-modal="true"
-      aria-label={locale === "en-US" ? "Login required" : "需要登录"}
+      aria-label={loginTitle}
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         if (isImeComposing(event)) { event.stopPropagation(); return; }
@@ -883,8 +1015,11 @@ function RemoteLoginDialog({ active = true, connection, busy, error, onClose, on
       }}
     >
       <header>
-        <h3>{locale === "en-US" ? "Login required" : "需要登录"}</h3>
-        <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} disabled={busy} onClick={onClose}><X size={16} /></button>
+        <h3>{loginTitle}</h3>
+        <button type="button" className="mc-icon-btn" aria-label={formatMessage({
+          id: "settings.remoteConnections.auth.closeIcon",
+          defaultMessage: locale === "en-US" ? "Close" : "关闭",
+        })} disabled={busy} onClick={onClose}><X size={16} /></button>
       </header>
       <p className="remote-connection-login-copy">
         {locale === "en-US"
@@ -898,7 +1033,10 @@ function RemoteLoginDialog({ active = true, connection, busy, error, onClose, on
           className="settings-action-button"
           aria-label={locale === "en-US" ? "Copy login command" : "复制登录命令"}
           onClick={() => void copyText(cmd, locale === "en-US" ? "Login command" : "登录命令").then((copied) => {
-            if (copied) pushToast(tr("已复制到剪贴板"), "info");
+            if (copied) pushToast(formatMessage({
+              id: "settings.remoteConnections.details.copySuccess",
+              defaultMessage: locale === "en-US" ? "Copied to clipboard" : "已复制到剪贴板",
+            }), "info");
           })}
         >
           <Copy size={13} />
@@ -906,7 +1044,10 @@ function RemoteLoginDialog({ active = true, connection, busy, error, onClose, on
       </div>
       {error && <p className="settings-note remote-connection-error" role="alert">{error}</p>}
       <footer>
-        <button type="button" className="settings-action-button" disabled={busy} onClick={onClose}>{tr("取消")}</button>
+        <button type="button" className="settings-action-button" disabled={busy} onClick={onClose}>{formatMessage({
+          id: "settings.remoteConnections.dialog.cancel",
+          defaultMessage: locale === "en-US" ? "Cancel" : "取消",
+        })}</button>
         <button type="button" className="settings-action-button" data-primary="true" disabled={busy} onClick={onRetry}>
           {busy
             ? (locale === "en-US" ? "Checking…" : "正在验证…")
@@ -922,13 +1063,17 @@ function SshDiscovery({ returnFocus, active = true, aliases, selectedAliases, re
   active?: boolean; aliases: string[]; selectedAliases: string[]; refreshing: boolean; saving: boolean; error: string;
   onClose(): void; onRefresh(): void; onAddManually(): void; onToggle(alias: string): void; onSave(): void;
 }) {
-  const { t: tr } = useI18n();
+  const { locale, formatMessage } = useI18n();
   const focus = useFocusTrap(active, returnFocus);
   useWorkbenchFocusGuard(active);
   useEscapeKey(() => { if (!saving) onClose(); }, active, focus);
   if (!active) return null;
+  const discoveryTitle = formatMessage({
+    id: "settings.remoteConnections.discoveryDialog.title",
+    defaultMessage: locale === "en-US" ? "Add SSH Connection" : "添加 SSH 连接",
+  });
   return createPortal(<div ref={focus} className="mc-dialog-backdrop remote-connection-backdrop" data-dialog-variant="default" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <form className="mc-dialog-panel remote-connection-dialog remote-connection-discovery" role="dialog" tabIndex={-1} aria-modal="true" aria-label={tr("添加 SSH 连接")}
+    <form className="mc-dialog-panel remote-connection-dialog remote-connection-discovery" role="dialog" tabIndex={-1} aria-modal="true" aria-label={discoveryTitle}
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         if (isImeComposing(event)) { event.stopPropagation(); return; }
@@ -936,17 +1081,23 @@ function SshDiscovery({ returnFocus, active = true, aliases, selectedAliases, re
         event.stopPropagation();
         if (!saving) onClose();
       }} onSubmit={event => { event.preventDefault(); if (active && !saving) onSave(); }}>
-      <header><h3>{tr("添加 SSH 连接")}</h3></header>
+      <header><h3>{discoveryTitle}</h3></header>
       <div className="remote-connection-discovery-body">
         <div className="remote-connection-discovery-list">
-          {aliases.length === 0 ? <p className="remote-connection-discovery-empty">{tr("未找到 SSH 连接")}</p> : aliases.map(alias => {
+          {aliases.length === 0 ? <p className="remote-connection-discovery-empty">{formatMessage({
+            id: "settings.remoteConnections.discoveryDialog.empty",
+            defaultMessage: locale === "en-US" ? "No SSH connections found" : "未发现 SSH 连接",
+          })}</p> : aliases.map(alias => {
             const checked = selectedAliases.includes(alias);
             return <div key={alias} className="remote-connection-discovery-row" role="presentation"
               onClick={saving ? undefined : () => onToggle(alias)}>
               <SettingsLaptopIcon />
               <span>{alias}</span>
               <div className="remote-connection-discovery-control">
-                <button type="button" role="checkbox" aria-label={tr("选择 {name}", { name: alias })}
+                <button type="button" role="checkbox" aria-label={formatMessage({
+                  id: "settings.remoteConnections.discoveryDialog.toggleSelection",
+                  defaultMessage: locale === "en-US" ? "Select {connectionName}" : "选择 {connectionName}",
+                }, { connectionName: alias })}
                   aria-checked={checked} disabled={saving}
                   onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
                   onClick={event => { event.stopPropagation(); onToggle(alias); }}>
@@ -959,7 +1110,10 @@ function SshDiscovery({ returnFocus, active = true, aliases, selectedAliases, re
       </div>
       {error && <p className="settings-note remote-connection-error" role="alert">{error}</p>}
       <footer>
-        <button type="button" className="mc-icon-btn" aria-label={tr("刷新")} disabled={refreshing || saving} aria-busy={refreshing}
+        <button type="button" className="mc-icon-btn" aria-label={formatMessage({
+          id: "settings.remoteConnections.discoveryDialog.refresh",
+          defaultMessage: locale === "en-US" ? "Refresh" : "刷新",
+        })} disabled={refreshing || saving} aria-busy={refreshing}
           onClick={event => {
             // Disabling the active refresh button must not strand focus on the document body.
             event.currentTarget.form?.focus({ preventScroll: true });
@@ -968,10 +1122,19 @@ function SshDiscovery({ returnFocus, active = true, aliases, selectedAliases, re
           {refreshing ? <span className="settings-refresh-spinner"><SettingsSourceIcon icon="spinner" size={12} /></span>
             : <SettingsSourceIcon icon="discoveryRefresh" size={20} />}
         </button>
-        <button type="button" className="remote-connection-add-manually" onClick={onAddManually}>{tr("手动添加")}</button>
-        <button type="submit" className="settings-action-button" data-primary="true" disabled={saving || !aliases.some(alias => selectedAliases.includes(alias))}>{tr("添加")}</button>
+        <button type="button" className="remote-connection-add-manually" onClick={onAddManually}>{formatMessage({
+          id: "settings.remoteConnections.discoveryDialog.addManually",
+          defaultMessage: locale === "en-US" ? "Add manually" : "手动添加",
+        })}</button>
+        <button type="submit" className="settings-action-button" data-primary="true" disabled={saving || !aliases.some(alias => selectedAliases.includes(alias))}>{formatMessage({
+          id: "settings.remoteConnections.discoveryDialog.save",
+          defaultMessage: locale === "en-US" ? "Add" : "添加",
+        })}</button>
       </footer>
-      <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} onClick={onClose}><SettingsHotkeySourceIcon icon="close" /></button>
+      <button type="button" className="mc-icon-btn" aria-label={formatMessage({
+        id: "settings.remoteConnections.dialog.close",
+        defaultMessage: locale === "en-US" ? "Close" : "关闭",
+      })} onClick={onClose}><SettingsHotkeySourceIcon icon="close" /></button>
     </form>
   </div>, document.body);
 }
@@ -1059,7 +1222,7 @@ function ConnectionEditor({ returnFocus, active = true, mode, draft, connections
   active?: boolean; mode: "add" | "edit"; draft: RemoteDesktopConnection; saving: boolean; error: string;
   onClearError(): void; onClose(): void; onSave(value: RemoteDesktopConnection): void;
 }) {
-  const { t: tr, formatMessage } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const discovered = draft.source === "discovered";
   const [name, setName] = useState(draft.displayName), [host, setHost] = useState((discovered ? draft.alias : draft.sshHost) || ""), [port, setPort] = useState(draft.sshPort?.toString() || "");
   const [identity, setIdentity] = useState(draft.identity || ""), [auth, setAuth] = useState(draft.identity ? "identity" : "default");
@@ -1124,8 +1287,18 @@ function ConnectionEditor({ returnFocus, active = true, mode, draft, connections
     });
   };
   const showValidation = !saving && submissionAttempts > 0 && errors.length > 0;
+  const editorTitle = formatMessage({
+    id: mode === "add" ? "settings.remoteConnections.dialog.addTitle" : "settings.remoteConnections.dialog.editTitle",
+    defaultMessage: locale === "en-US"
+      ? (mode === "add" ? "Add SSH connection" : "Edit connection")
+      : (mode === "add" ? "添加 SSH 连接" : "编辑连接"),
+  });
+  const portLabel = formatMessage({
+    id: "settings.remoteConnections.dialog.field.sshPort",
+    defaultMessage: locale === "en-US" ? "SSH port" : "SSH 端口",
+  });
   return createPortal(<div ref={focus} className="mc-dialog-backdrop remote-connection-backdrop" data-dialog-variant="default" onMouseDown={event => { if (event.target === event.currentTarget && !saving) onClose(); }}>
-    <div ref={panel} className="mc-dialog-panel remote-connection-dialog remote-connection-editor" data-mode={mode} role="dialog" aria-modal="true" aria-label={tr(mode === "add" ? "添加 SSH 连接" : "编辑连接")} onKeyDown={event => {
+    <div ref={panel} className="mc-dialog-panel remote-connection-dialog remote-connection-editor" data-mode={mode} role="dialog" aria-modal="true" aria-label={editorTitle} onKeyDown={event => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (isImeComposing(event)) { event.stopPropagation(); return; }
       event.preventDefault();
@@ -1133,21 +1306,42 @@ function ConnectionEditor({ returnFocus, active = true, mode, draft, connections
       if (!saving) onClose();
     }}>
       <form ref={body} noValidate onSubmit={event => { event.preventDefault(); submit(); }}>
-        <header><h3>{tr(mode === "add" ? "添加 SSH 连接" : "编辑连接")}</h3></header>
+        <header><h3>{editorTitle}</h3></header>
         {showValidation && <div key={submissionAttempts} role="alert" className="remote-connection-validation">
           {errors.map(message => <div key={message}>{message}</div>)}
         </div>}
         <div className="remote-connection-editor-fields">
-          <div className="remote-connection-name-field"><label className={mode === "edit" ? "sr-only" : undefined} htmlFor="remote-connection-display-name">{tr("显示名称")}</label><div className="remote-connection-name-input"><ConnectionColorPicker color={color} defaultColor={defaultColor} disabled={saving} onChange={setColor} /><input id="remote-connection-display-name" required autoFocus={mode === "add"} disabled={saving} value={name} onChange={event => { setName(event.target.value); clearSaveError(); }} /></div></div>
+          <div className="remote-connection-name-field"><label className={mode === "edit" ? "sr-only" : undefined} htmlFor="remote-connection-display-name">{formatMessage({
+            id: "settings.remoteConnections.dialog.field.displayName",
+            defaultMessage: locale === "en-US" ? "Display name" : "显示名称",
+          })}</label><div className="remote-connection-name-input"><ConnectionColorPicker color={color} defaultColor={defaultColor} disabled={saving} onChange={setColor} /><input id="remote-connection-display-name" required autoFocus={mode === "add"} disabled={saving} value={name} onChange={event => { setName(event.target.value); clearSaveError(); }} /></div></div>
           <label><span>{formatMessage({ id: discovered ? "settings.remoteConnections.dialog.field.alias" : "settings.remoteConnections.dialog.field.sshHost" })}</span><input required disabled={saving || discovered} value={host} onChange={event => { setHost(event.target.value); clearSaveError(); }} placeholder={discovered ? undefined : formatMessage({ id: "settings.remoteConnections.dialog.field.sshHost.placeholder" })} /></label>
-          {!discovered && <label><span>{tr("SSH 端口")} <span className="remote-connection-field-optional">{tr("（可选）")}</span></span><input aria-label={tr("SSH 端口")} type="text" disabled={saving} value={port} onChange={event => { setPort(event.target.value); clearSaveError(); }} /></label>}
-          {!discovered && <div className="remote-connection-auth-method" role="group" aria-label={formatMessage({ id: "settings.remoteConnections.dialog.authMode.ariaLabel" })}><button type="button" aria-pressed={auth === "default"} disabled={saving} onClick={() => { setAuth("default"); clearSaveError(); }}>{formatMessage({ id: "settings.remoteConnections.dialog.authMode.none" })}</button><button type="button" aria-pressed={auth === "identity"} disabled={saving} onClick={() => { setAuth("identity"); clearSaveError(); }}>{tr("身份文件")}</button></div>}
-          {!discovered && auth === "identity" && <label><span>{tr("身份文件路径")}</span><input required disabled={saving} value={identity} onChange={event => { setIdentity(event.target.value); clearSaveError(); }} /></label>}
+          {!discovered && <label><span>{portLabel} <span className="remote-connection-field-optional">{formatMessage({
+            id: "settings.remoteConnections.dialog.field.optional",
+            defaultMessage: locale === "en-US" ? "(optional)" : "（可选）",
+          })}</span></span><input aria-label={portLabel} type="text" disabled={saving} value={port} onChange={event => { setPort(event.target.value); clearSaveError(); }} /></label>}
+          {!discovered && <div className="remote-connection-auth-method" role="group" aria-label={formatMessage({ id: "settings.remoteConnections.dialog.authMode.ariaLabel" })}><button type="button" aria-pressed={auth === "default"} disabled={saving} onClick={() => { setAuth("default"); clearSaveError(); }}>{formatMessage({ id: "settings.remoteConnections.dialog.authMode.none" })}</button><button type="button" aria-pressed={auth === "identity"} disabled={saving} onClick={() => { setAuth("identity"); clearSaveError(); }}>{formatMessage({
+            id: "settings.remoteConnections.dialog.authMode.identity",
+            defaultMessage: locale === "en-US" ? "Identity" : "身份文件",
+          })}</button></div>}
+          {!discovered && auth === "identity" && <label><span>{formatMessage({
+            id: "settings.remoteConnections.dialog.field.identity",
+            defaultMessage: locale === "en-US" ? "Identity file path" : "身份文件路径",
+          })}</span><input required disabled={saving} value={identity} onChange={event => { setIdentity(event.target.value); clearSaveError(); }} /></label>}
         </div>
         {!showValidation && error && <p className="settings-note" role="alert">{error}</p>}
-        <footer><button type="button" className="settings-action-button" disabled={saving} onClick={onClose}>{tr("取消")}</button><button type="submit" className="settings-action-button" data-primary="true" disabled={saving}>{saving ? tr("正在保存…") : tr("保存")}</button></footer>
+        <footer><button type="button" className="settings-action-button" disabled={saving} onClick={onClose}>{formatMessage({
+          id: "settings.remoteConnections.dialog.cancel",
+          defaultMessage: locale === "en-US" ? "Cancel" : "取消",
+        })}</button><button type="submit" className="settings-action-button" data-primary="true" disabled={saving}>{saving ? tr("正在保存…") : formatMessage({
+          id: "settings.remoteConnections.dialog.apply",
+          defaultMessage: locale === "en-US" ? "Save" : "保存",
+        })}</button></footer>
       </form>
-      <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} disabled={saving} onClick={onClose}><SettingsHotkeySourceIcon icon="close" /></button>
+      <button type="button" className="mc-icon-btn" aria-label={formatMessage({
+        id: "settings.remoteConnections.dialog.close",
+        defaultMessage: locale === "en-US" ? "Close" : "关闭",
+      })} disabled={saving} onClick={onClose}><SettingsHotkeySourceIcon icon="close" /></button>
     </div>
   </div>, document.body);
 }

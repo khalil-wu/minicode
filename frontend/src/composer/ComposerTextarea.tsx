@@ -93,7 +93,7 @@ export const ComposerTextarea = ({
   inputHandleRef,
   onContextSuggestionChange,
 }: Props) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const draftsReady = useAppStore(state => state.composerDraftsReady);
   const sendShortcut = useAppStore((state) => state.sendShortcut);
   const shortcutKeymap = useAppStore(state => state.shortcutKeymap);
@@ -462,7 +462,7 @@ export const ComposerTextarea = ({
             {ghostPrediction}
           </span>
           <span style={{ flexShrink: 0, fontSize: 10 }}>
-            Tab 采纳 · Esc 忽略
+            {formatMessage({ id: "composer.prediction.pressTabToAccept", defaultMessage: locale === "en-US" ? "Press Tab to accept" : "Tab 采纳 · Esc 忽略" })}
           </span>
         </div>
       )}

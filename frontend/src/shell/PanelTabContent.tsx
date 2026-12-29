@@ -34,7 +34,10 @@ export function PanelTabCloseIcon() {
 
 /** Codex _B leaves focus on the current editor and keeps presses out of tab dragging. */
 export function PanelTabCloseButton({ onClose, ...props }: Pick<ButtonHTMLAttributes<HTMLButtonElement>,
-  "aria-label" | "title" | "disabled" | "aria-busy"> & { onClose: () => void }) {
+  "aria-label" | "title" | "disabled" | "aria-busy"> & {
+  "data-app-shell-tab-close-button"?: boolean;
+  onClose: () => void;
+}) {
   return <button {...props} type="button" data-panel-tab-close tabIndex={-1}
     className="mc-sidebar-right-tab-close mc-icon-button mc-icon-button-compact"
     onPointerDown={event => event.stopPropagation()}

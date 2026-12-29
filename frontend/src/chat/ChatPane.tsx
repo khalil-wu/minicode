@@ -215,9 +215,9 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
   const handleDeletePreview = useCallback(async () => {
     if (!archivedPreview || unarchivingPreview || deletingPreview) return;
     const confirmed = await showConfirm({
-      title: tr("删除已归档的聊天？"),
+      title: formatMessage({ id: "settings.dataControls.archivedChats.deleteConfirm.title", defaultMessage: "Delete archived chat?" }),
       message: tr("此操作将永久删除该已归档聊天及其关联的侧边聊天"),
-      confirmLabel: tr("删除"),
+      confirmLabel: formatMessage({ id: "settings.dataControls.archivedChats.delete", defaultMessage: isEn ? "Delete" : "删除" }),
       danger: true,
     });
     if (!confirmed) return;
@@ -233,11 +233,11 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
         closeArchivedConversationPreview();
       }
     } catch (reason) {
-      pushToast(reason instanceof Error ? reason.message : tr("删除失败"), "error");
+      pushToast(reason instanceof Error ? reason.message : formatMessage({ id: "settings.dataControls.archivedChats.deleteError", defaultMessage: isEn ? "Failed to delete archived chat" : "删除失败" }), "error");
     } finally {
       setDeletingPreview(false);
     }
-  }, [archivedPreview, unarchivingPreview, deletingPreview, tr]);
+  }, [archivedPreview, unarchivingPreview, deletingPreview, tr, formatMessage, isEn]);
 
   const handleCloseSearch = useCallback(() => {
     messageListRef.current?.captureSearchCloseAnchor();
@@ -566,7 +566,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
                     onClick={() => void handleDeletePreview()}
                   >
                     <Trash2 size={14} aria-hidden="true" />
-                    <span>{deletingPreview ? (isEn ? "Deleting…" : "删除中…") : tr("删除")}</span>
+                    <span>{deletingPreview ? formatMessage({ id: "settings.dataControls.archivedChats.deleting", defaultMessage: isEn ? "Deleting…" : "删除中…" }) : formatMessage({ id: "settings.dataControls.archivedChats.delete", defaultMessage: isEn ? "Delete" : "删除" })}</span>
                   </button>
                   <button
                     type="button"
@@ -574,7 +574,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
                     disabled={unarchivingPreview || deletingPreview}
                     onClick={() => void handleUnarchivePreview()}
                   >
-                    <span>{unarchivingPreview ? tr("正在取消聊天归档…") : tr("取消归档")}</span>
+                    <span>{unarchivingPreview ? tr("正在取消聊天归档…") : formatMessage({ id: "settings.dataControls.archivedChats.unarchive", defaultMessage: isEn ? "Unarchive" : "取消归档" })}</span>
                   </button>
                 </div>
               </div>

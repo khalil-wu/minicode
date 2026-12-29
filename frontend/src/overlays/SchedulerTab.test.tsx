@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
+import { LanguageProvider } from "../i18n";
 import { SchedulerTab } from "./SchedulerTab";
 import { openAutomations } from "../lib/automations-navigation";
 
@@ -299,5 +300,42 @@ describe("SchedulerTab", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(900); });
     expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
     expect(screen.getByLabelText("任务名称")).toHaveProperty("value", " ");
+  });
+
+  it("renders authentic 49173 card, actions group, empty state, and error banner in en-US", async () => {
+    const view = render(<LanguageProvider locale="en-US"><SchedulerTab /></LanguageProvider>);
+    expect(await screen.findByText("No scheduled tasks")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("No scheduled tasks");
+
+    act(() => {
+      useAppStore.setState({
+        scheduledTasks: [{
+          id: "task_en",
+          name: "Nightly check",
+          prompt: "Run tests",
+          schedule: "0 2 * * *",
+          permission_mode: "auto",
+          enabled: true,
+        }],
+      });
+    });
+    expect(view.container.querySelector(".settings-card .settings-row.scheduler-task-row")).toBeTruthy();
+    const actionsGroup = screen.getByRole("group", { name: "Scheduled task actions" });
+    expect(actionsGroup.querySelector('button[title="Pause"]')).toBeTruthy();
+    expect(actionsGroup.querySelector('button[title="Run now"]')).toBeTruthy();
+    expect(actionsGroup.querySelector('button[title="Delete"]')).toBeTruthy();
+    expect(screen.getByPlaceholderText("Task name")).toBeTruthy();
+
+    sendClientCommandAwaitResult.mockResolvedValueOnce({
+      type: "command.result",
+      command: "scheduler.list",
+      level: "error",
+      message: "backend offline",
+      data: {},
+    });
+    act(() => {
+      useAppStore.setState({ conversationId: "conv_err", workingDirectory: "C:/Err" });
+    });
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("Couldn’t load scheduled tasks"));
   });
 });
