@@ -150,6 +150,61 @@ def test_empty_local_install_does_not_import_backend_working_directory(catalog_h
     assert env.client.get("/api/plugins", params={"workspace_root": ""}).json()["plugins"] == []
 
 
+def test_apps_runtime_uses_only_the_requested_workspace_manager(catalog_home, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import AsyncMock
+
+    from backend.bootstrap.app import AppBootstrap
+
+    env = catalog_home
+    first, second, pending = (env.root / name for name in ("first", "second", "pending"))
+    for path in (first, second, pending):
+        path.mkdir()
+    bootstrap = AppBootstrap(
+        build_tool_registry=lambda *args, **kwargs: None,
+        create_session_llm=lambda **kwargs: None,
+        ws_manager=SimpleNamespace(),
+        on_mcp_status_change=AsyncMock(),
+    )
+
+    def register(path, connector_id):
+        tool = {
+            "name": "read",
+            "meta": {"connector_id": connector_id, "connector_name": connector_id},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+        }
+        manager = SimpleNamespace(workspace_root=path, get_all_tools=lambda: {"codex_apps": [tool]})
+        bootstrap._mcp_managers[bootstrap._mcp_workspace_key(path)] = manager
+        return manager
+
+    one = register(first, "connector_one")
+    two = register(second, "connector_two")
+    register(None, "connector_global")
+    monkeypatch.setattr(_state, "bootstrap", bootstrap)
+    monkeypatch.setattr("backend.workspace.state.get_explicit_active_workspace_root", lambda: first)
+
+    def inventory(workspace):
+        params = {} if workspace is None else {"workspace_root": str(workspace)}
+        response = env.client.get("/api/apps", params=params)
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        return [(app["id"], app["callable"]) for app in response.json()["apps"]]
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for active in (two, one):
+            bootstrap.mcp_manager = active
+            assert list(pool.map(inventory, (first, second, pending, "", None))) == [
+                [("connector_one", True)],
+                [("connector_two", True)],
+                [],
+                [("connector_global", True)],
+                [("connector_one", True)],
+            ]
+
+    missing = env.client.get("/api/apps", params={"workspace_root": str(env.root / "missing")})
+    assert missing.status_code == 409
+
+
 def test_bundled_catalog_install_runtime_and_feature_switch(catalog_home):
     env = catalog_home
     client = env.client
