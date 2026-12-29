@@ -1251,9 +1251,21 @@ html[data-theme="dark"] .mc-sidebar-right {
   height: 100%;
   gap: 0;
   flex: 0 1 auto;
-  overflow-y: hidden;
+  position: relative;
+  isolation: isolate;
+  contain: layout paint;
+  overflow: clip;
   scrollbar-width: none;
   scroll-padding-inline: 4px;
+}
+
+.mc-sidebar-right-tab-content > .mc-sidebar-right-tabs[data-allows-scrolling] {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.mc-sidebar-right-tabs:not([data-allows-scrolling]) > .mc-sidebar-right-tab-row {
+  max-width: 100%;
 }
 
 @supports (animation-timeline: --scroll-fade) {
@@ -1275,7 +1287,7 @@ html[data-theme="dark"] .mc-sidebar-right {
   position: relative;
   display: flex;
   align-items: center;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   min-width: 0;
   box-sizing: border-box;
   contain: layout style;
