@@ -13,7 +13,8 @@ const dist = path.resolve(root, process.argv[3] || "frontend/dist");
 const evidence = path.join(root, "output/playwright/interaction-performance-20261024", label);
 const example = "export function sum(a: number, b: number) { return a + b; }\n";
 let profile, workspace, providerUrl, backendPort, evidenceReady = false;
-let entry = path.join(root, "desktop/main.js");
+const desktopEntry = path.join(root, process.argv[4] ? "desktop/main.js" : "desktop/tests/support/audit-desktop.cjs");
+let entry = desktopEntry;
 
 // A supplied profile reuses an existing benchmark fixture and its conversations.
 // Never initialize a user's profile or add a workspace to its trust list.
@@ -73,7 +74,7 @@ runpy.run_module("backend", run_name="__main__")
     await writeFile(entry, `const cp = require("node:child_process"); const spawn = cp.spawn;
 cp.spawn = (command, args, options) => spawn(command, args[0] === "-m" && args[1] === "backend"
   ? [${JSON.stringify(worker)}] : args, options);
-require(${JSON.stringify(path.join(root, "desktop/main.js"))});\n`);
+require(${JSON.stringify(desktopEntry)});\n`);
   }
 }
 

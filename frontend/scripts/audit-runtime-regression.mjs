@@ -52,10 +52,17 @@ exports._electron = { async launch({ env, args }) {
     }
     if (env.TMP !== process.env.TMPDIR || env.TEMP !== env.TMP || env.TMPDIR !== env.TMP) throw new Error("Wrong desktop temp");
   }
+  const entry = args.at(-1);
+  const expected = mode === "external" ? "desktop/main.js" : "desktop/tests/support/audit-desktop.cjs";
+  if (mode !== "profiling" && entry !== require("node:path").join(process.cwd(), expected)) {
+    throw new Error("Wrong desktop entry for " + mode);
+  }
+  if (mode === "profiling" && !fs.readFileSync(entry, "utf8").includes(JSON.stringify(require("node:path").join(process.cwd(), expected)))) {
+    throw new Error("Wrong profiling desktop entry");
+  }
   const workspace = JSON.parse(fs.readFileSync(profile + "/data/active_workspace.json")).root;
   if (mode === "profiling") {
     const path = require("node:path");
-    const entry = args.at(-1);
     const scripts = path.dirname(entry);
     if (path.dirname(scripts) !== process.env.TMPDIR) throw new Error("profile scripts outside temporary directory");
     const worker = path.join(scripts, "profile-worker.py");
@@ -84,6 +91,25 @@ exports._electron = { async launch({ env, args }) {
     void Promise.reject(new Error("debugger wait failed"));
     throw new Error("failed launch");
   }
+  if (mode.startsWith("plugin-")) {
+    const { execFileSync } = require("node:child_process");
+    const directory = env.CODEX_HOME + "/.tmp/plugins";
+    fs.mkdirSync(directory, { recursive: true });
+    const git = (...args) => execFileSync("git", args, { cwd: directory, encoding: "utf8", env: {
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: env.HOME,
+      TMPDIR: env.TMPDIR, TMP: env.TMP, TEMP: env.TEMP,
+      GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0",
+    } });
+    git("init", "-q", "--template=");
+    git("-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-q", "--allow-empty", "-m", "test");
+    const head = git("rev-parse", "HEAD").trim();
+    fs.writeFileSync(directory + ".sha", mode === "plugin-stale" ? "0".repeat(40) : head);
+    if (mode === "plugin-dirty") fs.writeFileSync(directory + "/draft", "preserve");
+    if (mode === "plugin-worktree") fs.mkdirSync(directory + "/.git/worktrees");
+    if (mode === "plugin-nested") fs.mkdirSync(directory + "/nested/.git", { recursive: true });
+    if (mode === "plugin-link") fs.symlinkSync(workspace, directory + "/external", "junction");
+    fs.writeFileSync("plugins.path", directory);
+  }
   if (mode === "unexpected-git") {
     fs.mkdirSync(workspace + "/.git");
     fs.writeFileSync(workspace + "/.git/marker", "preserve");
@@ -106,13 +132,19 @@ exports._electron = { async launch({ env, args }) {
     await new Promise(resolve => setTimeout(resolve, 40));
   }
   return {
-    process: () => mode === "unknown-child" ? new Proxy(child, {
-      get: (target, key) => key === "exitCode" || key === "signalCode" ? null : target[key],
-    }) : child,
+    process() {
+      if (mode === "missing-child") throw new Error("Unavailable child process");
+      // The real Playwright dispatcher no longer exists after app.close().
+      if (child.exitCode != null || child.signalCode != null) throw new Error("Dispatcher already disposed");
+      return mode === "unknown-child" ? new Proxy(child, {
+        get: (target, key) => key === "exitCode" || key === "signalCode" ? null : target[key],
+      }) : child;
+    },
     evaluate() {},
     async close() {
       if (mode === "stuck-close") return new Promise(() => {});
       child.stdin.end();
+      if (mode === "missing-child") await once(child, "exit");
     },
     async firstWindow() {
       if (mode === "failure") throw new Error("failed window");
@@ -247,7 +279,17 @@ require("node:module").syncBuiltinESMExports();
     const pid = Number(await readFile(path.join(root, "sidecar.pid"), "utf8"));
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   }
-  if (mode === "unknown-child") {
+  if (mode.startsWith("plugin-")) {
+    const directory = await readFile(path.join(root, "plugins.path"), "utf8");
+    if (mode === "plugin-clean") {
+      await assert.rejects(readdir(directory), { code: "ENOENT" });
+      assert.deepEqual(await readdir(tmp), []);
+    } else {
+      assert.match(result.stderr, /Unexpected repository|Modified plugin cache|Linked plugin cache/);
+      assert((await readdir(directory)).includes(".git"));
+      if (mode === "plugin-dirty") assert.equal(await readFile(path.join(directory, "draft"), "utf8"), "preserve");
+    }
+  } else if (mode === "unknown-child" || mode === "missing-child") {
     const { profile } = JSON.parse(await read("results.json"));
     assert((await readdir(profile)).includes("settings.json"));
     assert.match(result.stderr, /Desktop exit unconfirmed/);
@@ -277,7 +319,8 @@ if (new URL(import.meta.url).pathname.startsWith("/Volumes/")) {
 }
 
 for (const [mode, status] of Object.entries({
-  success: 0, profiling: 0, "isolated-runner": 0, "backend-drain": 0, "unknown-child": 1, external: 0, unrelated: 1, failure: 1, "write-error": 1, "launch-error": 1,
+  "plugin-clean": 0, "plugin-stale": 1, "plugin-dirty": 1, "plugin-worktree": 1, "plugin-nested": 1, "plugin-link": 1,
+  success: 0, profiling: 0, "isolated-runner": 0, "backend-drain": 0, "unknown-child": 1, "missing-child": 1, external: 0, unrelated: 1, failure: 1, "write-error": 1, "launch-error": 1,
   "setup-error": 1, replaced: 1, "unexpected-git": 1, deadline: 1, "stuck-close": 1, ...(process.platform === "win32" ? {} : { interrupt: 130, "late-launch": 143 }),
 })) {
   test(`desktop audit cleanup on ${mode}`, async t => {
@@ -288,7 +331,7 @@ for (const [mode, status] of Object.entries({
     if (mode === "setup-error") return assert.match(JSON.parse(await read("receipt.json")).error, /git ENOENT/);
     if (mode === "deadline") return assert.equal(JSON.parse(await read("receipt.json")).deadlineExceeded, true);
     if (mode === "launch-error") return assert.match(JSON.parse(await read("receipt.json")).error, /failed launch/);
-    assert.equal(JSON.parse(await read("close.json")).closed, mode !== "stuck-close" && mode !== "unknown-child");
+    assert.equal(JSON.parse(await read("close.json")).closed, mode !== "stuck-close" && mode !== "unknown-child" && mode !== "missing-child");
     if (mode === "write-error") return assert.match(result.stderr, /results.json/);
     const report = JSON.parse(await read("results.json"));
     assert.equal(report.label, "close-check");
