@@ -262,6 +262,7 @@ test("isManagedBlockedUrl exempts only strict loopback and blocks spoofed, depre
 
 test("readManagedBlockedHosts merges env and policy JSON, session tracking uses WeakSet, and security.js re-exports exact functions", () => {
   const baseRt = process.env.MINICODE_TEST_RT || os.tmpdir();
+  fs.mkdirSync(baseRt, { recursive: true });
   const tmpDir = fs.mkdtempSync(path.join(baseRt, "mnp-"));
   try {
     fs.writeFileSync(
