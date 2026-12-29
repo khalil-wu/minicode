@@ -80,7 +80,7 @@ export const HeaderBar = ({
   onToggleLeftPanel,
   onToggleRightPanel,
 }: HeaderBarProps) => {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const { preferences } = useDesktopPreferences();
   const workingDirectory = useAppStore((s) => s.workingDirectory);
@@ -258,6 +258,10 @@ export const HeaderBar = ({
     return [{ label: tr("键盘快捷键"), onClick: () => { if (!state.shortcutsHelpOpen) state.toggleShortcutsHelp(); } }];
   };
 
+  // Codex 49173 NG0E.S, JQKF.U — only split view presses the tabs toggle.
+  const tabsToggleLabel = formatMessage({ id: !rightPanelOpen ? "threadWorkspace.layout.showTabs"
+    : rightPanelExpanded ? "threadWorkspace.layout.splitView" : "threadWorkspace.layout.hideTabs" });
+  const splitView = rightPanelOpen && !rightPanelExpanded;
   const nativeNavigation = nativeTitlebar && !isCodeChrome && !settingsOrModelsOpen;
   const showNewChat = nativeTitlebar && leftPanelAvailable && !leftPanelOpen && !isCodeChrome;
   const newChat = () => window.dispatchEvent(new Event("new-conversation"));
@@ -492,14 +496,15 @@ export const HeaderBar = ({
         {!isCodeChrome && nativeTitlebar && <>
           <div ref={chatActionsRef} className="mc-header-chat-actions" />
           <div ref={rightTabsRef} className="mc-header-right-tabs" />
-          {rightPanelAvailable && <SourceHeaderIconButton
-            label={rightPanelOpen ? tr("关闭右侧栏") : tr("打开右侧栏")}
-            onClick={onToggleRightPanel}
-            active={rightPanelOpen}
-            ariaControls={rightPanelControls}
-            expanded={rightPanelOpen}
-            className="mc-header-right-toggle"
-          ><PanelRight /></SourceHeaderIconButton>}
+          {rightPanelAvailable && <HeaderShortcutTip title={tabsToggleLabel} bindings={shortcutBindings.stepWorkspaceLayout} delayDuration={250}>
+            <button type="button" aria-label={tabsToggleLabel} aria-pressed={splitView} aria-controls={rightPanelControls}
+              aria-expanded={rightPanelOpen} className="mc-header-icon-button mc-header-right-toggle mc-panel-toolbar-button"
+              onClick={onToggleRightPanel}>
+              {splitView
+                ? <SourceNavigationSidebar size={16} aria-hidden="true" style={{ rotate: "180deg" }} />
+                : <SidebarHidden size={16} aria-hidden="true" style={{ rotate: "180deg" }} />}
+            </button>
+          </HeaderShortcutTip>}
         </>}
         {isDesktop() && isPopout && (
           <>

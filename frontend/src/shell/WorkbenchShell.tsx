@@ -374,7 +374,11 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
     : leftSidebarWidth > 0;
 
   const toggleWorkbenchRightPanel = () => {
-    if (expandedRight) { toggleRightPanel(); return; }
+    if (expandedRight) {
+      if (nativeTitlebar && !compact && appMode !== "code") setRightPanelExpanded(false);
+      else toggleRightPanel();
+      return;
+    }
     if (appMode === "code") {
       if (compact && rightPanelOpen) {
         setCompactPanel(compactPanel === "right" ? null : "right");
@@ -477,7 +481,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
               onClose={() => setCompactPanel(null)}
             >
               <SidebarRight embedded={compact && !expandedRight} closeInTitlebar={nativeTitlebar} retainedTabRef={retainedRightTab}
-                titlebar={nativeTitlebar && !compact && !expandedRight ? rightTabsTitlebar : null}
+                titlebar={nativeTitlebar && !compact && (!expandedRight || appMode !== "code") ? rightTabsTitlebar : null}
                 visible={!settingsOpen && rightPanelAvailable && (expandedRight || (compact ? compactPanel === "right" : rightPanelOpen))} />
             </NarrowSidebarDrawer>
           </div>

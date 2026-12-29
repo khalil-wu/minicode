@@ -340,8 +340,23 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
   --titlebar-panel-toggle-space: calc(30px + 8px - var(--shell-page-inset-end));
   min-width: 0;
 }
-/* The native standalone toggle uses the full 32px hit area with zero
-   margins. Include the 2px flex gap and the header's trailing inset. */
+/* The 49173 content strip and 28px titlebar toggle are adjacent. The
+   strip already includes its own trailing 6px action gap. */
+.mc-desktop-shell[data-native-titlebar="true"] .mc-header-end:has(> .mc-tip > .mc-panel-toolbar-button) {
+  column-gap: 0;
+}
+.mc-header-right-tabs:has(+ .mc-tip > .mc-panel-toolbar-button) {
+  --titlebar-panel-toggle-space: calc(28px + 8px - var(--shell-page-inset-end));
+}
+.mc-header-right-tabs:has(> [data-full-view]),
+.mc-header-end:has(.mc-header-right-tabs > [data-full-view]) {
+  flex: 1;
+  min-width: 0;
+}
+.mc-header:has(.mc-header-right-tabs > [data-full-view]) :is(.mc-header-chat-actions, .mc-header-center) {
+  display: none;
+}
+/* Standalone Code toggle uses the original 32px hit area. */
 .mc-header-right-tabs:has(+ .mc-header-right-toggle[data-standalone]) {
   --titlebar-panel-toggle-space: calc(32px + 2px + 8px - var(--shell-page-inset-end));
 }
@@ -1332,8 +1347,8 @@ html[data-theme="dark"] .mc-sidebar-right {
   flex: 0 0 auto;
 }
 
-.mc-sidebar-right-tab-actions { padding-inline-start: 6px; }
-.mc-sidebar-right-tabs:empty + .mc-sidebar-right-tab-actions { padding-inline-start: 4px; }
+/* 49173 L9Cy keeps the + adjacent to the final slot and insets an empty strip. */
+.mc-sidebar-right-tabs:not(:has(.mc-sidebar-right-tab-slot)) + .mc-sidebar-right-tab-actions { padding-inline-start: 4px; }
 .mc-sidebar-right-header > .mc-sidebar-right-actions:empty { display: none; }
 
 /* Codex faua: the main button owns inset spacing; close is an absolute overlay. */
@@ -1384,16 +1399,48 @@ html[data-theme="dark"] .mc-sidebar-right {
   margin-left: 2px;
 }
 
-/* In-panel "add" action lives inside the sidebar body, not a detached popover. */
-.mc-sidebar-right-action-add {
-  border-color: transparent;
+/* 49173 pu57.g and QNab.o share the ghostActive toolbar button. */
+#root .mc-panel-toolbar-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 4px;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  color: var(--text-primary);
   background: transparent;
+  font-size: var(--text-sm);
+  font-weight: 430;
+  line-height: 18px;
+  white-space: nowrap;
+  transition: none;
+  -webkit-app-region: no-drag;
 }
 
-.mc-sidebar-right-action-add:hover:not(:disabled),
-.mc-sidebar-right-action-add[data-active="true"] {
-  border-color: var(--border-subtle);
-  background: var(--surface-soft);
+#root .mc-panel-toolbar-button.mc-sidebar-right-action-expand[aria-pressed="true"] {
+  width: auto;
+  padding-inline: 8px;
+}
+#root .mc-panel-toolbar-button:is([aria-pressed="true"], :hover:not(:disabled)) {
+  background: var(--codex-background-secondary-ghost-hover);
+}
+#root .mc-panel-toolbar-button:active:not(:disabled) {
+  background: light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent),
+                         color-mix(in oklab, var(--text-primary) 16%, transparent));
+}
+#root .mc-panel-toolbar-button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+@media (forced-colors: active) {
+  #root .mc-panel-toolbar-button:focus-visible { outline: 2px solid transparent; }
 }
 
 /* Activity / Output / Browser / Sources section list rhythm (shell-only) */

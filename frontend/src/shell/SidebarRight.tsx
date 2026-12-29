@@ -10,7 +10,6 @@ import {
   Layers,
   MonitorPlay,
   Pin,
-  Plus,
   PanelRightOpen,
   PanelRightClose,
   X,
@@ -47,6 +46,8 @@ import type { NewTabAction, NewTabArtifact } from "./NewTabPage";
 import { openArtifactPreview } from "../chat/open-attachment-preview";
 import { previewRequestGeneration, releasePreviewScope } from "../chat/preview-request-scope";
 import { BrowserTab } from "../panels/BrowserTab";
+import { newSectionPath } from "./SessionRowActionIcons";
+import { HeaderShortcutTip } from "./HeaderShortcutTip";
 import { TerminalTab } from "../panels/TerminalTab";
 import type { BrowserPanelHandle, BrowserTabSummary } from "../panels/BrowserPanel";
 import type { TerminalPanelHandle, TerminalTabSummary } from "../panels/TerminalPanel";
@@ -168,11 +169,11 @@ const rightPanelSourceIcon = createSourceIconFactory({
   },
   "chevron-up-right-chevron-down-left-sm-light-16": {
     viewBox: "0 0 16 16",
-    body: '<path d="M4.6582 7.83984C4.94815 7.83984 5.18359 8.07528 5.18359 8.36523V10.7998H7.67676C7.96671 10.7998 8.20215 11.0352 8.20215 11.3252C8.20215 11.6151 7.96671 11.8506 7.67676 11.8506H4.9082C4.48018 11.8506 4.13281 11.5032 4.13281 11.0752V8.36523C4.13281 8.07528 4.36825 7.83984 4.6582 7.83984Z" fill="currentColor"/> <path d="M11.0918 4.14941C11.5197 4.14955 11.8672 4.49687 11.8672 4.9248V7.63477C11.8672 7.92463 11.6316 8.16002 11.3418 8.16016C11.0518 8.16016 10.8164 7.92472 10.8164 7.63477V5.2002H8.32324C8.03329 5.2002 7.79785 4.96475 7.79785 4.6748C7.79785 4.38486 8.03329 4.14941 8.32324 4.14941H11.0918Z" fill="currentColor"/>',
+    body: '<path d="M4.6625 7.8375c0.2875 0 0.525 0.2375 0.525 0.525v2.4375h2.4875c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-2.7625c-0.4375 0-0.775-0.35-0.775-0.775v-2.7125c0-0.2875 0.225-0.525 0.525-0.525z" fill="currentColor"/> <path d="M11.0875 4.15c0.4375 0 0.775 0.35 0.775 0.775v2.7125c0 0.2875-0.225 0.525-0.525 0.525-0.2875 0-0.525-0.2375-0.525-0.525v-2.4375h-2.4875c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h2.7625z" fill="currentColor"/>',
   },
   "chevron-down-left-chevron-up-right-sm-light-16": {
     viewBox: "0 0 16 16",
-    body: '<path d="M6.75391 8.48828C7.18193 8.48828 7.5293 8.83565 7.5293 9.26367V11.9736C7.5293 12.2636 7.29386 12.499 7.00391 12.499C6.71396 12.499 6.47852 12.2636 6.47852 11.9736V9.53906H3.98535C3.6954 9.53906 3.45996 9.30362 3.45996 9.01367C3.45996 8.72372 3.6954 8.48828 3.98535 8.48828H6.75391Z" fill="currentColor"/> <path d="M8.99609 3.50098C9.28604 3.50098 9.52148 3.73642 9.52148 4.02637V6.46094H12.0146C12.3046 6.46094 12.54 6.69638 12.54 6.98633C12.54 7.27628 12.3046 7.51172 12.0146 7.51172H9.24609C8.81807 7.51172 8.4707 7.16435 8.4707 6.73633V4.02637C8.4707 3.73642 8.70614 3.50098 8.99609 3.50098Z" fill="currentColor"/>',
+    body: '<path d="M6.75 8.4875c0.4375 0 0.775 0.35 0.775 0.775v2.7125c0 0.2875-0.225 0.525-0.525 0.525-0.2875 0-0.525-0.2375-0.525-0.525v-2.4375h-2.4875c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h2.7625z" fill="currentColor"/> <path d="M9 3.5c0.2875 0 0.525 0.2375 0.525 0.525v2.4375h2.4875c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-2.7625c-0.4375 0-0.775-0.35-0.775-0.775v-2.7125c0-0.2875 0.225-0.525 0.525-0.525z" fill="currentColor"/>',
   },
 });
 
@@ -180,6 +181,9 @@ const rightPanelSourceIcon = createSourceIconFactory({
 const NewTabFilesIcon = rightPanelSourceIcon(["folder-on-folder-light-16"]);
 const NewTabSideChatIcon = rightPanelSourceIcon(["plus-chat-bubble-right-light-16"]);
 const SubagentRobot = rightPanelSourceIcon(["robot-light-16"]);
+// Codex 49173 HYDi.J, dglp.E and OJJM.K. The new section icon uses the
+// same 16px plus as the workspace tab and its launcher.
+const NewTabIcon = () => <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">{newSectionPath}</svg>;
 const ExpandPanelCorners = rightPanelSourceIcon(["chevron-up-right-chevron-down-left-sm-light-16"]);
 const RestorePanelCorners = rightPanelSourceIcon(["chevron-down-left-chevron-up-right-sm-light-16"]);
 
@@ -282,7 +286,7 @@ function completedSideChatAssistantCount(thread: SideChatThread): number {
 }
 
 export const SidebarRight = memo(function SidebarRight({ embedded = false, visible = true, initialTab, closeInTitlebar = false, titlebar, retainedTabRef }: SidebarRightProps) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const mainConversationTitle = useAppStore((s) => s.conversations.find((item) => item.id === s.conversationId)?.title || tr("主聊天"));
   const rightStackTab = useAppStore((s) => s.rightStackTab);
@@ -505,7 +509,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     { id: "sidechat", label: tr("侧边聊天"), icon: <NewTabSideChatIcon {...sidebarIconProps} /> },
     { id: "artifacts", label: tr("产物"), badge: activePreviewArtifact ? "1" : undefined, icon: <Layers {...sidebarIconProps} /> },
     { id: "subagents", label: tr("子智能体"), badge: runningSubagents ? String(runningSubagents) : undefined, icon: <SubagentRobot size={16} aria-hidden="true" /> },
-    { id: "newtab", label: tr("新标签页"), icon: <Plus {...sidebarIconProps} /> },
+    { id: "newtab", label: tr("新标签页"), icon: <NewTabIcon /> },
     ...(debugAllowed || focusedRecordAvailable ? [{ id: "inspector" as const, label: tr(debugAllowed ? "运行详情" : "详情"), icon: <FileSearch {...sidebarIconProps} /> }] : []),
     ...(debugAllowed ? [{ id: "diagnostics" as const, label: tr("运行状态"), badge: mcpErrors ? String(mcpErrors) : undefined, icon: <HeartPulse {...sidebarIconProps} /> }] : []),
   ];
@@ -1495,8 +1499,10 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     "--right-sidebar-width": `${sidebarWidth}px`,
     "--right-panel-pixel": `${1 / pixelScale}px`,
   } as React.CSSProperties;
+  const addTabLabel = tr(activeTab === "terminal" ? "新建终端" : "新标签页");
+  const fullViewLabel = formatMessage({ id: expanded ? "threadWorkspace.layout.exitFullView" : "threadWorkspace.layout.enterFullView" });
   const panelHeader = (
-      <div className="mc-sidebar-right-header" data-collapsed={titlebar && !ownerVisible || undefined}
+      <div className="mc-sidebar-right-header" data-full-view={expanded || undefined} data-collapsed={titlebar && !ownerVisible || undefined}
         // Codex lixQ.X also retires the portaled content controls independently
         // of the retained panel body. See NOTICE.source-right-panel-visibility.
         aria-hidden={!ownerVisible || undefined} {...(!ownerVisible ? { inert: "" } : {})}
@@ -1508,7 +1514,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
           title={tr("返回主聊天")}
           onClick={() => appMode === "code" && initialTab === undefined ? returnToCodeMainChat() : setRightPanelExpanded(false)}
         ><MessageCircle size={15} /><span>{expanded ? mainConversationTitle : tr("主聊天")}</span></button>}
-        <PanelTabStrip key={tabScopeKey} ref={tabListRef} scope={tabScopeKey} label={tr("右侧栏面板")}
+        <PanelTabStrip key={tabScopeKey} ref={tabListRef} scope={tabScopeKey} label={formatMessage({ id: "threadWorkspace.tabList" })}
           dragging={draggingTab} reducedMotion={reducedMotion} tabs={orderedTabs.map(({ panel: t, nativeId, key, label }) => {
             const isExternalNative = Boolean(nativeId && (t.id === "browser" || t.id === "terminal"));
             const isSideChatNative = Boolean(nativeId && t.id === "sidechat");
@@ -1598,26 +1604,28 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
                 setOpenedPanelAnchor((anchor) => anchor ? null : trigger);
               }}
             ><ChevronDown size={15} /></button>}
-            <button
-              type="button"
-              onClick={() => { setOpenedPanelAnchor(null); if (activeTab === "terminal") void terminalPanelRef.current!.create(); else activateTab("newtab"); }}
-              disabled={activeTab === "terminal" && !terminalPanelRef.current}
-              title={tr(activeTab === "terminal" ? "新建终端" : "新建标签页")}
-              aria-label={tr(activeTab === "terminal" ? "新建终端" : "新建标签页")}
-              className="mc-sidebar-right-action mc-sidebar-right-action-add mc-icon-button"
-            >
-              <Plus size={16} aria-hidden="true" />
-            </button>
+            <HeaderShortcutTip title={addTabLabel} bindings={activeTab === "terminal" ? shortcutBindings.terminal : shortcutBindings.browserTab} delayDuration={250}>
+              <button
+                type="button"
+                onClick={() => { setOpenedPanelAnchor(null); if (activeTab === "terminal") void terminalPanelRef.current!.create(); else activateTab("newtab"); }}
+                disabled={activeTab === "terminal" && !terminalPanelRef.current}
+                aria-label={addTabLabel}
+                className="mc-sidebar-right-action mc-sidebar-right-action-add mc-icon-button mc-panel-toolbar-button"
+              >
+                <NewTabIcon />
+              </button>
+            </HeaderShortcutTip>
           </>} />
         <div className="mc-sidebar-right-actions" data-testid="right-sidebar-actions">
-          {canExpand && <button
-            type="button"
-            className="mc-sidebar-right-action mc-sidebar-right-action-expand mc-icon-button"
-            aria-label={expanded ? tr("还原到侧栏") : tr("扩大到主工作区")}
-            title={expanded ? tr("还原到侧栏") : tr("扩大到主工作区")}
-            aria-pressed={expanded}
-            onClick={() => setRightPanelExpanded(!expanded)}
-          >{expanded ? <RestorePanelCorners size={16} aria-hidden="true" /> : <ExpandPanelCorners size={16} aria-hidden="true" />}</button>}
+          {canExpand && <HeaderShortcutTip title={fullViewLabel} bindings={shortcutBindings.showWorkspaceTabView} delayDuration={250}>
+            <button
+              type="button"
+              className="mc-sidebar-right-action mc-sidebar-right-action-expand mc-icon-button mc-panel-toolbar-button"
+              aria-label={fullViewLabel}
+              aria-pressed={expanded}
+              onClick={() => setRightPanelExpanded(!expanded)}
+            >{expanded ? <><RestorePanelCorners size={16} aria-hidden="true" />{fullViewLabel}</> : <ExpandPanelCorners size={16} aria-hidden="true" />}</button>
+          </HeaderShortcutTip>}
           {!embedded && !closeInTitlebar && (
             <button
             type="button"

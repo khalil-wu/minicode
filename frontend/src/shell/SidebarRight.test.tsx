@@ -883,11 +883,11 @@ describe("SidebarRight activity", () => {
     const { container } = render(<SidebarRight />);
     const panel = await screen.findByText("Browser Control panel");
     const aside = container.querySelector("aside")!;
-    fireEvent.click(screen.getByRole("button", { name: "扩大到主工作区" }));
+    fireEvent.click(screen.getByRole("button", { name: "进入完整视图" }));
     expect(useAppStore.getState().rightPanelExpanded).toBe(true);
     expect(aside.getAttribute("data-expanded")).toBe("true");
     expect(aside.style.maxWidth).toBe("");
-    fireEvent.click(screen.getByRole("button", { name: "还原到侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "退出全屏视图" }));
     expect(useAppStore.getState().rightPanelExpanded).toBe(false);
     expect(screen.getByText("Browser Control panel")).toBe(panel);
   });
@@ -897,7 +897,7 @@ describe("SidebarRight activity", () => {
     render(<SidebarRight />);
     await screen.findByText("Browser Control panel");
     act(() => useAppStore.getState().setRightStackTab("artifacts"));
-    const track = screen.getByRole("tablist", { name: "右侧栏面板" });
+    const track = screen.getByRole("tablist", { name: "聊天选项卡" });
     Object.defineProperty(track, "scrollWidth", { configurable: true, value: 680 });
     Object.defineProperty(track, "clientWidth", { configurable: true, value: 260 });
     scrollIntoViewMock.mockClear();
@@ -918,7 +918,7 @@ describe("SidebarRight activity", () => {
     reading.setSelectionRange(3, 12);
     act(() => useAppStore.getState().setRightStackTab("diff"));
     act(() => useAppStore.getState().setRightStackTab("artifacts"));
-    const track = screen.getByRole("tablist", { name: "右侧栏面板" });
+    const track = screen.getByRole("tablist", { name: "聊天选项卡" });
     Object.defineProperty(track, "scrollWidth", { configurable: true, value: 900 });
     Object.defineProperty(track, "clientWidth", { configurable: true, value: 260 });
     act(() => notifyTabResize());
@@ -950,7 +950,7 @@ describe("SidebarRight activity", () => {
     render(<SidebarRight />);
     const content = await screen.findByText("Browser Control panel");
     act(() => useAppStore.getState().setRightStackTab("artifacts"));
-    const track = screen.getByRole("tablist", { name: "右侧栏面板" });
+    const track = screen.getByRole("tablist", { name: "聊天选项卡" });
     Object.defineProperty(track, "scrollWidth", { configurable: true, value: 680 });
     Object.defineProperty(track, "clientWidth", { configurable: true, value: 260 });
     act(() => notifyTabResize());
@@ -975,7 +975,7 @@ describe("SidebarRight activity", () => {
     render(<SidebarRight />);
     await screen.findByText("Browser Control panel");
     act(() => useAppStore.getState().setRightStackTab("artifacts"));
-    const track = screen.getByRole("tablist", { name: "右侧栏面板" });
+    const track = screen.getByRole("tablist", { name: "聊天选项卡" });
     Object.defineProperty(track, "scrollWidth", { configurable: true, value: 680 });
     Object.defineProperty(track, "clientWidth", { configurable: true, value: 260 });
     act(() => notifyTabResize());
@@ -1015,7 +1015,7 @@ describe("SidebarRight activity", () => {
     expect(screen.getByRole("menu", { name: "标签页操作" })).toBeTruthy();
     switchAway(); expect(screen.queryByRole("menu")).toBeNull();
     switchBack(); expect(screen.queryByRole("menu")).toBeNull();
-    const track = screen.getByRole("tablist", { name: "右侧栏面板" });
+    const track = screen.getByRole("tablist", { name: "聊天选项卡" });
     Object.defineProperty(track, "scrollWidth", { configurable: true, value: 680 });
     Object.defineProperty(track, "clientWidth", { configurable: true, value: 260 });
     act(() => notifyTabResize());
@@ -1295,7 +1295,7 @@ describe("SidebarRight activity", () => {
     expect(click).not.toHaveBeenCalled();
     fireEvent.keyDown(first, { key: "ArrowRight" });
     expect(document.activeElement).toBe(last);
-    screen.getByRole("tablist", { name: "右侧栏面板" }).style.direction = "rtl";
+    screen.getByRole("tablist", { name: "聊天选项卡" }).style.direction = "rtl";
     inert.parentElement!.removeAttribute("inert");
     fireEvent.keyDown(last, { key: "ArrowRight" });
     expect(document.activeElement).toBe(inert);
@@ -1312,7 +1312,7 @@ describe("SidebarRight activity", () => {
     act(() => useAppStore.getState().setRightStackTab("diff"));
     const changes = await screen.findByRole("tab", {name:"打开变更",exact:true});
     expect(first.getAttribute("aria-selected")).toBe("false");
-    const track = screen.getByRole("tablist", { name: "右侧栏面板" });
+    const track = screen.getByRole("tablist", { name: "聊天选项卡" });
     const frames = Array.from(track.querySelectorAll<HTMLElement>("[data-workspace-tab-key]"));
     for (const frame of frames) {
       Object.defineProperties(frame, { setPointerCapture: { configurable: true, value: vi.fn() }, hasPointerCapture: { configurable: true, value: () => true }, releasePointerCapture: { configurable: true, value: vi.fn() } });
@@ -1408,7 +1408,7 @@ describe("SidebarRight activity", () => {
     useAppStore.setState({ rightStackTab: "diff" });
     render(<SidebarRight />);
     await screen.findByText("Diff panel");
-    const track = screen.getByRole("tablist", { name: "右侧栏面板" });
+    const track = screen.getByRole("tablist", { name: "聊天选项卡" });
     const content = track.parentElement!;
     const actions = screen.getByTestId("right-sidebar-tab-actions");
     content.style.width = "600.4px";
@@ -1470,13 +1470,13 @@ describe("SidebarRight activity", () => {
   it("keeps panel actions outside the scrollable tab strip", () => {
     render(<SidebarRight />);
 
-    const tablist = screen.getByRole("tablist", { name: "右侧栏面板" });
+    const tablist = screen.getByRole("tablist", { name: "聊天选项卡" });
     const stickyActions = screen.getByTestId("right-sidebar-tab-actions");
     const panelActions = screen.getByTestId("right-sidebar-actions");
 
     expect(tablist.className).toContain("mc-sidebar-right-tabs");
     expect(tablist.nextElementSibling).toBe(stickyActions);
-    expect(stickyActions.contains(screen.getByRole("button", { name: "新建标签页" }))).toBe(true);
+    expect(stickyActions.contains(screen.getByRole("button", { name: "新标签页" }))).toBe(true);
     expect(tablist.parentElement?.nextElementSibling).toBe(panelActions);
     expect(panelActions.contains(screen.getByRole("button", { name: "关闭右侧栏" }))).toBe(true);
   });
@@ -1485,7 +1485,7 @@ describe("SidebarRight activity", () => {
     useAppStore.setState({ rightStackTab: "tasks", rightStackTabLocked: false });
     render(<SidebarRight />);
 
-    fireEvent.click(screen.getByRole("button", { name: "新建标签页" }));
+    fireEvent.click(screen.getByRole("button", { name: "新标签页" }));
     expect(screen.queryByRole("menuitem", { name: "运行详情" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "运行状态" })).toBeNull();
 
@@ -2577,7 +2577,7 @@ describe("SidebarRight activity", () => {
   it("opens a browser from the Codex new tab page and keeps the previous panel mounted", () => {
     useAppStore.setState({ rightStackTab: "diff", rightStackTabLocked: true });
     render(<SidebarRight />);
-    fireEvent.click(screen.getByRole("button", { name: "新建标签页" }));
+    fireEvent.click(screen.getByRole("button", { name: "新标签页" }));
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.getByRole("heading", { name: "打开" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "更多工具和快捷方式选项" }));
@@ -2627,7 +2627,7 @@ describe("SidebarRight activity", () => {
       { type: "text", text: "keep " }, { type: "text", text: "this", marks: [{ type: "strong" }] }, { type: "text", text: " draft" },
     ] }] });
     fireEvent.click(screen.getByRole("tab", { name: "打开上下文" }));
-    fireEvent.click(screen.getByRole("button", { name: "新建标签页" }));
+    fireEvent.click(screen.getByRole("button", { name: "新标签页" }));
     expect(input.isConnected).toBe(true);
     expect(input.textContent).toBe("keep this draft");
     expect(input.closest<HTMLElement>('[role="tabpanel"]')?.hidden).toBe(true);
@@ -2680,7 +2680,7 @@ describe("SidebarRight activity", () => {
 
     render(<SidebarRight />);
 
-    fireEvent.click(screen.getByRole("button", { name: "新建标签页" }));
+    fireEvent.click(screen.getByRole("button", { name: "新标签页" }));
     fireEvent.click(screen.getByRole("button", { name: "更多工具和快捷方式选项" }));
     fireEvent.click(within(screen.getByRole("menu")).getByRole("button", { name: "浏览器" }));
 
@@ -2714,7 +2714,7 @@ describe("SidebarRight activity", () => {
     useAppStore.setState({ rightStackTab: "tasks", rightStackTabLocked: true });
     render(<SidebarRight />);
     for (const tab of ["subagents", "artifacts", "diff"] as const) act(() => useAppStore.getState().setRightStackTab(tab));
-    expect(screen.getByRole("button", { name: "新建标签页" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "新标签页" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "关闭变更标签页" }));
     expect(useAppStore.getState().rightStackTab).toBe("artifacts");
     expect(screen.getByRole("button", { name: "关闭右侧栏" })).toBeTruthy();
@@ -3118,7 +3118,7 @@ describe("SidebarRight diagnostics", () => {
     render(<SidebarRight />);
     await screen.findByText("Browser Control panel");
     act(() => useAppStore.getState().setRightStackTab("artifacts"));
-    const track = screen.getByRole("tablist", { name: "右侧栏面板" });
+    const track = screen.getByRole("tablist", { name: "聊天选项卡" });
     Object.defineProperty(track, "scrollWidth", { configurable: true, value: 680 });
     Object.defineProperty(track, "clientWidth", { configurable: true, value: 260 });
     act(() => notifyTabResize());
@@ -3432,7 +3432,7 @@ describe("SidebarRight diagnostics", () => {
     fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天标签页" }));
     await waitFor(() => expect(screen.queryByRole("tab", { name: "打开侧边聊天" })).toBeNull());
 
-    fireEvent.click(screen.getByRole("button", { name: "新建标签页" }));
+    fireEvent.click(screen.getByRole("button", { name: "新标签页" }));
     // A queued adjacent-tab activation from the close must not take the new tab back.
     await act(async () => { await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve())); });
     expect(useAppStore.getState().rightStackTab).toBe("newtab");
@@ -3736,7 +3736,7 @@ describe("SidebarRight diagnostics", () => {
     });
 
     const view = render(<SidebarRight />);
-    fireEvent.click(screen.getByRole("button", { name: "新建标签页" }));
+    fireEvent.click(screen.getByRole("button", { name: "新标签页" }));
 
     const createdSection = screen.getByRole("heading", { name: "在聊天中创建" }).closest("section")!;
     const genCard = within(createdSection).getByRole("button", { name: /生成的图像/ });

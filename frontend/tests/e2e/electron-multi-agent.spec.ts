@@ -435,7 +435,7 @@ async function openAgentsPanel(window: Page) {
     await agentsTab.click();
     return;
   }
-  const closeRightPanel = window.getByRole("button", { name: "关闭右侧栏", exact: true });
+  const closeRightPanel = window.getByRole("button", { name: process.platform === "darwin" ? "隐藏标签页" : "关闭右侧栏", exact: true });
   if (await closeRightPanel.isVisible()) await closeRightPanel.click();
   const chatFrame = window.locator('.mc-main-slot-frame[data-panel-slot-kind="chat"]');
   await expect.poll(() => chatFrame.evaluate((frame) => frame.clientWidth)).toBeGreaterThanOrEqual(900);

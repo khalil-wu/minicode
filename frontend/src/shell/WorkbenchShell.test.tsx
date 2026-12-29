@@ -262,7 +262,7 @@ describe("WorkbenchShell narrow navigation", () => {
     const request = vi.fn();
     subscribeBrowserRequests(request);
     render(<WorkbenchShell />);
-    fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "显示标签页" }));
     expect(useAppStore.getState()).toMatchObject({
       rightPanelOpen: true, rightStackTab: "newtab", draft: "主对话草稿", compactPanel: width === 390 ? "right" : null,
     });
@@ -278,11 +278,29 @@ describe("WorkbenchShell narrow navigation", () => {
     const request = vi.fn();
     subscribeBrowserRequests(request);
     render(<WorkbenchShell />);
-    fireEvent.click(screen.getByRole("button", { name: "关闭右侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "隐藏标签页" }));
     expect(useAppStore.getState().rightPanelOpen).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "显示标签页" }));
     expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightStackTab: tab, draft: "unsent" });
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("returns from full view to split view before hiding and restoring the native tabs", () => {
+    useMiniCodeShell(true);
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    useAppStore.setState({ rightPanelOpen: true, rightStackTab: "browser", rightPanelExpanded: true, draft: "retained" });
+    render(<WorkbenchShell />);
+    const split = screen.getByRole("button", { name: "进入分屏视图" });
+    expect(split.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(split);
+    expect(useAppStore.getState()).toMatchObject({ rightPanelExpanded: false, rightPanelOpen: true });
+    const hide = screen.getByRole("button", { name: "隐藏标签页" });
+    expect(hide).toBe(split);
+    expect(hide.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(hide);
+    expect(useAppStore.getState().rightPanelOpen).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "显示标签页" }));
+    expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightStackTab: "browser", draft: "retained" });
   });
 
   it("uses the existing side panel as the primary workspace and releases it for composer focus", () => {
@@ -308,7 +326,7 @@ describe("WorkbenchShell narrow navigation", () => {
     useMiniCodeShell(true);
     useAppStore.setState({ rightStackTab: "browser" });
     render(<WorkbenchShell />);
-    fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "显示标签页" }));
     expect(screen.getByRole("dialog", { name: "右侧面板" })).toBeTruthy();
     act(() => useAppStore.getState().setRightPanelExpanded(true));
     expect(screen.queryByRole("dialog", { name: "右侧面板" })).toBeNull();
@@ -346,7 +364,7 @@ describe("WorkbenchShell narrow navigation", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(leftSidebar()).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "显示标签页" }));
     expect(screen.getByRole("dialog", { name: "右侧面板" })).toBeTruthy();
     expect(screen.getByTestId("right-sidebar")).toBeTruthy();
   });
@@ -355,7 +373,7 @@ describe("WorkbenchShell narrow navigation", () => {
     useMiniCodeShell(true);
     useAppStore.setState({ rightStackTab: "diff" });
     render(<WorkbenchShell />);
-    fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "显示标签页" }));
     const sidebar = screen.getByTestId("right-sidebar");
     expect(screen.getByRole("dialog", { name: "右侧面板" })).toBeTruthy();
 
@@ -371,7 +389,7 @@ describe("WorkbenchShell narrow navigation", () => {
     composer.dispatchEvent(tab);
     expect(tab.defaultPrevented).toBe(false);
     expect(document.activeElement).toBe(composer);
-    fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "显示标签页" }));
     expect(screen.getByTestId("right-sidebar")).toBe(sidebar);
     expect(sidebar.dataset.visible).toBe("true");
   });
@@ -538,7 +556,7 @@ describe("WorkbenchShell narrow navigation", () => {
     useAppStore.setState({ rightPanelOpen: true, rightStackTab: "preview" });
     render(<WorkbenchShell />);
 
-    fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "显示标签页" }));
     fireEvent.click(screen.getByRole("button", { name: "关闭右侧面板" }));
     expect(screen.queryByRole("dialog", { name: "右侧面板" })).toBeNull();
 
@@ -712,7 +730,7 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     act(() => { window.innerWidth = 390; window.dispatchEvent(new Event("resize")); });
     expect(screen.getByTestId("right-sidebar")).toBe(panel);
-    fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "显示标签页" }));
     expect(screen.getByRole("dialog", { name: "右侧面板" })).toBeTruthy();
     expect(screen.getByTestId("right-sidebar")).toBe(panel);
   });
