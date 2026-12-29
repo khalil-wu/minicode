@@ -231,6 +231,77 @@ async def test_metadata_edit_migrates_legacy_headers_only_for_their_saved_profil
 
 
 @pytest.mark.asyncio
+async def test_saving_one_card_preserves_another_cards_legacy_header_in_its_own_slot(profile, monkeypatch):
+    first = {
+        "provider": "custom", "base_url": URL, "model": "example", "auth_header": False,
+        "headers": {"X-Public": "keep"},
+    }
+    other = {**first, "headers": {"Authorization": AUTH}}
+    profile.path.write_text(json.dumps({"llm": {
+        "provider": "custom", "custom": first, "active_custom_provider_id": "first",
+        "provider_profiles": {"first": first, "other": other},
+    }}))
+    before = profile.path.read_bytes()
+    edit = {
+        "provider": "custom", "profile_id": "first", "profile_mode": "edit", "validation_mode": "edit",
+        "confirm_sensitive_change": True, "custom": {"display_name": "Renamed"},
+    }
+
+    def refuse(*_args):
+        raise PasswordSetError(AUTH)
+
+    async with client() as api:
+        with monkeypatch.context() as denied:
+            denied.setattr(keyring, "set_password", refuse)
+            response = await api.put(SETTINGS, json=edit)
+        assert response.status_code == 503 and AUTH not in response.text
+        assert profile.path.read_bytes() == before and not store.VAULT_FILE.exists()
+        public_payload(await api.put(SETTINGS, json=edit))
+        profile.restart()
+        assert dict(config.get_provider_profile_settings("first")["default_headers"]) == {"X-Public": "keep"}
+        assert dict(config.get_provider_profile_settings("other")["default_headers"]) == {"Authorization": AUTH}
+        assert AUTH not in profile.path.read_text() and AUTH not in store.VAULT_FILE.read_text()
+        assert profile.writes == [helpers._sensitive_headers_vault_name("custom", URL, profile_id="other")]
+
+
+@pytest.mark.asyncio
+async def test_failed_replacement_restores_previous_profile_and_key_without_echo(profile, monkeypatch, caplog):
+    async with client() as api:
+        saved = public_payload(await api.put(SETTINGS, json=request()))
+        pid = saved["saved_profile_id"]
+        profile.restart()
+        original = profile.path.read_bytes(), store.VAULT_FILE.read_bytes()
+        edit = request(display_name="Renamed", api_key=IMAGE_KEY)
+        edit.update(profile_id=pid, profile_mode="edit", validation_mode="edit")
+
+        def fail_reload(*_args, **_kwargs):
+            raise OSError(IMAGE_KEY)
+
+        with monkeypatch.context() as failed:
+            failed.setattr(service, "reload_application_config", fail_reload)
+            response = await api.put(SETTINGS, json=edit)
+        assert response.status_code == 503
+        assert IMAGE_KEY not in response.text and IMAGE_KEY not in caplog.text
+        assert original == (profile.path.read_bytes(), store.VAULT_FILE.read_bytes())
+        profile.restart()
+        previous = public_payload(await api.get(SETTINGS))["provider_profiles"][pid]
+        assert previous["display_name"] == "Example" and previous["has_api_key"]
+        assert config.get_provider_profile_settings(pid)["api_key"] == KEY
+
+        def fail_restore(*_args, **_kwargs):
+            raise OSError(KEY)
+
+        with monkeypatch.context() as failed:
+            failed.setattr(service, "reload_application_config", fail_reload)
+            failed.setattr(providers, "atomic_write_text", fail_restore)
+            response = await api.put(SETTINGS, json=edit)
+        assert response.status_code == 500 and response.headers["cache-control"] == "no-store"
+        assert all(value not in response.text and value not in caplog.text for value in (KEY, IMAGE_KEY))
+        profile.restart()
+        assert config.get_provider_profile_settings(pid)["api_key"] == KEY
+
+
+@pytest.mark.asyncio
 async def test_one_settings_read_checks_each_saved_item_once_and_does_not_cache_afterwards(profile, monkeypatch):
     async with client() as api:
         receipt = public_payload(await api.put(SETTINGS, json=request()))

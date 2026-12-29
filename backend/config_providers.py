@@ -264,7 +264,11 @@ def _commit_credential_changes(changes, scope_changes, settings_data=None, after
                         else:
                             atomic_write_text(SETTINGS_FILE, settings_before.decode("utf-8"), mode=0o600)
                 except OSError as rollback_failure:
-                    raise ExceptionGroup("Provider settings publication and rollback failed", [failure, rollback_failure]) from failure
+                    from backend.vault.store import VaultRollbackError
+
+                    raise VaultRollbackError(
+                        "Provider settings publication and rollback failed", [failure, rollback_failure]
+                    ) from failure
             raise
 
     if changes:
@@ -2080,13 +2084,24 @@ def save_llm_settings(
                     (json.dumps(sens_h, ensure_ascii=False), f"{builtin_slot} sensitive custom headers", "provider_auth"),
                 )
     if isinstance(next_llm.get("provider_profiles"), Mapping):
+        previous_profiles = stored_llm.get("provider_profiles")
+        handled = {pid for _, pid, _, _, updates, _ in updated_targets if updates}
         for pid, entry in next_llm["provider_profiles"].items():
             if isinstance(entry, dict) and isinstance(entry.get("headers"), Mapping):
                 pub_h, sens_h = _split_sensitive_headers(entry["headers"])
+                ep = str(entry.get("provider") or "custom")
+                base_url = str(entry.get("base_url") or "")
+                if (
+                    not sens_h and pid not in handled
+                    and isinstance(previous_profiles, Mapping) and pid in previous_profiles
+                ):
+                    # Serialization has already stripped untouched profiles.
+                    # Migrate the original slot before publishing the new file.
+                    scope = _provider_key_scope(_effective_provider_endpoint(ep, base_url))
+                    sens_h = _legacy_sensitive_headers(stored_llm, ep, pid, scope)
                 if sens_h:
                     entry["headers"] = pub_h
-                    ep = str(entry.get("provider") or "custom")
-                    h_key = _sensitive_headers_vault_name(ep, str(entry.get("base_url") or ""), profile_id=pid)
+                    h_key = _sensitive_headers_vault_name(ep, base_url, profile_id=pid)
                     credential_changes.setdefault(
                         h_key,
                         (json.dumps(sens_h, ensure_ascii=False), f"{ep} sensitive custom headers", "provider_auth"),
