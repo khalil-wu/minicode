@@ -1367,10 +1367,16 @@ def get_provider_profiles(
     settings_data: dict[str, Any] | None = None,
     *,
     resolve_credentials: bool = True,
+    _credential_profile_id: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """读取全部独立服务卡档案，并按确定性 ID 无损兼容迁移旧 llm.custom 与 provider_history。"""
     llm_data = _get_llm_section(settings_data)
     profiles: dict[str, dict[str, Any]] = {}
+
+    def resolve_for(pid: str) -> bool:
+        # Legacy profile IDs depend on the complete registry. Resolving a
+        # single card must not unlock every other card while deriving IDs.
+        return resolve_credentials and (_credential_profile_id is None or pid == _credential_profile_id)
 
     raw_profiles = llm_data.get("provider_profiles")
     if isinstance(raw_profiles, Mapping):
@@ -1390,7 +1396,7 @@ def get_provider_profiles(
                 base_provider,
                 raw_entry,
                 profile_id=pid,
-                resolve_credentials=resolve_credentials,
+                resolve_credentials=resolve_for(pid),
             )
 
     raw_custom = llm_data.get("custom")
@@ -1404,7 +1410,7 @@ def get_provider_profiles(
                     "custom",
                     raw_custom,
                     profile_id=active_custom_id,
-                    resolve_credentials=resolve_credentials,
+                    resolve_credentials=resolve_for(active_custom_id),
                 )
         else:
             existing_pid = _matching_profile_id_by_endpoint(
@@ -1426,7 +1432,7 @@ def get_provider_profiles(
                     "custom",
                     raw_custom,
                     profile_id=candidate,
-                    resolve_credentials=resolve_credentials,
+                    resolve_credentials=resolve_for(candidate),
                 )
 
     raw_history = llm_data.get("provider_history")
@@ -1455,7 +1461,7 @@ def get_provider_profiles(
                         entry_provider,
                         raw_entry,
                         profile_id=entry_pid,
-                        resolve_credentials=resolve_credentials,
+                        resolve_credentials=resolve_for(entry_pid),
                     )
                 continue
 
@@ -1482,7 +1488,7 @@ def get_provider_profiles(
                         "custom",
                         raw_entry,
                         profile_id=candidate,
-                        resolve_credentials=resolve_credentials,
+                        resolve_credentials=resolve_for(candidate),
                     )
             elif entry_scope and builtin_scopes.get(entry_provider) and entry_scope != builtin_scopes[entry_provider]:
                 existing_pid = _matching_profile_id_by_endpoint(
@@ -1504,7 +1510,7 @@ def get_provider_profiles(
                         entry_provider,
                         raw_entry,
                         profile_id=candidate,
-                        resolve_credentials=resolve_credentials,
+                        resolve_credentials=resolve_for(candidate),
                     )
 
     return profiles
@@ -1520,7 +1526,9 @@ def get_provider_profile_settings(
     clean_id = str(profile_id or "").strip().lower()
     if not clean_id:
         return None
-    profiles = get_provider_profiles(settings_data, resolve_credentials=resolve_credentials)
+    profiles = get_provider_profiles(
+        settings_data, resolve_credentials=resolve_credentials, _credential_profile_id=clean_id,
+    )
     entry = profiles.get(clean_id)
     return dict(entry) if entry is not None else None
 

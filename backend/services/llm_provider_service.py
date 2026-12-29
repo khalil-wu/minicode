@@ -1593,6 +1593,21 @@ def _matches_saved_endpoint(current: dict[str, Any], provider: str, base_url: st
     return saved_provider == provider and _provider_key_scope(saved) == _provider_key_scope(target)
 
 
+def _profile_for_discovery(profile_id: str, provider: str, incoming: Any) -> dict[str, Any] | None:
+    # Resolve the address and credentials against a single settings snapshot.
+    # A draft pointing elsewhere needs no access to the saved credential.
+    from backend.config_helpers import _load_effective_settings_json
+
+    settings = _load_effective_settings_json()
+    profile = get_provider_profile_settings(profile_id, settings, resolve_credentials=False)
+    if profile is None:
+        return None
+    base_url = _request_text_value(incoming, profile, "base_url", blank_is_value=True)
+    if not _matches_saved_endpoint(profile, provider, base_url):
+        return profile
+    return get_provider_profile_settings(profile_id, settings)
+
+
 def _discovery_headers(incoming: Any, current: dict[str, Any], same_endpoint: bool) -> dict[str, str]:
     headers = _request_headers(incoming, current)
     if same_endpoint or _request_field_was_set(incoming, "headers"):
@@ -2163,12 +2178,13 @@ async def refresh_llm_models(
         raw_profile_id = str(getattr(incoming_for_provider, "profile_id", "") or "").strip().lower()
     raw_llm = _get_llm_section(await to_thread_cancel_safe(_load_settings_json))
 
-    if provider == "anthropic":
-        matched_profile = (
-            None
-            if raw_profile_mode == "create"
-            else (await to_thread_cancel_safe(get_provider_profile_settings, raw_profile_id) if raw_profile_id else None)
+    matched_profile = None
+    if raw_profile_mode != "create" and raw_profile_id:
+        matched_profile = await to_thread_cancel_safe(
+            _profile_for_discovery, raw_profile_id, provider, getattr(request, provider, None),
         )
+
+    if provider == "anthropic":
         if raw_profile_mode == "create":
             current = {}
             raw_saved = {}
@@ -2199,7 +2215,9 @@ async def refresh_llm_models(
             not api_key and not discovery_failure and raw_profile_mode != "create"
             and (matched_profile is None or same_endpoint)
         ):
-            if raw_profile_id:
+            if matched_profile is not None and "api_key" in matched_profile:
+                api_key = str(matched_profile.get("api_key") or "").strip()
+            elif raw_profile_id:
                 api_key = await to_thread_cancel_safe(
                     _profile_api_key, "anthropic", base_url, profile_id=raw_profile_id
                 )
@@ -2322,11 +2340,6 @@ async def refresh_llm_models(
         }
         return payload
 
-    matched_profile = (
-        None
-        if raw_profile_mode == "create"
-        else (await to_thread_cancel_safe(get_provider_profile_settings, raw_profile_id) if raw_profile_id else None)
-    )
     if raw_profile_mode == "create":
         current = {}
         raw_saved = {}
@@ -2360,7 +2373,9 @@ async def refresh_llm_models(
         not api_key and not discovery_failure and raw_profile_mode != "create"
         and (matched_profile is None or same_endpoint)
     ):
-        if raw_profile_id:
+        if matched_profile is not None and "api_key" in matched_profile:
+            api_key = str(matched_profile.get("api_key") or "").strip()
+        elif raw_profile_id:
             api_key = await to_thread_cancel_safe(
                 _profile_api_key, provider, base_url, profile_id=raw_profile_id
             )

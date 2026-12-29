@@ -324,6 +324,59 @@ async def test_one_settings_read_checks_each_saved_item_once_and_does_not_cache_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["custom", "openai", "anthropic"])
+async def test_discovery_only_unlocks_the_selected_profile_at_its_own_url(profile, monkeypatch, provider):
+    def slot(url):
+        return {
+            "provider": provider, "base_url": url, "model": "example", "auth_header": False,
+            "wire_api": "anthropic" if provider == "anthropic" else "responses",
+        }
+
+    other_url = "https://other.invalid/v1"
+    profile.path.write_text(json.dumps({"llm": {
+        "provider": provider, "provider_profiles": {"first": slot(URL), "other": slot(other_url)},
+    }}))
+    first_key = helpers._profile_vault_names("first", URL)[0]
+    other_key = helpers._profile_vault_names("other", other_url)[0]
+    header = helpers._sensitive_headers_vault_name(provider, URL, profile_id="first")
+    vault = store.EnvVault()
+    vault.set(first_key, KEY)
+    vault.set(other_key, IMAGE_KEY)
+    vault.set(header, json.dumps({"Authorization": AUTH}))
+    lookups = []
+    get = keyring.get_password
+
+    def record(namespace, item):
+        lookups.append(item)
+        return get(namespace, item)
+
+    calls = []
+
+    async def discover(endpoint, api_key, **options):
+        calls.append((endpoint, api_key, options["headers"]))
+        return ["example"]
+
+    monkeypatch.setattr(keyring, "get_password", record)
+    monkeypatch.setattr(routes_llm, "_fetch_anthropic_models", discover)
+    monkeypatch.setattr(routes_llm, "_fetch_openai_compatible_models", discover)
+    async with client() as api:
+        async def refresh(endpoint):
+            response = await api.post("/api/llm/models/refresh", json={
+                "provider": provider, "profile_id": "first", "profile_mode": "edit",
+                provider: {"base_url": endpoint, "model": "example", "wire_api": slot(endpoint)["wire_api"]},
+            })
+            assert public_payload(response)["source"] == "live"
+
+        await refresh(URL)
+        assert calls == [(URL, KEY, {"Authorization": AUTH})]
+        assert sorted(lookups) == sorted([first_key, header])
+        lookups.clear()
+        await refresh(other_url)
+        assert calls[-1] == (other_url, "", {})
+        assert not lookups
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["custom", "openai", "anthropic"])
 async def test_discovery_uses_saved_material_only_at_the_saved_endpoint(profile, monkeypatch, provider):
     from backend.services import llm_provider_service as discovery
 
@@ -333,7 +386,7 @@ async def test_discovery_uses_saved_material_only_at_the_saved_endpoint(profile,
         "default_headers": (("Authorization", AUTH), ("X-Public", "keep")),
         "auth_header": False,
     }
-    monkeypatch.setattr(discovery, "get_provider_profile_settings", lambda _: section)
+    monkeypatch.setattr(discovery, "get_provider_profile_settings", lambda *_args, **_kwargs: section)
 
     def resolve(_provider, endpoint, **kwargs):
         assert endpoint == URL, "a moved profile must not look up another location's credentials"
