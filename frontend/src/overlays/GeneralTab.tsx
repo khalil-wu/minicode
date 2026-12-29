@@ -29,7 +29,7 @@ import { useAvailableReasoningEfforts } from "./useAvailableReasoningEfforts";
 import "./GeneralTab.css";
 import { setPluginsFeatureEnabled, usePluginsFeature } from "../hooks/usePluginsFeature";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
-import { AVAILABLE_REASONING_SETTING_ID, SPEED_SETTING, translateSettingsOptionDescription } from "./settings-search";
+import { AVAILABLE_REASONING_SETTING_ID, PERSISTENT_MODE_SETTING, SPEED_SETTING, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settings-search";
 
 // These source permission descriptions name the current app literally. Keep
 // their original catalogs and rich links; adapt only this consumer's app name.
@@ -303,12 +303,16 @@ const resetHiddenGlobalEffort = async (level: string) => {
 };
 
 const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
-  const { t, formatMessage } = useI18n();
-  const available = useAvailableReasoningEfforts();
+  const language = useI18n();
+  const { t, formatMessage } = language;
+  const levels = useAvailableReasoningEfforts();
   const { preferences, update } = useDesktopPreferences();
   const [saving, setSaving] = useState(false);
-  const searchableAvailable = available.some(level => level !== "persistent");
-  if (!preferences || available.length === 0) return null;
+  if (!preferences || levels.length === 0) return null;
+  // Codex 49173 eu0d.v and t4 keep Persistent out of the dropdown and its
+  // count. n4Hy.p includes it locally without writing to managed preferences.
+  const available = levels.filter(level => level !== "persistent");
+  const persistentTitle = translateSettingsOptionTitle(PERSISTENT_MODE_SETTING, language);
   const enabled = preferences.enabledReasoningEfforts;
   const displayedSelected = available.filter(level => reasoningEffortEnabled(enabled, level));
   const save = async (next: string[], reset = false) => {
@@ -332,15 +336,22 @@ const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
   };
   const label = formatMessage({ id: "settings.agent.modelFeatures.reasoningEfforts.label" });
   const description = formatMessage({ id: "settings.agent.modelFeatures.reasoningEfforts.description" });
-  return <SettingsRow title={label} description={description}
-    searchAnchor={searchableAvailable ? AVAILABLE_REASONING_SETTING_ID : undefined}>
-    <SelectMenu multiple ariaLabel={label} className="settings-select settings-select-regular" align="end" menuWidth={240}
-      disabled={!active || saving} value={displayedSelected} selectedLabel={t("已选择 {count} 个", { count: displayedSelected.length })}
-      onValueChange={next => void save(next)} optionActions={{ default: () => void save([...reasoningEffortOptions.default], true) }}>
-      <option value="default" disabled={saving}>{t("默认")}</option>
-      {available.map(level => <option key={level} value={level} disabled={saving || level === "persistent"}>{reasoningEffortLabel(level, t)}</option>)}
-    </SelectMenu>
-  </SettingsRow>;
+  return <>
+    {available.length > 0 && <SettingsRow title={label} description={description} searchAnchor={AVAILABLE_REASONING_SETTING_ID}>
+      <SelectMenu multiple ariaLabel={label} className="settings-select settings-select-regular" align="end" menuWidth={240}
+        disabled={!active || saving} value={displayedSelected}
+        selectedLabel={formatMessage({ id: "settings.agent.modelFeatures.reasoningEfforts.selectedCount" }, { count: displayedSelected.length })}
+        onValueChange={next => void save(next)} optionActions={{ default: () => void save([...reasoningEffortOptions.default], true) }}>
+        <option value="default" disabled={saving}>{formatMessage({ id: "workPreferences.current" })}</option>
+        {available.map(level => <option key={level} value={level} disabled={saving}>{reasoningEffortLabel(level, t)}</option>)}
+      </SelectMenu>
+    </SettingsRow>}
+    {levels.includes("persistent") && <SettingsRow title={persistentTitle} searchAnchor={PERSISTENT_MODE_SETTING.settingId}
+      description={translateSettingsOptionDescription(PERSISTENT_MODE_SETTING, language)}>
+      <button type="button" className="settings-toggle" role="switch" aria-label={persistentTitle}
+        aria-checked="true" data-active="true" disabled><span /></button>
+    </SettingsRow>}
+  </>;
 };
 
 const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean; onOpenLicenses?: () => void }) => {

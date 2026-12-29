@@ -965,6 +965,27 @@ describe("FooterRow permission picker", () => {
     expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
   });
 
+  it("always offers local Persistent on declared models and only changes modes on an explicit selection", async () => {
+    reasoningPreference.enabled = ["medium"];
+    const model = "gpt-6.1-sol";
+    useAppStore.setState({ currentProvider: "custom", currentModel: model, effortLevel: "medium",
+      availableModelOptions: [{ model, reasoningEffortLevels: ["low", "medium", "persistent"], defaultReasoningEffort: "medium" }],
+      runtimeCapabilities: { provider_capabilities: { model, reasoning_effort_supported: true } } });
+    render(<FooterRow sendState="idle" onSend={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "模型与推理强度：6.1 Sol，中" }));
+    const thumb = reasoningThumb();
+    expect(thumb.getAttribute("aria-valuemax")).toBe("1");
+    expect(thumb.getAttribute("aria-valuetext")).toBe("中");
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
+    chooseEffortIndex(1);
+    expect(thumb.getAttribute("aria-valuetext")).toBe("Persistent");
+    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledExactlyOnceWith({
+      type: "llm.config.set", provider: "custom", conversation_id: "conv-footer",
+      reasoning_effort: "persistent", source: "frontend.footer",
+    }, "effort"));
+    expect(reasoningPreference.enabled).toEqual(["medium"]);
+  });
+
   it("filters Off, Minimal and ordinary levels through the same real visibility preference", async () => {
     const capability = { model: "gpt-6.1-sol", reasoning_effort_supported: true,
       reasoning_effort_levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "focused"] };

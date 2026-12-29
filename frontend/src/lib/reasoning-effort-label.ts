@@ -5,7 +5,7 @@ export const CANONICAL_REASONING_EFFORT_ORDER = [
 ] as const;
 
 const labels: Record<string, TranslationKey> = {
-  none: "无", off: "无", minimal: "最低", low: "轻度", medium: "中", high: "高", xhigh: "极高", persistent: "持久",
+  none: "无", off: "无", minimal: "最低", low: "轻度", medium: "中", high: "高", xhigh: "极高",
 };
 
 export const normalizeReasoningEffortKey = (level: string): string =>
@@ -34,5 +34,6 @@ export const orderReasoningEfforts = (levels: Iterable<string>): string[] => {
 
 export const reasoningEffortLabel = (level: string, tr: Translate): string => {
   const key = normalizeReasoningEffortKey(level);
+  if (key === "persistent") return "Persistent";
   return key === "max" ? "Max" : key === "ultra" ? "Ultra" : labels[key] ? tr(labels[key]) : level;
 };

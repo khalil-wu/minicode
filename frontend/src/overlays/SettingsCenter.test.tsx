@@ -1645,7 +1645,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     await flushSettingsAct();
   });
 
-  it("hides the persistent-only reasoning search target and focuses the exact row when a searchable level appears", async () => {
+  it("focuses the declared Persistent row independently of the ordinary reasoning-level dropdown", async () => {
     desktopModeMock.mockReturnValue(true);
     const previousPreferences = desktopPreferences.value;
     const previousModelOptions = useAppStore.getState().availableModelOptions;
@@ -1661,6 +1661,15 @@ describe("SettingsCenter reasoning effort visibility", () => {
       const search = screen.getByRole("searchbox", { name: "搜索设置" });
       fireEvent.change(search, { target: { value: "可用推理级别" } });
       expect(container.querySelectorAll(".settings-search-result")).toHaveLength(0);
+      fireEvent.change(search, { target: { value: "Persistent 模式" } });
+      fireEvent.click(screen.getByRole("button", { name: "Persistent 模式，常规" }));
+      const persistent = container.querySelector<HTMLElement>("#general-persistent-mode")!;
+      await waitFor(() => {
+        expect(persistent.classList.contains("settings-search-highlight")).toBe(true);
+        expect(document.activeElement).toBe(persistent);
+      });
+      expect(within(persistent).getByRole("switch", { name: "Persistent 模式" })).toHaveProperty("disabled", true);
+      fireEvent.change(search, { target: { value: "可用推理级别" } });
 
       act(() => useAppStore.setState({ availableModelOptions: [{ model: "fixture", reasoningEffortLevels: ["low", "persistent"], defaultReasoningEffort: "low" }] }));
       const result = await waitFor(() => {
@@ -1676,6 +1685,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
         expect(document.activeElement).toBe(row);
       });
       expect(within(row).getByRole("button", { name: /^可用推理级别，当前：/ })).toBeTruthy();
+      act(() => useAppStore.setState({ availableModelOptions: [] }));
+      fireEvent.change(search, { target: { value: "Persistent 模式" } });
+      expect(container.querySelectorAll(".settings-search-result")).toHaveLength(0);
+      expect(container.querySelector("#general-persistent-mode")).toBeNull();
     } finally {
       desktopModeMock.mockReturnValue(false);
       desktopPreferences.value = previousPreferences;

@@ -133,7 +133,7 @@ test("General and search can hide and restore Gemini levels without an API catal
 
   await settings(0);
   await levels.click();
-  await menu.getByRole("menuitem", { name: "默认" }).click();
+  await menu.getByRole("menuitem", { name: "使用默认设置", exact: true }).click();
   await expect(levels).toHaveAccessibleName("可用推理级别，当前：已选择 4 个");
   await sidebar.locator(".settings-back-button").click();
   await trigger.click();
