@@ -200,4 +200,104 @@ describe("createStreamBuffer", () => {
       vi.useRealTimers();
     }
   });
+
+  it("shares the visible first frame budget with the synchronous prefix, then catches up after a slow frame", () => {
+    vi.useFakeTimers();
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const writes: string[] = [];
+    const buffer = createStreamBuffer((text) => { writes.push(text); });
+    try {
+      const body = "x".repeat(155);
+      buffer.push("h", "A", "reply");
+      expect(writes).toEqual(["h"]);
+      buffer.push(body, "A", "reply");
+      const nextFrame = (elapsed: number) => {
+        vi.advanceTimersByTime(elapsed);
+        frames.shift()!(performance.now());
+      };
+      nextFrame(10);
+      expect(writes.join("")).toHaveLength(24);
+      nextFrame(10);
+      expect(writes.join("")).toHaveLength(48);
+      nextFrame(40);
+      expect(writes.join("")).toHaveLength(106);
+      buffer.flush();
+      for (const frame of frames) frame(performance.now());
+      expect(writes.join("")).toBe("h" + body);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      buffer.destroy();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it("paces a large initial delta but leaves reasoning summaries intact", () => {
+    vi.useFakeTimers();
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const written: Record<string, string> = { A: "", B: "" };
+    const buffer = createStreamBuffer((text, id) => { written[id!] += text; });
+    try {
+      buffer.push("a".repeat(110), "A", "answer");
+      buffer.push("b", "B", undefined, { providerReasoningType: "reasoning_summary_text" });
+      buffer.push("b".repeat(109), "B", undefined, { providerReasoningType: "reasoning_summary_text" });
+      expect(written.A).toHaveLength(24);
+      frames.shift()!(performance.now());
+      expect(written).toEqual({ A: "a".repeat(24), B: "b".repeat(110) });
+      frames.shift()!(performance.now());
+      expect(written.A).toHaveLength(48);
+      vi.advanceTimersByTime(50);
+      expect(written.A).toHaveLength(110);
+      buffer.destroy();
+      for (const frame of frames) frame(performance.now());
+      expect(written.A).toHaveLength(110);
+    } finally {
+      buffer.destroy();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it("drains on hide, uses the 16 ms hidden timer and removes stale visibility callbacks", () => {
+    vi.useFakeTimers();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const attached = vi.spyOn(doc, "addEventListener");
+    const detached = vi.spyOn(doc, "removeEventListener");
+    const writes: string[] = [];
+    const buffer = createStreamBuffer((text) => { writes.push(text); });
+    try {
+      buffer.push("a", "A");
+      buffer.push("x".repeat(88), "A");
+      doc.visibilityState = "hidden";
+      doc.dispatchEvent(new Event("visibilitychange"));
+      expect(writes.join("")).toHaveLength(89);
+      buffer.push("y".repeat(80), "A");
+      vi.advanceTimersByTime(15);
+      expect(writes.join("")).toHaveLength(89);
+      vi.advanceTimersByTime(1);
+      expect(writes.join("")).toHaveLength(169);
+      expect(frames).toHaveLength(1);
+      doc.visibilityState = "visible";
+      buffer.push("z".repeat(40), "A");
+      frames[0](performance.now());
+      expect(writes.join("")).toHaveLength(169);
+      buffer.destroy();
+      expect(writes.join("")).toHaveLength(209);
+      expect(attached).toHaveBeenCalledTimes(2);
+      expect(detached).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      buffer.destroy();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
 });
