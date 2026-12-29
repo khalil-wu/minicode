@@ -835,6 +835,33 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
   manager.setBounds({ id: "tab-occ", conversation_id: "owner-a", window_instance_id: "win-occ", x: 0, y: 0, width: 600, height: 400 });
   assert.equal(capturedView.visible, true);
 
+  // 49173 eyh gives a visible local page live frames. A remote page,
+  // hidden preview or subframe navigation must not inherit that policy.
+  const preview = capturedView.webContents;
+  const placement = { id: "tab-occ", conversation_id: "owner-a", window_instance_id: "win-occ", x: 0, y: 0 };
+  const localPreview = "http://preview.localhost:8123/";
+  preview.emit("did-start-navigation", { isMainFrame: false, url: localPreview });
+  assert.equal(preview.bgThrottling, true);
+  preview.emit("did-start-navigation", { isMainFrame: true, url: localPreview });
+  assert.equal(preview.bgThrottling, false);
+  manager.setBounds({ ...placement, width: 0, height: 0 });
+  assert.equal(preview.bgThrottling, true);
+  let capturing = true;
+  preview.isBeingCaptured = () => capturing;
+  preview.emit("being-captured-state-changed");
+  assert.equal(preview.bgThrottling, false);
+  capturing = false;
+  preview.emit("being-captured-state-changed");
+  assert.equal(preview.bgThrottling, true);
+  manager.setBounds({ ...placement, width: 600, height: 400 });
+  assert.equal(preview.bgThrottling, false);
+  preview.emit("did-start-navigation", { isMainFrame: true, url: "https://localhost.example/" });
+  assert.equal(preview.bgThrottling, true);
+  preview.emit("did-start-navigation", { isMainFrame: true, url: "file:///project/index.html" });
+  assert.equal(preview.bgThrottling, false);
+  preview.emit("did-stop-loading");
+  assert.equal(preview.bgThrottling, true);
+
   // 1) Occlusion capture starts capturePage immediately without 2x rAF, defers setBounds(0, 0),
   // settles BEFORE menu closes, and then synchronously applies the deferred hide.
   let resolvePage1;

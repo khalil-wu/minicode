@@ -334,6 +334,7 @@ function publishDownloadPeek(record) {
 function claimAgentControl(entry, control) {
   if (control.agentControl) {
     entry.agentControls.set(control.agentControl.id, control.agentControl);
+    syncPreviewThrottling(entry);
     entry.manualNavigation = false;
     manualLoopbackHistory.delete(entry.view?.webContents);
     const pending = pendingNavigations.get(entry.key);
@@ -603,6 +604,7 @@ function releaseAgentControl({ conversation_id, window_instance_id, control }) {
       entry.blobDownload = null;
     }
     if (entry.agentControls.size === 0) {
+      syncPreviewThrottling(entry);
       entry.manualNavigation = true;
       clearPendingCursorArrivalsForEntry(entry.key);
       if (entry.aiCursor?.visible) {
@@ -3759,7 +3761,12 @@ async function restoreSuspendedEntry(entry, { snapshotOverride = null } = {}) {
   const storedSnapshot = snapshotOverride
     || entry.serializedPageState
     || pageSnapshotStore.get({ browserStorageId: entry.browserStorageId });
-  const view = new WebContentsView({ webPreferences: { ...GUEST_WEB_PREFERENCES } });
+  const restoredUrl = storedSnapshot?.navigation?.entries?.[storedSnapshot.navigation.currentIndex]?.url
+    || storedSnapshot?.url || entry.url;
+  const localPreview = isLocalPreviewUrl(restoredUrl);
+  const view = new WebContentsView({ webPreferences: { ...GUEST_WEB_PREFERENCES, ...(localPreview && { backgroundThrottling: false }) } });
+  entry.previewUnthrottled = localPreview;
+  entry.previewUrl = restoredUrl;
   entry.mountGeneration = (entry.mountGeneration || 1) + 1;
   entry.view = view;
   entry.isSuspended = false;
@@ -3780,8 +3787,6 @@ async function restoreSuspendedEntry(entry, { snapshotOverride = null } = {}) {
   try {
     // Suspension removes this tab's manual target from the shared proxy.
     // Restore only its live grant, never derive authority from saved history.
-    const restoredUrl = storedSnapshot?.navigation?.entries?.[storedSnapshot.navigation.currentIndex]?.url
-      || storedSnapshot?.url || entry.url;
     if (entry.manualLoopbackOrigin && entry.manualLoopbackOrigin !== loopbackOrigin(restoredUrl)) {
       entry.manualLoopbackOrigin = "";
     }
@@ -4021,6 +4026,33 @@ function activate(id, conversationId, windowInstanceId) {
   return true;
 }
 
+// Desktop 49173 bootstrap 53630.Gr → 38988.h and early-bootstrap-601
+// eyh. A visible local preview needs compositor frames even when its host
+// window is occluded. This affects scheduling only, never navigation policy.
+const localPreviewHosts = new Set(["localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1"]);
+function isLocalPreviewUrl(value) {
+  const url = typeof value === "string" ? URL.parse(value) : null;
+  if (!url) return false;
+  if (url.protocol === "http:" || url.protocol === "https:") {
+    return localPreviewHosts.has(url.hostname) || url.hostname.endsWith(".localhost");
+  }
+  if (url.protocol !== "file:" || (url.hostname && url.hostname !== "localhost")) return false;
+  const pathname = url.pathname.replaceAll("\\", "/").replace(/^\/{3,}/, "//");
+  return !/^\/\/[^/]+\/[^/]+/.test(pathname);
+}
+
+function syncPreviewThrottling(entry) {
+  const contents = entry.view?.webContents;
+  if (!contents?.setBackgroundThrottling || contents.isDestroyed?.()) return;
+  if (entry.captureInFlight || entry.occlusionCapture) return;
+  const active = isLocalPreviewUrl(entry.previewUrl || entry.url)
+    && (entry.presented || entry.agentControls.size > 0 || contents.isBeingCaptured?.());
+  if (!active && !entry.previewUnthrottled) return;
+  const throttle = !active;
+  if (contents.getBackgroundThrottling?.() !== throttle) contents.setBackgroundThrottling(throttle);
+  entry.previewUnthrottled = !throttle;
+}
+
 function occlusionCaptureUnavailableError() {
   return new Error("当前页面暂不可截取遮挡快照。");
 }
@@ -4061,6 +4093,7 @@ function settleOcclusionCapture(entry, state, image, error, { flushDeferredHide 
   ) {
     applyBoundsAndViewport(entry, deferredHide.payload, deferredHide.bounds, deferredHide.zoomFactor);
   }
+  syncPreviewThrottling(entry);
   if (error) state.reject(error);
   else state.resolve(image);
 }
@@ -4147,6 +4180,7 @@ function syncFrameCapture(entry) {
     .finally(() => {
       if (!contents.isDestroyed()) contents.setBackgroundThrottling(backgroundThrottling);
       entry.captureInFlight = false;
+      syncPreviewThrottling(entry);
       syncFrameCapture(entry);
     });
 }
@@ -4161,6 +4195,7 @@ function syncViewPresentation(entry) {
   const wasPresented = entry.presented;
   entry.presented = entry.layoutBound && activeViewIds.get(entry.windowInstanceId) === entry.id && bounds.width > 0 && bounds.height > 0;
   entry.view.setVisible(entry.presented);
+  syncPreviewThrottling(entry);
   if (entry.presented) {
     if (entry.pendingTeardown?.reason === "suspended") {
       entry.pendingTeardown = null;
@@ -4607,8 +4642,15 @@ function attachViewEvents(entry) {
   webContents.on("navigation-history-changed", (_event, details) => {
     if (details?.reason !== "changed") navigationMenus.delete(webContents);
   });
+  webContents.on("being-captured-state-changed", () => {
+    if (entry.view?.webContents === webContents) syncPreviewThrottling(entry);
+  });
   webContents.on("did-start-navigation", details => {
     if (details.isMainFrame) {
+      if (entry.view?.webContents === webContents) {
+        entry.previewUrl = details.url || entry.url;
+        syncPreviewThrottling(entry);
+      }
       navigationMenus.delete(webContents);
       const pending = pendingNavigations.get(entry.key);
       if (pending?.historyUrl) {
@@ -4867,6 +4909,8 @@ function attachViewEvents(entry) {
       return;
     }
     entry.url = url;
+    entry.previewUrl = url;
+    syncPreviewThrottling(entry);
     entry.lastNavigatedAt = Date.now();
     recordOriginFirstSeen(url, entry.lastNavigatedAt);
     applyAudioPolicy(entry);
@@ -4893,6 +4937,10 @@ function attachViewEvents(entry) {
     emit(entry, "updated");
   });
   webContents.on("did-stop-loading", () => {
+    if (entry.view?.webContents === webContents) {
+      entry.previewUrl = webContents.getURL() || entry.url;
+      syncPreviewThrottling(entry);
+    }
     entry.pageLoaded = true;
     pageSnapshotStore.persistCurrent(entry);
     tabBudgetController.enforceDetachedPageBudget(entry.windowInstanceId);
@@ -4992,14 +5040,16 @@ function attachViewEvents(entry) {
 function createViewEntry({ id, conversationId, windowInstanceId, mainWindow, url }, options = {}) {
   // Chromium's child already owns its navigation, POST body and opener. The
   // createWindow contract requires adopting and returning that exact contents.
+  const localPreview = isLocalPreviewUrl(url);
   const viewOptions = {
-    webPreferences: { ...options.webPreferences, ...GUEST_WEB_PREFERENCES },
+    webPreferences: { ...options.webPreferences, ...GUEST_WEB_PREFERENCES, ...(localPreview && { backgroundThrottling: false }) },
   };
   if (options.webContents) viewOptions.webContents = options.webContents;
   const view = new WebContentsView(viewOptions);
   const entry = {
     id, key: viewKey(windowInstanceId, id), windowInstanceId, window: mainWindow,
     conversationId, view, url, title: "新标签页", faviconUrl: "", visitSource: "other",
+    previewUnthrottled: localPreview, previewUrl: url,
     consoleLogs: [], networkLogs: [], navigationVersion: 0, navigationGeneration: 0, lastFailedNavigationGeneration: -1, documentVersion: 0, documentGrants: new Map(),
     fileChoosers: new Map(), webMcpGeneration: 0, webMcpRegistrations: new Map(), webMcpState: createWebMcpPageState(),
     permissionRequests: new Set(), permissionPrompt: null, agentControls: new Map(), activeBrowserRequests: new Map(), manualNavigation: false, allowedDownload: null,
