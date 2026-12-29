@@ -356,7 +356,7 @@ class PluginStore:
         return selected
 
     @_synchronized_store_mutation
-    def list(self, marketplace: str | None = None) -> list[StoredPlugin]:
+    def list(self, marketplace: str | None = None, *, active_only: bool = False) -> list[StoredPlugin]:
         if self.root.is_symlink() or not self.root.is_dir():
             return []
         roots = (
@@ -380,6 +380,14 @@ class PluginStore:
                     market_name,
                     repair=True,
                 )
+                if active_only:
+                    # _selected_record validates metadata and repairs stale
+                    # selectors under this same lock. Match the exact on-disk
+                    # spelling even on case-insensitive filesystems.
+                    if (selected is not None and selected.version in os.listdir(name_root)
+                            and self._is_safe_directory(selected.path)):
+                        result.append(selected)
+                    continue
                 selected_version = selected.version if selected is not None else ""
                 for version_root in name_root.iterdir():
                     if (
