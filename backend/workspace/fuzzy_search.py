@@ -257,7 +257,7 @@ class FuzzySearchEngine:
                 match_type="directory" if is_dir else "file",
             )
             if match is not None:
-                if not is_dir and self._is_test_file(path):
+                if not is_dir and self._is_test_file(path, path_str=path_str):
                     if not include_tests:
                         continue
                     match.score += self.PENALTY_TEST_FILE
@@ -344,25 +344,26 @@ class FuzzySearchEngine:
         Returns:
             匹配结果，如果不匹配则返回 None
         """
+        if not query:
+            return None
         path_str = path_str or path.relative_to(self.workspace_root).as_posix()
         path_lower = path_str.lower()
-        original_indices = [index for index, char in enumerate(path_str) for _ in char.lower()]
+        # Most paths preserve their length when lowercased. Only expanding
+        # characters (e.g. İ) need a map back to the original highlights.
+        original_indices = None
+        if len(path_lower) != len(path_str):
+            original_indices = [index for index, char in enumerate(path_str) for _ in char.lower()]
 
-        # 查找匹配位置
         matched_indices: list[int] = []
-        query_idx = 0
-        for lower_idx, char in enumerate(path_lower):
-            if query[query_idx] == char:
-                path_idx = original_indices[lower_idx]
-                if not matched_indices or matched_indices[-1] != path_idx:
-                    matched_indices.append(path_idx)
-                query_idx += 1
-            if query_idx == len(query):
-                break
-
-        # 如果没有匹配所有查询字符，返回 None
-        if query_idx < len(query):
-            return None
+        start = 0
+        for char in query:
+            lower_idx = path_lower.find(char, start)
+            if lower_idx < 0:
+                return None
+            start = lower_idx + 1
+            path_idx = original_indices[lower_idx] if original_indices is not None else lower_idx
+            if not matched_indices or matched_indices[-1] != path_idx:
+                matched_indices.append(path_idx)
 
         # 计算分数
         score = 0.0
@@ -399,28 +400,13 @@ class FuzzySearchEngine:
             match_type=match_type,
         )
 
-    def _is_test_file(self, path: Path) -> bool:
-        """
-        检查是否为测试文件。
-
-        Args:
-            path: 文件路径
-
-        Returns:
-            True 如果是测试文件
-        """
-        relative = path.relative_to(self.workspace_root)
-        if any(part.lower() in {"tests", "test", "__tests__"} for part in relative.parts[:-1]):
+    def _is_test_file(self, path: Path, *, path_str: str | None = None) -> bool:
+        """Use the indexed relative path when available, or derive it for executor callers."""
+        relative = path_str or path.relative_to(self.workspace_root).as_posix()
+        *directories, name = relative.lower().split("/")
+        if any(part in {"tests", "test", "__tests__"} for part in directories):
             return True
-        path_str = relative.name.lower()
-        test_patterns = [
-            "test_",
-            "_test.",
-            ".test.",
-            "spec.",
-            ".spec.",
-        ]
-        return any(pattern in path_str for pattern in test_patterns)
+        return any(pattern in name for pattern in ("test_", "_test.", ".test.", "spec.", ".spec."))
 
 
 # Multi-root LRU cache so concurrent multi-root fuzzy searches never thrash a single global slot.

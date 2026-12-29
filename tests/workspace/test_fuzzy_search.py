@@ -268,6 +268,41 @@ def test_unicode_case_matching_preserves_original_character_indices(tmp_path, na
     assert matches[0].matched_indices == indices
 
 
+@pytest.mark.parametrize("name,query,indices", [
+    ("İaİ", "i\u0307i", [0, 2]),
+    ("İaİ", "aİ", [1, 2]),
+    ("aXbX", "xx", [1, 3]),
+    ("目录/工具.ts", "目具", [0, 4]),
+])
+def test_subsequence_positions_use_distinct_characters_in_the_original_path(tmp_path, name, query, indices):
+    file = tmp_path / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("fixture", encoding="utf-8")
+    engine = FuzzySearchEngine(tmp_path)
+    assert [match.matched_indices for match in engine.search(query)] == [indices]
+    assert engine.search(query * 3) == []
+
+
+def test_cached_test_filter_uses_only_workspace_relative_names(tmp_path):
+    root = tmp_path / "Tests"
+    production = ["src/example.py", "contest/example.py", "example.py"]
+    tests = [
+        "src/TEST/example.py", "pkg/__TeStS__/example.py", "src/example.SPEC.ts",
+        "src/TEST_example.py", "src/example_test.py", "src/example.test.ts",
+    ]
+    for name in production + tests:
+        file = root / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("fixture", encoding="utf-8")
+
+    engine = FuzzySearchEngine(root)
+    engine.warm_cache()
+    for include_tests in (False, True, False):
+        results = engine.search("example", include_tests=include_tests)
+        expected = production + tests if include_tests else production
+        assert {match.path for match in results} == {root / name for name in expected}
+
+
 def test_test_file_filter_includes_top_level_test_directories(tmp_path):
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests/example.py").write_text("fixture", encoding="utf-8")
@@ -298,6 +333,35 @@ async def test_workspace_file_search_does_not_scan_on_the_event_loop(tmp_path, m
     assert response.status_code == 200
     assert [item["path"] for item in response.json()["results"]] == ["example.py"]
     assert scan_threads and loop_thread not in scan_threads
+
+
+@pytest.mark.asyncio
+async def test_app_server_search_session_preserves_ranking_indices_and_stop(tmp_path):
+    from backend.app_server.protocol import INVALID_PARAMS
+    from backend.tests.app_server.test_app_server_fork_lineage import _server
+
+    root = tmp_path / "project"
+    for name in ("src/İx.ts", "src/Tests/İx.ts"):
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("fixture", encoding="utf-8")
+
+    async with _server(tmp_path) as rpc:
+        roots = {"roots": [str(root)]}
+        session = {"sessionId": "workspace-filter"}
+        direct = await rpc.rpc(2, "fuzzyFileSearch", {**roots, "query": "ix"})
+        assert [(item["path"], item["indices"]) for item in direct["files"]] == [
+            ("src/İx.ts", [4, 5]), ("src/Tests/İx.ts", [10, 11]),
+        ]
+        await rpc.rpc(3, "fuzzyFileSearch/sessionStart", {**session, **roots})
+        await rpc.rpc(4, "fuzzyFileSearch/sessionUpdate", {**session, "query": "ix"})
+        updated = await rpc.wait_for_notification("fuzzyFileSearch/sessionUpdated")
+        assert updated["params"] == {**session, "query": "ix", "files": direct["files"]}
+        completed = await rpc.wait_for_notification("fuzzyFileSearch/sessionCompleted")
+        assert completed["params"] == session
+        await rpc.rpc(5, "fuzzyFileSearch/sessionStop", session)
+        stopped = await rpc.rpc_raw(6, "fuzzyFileSearch/sessionUpdate", {**session, "query": "ix"})
+        assert stopped["error"]["code"] == INVALID_PARAMS
 
 
 def test_watcher_invalidates_ignore_rules_before_notifying_consumers(tmp_path):
