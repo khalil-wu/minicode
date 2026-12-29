@@ -907,7 +907,10 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
   });
   manager.setBounds({ id: "tab-occ", conversation_id: "owner-a", window_instance_id: "win-occ", x: 0, y: 0, width: 0, height: 0 });
   manager.setBounds({ id: "tab-occ", conversation_id: "owner-a", window_instance_id: "win-occ", x: 0, y: 0, width: 600, height: 400 });
-  await assert.rejects(() => shot2Promise, /遮挡快照/);
+  await assert.rejects(() => shot2Promise, {
+    code: "ERR_BROWSER_OCCLUSION_SUPERSEDED",
+    message: /遮挡快照/,
+  });
   assert.equal(capturedView.visible, true);
   resolvePage2({
     isEmpty: () => false,

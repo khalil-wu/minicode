@@ -3800,6 +3800,12 @@ function occlusionCaptureUnavailableError() {
   return new Error("当前页面暂不可截取遮挡快照。");
 }
 
+// A renderer overlay was dismissed or replaced before its frame arrived.
+// Reject the internal waiter, but distinguish this from a failed native capture.
+function supersededOcclusionError(message = "当前页面暂不可截取遮挡快照。") {
+  return Object.assign(new Error(message), { code: "ERR_BROWSER_OCCLUSION_SUPERSEDED" });
+}
+
 function failHiddenCaptureWaiters(entry) {
   for (const complete of Array.from(entry.captureWaiters)) {
     if (complete.failWhenHidden) {
@@ -3848,7 +3854,7 @@ function captureOcclusionPage(entry) {
       entry,
       previous,
       null,
-      new Error("浏览器页面正在切换，已放弃过期的遮挡快照。"),
+      supersededOcclusionError("浏览器页面正在切换，已放弃过期的遮挡快照。"),
       { flushDeferredHide: false },
     );
   }
@@ -5207,7 +5213,7 @@ function setBounds(payload = {}) {
       return true;
     }
     pendingOcclusion.deferredHide = null;
-    settleOcclusionCapture(entry, pendingOcclusion, null, occlusionCaptureUnavailableError(), { flushDeferredHide: false });
+    settleOcclusionCapture(entry, pendingOcclusion, null, supersededOcclusionError(), { flushDeferredHide: false });
   }
   applyBoundsAndViewport(entry, payload, bounds, zoomFactor);
   return true;
