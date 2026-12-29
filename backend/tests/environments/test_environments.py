@@ -18,7 +18,7 @@ from backend.environments import EnvironmentManager, ExecutorClosed, ExecutorDis
 from backend.environments.process import ExecutorProcess, ProcessRead
 from backend.environments.client import _retryable
 
-PEER = Path(__file__).parents[1] / "fixtures" / "_environments_stdio_peer.py"
+PEER = Path(__file__).parents[1] / "fixtures" / "environments_stdio_peer.py"
 
 
 @pytest.mark.parametrize("error,expected", [

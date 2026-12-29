@@ -21,7 +21,7 @@ git rev-list --left-right --count HEAD...desktop-updates
 
 前端源码统一放在 [frontend/src/](frontend/src/)。目录按功能命名，例如 `chat/` 和 `composer/`。工具模块使用小写连字符，例如 `chat/send-chat-message.ts`。React Hook 以导出的 `use` 函数命名，例如 `useDiffPalette.ts`。React 组件与配套样式、测试共用文件名，例如 `BrowserPanel.tsx`、`BrowserPanel.css` 和 `BrowserPanel.test.tsx`。测试场景用小写连字符标明，例如 `modal-routing-and-layering.spec.ts`。
 
-新增测试时，先在对应套件里找同一功能的用例。测试数据放在 `fixtures/`，共用的辅助代码放在 `support/`。只供单个测试使用的辅助函数可以留在该测试文件里。
+新增测试时，先在对应套件里找同一功能的用例。回归测试也按被测功能归档。涉及多个模块时，按主要验证的行为选择目录，例如中断后恢复对话记录的测试放在 `backend/tests/app_server/`。测试数据放在 `fixtures/`，共用的辅助代码放在 `support/`。只供单个测试使用的辅助函数可以留在该测试文件里。
 
 测试文件名写明被测对象和行为，例如 `test_browser_target_lookup.py`。跨套件的同名测试用场景区分，开发批次和日期留在 Git 历史中。协议版本、处理阶段和固定样本版本有实际含义时保留。
 
