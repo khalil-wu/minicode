@@ -2720,7 +2720,9 @@ function registerIpcHandlers() {
         return { ok: true, comment: { ...comment, previewDataUrl: null }, mode };
       });
       try {
-        ctx.focusMainWindow(source);
+        // Batch edits update the source draft in the background. Never move
+        // keyboard focus away from an editor for a passive snapshot change.
+        if (mode === "send" || mode === "attach") ctx.focusMainWindow(source);
         source.webContents.send("minicode:embeddedBrowser:event", {
           id, conversationId, type: "comment-overlay-direct-submit", commentTransferId: transferId,
           url: comment.url, title: "", loading: false, canGoBack: false, canGoForward: false,

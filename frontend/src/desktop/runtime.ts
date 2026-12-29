@@ -351,6 +351,7 @@ export interface BrowserCommentOverlaySession {
 
 export interface BrowserSavedComment {
   id: string;
+  annotationFlow?: "batch";
   url: string;
   text: string;
   primaryAnchor: BrowserOverlayAnchor;
@@ -2178,6 +2179,7 @@ export interface MiniCodeDesktop {
       markerLabel?: string;
       draftMarkerLabel?: string;
       theme?: "light" | "dark";
+      annotationFlow?: "batch";
       action:
         | "set-markers"
         | "list"

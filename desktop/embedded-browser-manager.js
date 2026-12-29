@@ -7883,6 +7883,13 @@ async function commentOverlay(payload = {}, sendToSource) {
 
   if (action === "delete-comment") {
     const commentId = String(payload.commentId || payload.sessionId || "").trim();
+    const saved = entry.savedComments.get(commentId);
+    const batch = saved?.annotationFlow === "batch";
+    let result;
+    if (batch && sendToSource) {
+      result = await handoff(saved, "remove", () => entry.savedComments.get(commentId) === saved);
+      if (!result.routedToSource) return result;
+    }
     const deleted = entry.savedComments.delete(commentId);
     if (deleted) {
       if (entry.commentOverlaySessions.get(commentId)?.editCommentId === commentId) {
@@ -7892,7 +7899,8 @@ async function commentOverlay(payload = {}, sendToSource) {
       syncGuestCommentMarkers(entry);
       emit(entry, "comment-overlay-deleted", { commentId, comments: Array.from(entry.savedComments.values()) });
     }
-    return { deleted, comments: Array.from(entry.savedComments.values()) };
+    return { deleted, comments: Array.from(entry.savedComments.values()), ...result,
+      ...(batch && !sendToSource ? { comment: { ...saved, previewDataUrl: null } } : {}) };
   }
 
   const sessionId = String(payload.sessionId || "").trim();
@@ -7964,7 +7972,10 @@ async function commentOverlay(payload = {}, sendToSource) {
     sessionRecord.text = nextText;
     sessionRecord.updatedAt = Date.now();
     const submitDirectly = action === "submit-direct" || payload.submitDirectly === true;
+    const batch = !submitDirectly && (payload.annotationFlow === "batch"
+      || entry.savedComments.get(sessionRecord.editCommentId)?.annotationFlow === "batch");
     const comment = {
+      ...(batch ? { annotationFlow: "batch" } : {}),
       id: sessionRecord.sessionId,
       url: sessionRecord.url,
       text: sessionRecord.text,
@@ -7979,8 +7990,8 @@ async function commentOverlay(payload = {}, sendToSource) {
       submitDirectly,
     };
     let result;
-    if (submitDirectly && sendToSource) {
-      result = await handoff(comment, "send", () => entry.commentOverlaySessions.get(sessionId) === sessionRecord
+    if ((submitDirectly || batch) && sendToSource) {
+      result = await handoff(comment, batch ? "sync" : "send", () => entry.commentOverlaySessions.get(sessionId) === sessionRecord
         && sessionRecord.text === nextText);
       if (!result.routedToSource) return result;
     }
@@ -7997,7 +8008,7 @@ async function commentOverlay(payload = {}, sendToSource) {
     syncGuestCommentMarkers(entry);
     const comments = Array.from(entry.savedComments.values());
     emit(entry, "comment-overlay-saved", { comment, comments });
-    return { saved: true, submittedDirectly: false, comment, comments };
+    return { saved: true, submittedDirectly: false, comment, comments, ...result };
   }
 
   if (action === "close" || action === "cancel") {

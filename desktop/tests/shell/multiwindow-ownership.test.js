@@ -1309,15 +1309,17 @@ test("detached browser comments can be claimed once by the exact source while th
   const comment = { id: "note", text: "source only", url, previewDataUrl: "private image" };
   let active = true;
   let transferredFrom = sourceId;
+  let mode = "send";
+  let focuses = 0;
   ipc.init({
     getWindowForSender: manager.getWindowForSender, getWindowRecord: manager.getWindowRecord,
-    getWindowByInstanceId: manager.getWindowByInstanceId, focusMainWindow: manager.focusMainWindow,
+    getWindowByInstanceId: manager.getWindowByInstanceId, focusMainWindow: win => { focuses++; manager.focusMainWindow(win); },
     getRemoteDesktop: () => ({ invokes: () => false }),
     embeddedBrowserManager: {
       commentOverlay: (request, forward) => {
         if (!forward) return { local: true };
         assert.equal(request.window_instance_id, manager.getWindowRecord(detached).windowInstanceId);
-        return forward({ ...target, comment, mode: "send", transferredFrom, active: () => active });
+        return forward({ ...target, comment, mode, transferredFrom, active: () => active });
       },
     },
   });
@@ -1349,6 +1351,16 @@ test("detached browser comments can be claimed once by the exact source while th
   assert.equal(accepted.comment.previewDataUrl, null);
   assert.equal(await first, true);
   assert.equal(call(source, request).ok, false);
+  assert.equal(focuses, 1);
+  for (mode of ["sync", "remove"]) {
+    const passive = submit();
+    const ticket = claim();
+    assert.equal(call(other, ticket).ok, false);
+    assert.equal(call(source, ticket).mode, mode);
+    assert.equal(await passive, true);
+    assert.equal(focuses, 1, "passive batch edits must not call focusMainWindow");
+  }
+  mode = "send";
 
   const stale = submit();
   active = false;
