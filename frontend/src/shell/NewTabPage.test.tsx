@@ -122,7 +122,7 @@ it("pins shortcuts from the Codex options menu and the customize mode, then rese
   fireEvent.click(screen.getByRole("button", { name: "完成" }));
   expect(tiles()).toEqual(["聊天", "终端", "文件", "变更"]);
   fireEvent.click(screen.getByRole("button", { name: "更多工具和快捷方式选项" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "恢复默认" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "重置为默认设置" }));
   expect(tiles()).toEqual(["聊天", "终端", "文件", "浏览器"]);
   expect(localStorage.getItem("minicode.newTab.pins")).toBeNull();
 });
@@ -132,7 +132,7 @@ it("localizes Open and menu headings in both zh-CN and en-US", () => {
   expect(screen.getByRole("heading", { name: "打开" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "更多工具和快捷方式选项" }));
   expect(screen.getByRole("menuitem", { name: "自定义" })).toBeTruthy();
-  expect(screen.getByRole("menuitem", { name: "恢复默认" })).toBeTruthy();
+  expect(screen.getByRole("menuitem", { name: "重置为默认设置" })).toBeTruthy();
 
   rerender(<LanguageProvider locale="en-US"><NewTabPage actions={actions(false)} onSelect={vi.fn()} /></LanguageProvider>);
   expect(screen.getByRole("heading", { name: "Open" })).toBeTruthy();
@@ -144,7 +144,7 @@ it("lists files and images created in this chat and opens the chosen one", () =>
     { artifactId: "image-1", title: "pelican.png", kind: "image", generated: true },
     { artifactId: "file-1", title: "report.md", kind: "file" },
   ]} />);
-  const section = screen.getByRole("heading", { name: "在聊天中创建" }).closest("section")!;
+  const section = screen.getByRole("heading", { name: "推荐" }).closest("section")!;
   expect(section.textContent).toContain("生成的图像");
   fireEvent.click(screen.getByRole("button", { name: /report\.md/ }));
   expect(onOpenArtifact).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ artifactId: "file-1" }));
@@ -193,7 +193,7 @@ it("lets keyboard users reach every tool and pin button via Tab/Shift+Tab/Arrows
   expect(screen.getByRole("menu")).toBeTruthy();
 
   fireEvent.keyDown(menu, { key: "End" });
-  expect((document.activeElement as HTMLElement).textContent?.trim()).toBe("恢复默认");
+  expect((document.activeElement as HTMLElement).textContent?.trim()).toBe("重置为默认设置");
   expect((document.activeElement as HTMLButtonElement).disabled).toBe(false);
 
   const terminalBtn = within(menu).getByRole("button", { name: "终端" });

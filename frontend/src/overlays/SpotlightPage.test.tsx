@@ -308,7 +308,7 @@ describe("SpotlightPage FE-016 & FE-017 regression suite", () => {
       });
       const alert = await screen.findByRole("alert");
       expect(alert.classList.contains("mc-spotlight-open-error")).toBe(true);
-      expect(alert.textContent).toContain("无法打开此项目");
+      expect(alert.textContent).toContain("无法打开此项。请重试");
     } finally {
       window.__MINICODE_RUNTIME__ = prevRuntime;
     }

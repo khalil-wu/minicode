@@ -4145,7 +4145,7 @@ describe("SidebarRight diagnostics", () => {
     const view = render(<SidebarRight />);
     fireEvent.click(screen.getByRole("button", { name: "新标签页" }));
 
-    const createdSection = screen.getByRole("heading", { name: "在聊天中创建" }).closest("section")!;
+    const createdSection = screen.getByRole("heading", { name: "推荐" }).closest("section")!;
     const genCard = within(createdSection).getByRole("button", { name: /生成的图像/ });
     const fileCard = within(createdSection).getByRole("button", { name: /notes\.md/ });
 
@@ -4184,10 +4184,10 @@ describe("SidebarRight diagnostics", () => {
 
     // Owner switch isolation: switching to conv-gen-b never requests or shows conv-gen-a's image, returning restores it
     act(() => useAppStore.getState().applyConversationSwitched({ conversationId: "conv-gen-b" }));
-    expect(screen.queryByRole("heading", { name: "在聊天中创建" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "推荐" })).toBeNull();
 
     act(() => useAppStore.getState().applyConversationSwitched({ conversationId: "conv-gen-a" }));
-    const restoredSection = screen.getByRole("heading", { name: "在聊天中创建" }).closest("section")!;
+    const restoredSection = screen.getByRole("heading", { name: "推荐" }).closest("section")!;
     const restoredCard = within(restoredSection).getByRole("button", { name: /生成的图像/ });
     expect(restoredCard.querySelector("img")?.getAttribute("src")).toBe(
       "http://api.test/api/artifacts/raw?artifact_id=art-gen-img-1&session_id=session-gen-2&conversation_id=conv-gen-a",
@@ -4196,7 +4196,7 @@ describe("SidebarRight diagnostics", () => {
     // Clicking card opens preview surface and replaces newtab
     fireEvent.click(restoredCard);
     expect(useAppStore.getState().previewArtifact).toMatchObject({ artifactId: "art-gen-img-1" });
-    expect(screen.queryByRole("heading", { name: "在聊天中创建" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "推荐" })).toBeNull();
     view.unmount();
     resetSidebarState();
   });

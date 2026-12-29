@@ -51,7 +51,7 @@ describe("AgentProcessSummary", () => {
 
       for (const [durationMs, seconds] of [[0, 0], [196, 0], [950, 0], [1000, 1], [1950, 1]]) {
         view.rerender(<AgentProcessSummary {...props} durationMs={durationMs} />);
-        const label = status === "stopped" ? `你在 ${seconds}秒 后停止了` : `用时 ${seconds}秒`;
+        const label = status === "stopped" ? `你已停止，已用时 ${seconds}秒` : `用时 ${seconds}秒`;
         expect(screen.getByRole("status", { name: label })).toBeTruthy();
       }
 
@@ -151,10 +151,10 @@ describe("AgentProcessSummary", () => {
         onToggle={() => undefined}
       />,
     );
-    expect(screen.getByText("你在 5秒 后停止了")).toBeTruthy();
+    expect(screen.getByText("你已停止，已用时 5秒")).toBeTruthy();
     rerender(<AgentProcessSummary status="stopped" processExpanded={false} hasTimelineItems={false}
       durationMs={196} onToggle={() => undefined} />);
-    expect(screen.getByRole("status", { name: "你在 0秒 后停止了" })).toBeTruthy();
+    expect(screen.getByRole("status", { name: "你已停止，已用时 0秒" })).toBeTruthy();
     rerender(<AgentProcessSummary status="stopped" processExpanded={false} hasTimelineItems={false}
       durationMs={-1} onToggle={() => undefined} />);
     expect(screen.getByRole("status", { name: "你已停止" })).toBeTruthy();
@@ -265,7 +265,7 @@ describe("AgentProcessSummary", () => {
 
     view.rerender(<AgentProcessSummary status="unknown" processExpanded={false} hasTimelineItems={false}
       durationMs={null} onToggle={() => undefined} />);
-    expect(screen.getByRole("status", { name: "处理步骤" })).toBeTruthy();
+    expect(screen.getByRole("status", { name: "活动" })).toBeTruthy();
 
     view.rerender(
       <AgentProcessSummary

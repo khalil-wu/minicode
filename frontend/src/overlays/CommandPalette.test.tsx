@@ -1408,7 +1408,7 @@ describe("CommandPalette pending user action guard", () => {
     render(<SpotlightPage standalone />);
     const main = screen.getByRole("main", { name: "全局 Spotlight 搜索" });
     expect(within(main).getAllByRole("tab")).toHaveLength(7);
-    fireEvent.click(within(main).getByRole("tab", { name: "命令" }));
+    fireEvent.click(within(main).getByRole("tab", { name: "操作" }));
     fireEvent.click(within(main).getByText("模型提供商与网关"));
     expect(consumePendingSettingsDeepLink()).toEqual({ section: "general", subpath: "gateways" });
   });

@@ -178,7 +178,7 @@ describe("ConnectorsTab MCP lifecycle states", () => {
       workspace_root: "C:/mcp-test-workspace",
     }, "mcp.oauth.login", { timeoutMs: 300_000 }));
     expect(screen.getByRole("button", { name: "登录 needs-login" })).toHaveProperty("disabled", true);
-    expect(screen.getByText("正在开始…")).toBeTruthy();
+    expect(screen.getByText("启动中…")).toBeTruthy();
     await act(async () => finish({ type: "command.result", command: "mcp.oauth.login", level: "error", message: "provider rejected login" }));
     expect(screen.getByRole("button", { name: "登录 needs-login" })).toHaveProperty("disabled", false);
     expect(useAppStore.getState().mcpServers.find(server => server.name === "needs-login")?.authStatus).toBe("not_logged_in");
@@ -239,11 +239,11 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     awaitCommandResult.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     render(<ConnectorsTab />);
     fireEvent.click(screen.getByRole("button", { name: "登录 needs-login" }));
-    expect(screen.getByText("正在开始…")).toBeTruthy();
+    expect(screen.getByText("启动中…")).toBeTruthy();
     const receipt = oauthReceipt("login-current");
     await act(async () => finish(receipt));
     await waitFor(() => expect(nativeSandbox.openExternal).toHaveBeenCalledWith(receipt.data.authorization_url));
-    expect(screen.queryByText("正在开始…")).toBeNull();
+    expect(screen.queryByText("启动中…")).toBeNull();
     expect(screen.getByRole("button", { name: "登录 needs-login" })).toHaveProperty("disabled", false);
     expect(pushToastMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "登录 needs-login" }));
@@ -299,7 +299,7 @@ describe("ConnectorsTab MCP lifecycle states", () => {
       deliverCompletion({ login_id: "login-earlier", success: false, error: "earlier attempt cancelled" });
     });
     await act(async () => finish(oauthReceipt("login-current")));
-    expect(screen.queryByText("正在开始…")).toBeNull();
+    expect(screen.queryByText("启动中…")).toBeNull();
     expect(nativeSandbox.openExternal).not.toHaveBeenCalled();
     const retry = oauthReceipt("login-new");
     awaitCommandResult.mockResolvedValueOnce(retry);

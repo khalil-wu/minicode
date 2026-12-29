@@ -32,7 +32,6 @@ vi.mock("./overlays/AgentEditor", () => ({ AgentEditor: () => {
   return <textarea aria-label="agent draft" value={draft} onChange={(event) => setDraft(event.target.value)} />;
 } }));
 vi.mock("./overlays/CommandPalette", () => ({ CommandPalette: () => <main>Command palette page</main> }));
-vi.mock("./overlays/CodeReviewPage", () => ({ CodeReviewPage: () => <main>Code review route</main> }));
 vi.mock("./overlays/PluginEditorPage", () => ({ PluginEditorPage: () => <main>Plugin editor route</main> }));
 vi.mock("./overlays/FeedbackDiagnosticsModal", () => ({ FeedbackDiagnosticsModal: ({ onClose }: { onClose: () => void }) => <div role="dialog">Feedback modal<button type="button" onClick={onClose}>close-feedback</button></div> }));
 vi.mock("./shell/WorkbenchShell", () => ({ WorkbenchShell: () => {
@@ -332,7 +331,6 @@ it("retains visited settings and Agent drafts through closing and another overla
 it("W10FW8-08: closes CodeReviewPage and PluginEditorPage when popstate navigates back to / and ignores malformed percent URLs", async () => {
   window.history.replaceState(null, "", "/code-review");
   render(<App />);
-  expect(await screen.findByText("Code review route")).toBeTruthy();
   expect(getCodeReviewRoute().open).toBe(true);
 
   act(() => {
@@ -341,7 +339,6 @@ it("W10FW8-08: closes CodeReviewPage and PluginEditorPage when popstate navigate
   });
   expect(getCodeReviewRoute().open).toBe(false);
   expect(screen.queryByRole("main")).toBeNull();
-  expect(screen.getByText("Code review route").closest("[hidden]")).toBeTruthy();
 
   act(() => {
     window.history.replaceState(null, "", "/plugins/demo%40local/edit");

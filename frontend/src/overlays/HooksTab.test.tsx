@@ -458,7 +458,7 @@ it("B39-W4: renders 49173 postCompact, permissionRequest, agentHandler, and swit
   const adminDialog = await openSource("管理员");
   const prRegion = within(adminDialog).getByRole("region", { name: "PermissionRequest" });
   expect(within(prRegion).getByText("当请求权限时")).toBeTruthy();
-  expect(within(prRegion).getByRole("switch").getAttribute("title")).toBe("受管理的钩子始终开启。");
+  expect(within(prRegion).getByRole("switch").getAttribute("title")).toBe("受管理的钩子始终处于开启状态");
   expect(within(prRegion).queryByRole("button", { name: "打开配置文件" })).toBeNull();
 });
 
