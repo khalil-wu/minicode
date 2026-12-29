@@ -45,6 +45,7 @@ class OfficialAccountsStore {
   private loaded = false;
   private reads = new Map<string, { controller: AbortController; promise: Promise<void>; version: number }>();
   private readVersion = 0;
+  private refreshQueued = false;
   private pendingFullRefresh = false;
   private poll?: ReturnType<typeof setTimeout>;
   private writes = new Map<string, { controller: AbortController; promise: Promise<OfficialAgentConnection | undefined> }>();
@@ -62,7 +63,19 @@ class OfficialAccountsStore {
     this.listeners.forEach(listener => listener());
   }
   private currentOwner = () => this.activeConsumers > 0 && ownerKey() === this.owner;
-  private onChanged = () => { if (!this.dispatchingChange) void this.refresh(); };
+  private onChanged = () => {
+    if (this.dispatchingChange || !this.currentOwner()) return;
+    // A connection change invalidates both startup discovery and single-account
+    // reads. Reusing either response can restore a removed account or stale IDs.
+    this.abortRead();
+    if (this.refreshQueued) return;
+    this.refreshQueued = true;
+    queueMicrotask(() => {
+      this.refreshQueued = false;
+      // refresh checks ownership again and waits for pending account writes.
+      void this.refresh();
+    });
+  };
   activate = () => {
     this.activeConsumers += 1;
     if (this.activeConsumers === 1) {
@@ -74,6 +87,7 @@ class OfficialAccountsStore {
       if (this.activeConsumers > 0) return;
       window.removeEventListener(officialAccountsChangedEvent, this.onChanged);
       this.stopPoll();
+      this.pendingFullRefresh = false;
       this.abortRead();
       for (const write of this.writes.values()) write.controller.abort();
       this.writes.clear();
