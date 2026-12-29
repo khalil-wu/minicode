@@ -5,8 +5,12 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const crypto = require("node:crypto");
+const { WinPackager } = require("app-builder-lib");
+const { copyFiles, getFileMatchers } = require("app-builder-lib/out/fileMatcher");
 const { doMergeConfigs, validateConfiguration } = require("app-builder-lib/out/util/config/config");
 const { windowsUpdateMarker, verifyWindowsUpdateMarker } = require("../../scripts/release-identity");
+const { deferResourceSigning, signPackagedRuntimes, projectExecutables } = require("../../scripts/windows-release-signing");
 const { desktopRoot } = require("../support/desktop");
 const pkg = require("../../package.json");
 
@@ -58,4 +62,76 @@ test("signed, unsigned and offline installers have independent validated update 
   assert.throws(() => windowsUpdateMarker({ ...signed, extraResources: unsigned.extraResources }), /update marker/);
   assert.throws(() => windowsUpdateMarker({ ...unsigned, extraResources: offline.extraResources }), /update marker/);
   assert.throws(() => windowsUpdateMarker({ ...signed, win: { ...signed.win, verifyUpdateCodeSignature: false } }), /Conflicting/);
+});
+
+test("builder copies exact resource inputs, signs only staged project helpers and records final bytes", async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "win-sign-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const resources = path.join(root, "win-unpacked/resources");
+  const config = doMergeConfigs([loadReleaseConfig(true)]);
+  const calls = [];
+  const packager = new WinPackager({ config, metadata: pkg, projectDir: path.join(root, "desktop") });
+  assert.equal(packager.forceCodeSigning, true);
+  // Exercise the real signing filter, copy transformer and queue with no
+  // certificate or operating system signer.
+  packager._sign = async file => {
+    calls.push(file);
+    fs.appendFileSync(file, "simulated test transformation");
+    return true;
+  };
+  const manifest = { inputs: {}, payload: {}, source_sha256: "source" };
+  const hash = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
+  const mappings = [...config.extraResources, ...config.win.extraResources];
+  function add(relative, bytes) {
+    const mapping = mappings.find(m => relative.startsWith(m.to + "/"));
+    const file = path.resolve(root, "desktop", mapping.from, relative.slice(mapping.to.length + 1));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, bytes);
+    manifest.inputs[path.relative(root, file)] = manifest.payload["resources/" + relative] = hash(bytes);
+  }
+  const receipts = {};
+  for (const name of projectExecutables) {
+    add(name, name);
+    const receipt = path.posix.dirname(name) + "/runtime.json";
+    (receipts[receipt] ??= { files: {}, protocol: 1 }).files[path.basename(name)] = hash(name);
+  }
+  for (const [file, receipt] of Object.entries(receipts)) add(file, JSON.stringify(receipt));
+  add("github-runtime/bin/gh.exe", "third-party");
+  const matchers = getFileMatchers(config, "extraResources", resources, {
+    defaultSrc: path.join(root, "desktop"), customBuildOptions: config.win, macroExpander: x => x, globalOutDir: resources,
+  }).filter(m => fs.existsSync(m.from));
+  const transform = packager.createTransformerForExtraFiles({ appOutDir: path.dirname(resources) });
+  assert.ok(transform(path.join(root, "desktop/windows-sandbox-runtime/codex.exe")));
+  deferResourceSigning(packager, root, manifest.inputs);
+  assert.ok(packager.shouldSignFile(path.join(root, "win-unpacked/MiniCode.exe")));
+  await copyFiles(matchers, transform);
+  assert.deepEqual(calls, []);
+  const identity = path.join(resources, "release-identity.json");
+  fs.writeFileSync(identity, JSON.stringify(manifest));
+  const binary = path.join(resources, projectExecutables[0]);
+  fs.appendFileSync(binary, "unexpected");
+  await assert.rejects(signPackagedRuntimes(packager, resources, manifest), /Changed release file/);
+  fs.writeFileSync(binary, projectExecutables[0]);
+  const shared = path.join(root, "shared.exe");
+  fs.linkSync(binary, shared);
+  await assert.rejects(signPackagedRuntimes(packager, resources, manifest), /linked release file/);
+  fs.unlinkSync(shared);
+  await assert.rejects(signPackagedRuntimes({ signIf: async () => false }, resources, manifest), /signature missing/);
+  await assert.rejects(signPackagedRuntimes({ signIf: async () => true }, resources, manifest), /unchanged/);
+  const final = await signPackagedRuntimes(packager, resources, manifest);
+  assert.equal(calls.length, 5);
+  assert.deepEqual(calls, projectExecutables.map(file => path.join(resources, file)));
+  assert.deepEqual(JSON.parse(fs.readFileSync(identity)), { ...manifest, payload: final });
+  for (const [key, digest] of Object.entries(final)) {
+    assert.equal(hash(fs.readFileSync(path.join(root, "win-unpacked", key))), digest);
+  }
+  for (const [file, digest] of Object.entries(manifest.inputs)) {
+    assert.equal(hash(fs.readFileSync(path.join(root, file))), digest);
+  }
+  for (const file of projectExecutables) {
+    const receipt = JSON.parse(fs.readFileSync(path.join(resources, path.dirname(file), "runtime.json")));
+    assert.equal(receipt.protocol, 1);
+    assert.equal(receipt.files[path.basename(file)], final["resources/" + file]);
+  }
+  assert.equal(final["resources/github-runtime/bin/gh.exe"], hash("third-party"));
 });
