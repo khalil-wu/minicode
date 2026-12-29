@@ -56,7 +56,8 @@ function PanelTabSlot({ tab, width, animateLayout, animateWidth, animatePosition
 export const PanelTabStrip = forwardRef<HTMLDivElement, {
   scope: string; tabs: PanelTabItem[]; label: string; dragging: boolean; reducedMotion: boolean;
   actions: (overflow: boolean) => ReactNode;
-}>(function PanelTabStrip({ scope, tabs, label, dragging, reducedMotion, actions }, ref) {
+  dragHandlers?: Pick<React.HTMLAttributes<HTMLDivElement>, "onPointerMove" | "onPointerUp" | "onPointerCancel" | "onLostPointerCapture">;
+}>(function PanelTabStrip({ scope, tabs, label, dragging, reducedMotion, actions, dragHandlers }, ref) {
   const content = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement | null>(null);
   const row = useRef<HTMLDivElement>(null);
@@ -223,6 +224,7 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
       setLock({ ...snapshot, scrollOffset, pendingClose: { key: tabs[index].key, wasLast: index === tabs.length - 1, width: widths[index] } });
     }}>
     <motion.div ref={node => { track.current = node; if (typeof ref === "function") ref(node); else if (ref) ref.current = node; }}
+      {...dragHandlers}
       className="mc-sidebar-right-tabs" role="tablist" aria-label={label} layoutScroll initial={false}
       data-overflow={measurement.overflow || undefined} data-allows-scrolling={allowsScrolling || undefined}
       data-pointer-close-lock={locked || undefined} data-animate-width={animateWidth}

@@ -1360,6 +1360,47 @@ describe("SidebarRight activity", () => {
     }
   });
 
+  it("holds capture on the strip across multiple neighbours and restores the previous order on cancellation", async () => {
+    browserFixtureCount = 5;
+    useAppStore.setState({ rightStackTab: "browser", appMode: "cowork" });
+    render(<SidebarRight />);
+    const second = await screen.findByRole("tab", { name: "浏览器 2" });
+    const strip = screen.getByRole("tablist", { name: "聊天选项卡" });
+    const frames = () => Array.from(strip.querySelectorAll<HTMLElement>("[data-workspace-tab-key]"));
+    const order = () => frames().map(frame => frame.dataset.workspaceTabKey?.at(-1)).join("");
+    for (const frame of frames()) {
+      vi.spyOn(frame, "getBoundingClientRect").mockImplementation(() => {
+        const left = frames().indexOf(frame) * 100;
+        return new DOMRect(left, 0, 100, 40);
+      });
+    }
+    const capture = vi.spyOn(strip, "setPointerCapture");
+    const move = (clientX: number) => fireEvent.pointerMove(strip, { pointerId: 11, clientX, clientY: 20 });
+    const start = (clientX: number) => fireEvent.pointerDown(second, { pointerId: 11, pointerType: "mouse", button: 0, clientX, clientY: 20 });
+    start(150);
+    move(265);
+    expect(capture).toHaveBeenCalledWith(11);
+    expect(order()).toBe("13245");
+    fireEvent.lostPointerCapture(second, { pointerId: 11 });
+    move(378);
+    expect(order()).toBe("13425");
+    move(480);
+    fireEvent.pointerUp(strip, { pointerId: 11 });
+    expect(order()).toBe("13452");
+    expect(second.getAttribute("aria-selected")).toBe("true");
+    for (const end of ["Escape", "pointercancel"] as const) {
+      start(450);
+      move(10);
+      expect(order()).toBe("21345");
+      if (end === "Escape") fireEvent.keyDown(document, { key: "Escape" });
+      else fireEvent.pointerCancel(strip, { pointerId: 11 });
+      move(280);
+      fireEvent.pointerUp(strip, { pointerId: 11 });
+      expect(order()).toBe("13452");
+    }
+    expect(browserFixtureMounts).toBe(1);
+  });
+
   it("mixes browser pages and panels in one draggable keyboard order without remounting owners", async () => {
     browserFixtureCount = 2;
     useAppStore.setState({ rightStackTab: "browser", appMode: "cowork" });
