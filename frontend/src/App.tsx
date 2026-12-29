@@ -17,7 +17,7 @@ import { AppshotsBridge } from "./desktop/AppshotsBridge";
 import { isStandaloneSpotlightRoute, useSpotlightStore } from "./overlays/spotlight-store";
 import { openSettings, publishSettingsDeepLink } from "./lib/settings-navigation";
 import { closePluginEditor, openPluginEditor, parsePluginEditorRoute, usePluginEditorRoute } from "./lib/plugin-editor-navigation";
-import { closeCodeReview, openCodeReview, parseCodeReviewRoute, useCodeReviewRoute } from "./lib/code-review-navigation";
+import { closeCodeReview, openCodeReview, parseCodeReviewRoute } from "./lib/code-review-navigation";
 import { closeFeedbackDiagnosticsModal, useFeedbackDiagnosticsState } from "./lib/feedback-diagnostics-navigation";
 import { closeArtifactEditor, useArtifactEditorRoute } from "./lib/artifact-editor-navigation";
 import { attachWorkspaceTabsBridge, closeWorkspaceTabsOverview, useWorkspaceTabsOverviewOpen } from "./desktop/workspace-tabs-bridge";
@@ -45,7 +45,6 @@ const AgentEditor = lazy(() => import("./overlays/AgentEditor").then((m) => ({ d
 const ProjectDialogHost = lazy(() => import("./overlays/ProjectDialog").then(m => ({ default: m.ProjectDialogHost })));
 const DeferredDesktopEffects = lazy(() => import("./desktop/DeferredDesktopEffects").then(m => ({ default: m.DeferredDesktopEffects })));
 const PluginEditorPage = lazy(() => import("./overlays/PluginEditorPage").then((m) => ({ default: m.PluginEditorPage })));
-const CodeReviewPage = lazy(() => import("./overlays/CodeReviewPage").then((m) => ({ default: m.CodeReviewPage })));
 const FeedbackDiagnosticsModal = lazy(() => import("./overlays/FeedbackDiagnosticsModal").then((m) => ({ default: m.FeedbackDiagnosticsModal })));
 const WorkspaceTabsOverview = lazy(() => import("./workbench/WorkspaceTabsOverview").then((m) => ({ default: m.WorkspaceTabsOverview })));
 const WorkbookEditor = lazy(() => import("./editors/WorkbookEditor").then((m) => ({ default: m.WorkbookEditor })));
@@ -119,7 +118,6 @@ const AppContent = () => {
   const projectEditTarget = useAppStore(s => s.projectEditTarget);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
   const pluginEditorRoute = usePluginEditorRoute();
-  const codeReviewRoute = useCodeReviewRoute();
   const feedbackDiagnosticsState = useFeedbackDiagnosticsState();
   const workspaceTabsOverviewOpen = useWorkspaceTabsOverviewOpen();
   const artifactEditorRoute = useArtifactEditorRoute();
@@ -144,11 +142,9 @@ const AppContent = () => {
   const [settingsVisited, setSettingsVisited] = useState(settingsOpen);
   const [modelsVisited, setModelsVisited] = useState(modelsOpen);
   const [agentEditorVisited, setAgentEditorVisited] = useState(agentEditorOpen && agentEditorEnabled);
-  const [codeReviewVisited, setCodeReviewVisited] = useState(codeReviewRoute.open);
   useEffect(() => { if (settingsOpen) setSettingsVisited(true); }, [settingsOpen]);
   useEffect(() => { if (modelsOpen) setModelsVisited(true); }, [modelsOpen]);
   useEffect(() => { if (agentEditorOpen && agentEditorEnabled) setAgentEditorVisited(true); }, [agentEditorOpen, agentEditorEnabled]);
-  useEffect(() => { if (codeReviewRoute.open) setCodeReviewVisited(true); }, [codeReviewRoute.open]);
   useEffect(() => {
     registerHandoffStoreSnapshotGetter(() => useAppStore.getState(), listener => useAppStore.subscribe(listener));
     bindGitPreferencesEventListener();
@@ -302,13 +298,6 @@ const AppContent = () => {
           </Suspense>
         </ChunkErrorBoundary>
       )}
-      <div hidden={!codeReviewRoute.open} style={{ display: codeReviewRoute.open ? "contents" : "none" }}>
-        <ChunkErrorBoundary resetKey="code-review-workspace">
-          <Suspense fallback={<RouteLoading label={isEn ? "Loading code review workspace" : "正在加载代码审查工作区"} />}>
-            {(codeReviewVisited || codeReviewRoute.open) && <CodeReviewPage route={codeReviewRoute} />}
-          </Suspense>
-        </ChunkErrorBoundary>
-      </div>
       {feedbackDiagnosticsState.open && (
         <ChunkErrorBoundary resetKey="feedback-diagnostics">
           <Suspense fallback={<RouteLoading label={isEn ? "Loading feedback dialog" : "正在加载反馈与诊断窗口"} />}>

@@ -1,5 +1,6 @@
 import { useAppStore } from "../stores";
 import { getAutomationsPageState, useAutomationsPageState } from "../lib/automations-navigation";
+import { getCodeReviewRoute, useCodeReviewRoute } from "../lib/code-review-navigation";
 
 interface WorkbenchPageState {
   appMode: string;
@@ -9,12 +10,17 @@ interface WorkbenchPageState {
   skillsMarketplaceOpen: boolean;
 }
 
-export const isCodeWorkbenchPage = (state: WorkbenchPageState, automationsOpen = getAutomationsPageState().open) =>
+export const isCodeWorkbenchPage = (
+  state: WorkbenchPageState,
+  automationsOpen = getAutomationsPageState().open,
+  codeReviewOpen = getCodeReviewRoute().open,
+) =>
   state.appMode === "code" && !state.settingsOpen && !state.modelsOpen
-  && !state.projectsOpen && !state.skillsMarketplaceOpen && !automationsOpen;
+  && !state.projectsOpen && !state.skillsMarketplaceOpen && !automationsOpen && !codeReviewOpen;
 
 export const useCodeWorkbenchPage = () => {
-  const codePage = useAppStore(state => isCodeWorkbenchPage(state, false));
-  const { open } = useAutomationsPageState();
-  return codePage && !open;
+  const codePage = useAppStore(state => isCodeWorkbenchPage(state, false, false));
+  const { open: automationsOpen } = useAutomationsPageState();
+  const { open: codeReviewOpen } = useCodeReviewRoute();
+  return codePage && !automationsOpen && !codeReviewOpen;
 };

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -12,10 +13,12 @@ import {
   LoaderCircle,
   MessageSquare,
   MessageSquarePlus,
+  MoreHorizontal,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Send,
   Sparkles,
   Trash2,
@@ -63,7 +66,6 @@ import {
   writePendingReviewState,
   type PullRequestCommentSubjectType,
   type PullRequestDiffSide,
-  type PullRequestFilterState,
   type PullRequestMutationResult,
   type PullRequestTargetIdentity,
   type WorkspacePullRequestCheck,
@@ -71,7 +73,7 @@ import {
   type WorkspacePullRequestDetail,
   type WorkspacePullRequestItem,
 } from "../protocol/workspace-prs";
-import { useEscapeKey } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useEscapeKey } from "../hooks/useFocusTrap";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { sendChatMessage } from "../chat/send-chat-message";
 import { hydrateMessages, type BackendTranscriptMessage } from "../chat/transcript-hydration";
@@ -90,12 +92,228 @@ import "./CodeReviewPage.css";
 
 const REACTION_EMOJIS = ["👍", "🚀", "❤️", "👀"] as const;
 const EMPTY_MESSAGES: ChatMessage[] = [];
+const MAX_RECENT_REVIEWS = 20;
+const RECENT_STORAGE_PREFIX = "minicode.codeReview.recents:";
+const COLLAPSED_STORAGE_PREFIX = "minicode.codeReview.collapsed:";
+
+type InboxTab = "created" | "reviewing";
+type InboxSectionId =
+  | "changes_requested"
+  | "approved"
+  | "waiting_for_review"
+  | "drafts"
+  | "merged"
+  | "reviewed";
+
+interface RecentReviewItem {
+  provider: CodeReviewProvider;
+  host?: string;
+  owner?: string;
+  repo?: string;
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  isDraft?: boolean;
+  reviewDecision?: string;
+  updatedAt?: string;
+  authorLogin?: string;
+  authorName?: string;
+}
+
+interface InboxSection {
+  id: InboxSectionId;
+  labelKey: string;
+  items: WorkspacePullRequestItem[];
+  initialLimit: number;
+}
+
+const SECTION_INITIAL_LIMITS: Record<InboxSectionId, number> = {
+  changes_requested: 8,
+  approved: 8,
+  waiting_for_review: 8,
+  merged: 8,
+  drafts: 3,
+  reviewed: 3,
+};
 
 function createReviewConversationId(): string {
   const randomPart = typeof globalThis.crypto?.randomUUID === "function"
     ? globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 12)
     : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   return `conv_${randomPart}`;
+}
+
+function readRecentReviews(scopeKey: string): RecentReviewItem[] {
+  try {
+    const raw = localStorage.getItem(`${RECENT_STORAGE_PREFIX}${scopeKey || "default"}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry): entry is RecentReviewItem =>
+      Boolean(entry && typeof entry.number === "number" && typeof entry.title === "string" && (entry.provider === "github" || entry.provider === "gitlab")),
+    ).slice(0, MAX_RECENT_REVIEWS);
+  } catch {
+    return [];
+  }
+}
+
+function writeRecentReviews(scopeKey: string, items: RecentReviewItem[]): void {
+  try {
+    localStorage.setItem(
+      `${RECENT_STORAGE_PREFIX}${scopeKey || "default"}`,
+      JSON.stringify(items.slice(0, MAX_RECENT_REVIEWS)),
+    );
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function readCollapsedSections(provider: CodeReviewProvider): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(`${COLLAPSED_STORAGE_PREFIX}${provider}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed as Record<string, boolean> : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCollapsedSections(provider: CodeReviewProvider, state: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(`${COLLAPSED_STORAGE_PREFIX}${provider}`, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function getItemVisualState(item: Pick<WorkspacePullRequestItem, "state" | "isDraft" | "reviewDecision">): string {
+  const upper = (item.state || "").toUpperCase();
+  if (upper === "MERGED") return "merged";
+  if (upper === "CLOSED") return "closed";
+  if (item.isDraft) return "draft";
+  const decision = (item.reviewDecision || "").toUpperCase();
+  if (decision === "CHANGES_REQUESTED") return "changes_requested";
+  if (decision === "APPROVED") return "approved";
+  return "open";
+}
+
+function formatRelativeUpdated(updatedAt: string | undefined, locale: string, noTime: string): string {
+  if (!updatedAt) return noTime;
+  const ts = Date.parse(updatedAt);
+  if (!Number.isFinite(ts)) return noTime;
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+  if (diffMin < 60) {
+    try {
+      return new Intl.NumberFormat(locale, { style: "unit", unit: "minute", unitDisplay: "narrow" }).format(diffMin);
+    } catch {
+      return `${diffMin}m`;
+    }
+  }
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) {
+    try {
+      return new Intl.NumberFormat(locale, { style: "unit", unit: "hour", unitDisplay: "narrow" }).format(diffHr);
+    } catch {
+      return `${diffHr}h`;
+    }
+  }
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays < 30) {
+    try {
+      return new Intl.NumberFormat(locale, { style: "unit", unit: "day", unitDisplay: "narrow" }).format(diffDays);
+    } catch {
+      return `${diffDays}d`;
+    }
+  }
+  try {
+    return new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(new Date(ts));
+  } catch {
+    return updatedAt.slice(0, 10);
+  }
+}
+
+function getRepoLabel(item: Pick<WorkspacePullRequestItem, "owner" | "repo" | "url">): { short: string; full: string } {
+  if (item.owner && item.repo) {
+    return { short: item.repo, full: `${item.owner}/${item.repo}` };
+  }
+  const parsed = item.url ? parsePullRequestUrl(item.url) : null;
+  if (parsed) {
+    return { short: parsed.repo, full: `${parsed.owner}/${parsed.repo}` };
+  }
+  return { short: "", full: "" };
+}
+
+function getInitials(value: string): string {
+  const cleaned = value.trim().replace(/^@/, "");
+  if (!cleaned) return "?";
+  const parts = cleaned.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return cleaned.slice(0, 2).toUpperCase();
+}
+
+function groupCreatedSections(items: WorkspacePullRequestItem[]): InboxSection[] {
+  const changesRequested: WorkspacePullRequestItem[] = [];
+  const approved: WorkspacePullRequestItem[] = [];
+  const awaitingReview: WorkspacePullRequestItem[] = [];
+  const drafts: WorkspacePullRequestItem[] = [];
+  const merged: WorkspacePullRequestItem[] = [];
+
+  for (const item of items) {
+    const state = (item.state || "").toUpperCase();
+    if (state === "MERGED") {
+      merged.push(item);
+      continue;
+    }
+    if (state === "CLOSED") continue;
+    if (item.isDraft) {
+      drafts.push(item);
+      continue;
+    }
+    const decision = (item.reviewDecision || "").toUpperCase();
+    if (decision === "CHANGES_REQUESTED") changesRequested.push(item);
+    else if (decision === "APPROVED") approved.push(item);
+    else awaitingReview.push(item);
+  }
+
+  const ordered: InboxSection[] = [
+    { id: "changes_requested", labelKey: "codeReview.inbox.changesRequested", items: changesRequested, initialLimit: SECTION_INITIAL_LIMITS.changes_requested },
+    { id: "approved", labelKey: "codeReview.inbox.approved", items: approved, initialLimit: SECTION_INITIAL_LIMITS.approved },
+    { id: "waiting_for_review", labelKey: "codeReview.inbox.awaitingReview", items: awaitingReview, initialLimit: SECTION_INITIAL_LIMITS.waiting_for_review },
+    { id: "drafts", labelKey: "codeReview.inbox.drafts", items: drafts, initialLimit: SECTION_INITIAL_LIMITS.drafts },
+    { id: "merged", labelKey: "codeReview.sidebar.recentlyMerged", items: merged, initialLimit: SECTION_INITIAL_LIMITS.merged },
+  ];
+  return ordered.filter((section) => section.items.length > 0);
+}
+
+function groupReviewingSections(items: WorkspacePullRequestItem[]): InboxSection[] {
+  const awaiting: WorkspacePullRequestItem[] = [];
+  const reviewed: WorkspacePullRequestItem[] = [];
+  const merged: WorkspacePullRequestItem[] = [];
+
+  for (const item of items) {
+    const state = (item.state || "").toUpperCase();
+    if (state === "CLOSED") continue;
+    if (state === "MERGED") {
+      merged.push(item);
+      continue;
+    }
+    if (item.isDraft) continue;
+    const decision = (item.reviewDecision || "").toUpperCase();
+    if (decision === "APPROVED" || decision === "CHANGES_REQUESTED") {
+      reviewed.push(item);
+    } else {
+      awaiting.push(item);
+    }
+  }
+
+  const ordered: InboxSection[] = [
+    { id: "waiting_for_review", labelKey: "codeReview.sidebar.needsMyReview", items: awaiting, initialLimit: SECTION_INITIAL_LIMITS.waiting_for_review },
+    { id: "reviewed", labelKey: "codeReview.inbox.reviewed", items: reviewed, initialLimit: SECTION_INITIAL_LIMITS.reviewed },
+    { id: "merged", labelKey: "codeReview.sidebar.recentlyMerged", items: merged, initialLimit: SECTION_INITIAL_LIMITS.merged },
+  ];
+  return ordered.filter((section) => section.items.length > 0);
 }
 
 function toggleTaskCheckbox(body: string, checkboxIndex: number): string {
@@ -186,6 +404,13 @@ function buildPullRequestResourceIdentity(
   return `${target.provider}:${host}:${workingDirectory}#${number}`;
 }
 
+function StatusIcon({ state }: { state: string }) {
+  if (state === "merged") return <GitMerge size={15} aria-hidden="true" />;
+  if (state === "approved") return <Check size={15} aria-hidden="true" />;
+  if (state === "changes_requested") return <AlertTriangle size={15} aria-hidden="true" />;
+  return <GitPullRequest size={15} aria-hidden="true" />;
+}
+
 export function CodeReviewPage({
   route,
   onClose,
@@ -193,24 +418,32 @@ export function CodeReviewPage({
   route: CodeReviewRouteState;
   onClose?: () => void;
 }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const conversations = useAppStore((s) => s.conversations);
 
   const [provider, setProvider] = useState<CodeReviewProvider>(route.prRef?.provider ?? "github");
   const [gitlabHost, setGitlabHost] = useState(route.prRef?.provider === "gitlab" ? route.prRef.host : "gitlab.com");
-  const [urlInput, setUrlInput] = useState(route.prRef?.url ?? "");
   const [navigationPrRef, setNavigationPrRef] = useState<PullRequestRouteRef | null>(route.prRef);
   const [activePrRef, setActivePrRef] = useState<PullRequestRouteRef | null>(route.prRef);
 
-  const [stateFilter, setStateFilter] = useState<PullRequestFilterState>("open");
+  // Inbox state matching Codex 49173 VQ88 Q()
+  const [inboxTab, setInboxTab] = useState<InboxTab>("created");
   const [searchQuery, setSearchQuery] = useState("");
+  const [inboxScrolled, setInboxScrolled] = useState(false);
+  const [recentDropdownOpen, setRecentDropdownOpen] = useState(false);
+  const [highlightedRecentIdx, setHighlightedRecentIdx] = useState(-1);
+  const [recentReviews, setRecentReviews] = useState<RecentReviewItem[]>(() => readRecentReviews(workingDirectory));
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => readCollapsedSections(route.prRef?.provider ?? "github"));
+  const [sectionLimits, setSectionLimits] = useState<Record<string, number>>({});
+
   const [items, setItems] = useState<WorkspacePullRequestItem[]>([]);
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState("");
   const [emptyReason, setEmptyReason] = useState("");
 
+  // Selected PR detail view (null = Inbox, number = Detail)
   const [selectedNumber, setSelectedNumber] = useState<number | null>(
     route.initialNumber ?? route.prRef?.number ?? null,
   );
@@ -269,17 +502,35 @@ export function CodeReviewPage({
   const activePrKeyRef = useRef<string>("");
   const lastRouteSigRef = useRef<string>("");
   const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const inboxScrollRef = useRef<HTMLDivElement | null>(null);
   const pageRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
-  // App retains this route to preserve edits. A completed mutation can still
-  // invoke a refresh callback from the previous render after the user leaves.
   const visibleRef = useRef(route.open);
   useLayoutEffect(() => {
     visibleRef.current = route.open;
     return () => { visibleRef.current = false; };
   }, [route.open]);
 
-  // Sync incoming route updates (essential when CodeReviewPage stays mounted across open/close in App.tsx)
+  // Reload per-workspace recents and per-provider collapsed sections
+  useEffect(() => {
+    setRecentReviews(readRecentReviews(workingDirectory));
+  }, [workingDirectory]);
+
+  useEffect(() => {
+    setCollapsedSections(readCollapsedSections(provider));
+  }, [provider]);
+
+  const recordRecentReview = useCallback((entry: RecentReviewItem) => {
+    setRecentReviews((prev) => {
+      const deduped = prev.filter((item) => !(item.provider === entry.provider && item.number === entry.number && item.url === entry.url));
+      const next = [entry, ...deduped].slice(0, MAX_RECENT_REVIEWS);
+      writeRecentReviews(workingDirectory, next);
+      return next;
+    });
+  }, [workingDirectory]);
+
+  // Sync incoming route updates
   useEffect(() => {
     const sig = `${route.open}:${route.prRef?.provider ?? ""}:${route.prRef?.host ?? ""}:${route.prRef?.owner ?? ""}:${route.prRef?.repo ?? ""}:${route.prRef?.number ?? ""}:${route.initialNumber ?? ""}`;
     if (sig === lastRouteSigRef.current) return;
@@ -288,7 +539,6 @@ export function CodeReviewPage({
     if (route.prRef) {
       setProvider(route.prRef.provider);
       if (route.prRef.provider === "gitlab") setGitlabHost(route.prRef.host);
-      setUrlInput(route.prRef.url ?? "");
       setNavigationPrRef(route.prRef);
       setActivePrRef(route.prRef);
       setSelectedNumber(route.prRef.number);
@@ -302,6 +552,15 @@ export function CodeReviewPage({
     else closeCodeReview();
   }, [onClose]);
 
+  const handleBackToInbox = useCallback(() => {
+    setSelectedNumber(null);
+    setMergeOpen(false);
+    setReviewOpen(false);
+    setEditingDescription(false);
+    setDetailError("");
+  }, []);
+
+  // Focus page on open and restore opener focus on close
   useEffect(() => {
     if (!route.open) return;
     const page = pageRef.current;
@@ -328,9 +587,36 @@ export function CodeReviewPage({
     };
   }, [route.open]);
 
-  useEscapeKey(handleClose, route.open && !mergeOpen && !reviewOpen, pageRef);
+  // Escape handler matching Codex 49173 VQ88 tf():
+  // - Detail view -> back to Inbox
+  // - Inbox view -> close Code Review route (restoring focus)
+  // IME composition guards handled by useEscapeKey.
+  const handlePageEscape = useCallback(() => {
+    if (selectedNumber != null) {
+      handleBackToInbox();
+      return;
+    }
+    handleClose();
+  }, [selectedNumber, handleBackToInbox, handleClose]);
 
-  // Active target identity strictly scoped to the current provider (FE-019)
+  useEscapeKey(handlePageEscape, route.open && !mergeOpen && !reviewOpen, pageRef);
+
+  // `/` shortcut focuses inbox search input (matching KZSe accelerator: "/")
+  useEffect(() => {
+    if (!route.open || selectedNumber != null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isImeComposingEvent(event)) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      event.preventDefault();
+      searchInputRef.current?.focus();
+      setRecentDropdownOpen(true);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [route.open, selectedNumber]);
+
   const matchingNavigationRef = navigationPrRef && navigationPrRef.provider === provider ? navigationPrRef : null;
   const matchingPrRef = activePrRef && activePrRef.provider === provider ? activePrRef : matchingNavigationRef;
 
@@ -379,13 +665,16 @@ export function CodeReviewPage({
     return undefined;
   }, [provider, gitlabHost, matchingNavigationRef, selectedNumber]);
 
-  // The retained page can change workspace while hidden. Never bind a
-  // previous workspace's review or linked transcript to that new identity.
-  const detailIdentitySig = JSON.stringify([provider, requestDetailTarget?.host, requestDetailTarget?.owner,
-    requestDetailTarget?.repo, workingDirectory, selectedNumber]);
+  const detailIdentitySig = JSON.stringify([
+    provider,
+    requestDetailTarget?.host,
+    requestDetailTarget?.owner,
+    requestDetailTarget?.repo,
+    workingDirectory,
+    selectedNumber,
+  ]);
   const detail = loadedIdentity === detailIdentitySig ? loadedDetail : null;
 
-  // Locked target identity derived from the verified loaded detail (used for ALL write mutations)
   const lockedDetailTarget = useMemo<PullRequestTargetIdentity | undefined>(() => {
     if (!detail || detail.verifiedRemote === false) return undefined;
     const detailProvider: CodeReviewProvider = detail.provider === "gitlab" ? "gitlab" : "github";
@@ -473,6 +762,7 @@ export function CodeReviewPage({
     [reviewSummary, pendingReviewId, pendingReviewNodeId, effectiveTargetForKey, detail?.number, detail?.headRefOid, observedHeadSha],
   );
 
+  // Fetch all items (open, drafts, merged) for VQ88 inbox grouping without auto-entering detail!
   const loadList = useCallback(async () => {
     if (!visibleRef.current) return;
     listAbortRef.current?.abort();
@@ -491,27 +781,11 @@ export function CodeReviewPage({
     setListError("");
     setEmptyReason("");
     try {
-      const res = await fetchWorkspacePullRequests(workingDirectory, stateFilter, 30, controller.signal, listTarget);
+      const res = await fetchWorkspacePullRequests(workingDirectory, "all", 50, controller.signal, listTarget);
       if (controller.signal.aborted || requestSeq !== listSeqRef.current) return;
       setItems(res.items);
       if (res.items.length === 0) {
-        setEmptyReason(
-          res.message || (
-            provider === "gitlab"
-              ? (isEn
-                  ? `No GitLab Merge Requests listed. Paste a GitLab MR URL (https://${gitlabHost}/group/repo/-/merge_requests/123) above or configure glab CLI.`
-                  : `当前未读取到 GitLab Merge Request。可在上方粘贴 GitLab MR 链接（https://${gitlabHost}/group/repo/-/merge_requests/123）或配置 glab CLI。`)
-              : tr("当前筛选条件下暂无 Pull Request")
-          ),
-        );
-      } else {
-        setSelectedNumber((prev) =>
-          prev != null && res.items.some((item) => item.number === prev)
-            ? prev
-            : (route.initialNumber && res.items.some((item) => item.number === route.initialNumber)
-                ? route.initialNumber
-                : res.items[0].number),
-        );
+        setEmptyReason(res.message || "");
       }
     } catch (error) {
       if (controller.signal.aborted || requestSeq !== listSeqRef.current) return;
@@ -522,7 +796,7 @@ export function CodeReviewPage({
         setListLoading(false);
       }
     }
-  }, [workingDirectory, stateFilter, listTarget, provider, gitlabHost, isEn, tr, route.initialNumber]);
+  }, [workingDirectory, listTarget, tr]);
 
   useEffect(() => {
     if (!route.open) return;
@@ -597,7 +871,6 @@ export function CodeReviewPage({
         };
         const resolvedKey = buildPullRequestIdentityKey(resolvedTarget, res.number, workingDirectory);
 
-        // Fetch durable remote pending review alongside local identity-keyed persistence (FE-022)
         const remotePending = await fetchWorkspacePullRequestPendingReview(
           workingDirectory,
           capturedNumber,
@@ -633,23 +906,34 @@ export function CodeReviewPage({
         setPendingReviewNodeId(effectivePendingNodeId);
         setReviewSummary(effectiveSummary);
         setDetailLoading(false);
+
+        recordRecentReview({
+          provider: resolvedProvider,
+          host: resolvedTarget.host,
+          owner: resolvedTarget.owner,
+          repo: resolvedTarget.repo,
+          number: res.number,
+          title: res.title,
+          url: res.url || `${resolvedProvider === "gitlab" ? "https://gitlab.com" : "https://github.com"}/${resolvedTarget.owner ?? ""}/${resolvedTarget.repo ?? ""}/${resolvedProvider === "gitlab" ? "-/merge_requests" : "pull"}/${res.number}`,
+          state: res.state,
+          isDraft: res.isDraft,
+          updatedAt: new Date().toISOString(),
+          authorLogin: res.author?.login,
+          authorName: res.author?.name,
+        });
       } catch (error) {
         if (controller.signal.aborted || requestSeq !== detailSeqRef.current) return;
-        // FE-019: Never synthesize a fake OPEN detail when real remote lookup fails.
         setDetail(null);
         setDetailError(error instanceof Error ? error.message : String(error));
         setDetailLoading(false);
       }
     },
-    [workingDirectory, selectedNumber, provider, requestDetailTarget, isEn, editingDescription, detailIdentitySig],
+    [workingDirectory, selectedNumber, provider, requestDetailTarget, isEn, editingDescription, detailIdentitySig, recordRecentReview],
   );
 
-  // Reload detail whenever target identity changes
   useEffect(() => {
     if (!route.open) return;
     const sameTarget = loadedIdentity === detailIdentitySig;
-    // Resume an interrupted read, but keep an already loaded review and its
-    // unsent edits when returning to the same pull request.
     if (!detail || detailLoading) {
       void loadDetail({ preserveObservedHead: sameTarget, resetCurrent: !sameTarget });
     }
@@ -658,11 +942,15 @@ export function CodeReviewPage({
   }, [route.open, detailIdentitySig]);
 
   const handleRefreshAll = useCallback(async () => {
-    await Promise.all([
-      loadList(),
-      loadDetail({ preserveObservedHead: true, resetCurrent: false }),
-    ]);
-  }, [loadList, loadDetail]);
+    if (selectedNumber != null) {
+      await Promise.all([
+        loadList(),
+        loadDetail({ preserveObservedHead: true, resetCurrent: false }),
+      ]);
+      return;
+    }
+    await loadList();
+  }, [selectedNumber, loadList, loadDetail]);
 
   useEffect(() => {
     if (!prKey) {
@@ -714,16 +1002,15 @@ export function CodeReviewPage({
         ? `Reviewing ${numPrefix}${detail.number} ${detail.title}`
         : `正在审查 ${numPrefix}${detail.number} ${detail.title}`;
     }
-    return isEn ? "Linked review chat" : "关联审查对话";
-  }, [provider, matchingPrRef, detail, isEn]);
+    return formatMessage({ id: "codeReview.linkedChat.title" });
+  }, [provider, matchingPrRef, detail, isEn, formatMessage]);
 
-  // Resolve persisted linked review thread per PR identity (FE-023)
   const associatedThreads = useMemo(() => {
     if (!route.open || !detail) return [];
     const numPrefix = provider === "gitlab" ? "!" : "#";
     const numToken = `${numPrefix}${detail.number}`;
     const resourceIdentity = buildPullRequestResourceIdentity(effectiveTargetForKey, detail.number, workingDirectory);
-    const matched = conversations
+    return conversations
       .filter((c) => {
         if (c.archived) return false;
         const hasResourceMatch = (c.resourceReferences ?? []).some((ref) => {
@@ -738,7 +1025,6 @@ export function CodeReviewPage({
       })
       .slice(0, 8)
       .map((c) => ({ id: c.id, title: c.title || c.id }));
-    return matched;
   }, [route.open, conversations, detail, provider, effectiveTargetForKey, workingDirectory, linkedThreadId]);
 
   useEffect(() => {
@@ -770,7 +1056,6 @@ export function CodeReviewPage({
     setLinkedThreadId(null);
   }, [route.open, prKey, detail, conversations, effectiveTargetForKey, workingDirectory]);
 
-  // Live subscription to the real linked conversation transcript & streaming status (FE-023)
   const linkedThreadMessages: ChatMessage[] = useAppStore((s) => {
     if (!route.open || !linkedThreadId) return EMPTY_MESSAGES;
     return s.conversationId === linkedThreadId
@@ -788,7 +1073,6 @@ export function CodeReviewPage({
     [conversations, linkedThreadId],
   );
 
-  // Hydrate existing linked thread messages when switching back to a previously bound PR thread
   useEffect(() => {
     if (!route.open || !prKey || !linkedThreadId) {
       setLoadingLinkedTranscript(false);
@@ -810,7 +1094,7 @@ export function CodeReviewPage({
         useAppStore.getState().hydrateConversationMessages(linkedThreadId, hydrated, { activate: false });
       })
       .catch(() => {
-        // Non-fatal; user can still send new messages or open the thread.
+        // Non-fatal
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoadingLinkedTranscript(false);
@@ -845,7 +1129,6 @@ export function CodeReviewPage({
     const backendContent = buildLinkedChatBackendPrompt(trimmed);
     const ws = getWebSocket();
 
-    // When offline / disconnected from Agent WS, honestly report connection state and stage into draft for retry.
     if (!ws) {
       const store = useAppStore.getState();
       const contextPrefix = `[${prContextHeader}]${detail?.url ? ` (${detail.url})` : ""}\n`;
@@ -918,7 +1201,7 @@ export function CodeReviewPage({
             },
             ws.sessionId,
           ).catch(() => {
-            // Local linked-thread index already persists the association even if metadata endpoint is unavailable.
+            // Local linked-thread index already persists the association.
           });
         }
       }
@@ -1010,31 +1293,90 @@ export function CodeReviewPage({
     }
   };
 
-  const handleUrlSubmit = (event: React.FormEvent) => {
-    event.preventDefault();
-    const parsed = parsePullRequestUrl(urlInput);
-    if (!parsed) {
-      const numMatch = urlInput.trim().match(/^[#!]?(\d+)$/);
-      if (numMatch) {
-        setSelectedNumber(Number(numMatch[1]));
-        return;
-      }
-      pushToast(
-        isEn
-          ? "Enter a valid GitHub PR URL, GitLab MR URL, or PR number."
-          : "请输入有效的 GitHub PR 链接、GitLab MR 链接或编号。",
-        "warning",
-        4000,
-      );
-      return;
+  const openPullRequestItem = useCallback((item: WorkspacePullRequestItem) => {
+    const itemProvider: CodeReviewProvider = item.provider === "gitlab" ? "gitlab" : provider;
+    const parsedItem = item.url ? parsePullRequestUrl(item.url) : null;
+    if (parsedItem) {
+      setProvider(parsedItem.provider);
+      if (parsedItem.provider === "gitlab") setGitlabHost(parsedItem.host);
+      setNavigationPrRef(parsedItem);
+      setActivePrRef(parsedItem);
+    } else {
+      if (navigationPrRef && navigationPrRef.number !== item.number) setNavigationPrRef(null);
+      if (activePrRef && activePrRef.number !== item.number) setActivePrRef(null);
     }
-    setProvider(parsed.provider);
-    if (parsed.provider === "gitlab") setGitlabHost(parsed.host);
-    setNavigationPrRef(parsed);
-    setActivePrRef(parsed);
-    setSelectedNumber(parsed.number);
+    recordRecentReview({
+      provider: parsedItem?.provider ?? itemProvider,
+      host: parsedItem?.host ?? item.host,
+      owner: parsedItem?.owner ?? item.owner,
+      repo: parsedItem?.repo ?? item.repo,
+      number: item.number,
+      title: item.title,
+      url: item.url,
+      state: item.state,
+      isDraft: item.isDraft,
+      reviewDecision: item.reviewDecision,
+      updatedAt: item.updatedAt,
+      authorLogin: item.author?.login,
+      authorName: item.author?.name,
+    });
+    setRecentDropdownOpen(false);
+    setSelectedNumber(item.number);
     setObservedHeadSha(undefined);
-  };
+  }, [provider, navigationPrRef, activePrRef, recordRecentReview]);
+
+  const openRecentReview = useCallback((recent: RecentReviewItem) => {
+    const parsed = recent.url ? parsePullRequestUrl(recent.url) : null;
+    if (parsed) {
+      setProvider(parsed.provider);
+      if (parsed.provider === "gitlab") setGitlabHost(parsed.host);
+      setNavigationPrRef(parsed);
+      setActivePrRef(parsed);
+    } else {
+      setProvider(recent.provider);
+      if (recent.provider === "gitlab" && recent.host) setGitlabHost(recent.host);
+    }
+    setRecentDropdownOpen(false);
+    setHighlightedRecentIdx(-1);
+    setSelectedNumber(recent.number);
+    setObservedHeadSha(undefined);
+  }, []);
+
+  const submitSearchOrLink = useCallback((rawInput: string): boolean => {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return false;
+    const parsed = parsePullRequestUrl(trimmed);
+    if (parsed) {
+      setProvider(parsed.provider);
+      if (parsed.provider === "gitlab") setGitlabHost(parsed.host);
+      setNavigationPrRef(parsed);
+      setActivePrRef(parsed);
+      setRecentDropdownOpen(false);
+      setSelectedNumber(parsed.number);
+      setObservedHeadSha(undefined);
+      recordRecentReview({
+        provider: parsed.provider,
+        host: parsed.host,
+        owner: parsed.owner,
+        repo: parsed.repo,
+        number: parsed.number,
+        title: `${parsed.owner}/${parsed.repo} ${parsed.provider === "gitlab" ? "!" : "#"}${parsed.number}`,
+        url: parsed.url || trimmed,
+        state: "OPEN",
+        updatedAt: new Date().toISOString(),
+      });
+      return true;
+    }
+    const numMatch = trimmed.match(/^[#!]?(\d+)$/);
+    if (numMatch) {
+      const nextNum = Number(numMatch[1]);
+      setRecentDropdownOpen(false);
+      setSelectedNumber(nextNum);
+      setObservedHeadSha(undefined);
+      return true;
+    }
+    return false;
+  }, [recordRecentReview]);
 
   const handleCheckout = async () => {
     if (!workingDirectory || !detail || detail.verifiedRemote === false || busyAction) return;
@@ -1188,8 +1530,6 @@ export function CodeReviewPage({
               replies: [],
             };
           } else if (!remoteRes.unsupportedEndpoint) {
-            // Real remote persistence failure (e.g., head changed, invalid diff line, permission denied):
-            // keep composer content intact and report error.
             setNewCommentError(remoteRes.message);
             pushToast(remoteRes.message, "error", 5000);
             return;
@@ -1368,7 +1708,6 @@ export function CodeReviewPage({
         });
         pushToast(isEn ? "Comment updated." : "评论已更新。", "success", 2800);
       } else {
-        // Keep editing draft open and preserve original comment body on failure (FE-018)
         setCommentErrors((prev) => ({ ...prev, [comment.id]: res.message }));
         pushToast(res.message, "error", 5000);
       }
@@ -1500,7 +1839,6 @@ export function CodeReviewPage({
         setReplyBody("");
         pushToast(isEn ? "Reply posted." : "回复已发布。", "success", 2800);
       } else {
-        // Keep reply box open with user's draft text intact on failure (FE-018)
         setCommentErrors((prev) => ({ ...prev, [comment.id]: res.message }));
         pushToast(res.message, "error", 5000);
       }
@@ -1563,20 +1901,159 @@ export function CodeReviewPage({
 
   const pendingComments = useMemo(() => comments.filter((c) => c.pending), [comments]);
 
-  const filteredItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter((item) =>
-      String(item.number).includes(q)
-      || item.title.toLowerCase().includes(q)
-      || item.headRefName.toLowerCase().includes(q)
-      || (item.author?.login ?? "").toLowerCase().includes(q),
+  const trimmedQuery = searchQuery.trim();
+  const parsedSearchUrl = useMemo(() => (trimmedQuery ? parsePullRequestUrl(trimmedQuery) : null), [trimmedQuery]);
+  const parsedSearchNum = useMemo(() => {
+    if (!trimmedQuery || parsedSearchUrl) return null;
+    const m = trimmedQuery.match(/^[#!]?(\d+)$/);
+    return m ? Number(m[1]) : null;
+  }, [trimmedQuery, parsedSearchUrl]);
+
+  const searchResults = useMemo(() => {
+    if (!trimmedQuery) return [];
+    const tokens = trimmedQuery.toLowerCase().split(/\s+/);
+    return items.filter((item) => {
+      if (parsedSearchUrl) {
+        return item.url?.toLowerCase() === parsedSearchUrl.url?.toLowerCase() || item.number === parsedSearchUrl.number;
+      }
+      if (parsedSearchNum != null && item.number === parsedSearchNum) return true;
+      const haystack = [
+        String(item.number),
+        item.title,
+        item.headRefName,
+        item.baseRefName,
+        item.url,
+        item.author?.login,
+        item.author?.name,
+      ].filter(Boolean).join(" ").toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
+    });
+  }, [items, trimmedQuery, parsedSearchUrl, parsedSearchNum]);
+
+  const visibleRecentReviews = useMemo(
+    () => (recentDropdownOpen && !trimmedQuery ? recentReviews : []),
+    [recentDropdownOpen, trimmedQuery, recentReviews],
+  );
+
+  const inboxSections = useMemo(
+    () => (inboxTab === "created" ? groupCreatedSections(items) : groupReviewingSections(items)),
+    [inboxTab, items],
+  );
+
+  const toggleSectionCollapsed = (sectionId: InboxSectionId) => {
+    setCollapsedSections((prev) => {
+      const next = { ...prev, [sectionId]: !prev[sectionId] };
+      writeCollapsedSections(provider, next);
+      return next;
+    });
+  };
+
+  const handleRowKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (isImeComposingEvent(event) || event.metaKey || event.ctrlKey || event.altKey) return;
+    const container = inboxScrollRef.current;
+    if (!container) return;
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('[role="row"][data-cr-row="true"]'));
+    const idx = rows.indexOf(event.currentTarget);
+    if (idx === -1) return;
+    const nextRow = rows[idx + (event.key === "ArrowDown" ? 1 : -1)];
+    if (!nextRow) return;
+    event.preventDefault();
+    nextRow.focus({ preventScroll: true });
+    nextRow.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+
+  const renderInboxRow = (item: WorkspacePullRequestItem, showAuthor: boolean) => {
+    const visualState = getItemVisualState(item);
+    const repo = getRepoLabel(item);
+    const refPrefix = (item.provider ?? provider) === "gitlab" ? "!" : "#";
+    const authorLabel = item.author?.name || item.author?.login || formatMessage({ id: "codeReview.inbox.unknownAuthor" });
+    const updatedLabel = formatRelativeUpdated(
+      item.updatedAt,
+      locale,
+      formatMessage({ id: "codeReview.inbox.noTime" }),
     );
-  }, [items, searchQuery]);
+    const rowTitle = item.title || `${refPrefix}${item.number}`;
+    return (
+      <div
+        key={`${item.provider ?? provider}:${item.url || item.number}`}
+        role="row"
+        tabIndex={0}
+        data-cr-row="true"
+        data-testid={`cr-inbox-row:${item.number}`}
+        className="mc-cr-table-row"
+        onClick={() => openPullRequestItem(item)}
+        onKeyDown={(event) => {
+          if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault();
+            openPullRequestItem(item);
+            return;
+          }
+          handleRowKeyDown(event);
+        }}
+      >
+        <span role="gridcell" className="mc-cr-row-main">
+          <span className="mc-cr-status-icon" data-state={visualState} aria-label={visualState}>
+            <StatusIcon state={visualState} />
+          </span>
+          <span className="mc-cr-row-title-wrap">
+            <span dir="auto" className="mc-cr-row-title">{rowTitle}</span>
+            <span className="mc-cr-row-repo" title={repo.full || `${refPrefix}${item.number}`}>
+              {repo.short ? `${repo.short} ` : ""}{refPrefix}{item.number}
+            </span>
+          </span>
+        </span>
+        {showAuthor && (
+          <span role="gridcell" className="mc-cr-col-author" title={authorLabel}>
+            <span className="mc-cr-avatar" aria-label={formatMessage({ id: "codeReview.inbox.authorAvatar" }, { author: authorLabel })}>
+              {getInitials(authorLabel)}
+            </span>
+            <span className="mc-cr-author-name">{authorLabel}</span>
+          </span>
+        )}
+        <span role="gridcell" className="mc-cr-col-reviewers">
+          <span
+            className="mc-cr-reviewer-empty"
+            role="img"
+            aria-label={formatMessage({ id: "pullRequestDetail.reviews.empty" })}
+            title={formatMessage({ id: "pullRequestDetail.reviews.empty" })}
+          />
+        </span>
+        <span role="gridcell" className="mc-cr-col-updated">
+          <time
+            dateTime={item.updatedAt || undefined}
+            aria-label={item.updatedAt || formatMessage({ id: "codeReview.inbox.timeUnavailable" })}
+          >
+            {updatedLabel}
+          </time>
+        </span>
+        <span role="gridcell" className="mc-cr-col-actions">
+          <button
+            type="button"
+            className="mc-cr-row-action-btn"
+            aria-label={formatMessage({ id: "codeReview.inbox.actions" }, { title: rowTitle })}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (item.url && isSafeHttpUrl(item.url)) {
+                handleOpenExternalUrl(item.url);
+              } else {
+                openPullRequestItem(item);
+              }
+            }}
+          >
+            <MoreHorizontal size={15} aria-hidden="true" />
+          </button>
+        </span>
+      </div>
+    );
+  };
 
   const files = detail?.files ?? [];
   const viewedCount = files.filter((f) => viewedFiles.includes(f.path)).length;
   const isDetailActionable = Boolean(detail && detail.verifiedRemote !== false && (detail.provider ?? "github") === provider);
+  const titleText = formatMessage({ id: "codeReview.inbox.title" });
+  const searchPlaceholder = formatMessage({ id: "codeReview.inbox.searchPlaceholder" });
+  const refPrefix = provider === "gitlab" ? "!" : "#";
 
   return (
     <section
@@ -1584,996 +2061,1209 @@ export function CodeReviewPage({
       tabIndex={-1}
       className="mc-cr-page"
       role="region"
-      aria-label={isEn ? "Code Review Workspace" : "代码审查工作区"}
+      aria-label={titleText}
       data-testid="code-review-page"
+      data-view={selectedNumber != null ? "detail" : "inbox"}
     >
-      <header className="mc-cr-topbar">
-        <div className="mc-cr-brand">
-          <GitPullRequest size={16} aria-hidden="true" />
-          <span>{isEn ? "Code Review" : "代码审查"}</span>
-        </div>
-
-        <div className="mc-cr-provider-tabs" role="tablist" aria-label={isEn ? "Code host" : "代码托管平台"}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={provider === "github"}
-            className="mc-cr-provider-tab"
-            onClick={() => handleProviderSwitch("github")}
-          >
-            GitHub
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={provider === "gitlab"}
-            className="mc-cr-provider-tab"
-            onClick={() => handleProviderSwitch("gitlab")}
-          >
-            GitLab (Beta)
-          </button>
-        </div>
-
-        <form className="mc-cr-url-form" onSubmit={handleUrlSubmit}>
-          <input
-            type="text"
-            aria-label={isEn ? "Open GitHub PR or GitLab MR URL" : "输入 GitHub PR 或 GitLab MR 链接"}
-            placeholder={provider === "gitlab"
-              ? "https://gitlab.com/group/repo/-/merge_requests/12"
-              : (isEn ? "Paste PR/MR URL or #number…" : "粘贴 GitHub PR / GitLab MR 链接或 #编号…")}
-            value={urlInput}
-            onChange={(event) => setUrlInput(event.target.value)}
-          />
-          <button type="submit" className="mc-cr-btn">{isEn ? "Open" : "打开"}</button>
-        </form>
-
-        <div className="mc-cr-topbar-actions">
-          {isDetailActionable && detail && (
-            <>
-              <button type="button" className="mc-cr-btn" disabled={Boolean(busyAction)} onClick={() => { void handleCheckout(); }}>
-                <GitBranch size={13} aria-hidden="true" />
-                <span>{tr("检出分支")}</span>
-              </button>
-              <button type="button" className="mc-cr-btn" data-testid="cr-open-review-modal" onClick={() => setReviewOpen(true)}>
-                <Check size={13} aria-hidden="true" />
-                <span>
-                  {isEn ? "Submit review" : "提交审查"}
-                  {pendingComments.length > 0 ? ` (${pendingComments.length})` : ""}
-                </span>
-              </button>
-              <button type="button" className="mc-cr-btn" data-primary="true" data-testid="cr-open-merge-modal" onClick={() => setMergeOpen(true)}>
-                <GitMerge size={13} aria-hidden="true" />
-                <span>{isEn ? "Merge" : "合并"}</span>
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            className="mc-icon-btn"
-            aria-label={tr("刷新")}
-            data-testid="cr-refresh-btn"
-            onClick={() => { void handleRefreshAll(); }}
-          >
-            <RefreshCw size={14} className={listLoading || detailLoading ? "animate-spin" : undefined} aria-hidden="true" />
-          </button>
-          <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} onClick={handleClose}>
-            <X size={15} aria-hidden="true" />
-          </button>
-        </div>
-      </header>
-
-      <div className="mc-cr-body">
-        {/* Left pane: PR / MR list */}
-        <aside className="mc-cr-list-pane" aria-label={isEn ? "Pull requests list" : "Pull Requests 列表"}>
-          <div className="mc-cr-list-controls">
-            <input
-              type="search"
-              className="mc-cr-mini-input"
-              aria-label={isEn ? "Filter pull requests" : "筛选 Pull Requests"}
-              placeholder={tr("筛选编号、标题、分支或作者...")}
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-            />
-            <div className="mc-cr-filter-row" role="tablist" aria-label={tr("PR 状态筛选")}>
-              {(
-                [
-                  ["open", tr("开放")],
-                  ["closed", tr("已关闭")],
-                  ["merged", tr("已合并")],
-                  ["all", tr("全部")],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={stateFilter === key}
-                  className="mc-cr-filter-chip"
-                  onClick={() => setStateFilter(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="mc-cr-list-scroll" role="listbox" aria-label={tr("Pull Request 列表")}>
-            {listLoading ? (
-              <p className="mc-cr-muted" role="status">{tr("正在读取 Pull Requests...")}</p>
-            ) : listError ? (
-              <p className="mc-cr-reason" data-severity="blocking" role="alert">{listError}</p>
-            ) : filteredItems.length === 0 ? (
-              <p className="mc-cr-muted">{emptyReason || tr("暂无匹配的 Pull Request")}</p>
-            ) : (
-              filteredItems.map((item) => (
-                <button
-                  key={`${item.provider ?? provider}:${item.number}`}
-                  type="button"
-                  role="option"
-                  aria-selected={item.number === selectedNumber}
-                  className="mc-cr-pr-row"
-                  data-active={item.number === selectedNumber ? "true" : "false"}
-                  onClick={() => {
-                    const parsedItem = item.url ? parsePullRequestUrl(item.url) : null;
-                    if (parsedItem && parsedItem.provider === provider) {
-                      setNavigationPrRef(parsedItem);
-                      setActivePrRef(parsedItem);
-                    } else {
-                      if (navigationPrRef && navigationPrRef.number !== item.number) setNavigationPrRef(null);
-                      if (activePrRef && activePrRef.number !== item.number) setActivePrRef(null);
-                    }
-                    setSelectedNumber(item.number);
-                    setObservedHeadSha(undefined);
-                  }}
-                >
-                  <div className="mc-cr-pr-row-title">
-                    <span>{provider === "gitlab" ? "!" : "#"}{item.number}</span>
-                    <span>{item.title}</span>
-                  </div>
-                  <div className="mc-cr-pr-row-meta">
-                    <span>{item.headRefName} → {item.baseRefName}</span>
-                    <span>+{item.additions ?? 0}/-{item.deletions ?? 0}</span>
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-        </aside>
-
-        {/* Main pane: Description + Changed Files + Comment Threads */}
-        <main className="mc-cr-main-pane">
-          {detailLoading ? (
-            <p className="mc-cr-muted" role="status">{tr("正在加载 PR 详情...")}</p>
-          ) : detailError ? (
-            <div className="mc-cr-card" data-testid="cr-detail-error">
-              <div className="mc-cr-reason" data-severity="blocking" role="alert">
-                <AlertTriangle size={14} aria-hidden="true" />
-                <span>{detailError}</span>
-              </div>
-              <div className="mc-cr-inline-actions">
-                <button type="button" className="mc-cr-btn" onClick={() => { void loadDetail({ preserveObservedHead: true, resetCurrent: false }); }}>
-                  <RotateCcw size={12} aria-hidden="true" />
-                  <span>{isEn ? "Retry" : "重试加载"}</span>
-                </button>
-                {matchingPrRef?.url && (
-                  <button type="button" className="mc-cr-link-btn" onClick={() => handleOpenExternalUrl(matchingPrRef.url!)}>
-                    <ExternalLink size={12} aria-hidden="true" /> {tr("在浏览器中打开")}
+      {selectedNumber == null ? (
+        /* ---------- Inbox View (VQ88 Q() + ROMU extraWide + KZSe + iVof) ---------- */
+        <div
+          ref={inboxScrollRef}
+          className="mc-cr-inbox-scroll"
+          data-app-shell-inline-page-header="true"
+          onScroll={(event) => setInboxScrolled(event.currentTarget.scrollTop > 0)}
+        >
+          <header className="mc-cr-inbox-header" data-scrolled={inboxScrolled ? "true" : "false"}>
+            <div className="mc-cr-inbox-header-inner">
+              <div className="mc-cr-inbox-top-row">
+                <div className="mc-cr-inbox-title-group">
+                  <h1 className="mc-cr-inbox-title">{titleText}</h1>
+                  <button
+                    type="button"
+                    className="mc-icon-btn"
+                    aria-label={tr("刷新")}
+                    data-testid="cr-refresh-btn"
+                    onClick={() => { void handleRefreshAll(); }}
+                  >
+                    <RefreshCw size={14} className={listLoading ? "animate-spin" : undefined} aria-hidden="true" />
                   </button>
-                )}
-              </div>
-            </div>
-          ) : !detail ? (
-            <div className="mc-cr-card">
-              <h3>{isEn ? "Select a Pull Request or paste a PR/MR URL" : "选择 Pull Request 或粘贴 PR / MR 链接开始审查"}</h3>
-              <p className="mc-cr-muted">
-                {isEn
-                  ? "Supports GitHub Pull Requests and GitLab Merge Requests with side-by-side Linked Chat."
-                  : "支持 GitHub Pull Request 与 GitLab Merge Request，右侧可开启关联审查对话实时协同修复。"}
-              </p>
-            </div>
-          ) : (
-            <>
-              <div className="mc-cr-detail-head">
-                <h2>
-                  {provider === "gitlab" ? "!" : "#"}
-                  {detail.number} {detail.title}
-                </h2>
-                <div className="mc-cr-detail-meta">
-                  {targetSummary && <span className="mc-cr-badge" data-testid="cr-detail-target-badge">{targetSummary}</span>}
-                  <span>{detail.headRefName} → {detail.baseRefName}</span>
-                  {detail.author?.login && <span>@{detail.author.login}</span>}
-                  {detail.headRefOid && <code data-testid="cr-detail-head-sha">{detail.headRefOid.slice(0, 7)}</code>}
-                  {observedHeadSha && detail.headRefOid && observedHeadSha !== detail.headRefOid && (
-                    <span className="mc-cr-badge" data-tone="danger" data-testid="cr-head-changed-banner">
-                      {isEn
-                        ? `Head updated (${observedHeadSha.slice(0, 7)} → ${detail.headRefOid.slice(0, 7)})`
-                        : `提交已更新（${observedHeadSha.slice(0, 7)} → ${detail.headRefOid.slice(0, 7)}）`}
-                    </span>
-                  )}
-                  {detail.url && (
-                    <button type="button" className="mc-cr-link-btn" onClick={() => handleOpenExternalUrl(detail.url)}>
-                      <ExternalLink size={12} aria-hidden="true" /> {tr("在浏览器中打开")}
-                    </button>
-                  )}
                 </div>
-              </div>
 
-              {/* Description with inline edit */}
-              <section className="mc-cr-card">
-                <div className="mc-cr-section-head">
-                  <h3>{tr("变更说明")}</h3>
-                  {!editingDescription ? (
-                    <button
-                      type="button"
-                      className="mc-cr-btn"
-                      onClick={() => { setDescriptionDraft(detail.body ?? ""); setEditingDescription(true); }}
-                    >
-                      <Pencil size={12} aria-hidden="true" />
-                      <span>{isEn ? "Edit description" : "编辑描述"}</span>
-                    </button>
-                  ) : null}
-                </div>
-                {editingDescription ? (
-                  <div style={{ display: "grid", gap: 8 }}>
-                    <textarea
-                      rows={5}
-                      className="mc-cr-mini-input"
-                      style={{ height: "auto", padding: 8 }}
-                      aria-label={isEn ? "Edit PR description" : "编辑 PR 描述"}
-                      value={descriptionDraft}
-                      onChange={(event) => setDescriptionDraft(event.target.value)}
-                    />
-                    <div className="mc-cr-inline-actions">
-                      <button
-                        type="button"
-                        className="mc-cr-btn"
-                        data-primary="true"
-                        disabled={Boolean(busyAction)}
-                        onClick={async () => {
-                          const capturedKey = prKey;
-                          setBusyAction("description");
-                          try {
-                            const res = await updateWorkspacePullRequestDescription(
-                              workingDirectory,
-                              detail.number,
-                              descriptionDraft,
-                              lockedDetailTarget,
-                            );
-                            if (activePrKeyRef.current !== capturedKey) return;
-                            if (handleMutationOutcome(res, isEn ? "Description updated." : "描述已更新。")) {
-                              setDetail((prev) => (prev ? { ...prev, body: descriptionDraft } : prev));
-                              setEditingDescription(false);
+                <div className="mc-cr-inbox-actions">
+                  <div
+                    className="mc-cr-search-wrap"
+                    onClickCapture={(event) => {
+                      if (event.target === searchInputRef.current) setRecentDropdownOpen(true);
+                    }}
+                    onBlur={(event) => {
+                      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                        setRecentDropdownOpen(false);
+                        setHighlightedRecentIdx(-1);
+                      }
+                    }}
+                  >
+                    <div className="mc-cr-search-box">
+                      <Search size={14} aria-hidden="true" />
+                      <input
+                        ref={searchInputRef}
+                        id="code-review-inbox-search"
+                        type="text"
+                        role="combobox"
+                        autoComplete="off"
+                        className="mc-cr-search-input"
+                        aria-label={searchPlaceholder}
+                        placeholder={searchPlaceholder}
+                        aria-controls={visibleRecentReviews.length > 0 ? "recent-code-reviews" : undefined}
+                        aria-expanded={visibleRecentReviews.length > 0}
+                        aria-autocomplete="list"
+                        aria-activedescendant={
+                          highlightedRecentIdx >= 0 && visibleRecentReviews[highlightedRecentIdx]
+                            ? `review-suggestion-${highlightedRecentIdx}`
+                            : undefined
+                        }
+                        value={searchQuery}
+                        onFocus={() => setRecentDropdownOpen(true)}
+                        onChange={(event) => {
+                          setSearchQuery(event.target.value);
+                          setHighlightedRecentIdx(-1);
+                          setRecentDropdownOpen(true);
+                        }}
+                        onKeyDown={(event) => {
+                          if (isImeComposingEvent(event)) return;
+                          if (event.key === "ArrowDown" && visibleRecentReviews.length > 0) {
+                            event.preventDefault();
+                            setHighlightedRecentIdx((idx) => (idx + 1) % visibleRecentReviews.length);
+                            return;
+                          }
+                          if (event.key === "ArrowUp" && visibleRecentReviews.length > 0) {
+                            event.preventDefault();
+                            setHighlightedRecentIdx((idx) => (idx <= 0 ? visibleRecentReviews.length - 1 : idx - 1));
+                            return;
+                          }
+                          if (event.key === "Enter") {
+                            if (highlightedRecentIdx >= 0 && visibleRecentReviews[highlightedRecentIdx]) {
+                              event.preventDefault();
+                              openRecentReview(visibleRecentReviews[highlightedRecentIdx]);
+                              return;
                             }
-                          } finally {
-                            setBusyAction("");
+                            if (submitSearchOrLink(searchQuery)) {
+                              event.preventDefault();
+                            }
+                            return;
+                          }
+                          if (event.key === "Escape") {
+                            if (visibleRecentReviews.length > 0) {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              setRecentDropdownOpen(false);
+                              setHighlightedRecentIdx(-1);
+                            } else if (searchQuery) {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              setSearchQuery("");
+                            }
                           }
                         }}
-                      >
-                        {tr("保存")}
-                      </button>
-                      <button type="button" className="mc-cr-btn" onClick={() => setEditingDescription(false)}>{tr("取消")}</button>
-                    </div>
-                  </div>
-                ) : (
-                  <pre className="mc-cr-description-body">{detail.body?.trim() || tr("无描述内容")}</pre>
-                )}
-              </section>
-
-              {/* Changed files with Viewed checkboxes, expandable Diff line picker (FE-021), and comment count badges */}
-              <section className="mc-cr-card" data-testid="pr-files-section">
-                <div className="mc-cr-section-head">
-                  <h3>{tr("变更文件")} ({files.length})</h3>
-                  {files.length > 0 && (
-                    <span className="mc-cr-badge" data-testid="pr-viewed-progress">
-                      {viewedCount} / {files.length} {isEn ? "viewed" : "已审阅"}
-                    </span>
-                  )}
-                </div>
-                {files.length === 0 ? (
-                  <p className="mc-cr-muted">{isEn ? "No changed files listed." : "暂无变更文件列表。"}</p>
-                ) : (
-                  <div className="mc-cr-list-stack">
-                    {files.map((file) => {
-                      const isViewed = viewedFiles.includes(file.path);
-                      const fileCommentCount = comments.filter((c) => c.path === file.path).length;
-                      const hunks = parseUnifiedDiffPatch(file.patch);
-                      const isExpanded = Boolean(expandedDiffFiles[file.path]);
-                      return (
-                        <div key={file.path} style={{ display: "grid", gap: 6 }}>
-                          <div className="mc-cr-file-row">
-                            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-                              <input
-                                type="checkbox"
-                                checked={isViewed}
-                                aria-label={isEn ? `Mark ${file.path} viewed` : `标记 ${file.path} 已审阅`}
-                                onChange={() => handleToggleViewed(file.path)}
-                              />
-                              <span>{isEn ? "Viewed" : "已看"}</span>
-                            </label>
-                            {hunks.length > 0 && (
-                              <button
-                                type="button"
-                                className="mc-icon-btn"
-                                aria-label={isExpanded ? (isEn ? `Hide diff for ${file.path}` : `收起 ${file.path} 差异`) : (isEn ? `Show diff for ${file.path}` : `展开 ${file.path} 差异`)}
-                                data-testid={`pr-file-toggle-diff:${file.path}`}
-                                onClick={() => setExpandedDiffFiles((prev) => ({ ...prev, [file.path]: !prev[file.path] }))}
-                              >
-                                {isExpanded ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
-                              </button>
-                            )}
-                            <span className="mc-cr-file-path" title={file.path}>{file.path}</span>
-                            <code>+{file.additions ?? 0} / -{file.deletions ?? 0}</code>
-                            {fileCommentCount > 0 && (
-                              <span className="mc-cr-badge" data-tone="info">{fileCommentCount}</span>
-                            )}
-                            <button
-                              type="button"
-                              className="mc-cr-link-btn"
-                              data-testid={`pr-file-comment:${file.path}`}
-                              onClick={() => handleSelectFileForComment(file.path)}
-                            >
-                              {isEn ? "Comment" : "评论"}
-                            </button>
-                          </div>
-
-                          {isExpanded && hunks.length > 0 && (
-                            <div
-                              data-testid={`pr-file-diff:${file.path}`}
-                              style={{
-                                border: "1px solid var(--border-subtle)",
-                                borderRadius: 8,
-                                overflow: "auto",
-                                background: "var(--surface-base)",
-                                fontFamily: "var(--font-mono)",
-                                fontSize: 11,
-                              }}
-                            >
-                              {hunks.map((hunk, hunkIdx) => (
-                                <div key={`${file.path}:hunk:${hunkIdx}`}>
-                                  <div style={{ padding: "3px 8px", background: "var(--surface-soft)", color: "var(--text-muted)" }}>
-                                    {hunk.header}
-                                  </div>
-                                  {hunk.lines.map((diffLine, lineIdx) => {
-                                    const selected = newCommentFile === file.path
-                                      && newCommentSubjectType === "line"
-                                      && Number(newCommentLine) === diffLine.line
-                                      && newCommentSide === diffLine.side;
-                                    const rowBg = selected
-                                      ? "var(--accent-soft)"
-                                      : diffLine.kind === "add"
-                                        ? "rgba(46, 160, 67, 0.12)"
-                                        : diffLine.kind === "del"
-                                          ? "rgba(248, 81, 73, 0.12)"
-                                          : "transparent";
-                                    return (
-                                      <div
-                                        key={`${file.path}:${hunkIdx}:${lineIdx}`}
-                                        style={{
-                                          display: "grid",
-                                          gridTemplateColumns: "40px 40px 24px minmax(0, 1fr)",
-                                          alignItems: "center",
-                                          gap: 4,
-                                          padding: "1px 6px",
-                                          background: rowBg,
-                                        }}
-                                      >
-                                        <span style={{ color: "var(--text-muted)", textAlign: "right" }}>{diffLine.oldLine ?? ""}</span>
-                                        <span style={{ color: "var(--text-muted)", textAlign: "right" }}>{diffLine.newLine ?? ""}</span>
-                                        <button
-                                          type="button"
-                                          className="mc-icon-btn"
-                                          data-testid={`pr-diff-line-comment:${file.path}:${diffLine.side}:${diffLine.line}`}
-                                          aria-label={isEn ? `Comment on ${file.path} line ${diffLine.line} (${diffLine.side})` : `在 ${file.path} 第 ${diffLine.line} 行（${diffLine.side}）评论`}
-                                          onClick={() => handleSelectFileForComment(file.path, { line: diffLine.line, side: diffLine.side, subjectType: "line" })}
-                                        >
-                                          <Plus size={11} aria-hidden="true" />
-                                        </button>
-                                        <span style={{ whiteSpace: "pre", overflow: "hidden", textOverflow: "ellipsis" }}>
-                                          {diffLine.kind === "add" ? "+" : diffLine.kind === "del" ? "-" : " "}
-                                          {diffLine.text}
-                                        </span>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-
-              {/* Comments collaboration */}
-              <section className="mc-cr-card" data-testid="pr-comments-section">
-                <div className="mc-cr-section-head">
-                  <h3>{isEn ? `Comments (${comments.length})` : `审查评论 (${comments.length})`}</h3>
-                  {comments.length > 0 && (
-                    <div className="mc-cr-comment-actions">
-                      <span className="mc-cr-muted" data-testid="pr-comment-nav-counter">
-                        {Math.min(focusedCommentIdx + 1, comments.length)} / {comments.length}
-                      </span>
-                      <button
-                        type="button"
-                        className="mc-icon-btn"
-                        aria-label={isEn ? "Previous comment" : "上一条评论"}
-                        onClick={() => setFocusedCommentIdx((idx) => (idx - 1 + comments.length) % comments.length)}
-                      >
-                        <ChevronLeft size={13} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="mc-icon-btn"
-                        aria-label={isEn ? "Next comment" : "下一条评论"}
-                        onClick={() => setFocusedCommentIdx((idx) => (idx + 1) % comments.length)}
-                      >
-                        <ChevronRight size={13} aria-hidden="true" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {comments.map((comment, idx) => {
-                  const anchorLabel = formatCommentAnchorLabel(comment, isEn);
-                  const commentBusy = busyAction === `edit:${comment.id}` || busyAction === `delete:${comment.id}` || busyAction === `reply:${comment.id}`;
-                  const commentError = commentErrors[comment.id];
-                  return (
-                    <article
-                      key={comment.id}
-                      className="mc-cr-comment-card"
-                      data-testid={`pr-comment-card:${comment.id}`}
-                      data-resolved={comment.resolved ? "true" : "false"}
-                      data-focused={idx === focusedCommentIdx ? "true" : "false"}
-                    >
-                      <div className="mc-cr-comment-head">
-                        <div className="mc-cr-comment-actions">
-                          <strong>@{comment.author}</strong>
-                          <span className="mc-cr-badge" data-tone={comment.pending ? "info" : "muted"}>
-                            {comment.pending
-                              ? (comment.remotePending
-                                  ? (isEn ? "Pending review (Synced)" : "待提交审查（远端已同步）")
-                                  : (isEn ? "Pending draft (Saved)" : "待提交审查草稿（已持久化）"))
-                              : comment.source === "gitlab" ? "GitLab" : "GitHub"}
-                          </span>
-                          {anchorLabel && <code data-testid={`pr-comment-anchor:${comment.id}`}>{anchorLabel}</code>}
-                          {comment.resolved && <span className="mc-cr-badge" data-tone="success">{isEn ? "Resolved" : "已解决"}</span>}
-                        </div>
-                        <div className="mc-cr-comment-actions">
-                          <button type="button" className="mc-cr-link-btn" disabled={commentBusy} onClick={() => { void handleToggleResolve(comment); }}>
-                            {comment.resolved ? (isEn ? "Unresolve" : "重新打开") : (isEn ? "Resolve" : "标记已解决")}
-                          </button>
-                          <button
-                            type="button"
-                            className="mc-cr-link-btn"
-                            onClick={() => {
-                              void sendToLinkedChat(
-                                `${isEn ? "Address review comment" : "请处理以下审查评论"}${anchorLabel ? ` (${anchorLabel})` : ""}:\n${comment.body}`,
-                              );
-                            }}
-                          >
-                            {isEn ? "Fix in chat" : "在对话中修复"}
-                          </button>
-                          <button type="button" className="mc-cr-link-btn" disabled={commentBusy} onClick={() => { setReplyingToId(comment.id); setReplyBody(""); }}>
-                            {isEn ? "Reply" : "回复"}
-                          </button>
-                          <button
-                            type="button"
-                            className="mc-icon-btn"
-                            aria-label={isEn ? "Edit comment" : "编辑评论"}
-                            disabled={commentBusy}
-                            onClick={() => { setEditingCommentId(comment.id); setEditingCommentBody(comment.body); }}
-                          >
-                            <Pencil size={12} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            className="mc-icon-btn"
-                            aria-label={isEn ? "Delete comment" : "删除评论"}
-                            disabled={commentBusy}
-                            onClick={() => { void handleDeleteComment(comment); }}
-                          >
-                            <Trash2 size={12} aria-hidden="true" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {editingCommentId === comment.id ? (
-                        <div style={{ display: "grid", gap: 6 }}>
-                          <textarea
-                            rows={3}
-                            className="mc-cr-mini-input"
-                            style={{ height: "auto", padding: 6 }}
-                            aria-label={isEn ? "Edit comment body" : "编辑评论正文"}
-                            value={editingCommentBody}
-                            onChange={(event) => setEditingCommentBody(event.target.value)}
-                          />
-                          <div className="mc-cr-inline-actions">
-                            <button
-                              type="button"
-                              className="mc-cr-btn"
-                              data-primary="true"
-                              disabled={!editingCommentBody.trim() || commentBusy}
-                              onClick={() => { void handleSaveCommentEdit(comment, editingCommentBody); }}
-                            >
-                              {commentBusy ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : null}
-                              <span>{tr("保存")}</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="mc-cr-btn"
-                              disabled={commentBusy}
-                              onClick={() => {
-                                setEditingCommentId(null);
-                                setCommentErrors((prev) => {
-                                  const copy = { ...prev };
-                                  delete copy[comment.id];
-                                  return copy;
-                                });
-                              }}
-                            >
-                              {tr("取消")}
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        renderTaskChecklist(
-                          comment.body,
-                          (cbIdx) => {
-                            const updatedBody = toggleTaskCheckbox(comment.body, cbIdx);
-                            void handleSaveCommentEdit(comment, updatedBody);
-                          },
-                          commentBusy,
-                        )
-                      )}
-
-                      {commentError && (
-                        <div className="mc-cr-reason" data-severity="blocking" role="alert" data-testid={`pr-comment-error:${comment.id}`}>
-                          <AlertTriangle size={12} aria-hidden="true" />
-                          <span>{commentError}</span>
-                        </div>
-                      )}
-
-                      <div className="mc-cr-reactions">
-                        {REACTION_EMOJIS.map((emoji) => {
-                          const count = comment.reactions?.[emoji] ?? 0;
-                          return (
-                            <button
-                              key={emoji}
-                              type="button"
-                              className="mc-cr-reaction-chip"
-                              onClick={() => {
-                                setComments((prev) => prev.map((c) => {
-                                  if (c.id !== comment.id) return c;
-                                  const next = { ...(c.reactions ?? {}) };
-                                  next[emoji] = (next[emoji] ?? 0) + 1;
-                                  return { ...c, reactions: next };
-                                }));
-                              }}
-                            >
-                              {emoji}{count > 0 ? ` ${count}` : ""}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {(comment.replies ?? []).length > 0 && (
-                        <div style={{ display: "grid", gap: 6, paddingLeft: 12, borderLeft: "2px solid var(--border-subtle)" }}>
-                          {comment.replies!.map((reply) => (
-                            <div key={reply.id} data-testid={`pr-comment-reply:${reply.id}`}>
-                              <strong>@{reply.author}</strong>: {reply.body}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {replyingToId === comment.id && (
-                        <form
-                          className="mc-cr-mini-form"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            void handleReplySubmit(comment, replyBody);
-                          }}
-                        >
-                          <input
-                            type="text"
-                            autoFocus
-                            aria-label={isEn ? "Reply to comment" : "回复评论"}
-                            placeholder={isEn ? "Write a reply…" : "输入回复内容…"}
-                            value={replyBody}
-                            onChange={(event) => setReplyBody(event.target.value)}
-                          />
-                          <button type="submit" className="mc-cr-btn" data-primary="true" disabled={!replyBody.trim() || commentBusy}>
-                            {commentBusy ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : null}
-                            <span>{isEn ? "Reply" : "回复"}</span>
-                          </button>
-                          <button type="button" className="mc-cr-btn" disabled={commentBusy} onClick={() => { setReplyingToId(null); setReplyBody(""); }}>
-                            {tr("取消")}
-                          </button>
-                        </form>
-                      )}
-                    </article>
-                  );
-                })}
-
-                {/* New comment composer with real file/line/side/subjectType anchor controls (FE-021) + @mention suggestions */}
-                <form style={{ display: "grid", gap: 8 }} onSubmit={(event) => { void handleAddComment(event); }}>
-                  {newCommentFile && (
-                    <div className="mc-cr-inline-actions" data-testid="cr-comment-anchor-bar" style={{ flexWrap: "wrap" }}>
-                      <span className="mc-cr-badge" data-tone="info">{isEn ? "File:" : "针对文件："} {newCommentFile}</span>
-                      <select
-                        aria-label={isEn ? "Comment anchor level" : "评论锚点类型"}
-                        data-testid="cr-comment-subject-select"
-                        className="mc-cr-mini-input"
-                        style={{ width: "auto" }}
-                        value={newCommentSubjectType}
-                        onChange={(event) => {
-                          const next = event.target.value as PullRequestCommentSubjectType;
-                          setNewCommentSubjectType(next);
-                          setNewCommentError("");
-                        }}
-                      >
-                        <option value="line">{isEn ? "Line comment" : "行内评论"}</option>
-                        <option value="file">{isEn ? "File comment" : "文件级评论"}</option>
-                      </select>
-                      {newCommentSubjectType === "line" && (
-                        <>
-                          <input
-                            type="number"
-                            min={1}
-                            step={1}
-                            className="mc-cr-mini-input"
-                            style={{ width: 88 }}
-                            aria-label={isEn ? "Diff line number" : "Diff 行号"}
-                            data-testid="cr-comment-line-input"
-                            placeholder={isEn ? "Line #" : "行号"}
-                            value={newCommentLine}
-                            onChange={(event) => {
-                              setNewCommentLine(event.target.value);
-                              setNewCommentError("");
-                            }}
-                          />
-                          <select
-                            aria-label={isEn ? "Diff side" : "Diff 侧"}
-                            data-testid="cr-comment-side-select"
-                            className="mc-cr-mini-input"
-                            style={{ width: "auto" }}
-                            value={newCommentSide}
-                            onChange={(event) => setNewCommentSide(event.target.value as PullRequestDiffSide)}
-                          >
-                            <option value="RIGHT">{isEn ? "RIGHT (new)" : "RIGHT（新代码）"}</option>
-                            <option value="LEFT">{isEn ? "LEFT (old)" : "LEFT（旧代码）"}</option>
-                          </select>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        className="mc-cr-link-btn"
-                        onClick={() => {
-                          setNewCommentFile("");
-                          setNewCommentLine("");
-                          setNewCommentError("");
-                        }}
-                      >
-                        {tr("清除")}
-                      </button>
-                    </div>
-                  )}
-                  <textarea
-                    ref={commentTextareaRef}
-                    rows={3}
-                    className="mc-cr-mini-input"
-                    style={{ height: "auto", padding: 8 }}
-                    aria-label={isEn ? "Add review comment" : "添加审查评论"}
-                    placeholder={isEn ? "Write a review comment… Use @ to mention reviewers or - [ ] for tasks" : "输入审查评论… 支持 @提及审阅人 或 - [ ] 任务清单"}
-                    value={newCommentBody}
-                    onChange={(event) => {
-                      setNewCommentBody(event.target.value);
-                      setNewCommentError("");
-                    }}
-                  />
-                  {newCommentError && (
-                    <div className="mc-cr-reason" data-severity="blocking" role="alert" data-testid="cr-new-comment-error">
-                      <AlertTriangle size={12} aria-hidden="true" />
-                      <span>{newCommentError}</span>
-                    </div>
-                  )}
-                  {filteredMentions.length > 0 && (
-                    <div className="mc-cr-mention-popover" role="listbox" aria-label={isEn ? "Mention user" : "提及用户"}>
-                      {filteredMentions.map((handle) => (
-                        <button
-                          key={handle}
-                          type="button"
-                          role="option"
-                          className="mc-cr-btn"
-                          onClick={() => {
-                            setNewCommentBody((prev) => prev.replace(/@([A-Za-z0-9_-]*)$/, `@${handle} `));
-                          }}
-                        >
-                          @{handle}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <div className="mc-cr-inline-actions">
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "var(--text-xs)", marginRight: "auto" }}>
-                      <input
-                        type="checkbox"
-                        checked={newCommentAsPending}
-                        onChange={(event) => setNewCommentAsPending(event.target.checked)}
                       />
-                      <span>{isEn ? "Add as pending review comment (Persisted)" : "加入待提交批量审查（持久化保存）"}</span>
-                    </label>
-                    <button type="submit" className="mc-cr-btn" data-primary="true" disabled={!newCommentBody.trim() || Boolean(busyAction)}>
-                      <MessageSquarePlus size={13} aria-hidden="true" />
-                      <span>{newCommentAsPending ? (isEn ? "Add to review" : "添加到审查草稿") : (isEn ? "Post comment" : "直接发表评论")}</span>
-                    </button>
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          className="mc-cr-search-clear"
+                          aria-label={tr("清除搜索")}
+                          onClick={() => {
+                            setSearchQuery("");
+                            searchInputRef.current?.focus();
+                          }}
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="mc-cr-provider-pill"
+                        data-testid="cr-provider-toggle"
+                        aria-label={isEn ? `Switch host (current: ${provider === "gitlab" ? "GitLab" : "GitHub"})` : `切换平台（当前：${provider === "gitlab" ? "GitLab" : "GitHub"}）`}
+                        onClick={() => handleProviderSwitch(provider === "github" ? "gitlab" : "github")}
+                      >
+                        {provider === "gitlab" ? "GitLab" : "GitHub"}
+                      </button>
+                    </div>
+
+                    {visibleRecentReviews.length > 0 && (
+                      <div
+                        id="recent-code-reviews"
+                        role="listbox"
+                        aria-label={formatMessage({ id: "codeReview.inbox.recentlyViewed" })}
+                        className="mc-cr-recent-dropdown"
+                      >
+                        <div className="mc-cr-recent-heading">
+                          {formatMessage({ id: "codeReview.inbox.recentlyViewed" })}
+                        </div>
+                        {visibleRecentReviews.map((recent, idx) => (
+                          <button
+                            key={`${recent.provider}:${recent.url || recent.number}`}
+                            type="button"
+                            role="option"
+                            id={`review-suggestion-${idx}`}
+                            tabIndex={-1}
+                            aria-selected={highlightedRecentIdx === idx}
+                            className="mc-cr-recent-option"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onMouseEnter={() => setHighlightedRecentIdx(idx)}
+                            onClick={() => openRecentReview(recent)}
+                          >
+                            <span className="mc-cr-status-icon" data-state={getItemVisualState(recent)}>
+                              <StatusIcon state={getItemVisualState(recent)} />
+                            </span>
+                            <span dir="auto" className="mc-cr-recent-title">{recent.title}</span>
+                            <span className="mc-cr-recent-ref">
+                              {recent.provider === "gitlab" ? "!" : "#"}{recent.number}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                </form>
-              </section>
-            </>
-          )}
-        </main>
-
-        {/* Right pane: PullRequestSidePanel OR Real Linked Review Chat */}
-        <div className="mc-cr-right-pane">
-          <div className="mc-cr-right-tabs" role="tablist" aria-label={isEn ? "Review assistant panel" : "审查右侧面板"}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rightMode === "panel"}
-              className="mc-cr-filter-chip"
-              onClick={() => setRightMode("panel")}
-            >
-              {isEn ? "Details & Checks" : "详情与检查"}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rightMode === "chat"}
-              className="mc-cr-filter-chip"
-              data-testid="cr-linked-chat-tab"
-              onClick={() => setRightMode("chat")}
-            >
-              <MessageSquare size={12} aria-hidden="true" /> {isEn ? "Linked chat" : "关联对话"}
-            </button>
-          </div>
-
-          {rightMode === "panel" && isDetailActionable && detail ? (
-            <PullRequestSidePanel
-              detail={detail}
-              associatedThreads={associatedThreads}
-              busyAction={busyAction}
-              onFixCheck={handleFixCheck}
-              onFixAllChecks={handleFixAllChecks}
-              onOpenCheckUrl={handleOpenExternalUrl}
-              onOpenThread={(conversationId) => {
-                setLinkedThreadId(conversationId);
-                if (prKey) writeLinkedReviewThreadId(prKey, conversationId);
-                void useAppStore.getState().requestConversationSwitch(conversationId);
-                handleClose();
-              }}
-              onUpdateState={async (action) => {
-                const capturedKey = prKey;
-                setBusyAction("state");
-                try {
-                  const res = await updateWorkspacePullRequestState(workingDirectory, detail.number, action, lockedDetailTarget);
-                  if (activePrKeyRef.current !== capturedKey) return;
-                  if (handleMutationOutcome(res, isEn ? "Status updated." : "状态已更新。")) {
-                    setDetail((prev) => prev ? {
-                      ...prev,
-                      isDraft: action === "draft" ? true : action === "ready" ? false : prev.isDraft,
-                      state: action === "close" ? "CLOSED" : action === "reopen" ? "OPEN" : prev.state,
-                    } : prev);
-                  }
-                } finally {
-                  setBusyAction("");
-                }
-              }}
-              onAddReviewer={async (login) => {
-                const capturedKey = prKey;
-                setBusyAction("reviewers");
-                try {
-                  const res = await updateWorkspacePullRequestReviewers(workingDirectory, detail.number, { add: [login] }, lockedDetailTarget);
-                  if (activePrKeyRef.current !== capturedKey) return;
-                  if (handleMutationOutcome(res, isEn ? `Requested review from @${login}` : `已请求 @${login} 审阅`)) {
-                    setDetail((prev) => prev ? {
-                      ...prev,
-                      reviewRequests: [...(prev.reviewRequests ?? []), { login }],
-                    } : prev);
-                  }
-                } finally {
-                  setBusyAction("");
-                }
-              }}
-              onRemoveReviewer={async (login) => {
-                const capturedKey = prKey;
-                setBusyAction("reviewers");
-                try {
-                  const res = await updateWorkspacePullRequestReviewers(workingDirectory, detail.number, { remove: [login] }, lockedDetailTarget);
-                  if (activePrKeyRef.current !== capturedKey) return;
-                  if (handleMutationOutcome(res, isEn ? `Removed reviewer @${login}` : `已移除审阅人 @${login}`)) {
-                    setDetail((prev) => prev ? {
-                      ...prev,
-                      reviewRequests: (prev.reviewRequests ?? []).filter((r) => (r.login || r.name) !== login),
-                    } : prev);
-                  }
-                } finally {
-                  setBusyAction("");
-                }
-              }}
-              onAddLabel={async (label) => {
-                const capturedKey = prKey;
-                setBusyAction("labels");
-                try {
-                  const res = await updateWorkspacePullRequestLabels(workingDirectory, detail.number, { add: [label] }, lockedDetailTarget);
-                  if (activePrKeyRef.current !== capturedKey) return;
-                  if (handleMutationOutcome(res, isEn ? `Added label "${label}"` : `已添加标签 “${label}”`)) {
-                    setDetail((prev) => prev ? {
-                      ...prev,
-                      labels: [...(prev.labels ?? []), { name: label }],
-                    } : prev);
-                  }
-                } finally {
-                  setBusyAction("");
-                }
-              }}
-              onRemoveLabel={async (label) => {
-                const capturedKey = prKey;
-                setBusyAction("labels");
-                try {
-                  const res = await updateWorkspacePullRequestLabels(workingDirectory, detail.number, { remove: [label] }, lockedDetailTarget);
-                  if (activePrKeyRef.current !== capturedKey) return;
-                  if (handleMutationOutcome(res, isEn ? `Removed label "${label}"` : `已移除标签 “${label}”`)) {
-                    setDetail((prev) => prev ? {
-                      ...prev,
-                      labels: (prev.labels ?? []).filter((item) => item.name !== label),
-                    } : prev);
-                  }
-                } finally {
-                  setBusyAction("");
-                }
-              }}
-            />
-          ) : (
-            <section className="mc-cr-linked-chat" data-testid="cr-linked-chat-panel" aria-label={isEn ? "Linked review chat" : "关联审查对话"}>
-              <div className="mc-cr-section-head">
-                <strong style={{ fontSize: "var(--text-xs)" }}>{prContextHeader}</strong>
-                {linkedThreadStreaming && (
-                  <span className="mc-cr-badge" data-tone="info" data-testid="cr-linked-chat-streaming">
-                    <LoaderCircle size={11} className="animate-spin" aria-hidden="true" />
-                    <span>{isEn ? "Running" : "执行中"}</span>
-                  </span>
-                )}
+                </div>
               </div>
 
-              <div className="mc-cr-inline-actions" style={{ flexWrap: "wrap" }}>
-                {linkedThreadId ? (
-                  <>
-                    <span className="mc-cr-badge" data-testid="cr-linked-thread-badge" title={linkedThreadId}>
-                      {linkedThreadMeta?.title || linkedThreadId}
-                    </span>
-                    <button
-                      type="button"
-                      className="mc-cr-link-btn"
-                      data-testid="cr-linked-thread-open-main"
-                      onClick={() => {
-                        void useAppStore.getState().requestConversationSwitch(linkedThreadId);
-                        handleClose();
-                      }}
-                    >
-                      {isEn ? "Open full thread" : "进入完整对话"}
-                    </button>
-                  </>
-                ) : (
-                  <span className="mc-cr-muted" style={{ fontSize: "var(--text-xs)" }}>
-                    {isEn ? "Sending will start a dedicated review thread." : "发送后将自动创建并绑定专属审查对话。"}
-                  </span>
-                )}
-              </div>
-
-              <div className="mc-cr-inline-actions">
+              <div
+                className="mc-cr-browse-tabs"
+                role="tablist"
+                aria-label={formatMessage({ id: "codeReview.inbox.tabs" })}
+              >
                 <button
                   type="button"
-                  className="mc-cr-btn"
-                  disabled={chatSubmitting}
+                  role="tab"
+                  aria-selected={inboxTab === "created"}
+                  className="mc-cr-browse-tab"
+                  data-testid="cr-tab-created"
                   onClick={() => {
-                    void sendToLinkedChat(
-                      isEn
-                        ? "Summarize the key risks, edge cases, and test gaps in this pull request."
-                        : "总结此 Pull Request 的主要风险、边界条件与测试缺口。",
-                    );
+                    setInboxTab("created");
+                    setSearchQuery("");
                   }}
                 >
-                  <Sparkles size={12} aria-hidden="true" />
-                  <span>{isEn ? "Summarize risks" : "总结风险"}</span>
+                  {formatMessage({ id: "codeReview.inbox.created" })}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={inboxTab === "reviewing"}
+                  className="mc-cr-browse-tab"
+                  data-testid="cr-tab-reviewing"
+                  onClick={() => {
+                    setInboxTab("reviewing");
+                    setSearchQuery("");
+                  }}
+                >
+                  {formatMessage({ id: "codeReview.inbox.reviewing" })}
                 </button>
               </div>
+            </div>
+          </header>
 
-              {chatError && (
-                <div className="mc-cr-reason" data-severity="blocking" role="alert" data-testid="cr-linked-chat-error">
-                  <div style={{ display: "grid", gap: 6 }}>
-                    <span>{chatError}</span>
-                    {lastFailedPrompt && (
-                      <button
-                        type="button"
-                        className="mc-cr-btn"
-                        data-testid="cr-linked-chat-retry"
-                        disabled={chatSubmitting}
-                        onClick={() => { void sendToLinkedChat(lastFailedPrompt); }}
-                      >
-                        <RotateCcw size={12} aria-hidden="true" />
-                        <span>{isEn ? "Retry send" : "重试发送"}</span>
+          <main className="mc-cr-inbox-content-inner" aria-busy={listLoading}>
+            {trimmedQuery && (parsedSearchUrl || parsedSearchNum != null) && (
+              <button
+                type="button"
+                className="mc-cr-open-direct-row"
+                data-testid="cr-open-direct-link"
+                onClick={() => { submitSearchOrLink(trimmedQuery); }}
+              >
+                <GitPullRequest size={15} aria-hidden="true" />
+                <span>
+                  {parsedSearchUrl
+                    ? (isEn
+                        ? `Open ${parsedSearchUrl.owner}/${parsedSearchUrl.repo} ${parsedSearchUrl.provider === "gitlab" ? "!" : "#"}${parsedSearchUrl.number}`
+                        : `打开 ${parsedSearchUrl.owner}/${parsedSearchUrl.repo} ${parsedSearchUrl.provider === "gitlab" ? "!" : "#"}${parsedSearchUrl.number}`)
+                    : (isEn ? `Open ${refPrefix}${parsedSearchNum}` : `打开 ${refPrefix}${parsedSearchNum}`)}
+                </span>
+              </button>
+            )}
+
+            {listLoading && items.length === 0 ? (
+              <div className="mc-cr-empty-state" role="status">
+                <LoaderCircle size={20} className="animate-spin" aria-hidden="true" />
+              </div>
+            ) : listError ? (
+              <div className="mc-cr-empty-state" role="alert">
+                <p className="mc-cr-empty-hint">{listError}</p>
+                <button type="button" className="mc-cr-ghost-btn" onClick={() => { void loadList(); }}>
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>{formatMessage({ id: "codeReview.inbox.retry" })}</span>
+                </button>
+              </div>
+            ) : trimmedQuery ? (
+              <section
+                aria-label={formatMessage({ id: "codeReview.inbox.searchResults" })}
+                className="mc-cr-section"
+              >
+                <div className="mc-cr-table" data-show-author="true" role="grid" aria-label={formatMessage({ id: "codeReview.inbox.searchResults" })}>
+                  <div className="mc-cr-table-header-row" role="row" data-empty={searchResults.length === 0 ? "true" : undefined}>
+                    <div role="columnheader">{formatMessage({ id: "codeReview.inbox.searchResults" })}</div>
+                    <span role="columnheader" className="mc-cr-col-author">{formatMessage({ id: "codeReview.inbox.author" })}</span>
+                    <span role="columnheader" className="mc-cr-col-reviewers">{formatMessage({ id: "codeReview.inbox.reviewers" })}</span>
+                    <span role="columnheader" className="mc-cr-col-updated">
+                      <span className="mc-cr-sr-only">{formatMessage({ id: "codeReview.inbox.updated" })}</span>
+                    </span>
+                    <span role="columnheader" className="mc-cr-col-actions">
+                      <span className="mc-cr-sr-only">{formatMessage({ id: "codeReview.inbox.actionsColumn" })}</span>
+                    </span>
+                  </div>
+                  {searchResults.map((item) => renderInboxRow(item, true))}
+                </div>
+                {searchResults.length === 0 && !parsedSearchUrl && parsedSearchNum == null && (
+                  <div className="mc-cr-empty-state" role="status">
+                    {isEn ? "No pull requests found" : "未找到匹配的审查请求"}
+                  </div>
+                )}
+              </section>
+            ) : inboxSections.length === 0 ? (
+              <div className="mc-cr-empty-state" role="status">
+                <span>
+                  {inboxTab === "reviewing"
+                    ? formatMessage({ id: "codeReview.inbox.noReviewRequests" })
+                    : formatMessage({ id: "codeReview.inbox.noOpenOrRecentlyMerged" })}
+                </span>
+                {emptyReason && <p className="mc-cr-empty-hint">{emptyReason}</p>}
+              </div>
+            ) : (
+              <div className="mc-cr-inbox-sections">
+                {inboxSections.map((section) => {
+                  const sectionLabel = formatMessage({ id: section.labelKey });
+                  const collapsed = Boolean(collapsedSections[section.id]);
+                  const showAuthor = inboxTab === "reviewing";
+                  const limit = sectionLimits[section.id] ?? section.initialLimit;
+                  const visibleItems = collapsed ? [] : section.items.slice(0, limit);
+                  const canShowMore = !collapsed && section.items.length > limit;
+                  return (
+                    <section
+                      key={section.id}
+                      aria-label={sectionLabel}
+                      className="mc-cr-section"
+                      data-collapsed={collapsed ? "true" : "false"}
+                    >
+                      <div className="mc-cr-table" data-show-author={showAuthor ? "true" : "false"} role="grid" aria-label={sectionLabel}>
+                        <div className="mc-cr-table-header-row" role="row" data-empty={collapsed ? "true" : undefined}>
+                          <div role="columnheader">
+                            <button
+                              type="button"
+                              aria-expanded={!collapsed}
+                              aria-label={sectionLabel}
+                              className="mc-cr-section-toggle"
+                              onClick={() => toggleSectionCollapsed(section.id)}
+                            >
+                              <span>{sectionLabel}</span>
+                              <ChevronRight size={14} className="mc-cr-section-chevron" aria-hidden="true" />
+                            </button>
+                          </div>
+                          {showAuthor && (
+                            <span role="columnheader" className="mc-cr-col-author">{formatMessage({ id: "codeReview.inbox.author" })}</span>
+                          )}
+                          <span role="columnheader" className="mc-cr-col-reviewers">{formatMessage({ id: "codeReview.inbox.reviewers" })}</span>
+                          <span role="columnheader" className="mc-cr-col-updated">
+                            <span className="mc-cr-sr-only">{formatMessage({ id: "codeReview.inbox.updated" })}</span>
+                          </span>
+                          <span role="columnheader" className="mc-cr-col-actions">
+                            <span className="mc-cr-sr-only">{formatMessage({ id: "codeReview.inbox.actionsColumn" })}</span>
+                          </span>
+                        </div>
+                        {visibleItems.map((item) => renderInboxRow(item, showAuthor))}
+                      </div>
+                      {canShowMore && (
+                        <div className="mc-cr-section-footer">
+                          <button
+                            type="button"
+                            className="mc-cr-ghost-btn"
+                            onClick={() => setSectionLimits((prev) => ({ ...prev, [section.id]: limit + 8 }))}
+                          >
+                            <ChevronDown size={13} aria-hidden="true" />
+                            <span>{formatMessage({ id: "codeReview.inbox.more" })}</span>
+                          </button>
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+          </main>
+        </div>
+      ) : (
+        /* ---------- Detail View (tu inside the same main content area, sidebar stays visible) ---------- */
+        <>
+          <header className="mc-cr-detail-header">
+            <button
+              type="button"
+              className="mc-cr-back-btn"
+              data-testid="cr-back-to-inbox-btn"
+              onClick={handleBackToInbox}
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+              <span>{titleText}</span>
+            </button>
+
+            <div className="mc-cr-detail-header-actions">
+              {isDetailActionable && detail && (
+                <>
+                  <button type="button" className="mc-cr-btn" disabled={Boolean(busyAction)} onClick={() => { void handleCheckout(); }}>
+                    <GitBranch size={13} aria-hidden="true" />
+                    <span>{tr("检出分支")}</span>
+                  </button>
+                  <button type="button" className="mc-cr-btn" data-testid="cr-open-review-modal" onClick={() => setReviewOpen(true)}>
+                    <Check size={13} aria-hidden="true" />
+                    <span>
+                      {isEn ? "Submit review" : "提交审查"}
+                      {pendingComments.length > 0 ? ` (${pendingComments.length})` : ""}
+                    </span>
+                  </button>
+                  <button type="button" className="mc-cr-btn" data-primary="true" data-testid="cr-open-merge-modal" onClick={() => setMergeOpen(true)}>
+                    <GitMerge size={13} aria-hidden="true" />
+                    <span>{isEn ? "Merge" : "合并"}</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="mc-icon-btn"
+                aria-label={tr("刷新")}
+                data-testid="cr-refresh-btn"
+                onClick={() => { void handleRefreshAll(); }}
+              >
+                <RefreshCw size={14} className={listLoading || detailLoading ? "animate-spin" : undefined} aria-hidden="true" />
+              </button>
+            </div>
+          </header>
+
+          <div className="mc-cr-detail-body">
+            <main className="mc-cr-main-pane">
+              {detailLoading ? (
+                <p className="mc-cr-muted" role="status">{tr("正在加载 PR 详情...")}</p>
+              ) : detailError ? (
+                <div className="mc-cr-card" data-testid="cr-detail-error">
+                  <div className="mc-cr-reason" data-severity="blocking" role="alert">
+                    <AlertTriangle size={14} aria-hidden="true" />
+                    <span>{detailError}</span>
+                  </div>
+                  <div className="mc-cr-inline-actions">
+                    <button type="button" className="mc-cr-btn" onClick={() => { void loadDetail({ preserveObservedHead: true, resetCurrent: false }); }}>
+                      <RotateCcw size={12} aria-hidden="true" />
+                      <span>{isEn ? "Retry" : "重试加载"}</span>
+                    </button>
+                    {matchingPrRef?.url && (
+                      <button type="button" className="mc-cr-link-btn" onClick={() => handleOpenExternalUrl(matchingPrRef.url!)}>
+                        <ExternalLink size={12} aria-hidden="true" /> {tr("在浏览器中打开")}
                       </button>
                     )}
                   </div>
                 </div>
-              )}
-
-              <div className="mc-cr-chat-feed" data-testid="cr-linked-chat-feed">
-                {loadingLinkedTranscript ? (
-                  <p className="mc-cr-muted" role="status">{isEn ? "Loading linked thread history…" : "正在加载关联对话历史…"}</p>
-                ) : linkedThreadMessages.length === 0 ? (
-                  <p className="mc-cr-muted">
-                    {isEn ? "Ask about this pull request or click Fix on any CI check / comment." : "向智能体询问此 PR 的改动细节，或点击任意失败检查/评论的“修复”按钮一键带入对话。"}
-                  </p>
-                ) : (
-                  linkedThreadMessages.map((msg) => (
-                    <div
-                      key={msg.id}
-                      className="mc-cr-chat-item"
-                      data-role={msg.role}
-                      data-testid={`cr-linked-msg:${msg.role}`}
-                    >
-                      <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 4, display: "flex", justifyContent: "space-between", gap: 6 }}>
-                        <strong>
-                          {msg.role === "user"
-                            ? (isEn ? "You" : "你")
-                            : msg.role === "assistant"
-                              ? "Agent"
-                              : (isEn ? "System" : "系统")}
-                        </strong>
-                        {msg.isStreaming && <span>{isEn ? "Streaming…" : "生成中…"}</span>}
-                        {msg.deliveryStatus === "failed" && <span style={{ color: "var(--color-text-danger-soft-alpha)" }}>{isEn ? "Failed" : "发送失败"}</span>}
-                      </div>
-                      <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-                        {msg.content || (msg.isStreaming ? (isEn ? "Thinking…" : "正在思考…") : "")}
-                      </div>
+              ) : !detail ? (
+                <div className="mc-cr-empty-state" role="status">
+                  <span>{formatMessage({ id: "codeReview.inbox.noOpenOrRecentlyMerged" })}</span>
+                </div>
+              ) : (
+                <>
+                  <div className="mc-cr-detail-head">
+                    <h2>
+                      {provider === "gitlab" ? "!" : "#"}
+                      {detail.number} {detail.title}
+                    </h2>
+                    <div className="mc-cr-detail-meta">
+                      {targetSummary && <span className="mc-cr-badge" data-testid="cr-detail-target-badge">{targetSummary}</span>}
+                      <span>{detail.headRefName} → {detail.baseRefName}</span>
+                      {detail.author?.login && <span>@{detail.author.login}</span>}
+                      {detail.headRefOid && <code data-testid="cr-detail-head-sha">{detail.headRefOid.slice(0, 7)}</code>}
+                      {observedHeadSha && detail.headRefOid && observedHeadSha !== detail.headRefOid && (
+                        <span className="mc-cr-badge" data-tone="danger" data-testid="cr-head-changed-banner">
+                          {isEn
+                            ? `Head updated (${observedHeadSha.slice(0, 7)} → ${detail.headRefOid.slice(0, 7)})`
+                            : `提交已更新（${observedHeadSha.slice(0, 7)} → ${detail.headRefOid.slice(0, 7)}）`}
+                        </span>
+                      )}
+                      {detail.url && (
+                        <button type="button" className="mc-cr-link-btn" onClick={() => handleOpenExternalUrl(detail.url)}>
+                          <ExternalLink size={12} aria-hidden="true" /> {tr("在浏览器中打开")}
+                        </button>
+                      )}
                     </div>
-                  ))
-                )}
+                  </div>
+
+                  {/* Description with inline edit */}
+                  <section className="mc-cr-card">
+                    <div className="mc-cr-section-head">
+                      <h3>{tr("变更说明")}</h3>
+                      {!editingDescription ? (
+                        <button
+                          type="button"
+                          className="mc-cr-btn"
+                          onClick={() => { setDescriptionDraft(detail.body ?? ""); setEditingDescription(true); }}
+                        >
+                          <Pencil size={12} aria-hidden="true" />
+                          <span>{isEn ? "Edit description" : "编辑描述"}</span>
+                        </button>
+                      ) : null}
+                    </div>
+                    {editingDescription ? (
+                      <div style={{ display: "grid", gap: 8 }}>
+                        <textarea
+                          rows={5}
+                          className="mc-cr-mini-input"
+                          style={{ height: "auto", padding: 8 }}
+                          aria-label={isEn ? "Edit PR description" : "编辑 PR 描述"}
+                          value={descriptionDraft}
+                          onChange={(event) => setDescriptionDraft(event.target.value)}
+                        />
+                        <div className="mc-cr-inline-actions">
+                          <button
+                            type="button"
+                            className="mc-cr-btn"
+                            data-primary="true"
+                            disabled={Boolean(busyAction)}
+                            onClick={async () => {
+                              const capturedKey = prKey;
+                              setBusyAction("description");
+                              try {
+                                const res = await updateWorkspacePullRequestDescription(
+                                  workingDirectory,
+                                  detail.number,
+                                  descriptionDraft,
+                                  lockedDetailTarget,
+                                );
+                                if (activePrKeyRef.current !== capturedKey) return;
+                                if (handleMutationOutcome(res, isEn ? "Description updated." : "描述已更新。")) {
+                                  setDetail((prev) => (prev ? { ...prev, body: descriptionDraft } : prev));
+                                  setEditingDescription(false);
+                                }
+                              } finally {
+                                setBusyAction("");
+                              }
+                            }}
+                          >
+                            {tr("保存")}
+                          </button>
+                          <button type="button" className="mc-cr-btn" onClick={() => setEditingDescription(false)}>{tr("取消")}</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <pre className="mc-cr-description-body">{detail.body?.trim() || tr("无描述内容")}</pre>
+                    )}
+                  </section>
+
+                  {/* Changed files with Viewed checkboxes, expandable Diff line picker (FE-021), and comment count badges */}
+                  <section className="mc-cr-card" data-testid="pr-files-section">
+                    <div className="mc-cr-section-head">
+                      <h3>{tr("变更文件")} ({files.length})</h3>
+                      {files.length > 0 && (
+                        <span className="mc-cr-badge" data-testid="pr-viewed-progress">
+                          {viewedCount} / {files.length} {isEn ? "viewed" : "已审阅"}
+                        </span>
+                      )}
+                    </div>
+                    {files.length === 0 ? (
+                      <p className="mc-cr-muted">{isEn ? "No changed files listed." : "暂无变更文件列表。"}</p>
+                    ) : (
+                      <div className="mc-cr-list-stack">
+                        {files.map((file) => {
+                          const isViewed = viewedFiles.includes(file.path);
+                          const fileCommentCount = comments.filter((c) => c.path === file.path).length;
+                          const hunks = parseUnifiedDiffPatch(file.patch);
+                          const isExpanded = Boolean(expandedDiffFiles[file.path]);
+                          return (
+                            <div key={file.path} style={{ display: "grid", gap: 6 }}>
+                              <div className="mc-cr-file-row">
+                                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={isViewed}
+                                    aria-label={isEn ? `Mark ${file.path} viewed` : `标记 ${file.path} 已审阅`}
+                                    onChange={() => handleToggleViewed(file.path)}
+                                  />
+                                  <span>{isEn ? "Viewed" : "已看"}</span>
+                                </label>
+                                {hunks.length > 0 && (
+                                  <button
+                                    type="button"
+                                    className="mc-icon-btn"
+                                    aria-label={isExpanded ? (isEn ? `Hide diff for ${file.path}` : `收起 ${file.path} 差异`) : (isEn ? `Show diff for ${file.path}` : `展开 ${file.path} 差异`)}
+                                    data-testid={`pr-file-toggle-diff:${file.path}`}
+                                    onClick={() => setExpandedDiffFiles((prev) => ({ ...prev, [file.path]: !prev[file.path] }))}
+                                  >
+                                    {isExpanded ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+                                  </button>
+                                )}
+                                <span className="mc-cr-file-path" title={file.path}>{file.path}</span>
+                                <code>+{file.additions ?? 0} / -{file.deletions ?? 0}</code>
+                                {fileCommentCount > 0 && (
+                                  <span className="mc-cr-badge" data-tone="info">{fileCommentCount}</span>
+                                )}
+                                <button
+                                  type="button"
+                                  className="mc-cr-link-btn"
+                                  data-testid={`pr-file-comment:${file.path}`}
+                                  onClick={() => handleSelectFileForComment(file.path)}
+                                >
+                                  {isEn ? "Comment" : "评论"}
+                                </button>
+                              </div>
+
+                              {isExpanded && hunks.length > 0 && (
+                                <div
+                                  data-testid={`pr-file-diff:${file.path}`}
+                                  style={{
+                                    border: "1px solid var(--border-subtle)",
+                                    borderRadius: 8,
+                                    overflow: "auto",
+                                    background: "var(--surface-base)",
+                                    fontFamily: "var(--font-mono)",
+                                    fontSize: 11,
+                                  }}
+                                >
+                                  {hunks.map((hunk, hunkIdx) => (
+                                    <div key={`${file.path}:hunk:${hunkIdx}`}>
+                                      <div style={{ padding: "3px 8px", background: "var(--surface-soft)", color: "var(--text-muted)" }}>
+                                        {hunk.header}
+                                      </div>
+                                      {hunk.lines.map((diffLine, lineIdx) => {
+                                        const selected = newCommentFile === file.path
+                                          && newCommentSubjectType === "line"
+                                          && Number(newCommentLine) === diffLine.line
+                                          && newCommentSide === diffLine.side;
+                                        const rowBg = selected
+                                          ? "var(--accent-soft)"
+                                          : diffLine.kind === "add"
+                                            ? "rgba(46, 160, 67, 0.12)"
+                                            : diffLine.kind === "del"
+                                              ? "rgba(248, 81, 73, 0.12)"
+                                              : "transparent";
+                                        return (
+                                          <div
+                                            key={`${file.path}:${hunkIdx}:${lineIdx}`}
+                                            style={{
+                                              display: "grid",
+                                              gridTemplateColumns: "40px 40px 24px minmax(0, 1fr)",
+                                              alignItems: "center",
+                                              gap: 4,
+                                              padding: "1px 6px",
+                                              background: rowBg,
+                                            }}
+                                          >
+                                            <span style={{ color: "var(--text-muted)", textAlign: "right" }}>{diffLine.oldLine ?? ""}</span>
+                                            <span style={{ color: "var(--text-muted)", textAlign: "right" }}>{diffLine.newLine ?? ""}</span>
+                                            <button
+                                              type="button"
+                                              className="mc-icon-btn"
+                                              data-testid={`pr-diff-line-comment:${file.path}:${diffLine.side}:${diffLine.line}`}
+                                              aria-label={isEn ? `Comment on ${file.path} line ${diffLine.line} (${diffLine.side})` : `在 ${file.path} 第 ${diffLine.line} 行（${diffLine.side}）评论`}
+                                              onClick={() => handleSelectFileForComment(file.path, { line: diffLine.line, side: diffLine.side, subjectType: "line" })}
+                                            >
+                                              <Plus size={11} aria-hidden="true" />
+                                            </button>
+                                            <span style={{ whiteSpace: "pre", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                              {diffLine.kind === "add" ? "+" : diffLine.kind === "del" ? "-" : " "}
+                                              {diffLine.text}
+                                            </span>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Comments collaboration */}
+                  <section className="mc-cr-card" data-testid="pr-comments-section">
+                    <div className="mc-cr-section-head">
+                      <h3>{isEn ? `Comments (${comments.length})` : `审查评论 (${comments.length})`}</h3>
+                      {comments.length > 0 && (
+                        <div className="mc-cr-comment-actions">
+                          <span className="mc-cr-muted" data-testid="pr-comment-nav-counter">
+                            {Math.min(focusedCommentIdx + 1, comments.length)} / {comments.length}
+                          </span>
+                          <button
+                            type="button"
+                            className="mc-icon-btn"
+                            aria-label={isEn ? "Previous comment" : "上一条评论"}
+                            onClick={() => setFocusedCommentIdx((idx) => (idx - 1 + comments.length) % comments.length)}
+                          >
+                            <ChevronLeft size={13} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="mc-icon-btn"
+                            aria-label={isEn ? "Next comment" : "下一条评论"}
+                            onClick={() => setFocusedCommentIdx((idx) => (idx + 1) % comments.length)}
+                          >
+                            <ChevronRight size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {comments.map((comment, idx) => {
+                      const anchorLabel = formatCommentAnchorLabel(comment, isEn);
+                      const commentBusy = busyAction === `edit:${comment.id}` || busyAction === `delete:${comment.id}` || busyAction === `reply:${comment.id}`;
+                      const commentError = commentErrors[comment.id];
+                      return (
+                        <article
+                          key={comment.id}
+                          className="mc-cr-comment-card"
+                          data-testid={`pr-comment-card:${comment.id}`}
+                          data-resolved={comment.resolved ? "true" : "false"}
+                          data-focused={idx === focusedCommentIdx ? "true" : "false"}
+                        >
+                          <div className="mc-cr-comment-head">
+                            <div className="mc-cr-comment-actions">
+                              <strong>@{comment.author}</strong>
+                              <span className="mc-cr-badge" data-tone={comment.pending ? "info" : "muted"}>
+                                {comment.pending
+                                  ? (comment.remotePending
+                                      ? (isEn ? "Pending review (Synced)" : "待提交审查（远端已同步）")
+                                      : (isEn ? "Pending draft (Saved)" : "待提交审查草稿（已持久化）"))
+                                  : comment.source === "gitlab" ? "GitLab" : "GitHub"}
+                              </span>
+                              {anchorLabel && <code data-testid={`pr-comment-anchor:${comment.id}`}>{anchorLabel}</code>}
+                              {comment.resolved && <span className="mc-cr-badge" data-tone="success">{isEn ? "Resolved" : "已解决"}</span>}
+                            </div>
+                            <div className="mc-cr-comment-actions">
+                              <button type="button" className="mc-cr-link-btn" disabled={commentBusy} onClick={() => { void handleToggleResolve(comment); }}>
+                                {comment.resolved ? (isEn ? "Unresolve" : "重新打开") : (isEn ? "Resolve" : "标记已解决")}
+                              </button>
+                              <button
+                                type="button"
+                                className="mc-cr-link-btn"
+                                onClick={() => {
+                                  void sendToLinkedChat(
+                                    `${isEn ? "Address review comment" : "请处理以下审查评论"}${anchorLabel ? ` (${anchorLabel})` : ""}:\n${comment.body}`,
+                                  );
+                                }}
+                              >
+                                {isEn ? "Fix in chat" : "在对话中修复"}
+                              </button>
+                              <button type="button" className="mc-cr-link-btn" disabled={commentBusy} onClick={() => { setReplyingToId(comment.id); setReplyBody(""); }}>
+                                {isEn ? "Reply" : "回复"}
+                              </button>
+                              <button
+                                type="button"
+                                className="mc-icon-btn"
+                                aria-label={isEn ? "Edit comment" : "编辑评论"}
+                                disabled={commentBusy}
+                                onClick={() => { setEditingCommentId(comment.id); setEditingCommentBody(comment.body); }}
+                              >
+                                <Pencil size={12} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                className="mc-icon-btn"
+                                aria-label={isEn ? "Delete comment" : "删除评论"}
+                                disabled={commentBusy}
+                                onClick={() => { void handleDeleteComment(comment); }}
+                              >
+                                <Trash2 size={12} aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {editingCommentId === comment.id ? (
+                            <div style={{ display: "grid", gap: 6 }}>
+                              <textarea
+                                rows={3}
+                                className="mc-cr-mini-input"
+                                style={{ height: "auto", padding: 6 }}
+                                aria-label={isEn ? "Edit comment body" : "编辑评论正文"}
+                                value={editingCommentBody}
+                                onChange={(event) => setEditingCommentBody(event.target.value)}
+                              />
+                              <div className="mc-cr-inline-actions">
+                                <button
+                                  type="button"
+                                  className="mc-cr-btn"
+                                  data-primary="true"
+                                  disabled={!editingCommentBody.trim() || commentBusy}
+                                  onClick={() => { void handleSaveCommentEdit(comment, editingCommentBody); }}
+                                >
+                                  {commentBusy ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : null}
+                                  <span>{tr("保存")}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="mc-cr-btn"
+                                  disabled={commentBusy}
+                                  onClick={() => {
+                                    setEditingCommentId(null);
+                                    setCommentErrors((prev) => {
+                                      const copy = { ...prev };
+                                      delete copy[comment.id];
+                                      return copy;
+                                    });
+                                  }}
+                                >
+                                  {tr("取消")}
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            renderTaskChecklist(
+                              comment.body,
+                              (cbIdx) => {
+                                const updatedBody = toggleTaskCheckbox(comment.body, cbIdx);
+                                void handleSaveCommentEdit(comment, updatedBody);
+                              },
+                              commentBusy,
+                            )
+                          )}
+
+                          {commentError && (
+                            <div className="mc-cr-reason" data-severity="blocking" role="alert" data-testid={`pr-comment-error:${comment.id}`}>
+                              <AlertTriangle size={12} aria-hidden="true" />
+                              <span>{commentError}</span>
+                            </div>
+                          )}
+
+                          <div className="mc-cr-reactions">
+                            {REACTION_EMOJIS.map((emoji) => {
+                              const count = comment.reactions?.[emoji] ?? 0;
+                              return (
+                                <button
+                                  key={emoji}
+                                  type="button"
+                                  className="mc-cr-reaction-chip"
+                                  onClick={() => {
+                                    setComments((prev) => prev.map((c) => {
+                                      if (c.id !== comment.id) return c;
+                                      const next = { ...(c.reactions ?? {}) };
+                                      next[emoji] = (next[emoji] ?? 0) + 1;
+                                      return { ...c, reactions: next };
+                                    }));
+                                  }}
+                                >
+                                  {emoji}{count > 0 ? ` ${count}` : ""}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {(comment.replies ?? []).length > 0 && (
+                            <div style={{ display: "grid", gap: 6, paddingLeft: 12, borderLeft: "2px solid var(--border-subtle)" }}>
+                              {comment.replies!.map((reply) => (
+                                <div key={reply.id} data-testid={`pr-comment-reply:${reply.id}`}>
+                                  <strong>@{reply.author}</strong>: {reply.body}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {replyingToId === comment.id && (
+                            <form
+                              className="mc-cr-mini-form"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                void handleReplySubmit(comment, replyBody);
+                              }}
+                            >
+                              <input
+                                type="text"
+                                autoFocus
+                                aria-label={isEn ? "Reply to comment" : "回复评论"}
+                                placeholder={isEn ? "Write a reply…" : "输入回复内容…"}
+                                value={replyBody}
+                                onChange={(event) => setReplyBody(event.target.value)}
+                              />
+                              <button type="submit" className="mc-cr-btn" data-primary="true" disabled={!replyBody.trim() || commentBusy}>
+                                {commentBusy ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : null}
+                                <span>{isEn ? "Reply" : "回复"}</span>
+                              </button>
+                              <button type="button" className="mc-cr-btn" disabled={commentBusy} onClick={() => { setReplyingToId(null); setReplyBody(""); }}>
+                                {tr("取消")}
+                              </button>
+                            </form>
+                          )}
+                        </article>
+                      );
+                    })}
+
+                    <form style={{ display: "grid", gap: 8 }} onSubmit={(event) => { void handleAddComment(event); }}>
+                      {newCommentFile && (
+                        <div className="mc-cr-inline-actions" data-testid="cr-comment-anchor-bar" style={{ flexWrap: "wrap" }}>
+                          <span className="mc-cr-badge" data-tone="info">{isEn ? "File:" : "针对文件："} {newCommentFile}</span>
+                          <select
+                            aria-label={isEn ? "Comment anchor level" : "评论锚点类型"}
+                            data-testid="cr-comment-subject-select"
+                            className="mc-cr-mini-input"
+                            style={{ width: "auto" }}
+                            value={newCommentSubjectType}
+                            onChange={(event) => {
+                              const next = event.target.value as PullRequestCommentSubjectType;
+                              setNewCommentSubjectType(next);
+                              setNewCommentError("");
+                            }}
+                          >
+                            <option value="line">{isEn ? "Line comment" : "行内评论"}</option>
+                            <option value="file">{isEn ? "File comment" : "文件级评论"}</option>
+                          </select>
+                          {newCommentSubjectType === "line" && (
+                            <>
+                              <input
+                                type="number"
+                                min={1}
+                                step={1}
+                                className="mc-cr-mini-input"
+                                style={{ width: 88 }}
+                                aria-label={isEn ? "Diff line number" : "Diff 行号"}
+                                data-testid="cr-comment-line-input"
+                                placeholder={isEn ? "Line #" : "行号"}
+                                value={newCommentLine}
+                                onChange={(event) => {
+                                  setNewCommentLine(event.target.value);
+                                  setNewCommentError("");
+                                }}
+                              />
+                              <select
+                                aria-label={isEn ? "Diff side" : "Diff 侧"}
+                                data-testid="cr-comment-side-select"
+                                className="mc-cr-mini-input"
+                                style={{ width: "auto" }}
+                                value={newCommentSide}
+                                onChange={(event) => setNewCommentSide(event.target.value as PullRequestDiffSide)}
+                              >
+                                <option value="RIGHT">{isEn ? "RIGHT (new)" : "RIGHT（新代码）"}</option>
+                                <option value="LEFT">{isEn ? "LEFT (old)" : "LEFT（旧代码）"}</option>
+                              </select>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            className="mc-cr-link-btn"
+                            onClick={() => {
+                              setNewCommentFile("");
+                              setNewCommentLine("");
+                              setNewCommentError("");
+                            }}
+                          >
+                            {tr("清除")}
+                          </button>
+                        </div>
+                      )}
+                      <textarea
+                        ref={commentTextareaRef}
+                        rows={3}
+                        className="mc-cr-mini-input"
+                        style={{ height: "auto", padding: 8 }}
+                        aria-label={isEn ? "Add review comment" : "添加审查评论"}
+                        placeholder={isEn ? "Write a review comment… Use @ to mention reviewers or - [ ] for tasks" : "输入审查评论… 支持 @提及审阅人 或 - [ ] 任务清单"}
+                        value={newCommentBody}
+                        onChange={(event) => {
+                          setNewCommentBody(event.target.value);
+                          setNewCommentError("");
+                        }}
+                      />
+                      {newCommentError && (
+                        <div className="mc-cr-reason" data-severity="blocking" role="alert" data-testid="cr-new-comment-error">
+                          <AlertTriangle size={12} aria-hidden="true" />
+                          <span>{newCommentError}</span>
+                        </div>
+                      )}
+                      {filteredMentions.length > 0 && (
+                        <div className="mc-cr-mention-popover" role="listbox" aria-label={isEn ? "Mention user" : "提及用户"}>
+                          {filteredMentions.map((handle) => (
+                            <button
+                              key={handle}
+                              type="button"
+                              role="option"
+                              className="mc-cr-btn"
+                              onClick={() => {
+                                setNewCommentBody((prev) => prev.replace(/@([A-Za-z0-9_-]*)$/, `@${handle} `));
+                              }}
+                            >
+                              @{handle}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="mc-cr-inline-actions">
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "var(--text-xs)", marginRight: "auto" }}>
+                          <input
+                            type="checkbox"
+                            checked={newCommentAsPending}
+                            onChange={(event) => setNewCommentAsPending(event.target.checked)}
+                          />
+                          <span>{isEn ? "Add as pending review comment (Persisted)" : "加入待提交批量审查（持久化保存）"}</span>
+                        </label>
+                        <button type="submit" className="mc-cr-btn" data-primary="true" disabled={!newCommentBody.trim() || Boolean(busyAction)}>
+                          <MessageSquarePlus size={13} aria-hidden="true" />
+                          <span>{newCommentAsPending ? (isEn ? "Add to review" : "添加到审查草稿") : (isEn ? "Post comment" : "直接发表评论")}</span>
+                        </button>
+                      </div>
+                    </form>
+                  </section>
+                </>
+              )}
+            </main>
+
+            <div className="mc-cr-right-pane">
+              <div className="mc-cr-right-tabs" role="tablist" aria-label={isEn ? "Review assistant panel" : "审查右侧面板"}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightMode === "panel"}
+                  className="mc-cr-filter-chip"
+                  onClick={() => setRightMode("panel")}
+                >
+                  {isEn ? "Details & Checks" : "详情与检查"}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightMode === "chat"}
+                  className="mc-cr-filter-chip"
+                  data-testid="cr-linked-chat-tab"
+                  onClick={() => setRightMode("chat")}
+                >
+                  <MessageSquare size={12} aria-hidden="true" /> {formatMessage({ id: "codeReview.linkedChat.title" })}
+                </button>
               </div>
 
-              <form
-                className="mc-cr-chat-composer"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const currentPrompt = chatInput.trim();
-                  if (!currentPrompt || chatSubmitting) return;
-                  void sendToLinkedChat(currentPrompt).then((ok) => {
-                    if (ok) setChatInput("");
-                  });
-                }}
-              >
-                <textarea
-                  rows={3}
-                  aria-label={isEn ? "Ask about this pull request" : "询问此 Pull Request"}
-                  placeholder={isEn ? "Ask about this pull request…" : "询问此 Pull Request 的相关问题…"}
-                  value={chatInput}
-                  onChange={(event) => setChatInput(event.target.value)}
+              {rightMode === "panel" && isDetailActionable && detail ? (
+                <PullRequestSidePanel
+                  detail={detail}
+                  associatedThreads={associatedThreads}
+                  busyAction={busyAction}
+                  onFixCheck={handleFixCheck}
+                  onFixAllChecks={handleFixAllChecks}
+                  onOpenCheckUrl={handleOpenExternalUrl}
+                  onOpenThread={(conversationId) => {
+                    setLinkedThreadId(conversationId);
+                    if (prKey) writeLinkedReviewThreadId(prKey, conversationId);
+                    void useAppStore.getState().requestConversationSwitch(conversationId);
+                    handleClose();
+                  }}
+                  onUpdateState={async (action) => {
+                    const capturedKey = prKey;
+                    setBusyAction("state");
+                    try {
+                      const res = await updateWorkspacePullRequestState(workingDirectory, detail.number, action, lockedDetailTarget);
+                      if (activePrKeyRef.current !== capturedKey) return;
+                      if (handleMutationOutcome(res, isEn ? "Status updated." : "状态已更新。")) {
+                        setDetail((prev) => prev ? {
+                          ...prev,
+                          isDraft: action === "draft" ? true : action === "ready" ? false : prev.isDraft,
+                          state: action === "close" ? "CLOSED" : action === "reopen" ? "OPEN" : prev.state,
+                        } : prev);
+                      }
+                    } finally {
+                      setBusyAction("");
+                    }
+                  }}
+                  onAddReviewer={async (login) => {
+                    const capturedKey = prKey;
+                    setBusyAction("reviewers");
+                    try {
+                      const res = await updateWorkspacePullRequestReviewers(workingDirectory, detail.number, { add: [login] }, lockedDetailTarget);
+                      if (activePrKeyRef.current !== capturedKey) return;
+                      if (handleMutationOutcome(res, isEn ? `Requested review from @${login}` : `已请求 @${login} 审阅`)) {
+                        setDetail((prev) => prev ? {
+                          ...prev,
+                          reviewRequests: [...(prev.reviewRequests ?? []), { login }],
+                        } : prev);
+                      }
+                    } finally {
+                      setBusyAction("");
+                    }
+                  }}
+                  onRemoveReviewer={async (login) => {
+                    const capturedKey = prKey;
+                    setBusyAction("reviewers");
+                    try {
+                      const res = await updateWorkspacePullRequestReviewers(workingDirectory, detail.number, { remove: [login] }, lockedDetailTarget);
+                      if (activePrKeyRef.current !== capturedKey) return;
+                      if (handleMutationOutcome(res, isEn ? `Removed reviewer @${login}` : `已移除审阅人 @${login}`)) {
+                        setDetail((prev) => prev ? {
+                          ...prev,
+                          reviewRequests: (prev.reviewRequests ?? []).filter((r) => (r.login || r.name) !== login),
+                        } : prev);
+                      }
+                    } finally {
+                      setBusyAction("");
+                    }
+                  }}
+                  onAddLabel={async (label) => {
+                    const capturedKey = prKey;
+                    setBusyAction("labels");
+                    try {
+                      const res = await updateWorkspacePullRequestLabels(workingDirectory, detail.number, { add: [label] }, lockedDetailTarget);
+                      if (activePrKeyRef.current !== capturedKey) return;
+                      if (handleMutationOutcome(res, isEn ? `Added label "${label}"` : `已添加标签 “${label}”`)) {
+                        setDetail((prev) => prev ? {
+                          ...prev,
+                          labels: [...(prev.labels ?? []), { name: label }],
+                        } : prev);
+                      }
+                    } finally {
+                      setBusyAction("");
+                    }
+                  }}
+                  onRemoveLabel={async (label) => {
+                    const capturedKey = prKey;
+                    setBusyAction("labels");
+                    try {
+                      const res = await updateWorkspacePullRequestLabels(workingDirectory, detail.number, { remove: [label] }, lockedDetailTarget);
+                      if (activePrKeyRef.current !== capturedKey) return;
+                      if (handleMutationOutcome(res, isEn ? `Removed label "${label}"` : `已移除标签 “${label}”`)) {
+                        setDetail((prev) => prev ? {
+                          ...prev,
+                          labels: (prev.labels ?? []).filter((item) => item.name !== label),
+                        } : prev);
+                      }
+                    } finally {
+                      setBusyAction("");
+                    }
+                  }}
                 />
-                <div className="mc-cr-inline-actions" style={{ justifyContent: "flex-end" }}>
-                  <button type="submit" className="mc-cr-btn" data-primary="true" disabled={!chatInput.trim() || chatSubmitting}>
-                    {chatSubmitting ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : <Send size={12} aria-hidden="true" />}
-                    <span>{isEn ? "Send to chat" : "发送到对话"}</span>
-                  </button>
-                </div>
-              </form>
-            </section>
-          )}
-        </div>
-      </div>
+              ) : (
+                <section className="mc-cr-linked-chat" data-testid="cr-linked-chat-panel" aria-label={formatMessage({ id: "codeReview.linkedChat.title" })}>
+                  <div className="mc-cr-section-head">
+                    <strong style={{ fontSize: "var(--text-xs)" }}>{prContextHeader}</strong>
+                    {linkedThreadStreaming && (
+                      <span className="mc-cr-badge" data-tone="info" data-testid="cr-linked-chat-streaming">
+                        <LoaderCircle size={11} className="animate-spin" aria-hidden="true" />
+                        <span>{isEn ? "Running" : "执行中"}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mc-cr-inline-actions" style={{ flexWrap: "wrap" }}>
+                    {linkedThreadId ? (
+                      <>
+                        <span className="mc-cr-badge" data-testid="cr-linked-thread-badge" title={linkedThreadId}>
+                          {linkedThreadMeta?.title || linkedThreadId}
+                        </span>
+                        <button
+                          type="button"
+                          className="mc-cr-link-btn"
+                          data-testid="cr-linked-thread-open-main"
+                          onClick={() => {
+                            void useAppStore.getState().requestConversationSwitch(linkedThreadId);
+                            handleClose();
+                          }}
+                        >
+                          {isEn ? "Open full thread" : "进入完整对话"}
+                        </button>
+                      </>
+                    ) : (
+                      <span className="mc-cr-muted" style={{ fontSize: "var(--text-xs)" }}>
+                        {isEn ? "Sending will start a dedicated review thread." : "发送后将自动创建并绑定专属审查对话。"}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mc-cr-inline-actions">
+                    <button
+                      type="button"
+                      className="mc-cr-btn"
+                      disabled={chatSubmitting}
+                      onClick={() => {
+                        void sendToLinkedChat(
+                          isEn
+                            ? "Summarize the key risks, edge cases, and test gaps in this pull request."
+                            : "总结此 Pull Request 的主要风险、边界条件与测试缺口。",
+                        );
+                      }}
+                    >
+                      <Sparkles size={12} aria-hidden="true" />
+                      <span>{isEn ? "Summarize risks" : "总结风险"}</span>
+                    </button>
+                  </div>
+
+                  {chatError && (
+                    <div className="mc-cr-reason" data-severity="blocking" role="alert" data-testid="cr-linked-chat-error">
+                      <div style={{ display: "grid", gap: 6 }}>
+                        <span>{chatError}</span>
+                        {lastFailedPrompt && (
+                          <button
+                            type="button"
+                            className="mc-cr-btn"
+                            data-testid="cr-linked-chat-retry"
+                            disabled={chatSubmitting}
+                            onClick={() => { void sendToLinkedChat(lastFailedPrompt); }}
+                          >
+                            <RotateCcw size={12} aria-hidden="true" />
+                            <span>{isEn ? "Retry send" : "重试发送"}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="mc-cr-chat-feed" data-testid="cr-linked-chat-feed">
+                    {loadingLinkedTranscript ? (
+                      <p className="mc-cr-muted" role="status">{isEn ? "Loading linked thread history…" : "正在加载关联对话历史…"}</p>
+                    ) : linkedThreadMessages.length === 0 ? (
+                      <p className="mc-cr-muted">
+                        {isEn ? "Ask about this pull request or click Fix on any CI check / comment." : "向智能体询问此 PR 的改动细节，或点击任意失败检查/评论的“修复”按钮一键带入对话。"}
+                      </p>
+                    ) : (
+                      linkedThreadMessages.map((msg) => (
+                        <div
+                          key={msg.id}
+                          className="mc-cr-chat-item"
+                          data-role={msg.role}
+                          data-testid={`cr-linked-msg:${msg.role}`}
+                        >
+                          <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 4, display: "flex", justifyContent: "space-between", gap: 6 }}>
+                            <strong>
+                              {msg.role === "user"
+                                ? (isEn ? "You" : "你")
+                                : msg.role === "assistant"
+                                  ? "Agent"
+                                  : (isEn ? "System" : "系统")}
+                            </strong>
+                            {msg.isStreaming && <span>{isEn ? "Streaming…" : "生成中…"}</span>}
+                            {msg.deliveryStatus === "failed" && <span style={{ color: "var(--color-text-danger-soft-alpha)" }}>{isEn ? "Failed" : "发送失败"}</span>}
+                          </div>
+                          <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                            {msg.content || (msg.isStreaming ? (isEn ? "Thinking…" : "正在思考…") : "")}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <form
+                    className="mc-cr-chat-composer"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const currentPrompt = chatInput.trim();
+                      if (!currentPrompt || chatSubmitting) return;
+                      void sendToLinkedChat(currentPrompt).then((ok) => {
+                        if (ok) setChatInput("");
+                      });
+                    }}
+                  >
+                    <textarea
+                      rows={3}
+                      aria-label={isEn ? "Ask about this pull request" : "询问此 Pull Request"}
+                      placeholder={isEn ? "Ask about this pull request…" : "询问此 Pull Request 的相关问题…"}
+                      value={chatInput}
+                      onChange={(event) => setChatInput(event.target.value)}
+                    />
+                    <div className="mc-cr-inline-actions" style={{ justifyContent: "flex-end" }}>
+                      <button type="submit" className="mc-cr-btn" data-primary="true" disabled={!chatInput.trim() || chatSubmitting}>
+                        {chatSubmitting ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : <Send size={12} aria-hidden="true" />}
+                        <span>{isEn ? "Send to chat" : "发送到对话"}</span>
+                      </button>
+                    </div>
+                  </form>
+                </section>
+              )}
+            </div>
+          </div>
+        </>
+      )}
 
       {isDetailActionable && detail && (
         <>
@@ -2662,7 +3352,6 @@ export function CodeReviewPage({
                 setPendingReviewNodeId(null);
                 setReviewSummary("");
                 pushToast(isEn ? "Review submitted." : "审查已提交。", "success", 4000);
-                // Re-read authoritative remote detail so published anchors/reviews match remote truth.
                 void loadDetail({ preserveObservedHead: false, resetCurrent: false });
               }
               return res;

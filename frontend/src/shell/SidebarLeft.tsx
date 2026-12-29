@@ -5,7 +5,7 @@ import { FloatingSidebarContext, useFloatingSidebar, useFloatingSidebarMotion } 
 import { AppearanceDisclosureDown } from "../lib/appearance-disclosure-source-icons";
 import { ActivityFilter, ActivityFilterBadge, Plugin } from "../lib/codex-source-icons";
 import { Check, GitPullRequest, Layers, Pin, Search, Settings, X } from "../lib/icons";
-import { openCodeReview, useCodeReviewRoute } from "../lib/code-review-navigation";
+import { closeCodeReview, openCodeReview, useCodeReviewRoute } from "../lib/code-review-navigation";
 import { CustomizePluginsIcon, CustomizeSkillsIcon } from "../lib/customize-source-icons";
 import { useAppStore } from "../stores";
 import { readLS, writeLS } from "../stores/shared-helpers";
@@ -45,6 +45,7 @@ const ACTIVITY_VIEW_KEY = "minicode.sidebar.activityView";
 
 export function selectWorkbenchAppMode(mode: "cowork" | "code"): void {
   closeAutomations();
+  closeCodeReview();
   useAppStore.setState({
     modelsOpen: false,
     skillsMarketplaceOpen: false,
@@ -160,7 +161,7 @@ export const SidebarLeft = ({
   const modeTrigger = useRef<HTMLButtonElement>(null);
   const settingsOpen = useAppStore(state => state.settingsOpen || state.modelsOpen);
   const reducedMotion = useAppStore(state => state.reducedMotion);
-  const allowFloating = !embedded && !settingsOpen && !reviewOpen && appMode !== "code";
+  const allowFloating = !embedded && !settingsOpen && appMode !== "code";
   const { sidebarRef, isOpen: pinned, contentTotalWidth, resizeHandleProps } = useLeftSidebarResize({ embedded, floating: allowFloating });
   const hover = useFloatingSidebar(allowFloating && !pinned, contentTotalWidth, resizeHandleProps.isResizing);
   const floating = useFloatingSidebarMotion(sidebarRef, hover.open, allowFloating && !pinned, reducedMotion);
@@ -188,6 +189,7 @@ export const SidebarLeft = ({
   };
   const leaveMarketplace = useCallback(() => {
     closeAutomations();
+    closeCodeReview();
     useAppStore.setState({ modelsOpen: false, skillsMarketplaceOpen: false, skillsMarketplaceReturnTarget: "app", skillsMarketplaceReturnSettingsTab: null, projectsOpen: false });
   }, []);
   const navigateToContent = useCallback(() => {
@@ -199,7 +201,21 @@ export const SidebarLeft = ({
     onNavigate?.();
   }, [onNavigate]);
 
-  const openAutomationsPanel = () => navigate(() => visitNavigationRoot("automations"));
+  const openAutomationsPanel = () => navigate(() => {
+    closeCodeReview();
+    visitNavigationRoot("automations");
+  });
+  const openCodeReviewPanel = () => navigate(() => {
+    closeAutomations();
+    useAppStore.setState({
+      modelsOpen: false,
+      skillsMarketplaceOpen: false,
+      skillsMarketplaceReturnTarget: "app",
+      skillsMarketplaceReturnSettingsTab: null,
+      projectsOpen: false,
+    });
+    openCodeReview();
+  });
   const showAutomationsMenu = (anchor: HTMLButtonElement, x: number, y: number) => {
     setProfileMenu(null);
     setPinnedAppMenu(null);
@@ -288,7 +304,7 @@ export const SidebarLeft = ({
           label={formatMessage({ id: "sidebarElectron.codeReviewRouteNavLink" })}
           active={reviewOpen}
           fadeLabel
-          onClick={() => navigate(openCodeReview)}
+          onClick={openCodeReviewPanel}
         />}
         {appMode === "code" && <SidebarAction
           icon={<SidebarScheduledIcon />}
@@ -319,9 +335,9 @@ export const SidebarLeft = ({
             ]}
           />
         )}
-        <SidebarAction fadeLabel icon={<SidebarPluginsIcon />} label={formatMessage({ id: "sidebarElectron.skillsAppsRouteNavLink" })} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />
+        <SidebarAction fadeLabel icon={<SidebarPluginsIcon />} label={formatMessage({ id: "sidebarElectron.skillsAppsRouteNavLink" })} active={skillsMarketplaceOpen} onClick={() => navigate(() => { closeCodeReview(); visitNavigationRoot("plugins"); })} />
         <div className="mc-sidebar-project-destination">
-          {(appMode === "code" || projectNavigationVisible) && <SidebarAction icon={<SidebarProjectsIcon />} label={formatMessage({ id: "sidebarElectron.projectsNavLink" })} active={projectsOpen} onClick={() => navigate(() => visitNavigationRoot("projects"))} />}
+          {(appMode === "code" || projectNavigationVisible) && <SidebarAction icon={<SidebarProjectsIcon />} label={formatMessage({ id: "sidebarElectron.projectsNavLink" })} active={projectsOpen} onClick={() => navigate(() => { closeCodeReview(); visitNavigationRoot("projects"); })} />}
           <span ref={setProjectActionsHost} className="mc-sidebar-project-actions" />
         </div>
         {appMode === "cowork" && isOpen && !skillsMarketplaceOpen && <SidebarMoreMenu

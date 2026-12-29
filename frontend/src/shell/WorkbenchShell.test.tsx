@@ -68,6 +68,11 @@ vi.mock("../panels/BrowserPanel", () => ({
 vi.mock("../overlays/SkillsMarketplace", () => ({ SkillsMarketplace: () => <main>Extensions page</main> }));
 vi.mock("./ProjectsPage", () => ({ ProjectsPage: () => <main>Projects page</main> }));
 vi.mock("../overlays/ScheduledTasksPage", () => ({ ScheduledTasksPage: () => <main>Scheduled page<textarea aria-label="Scheduled task draft" /></main> }));
+vi.mock("../overlays/CodeReviewPage", () => ({
+  CodeReviewPage: ({ route }: { route: { open: boolean } }) => (
+    <section data-testid="code-review-page" data-open={String(route.open)}>Code Review page</section>
+  ),
+}));
 vi.mock("../chat/ChatPane", () => ({ ChatPane: () => <main>Chat</main> }));
 vi.mock("../overlays/GeneralTab", () => ({ GeneralTab: () => <div>General settings content</div> }));
 vi.mock("../protocol/api", async original => ({ ...await original<typeof import("../protocol/api")>(), fetchLLMSettings: vi.fn(async () => ({ provider: "custom", custom: {} })) }));
@@ -79,6 +84,7 @@ import { WorkbenchShell } from "./WorkbenchShell";
 import { publishWorkbenchEditorStatus } from "./workbench-status-store";
 import { SettingsCenter } from "../overlays/SettingsCenter";
 import { closeAutomations, getAutomationsPageState, openAutomations } from "../lib/automations-navigation";
+import { closeCodeReview, getCodeReviewRoute, openCodeReview } from "../lib/code-review-navigation";
 
 const leftSidebar = () => document.querySelector<HTMLElement>(".mc-sidebar-left");
 const chooseMode = (name: "代码" | "协作") => {
@@ -129,6 +135,7 @@ describe("WorkbenchShell narrow navigation", () => {
   beforeEach(() => {
     sourceWorkbenchRenders.mockClear();
     closeAutomations();
+    closeCodeReview();
     runtimeState = { runtimeToken: "test-token" };
     nativeDesktop = null;
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -1258,6 +1265,56 @@ describe("WorkbenchShell narrow navigation", () => {
     fireEvent.change(nameInput, { target: { value: "x".repeat(85) } });
     expect(screen.getByTestId("project-name-too-long")).toBeTruthy();
     expect(screen.getByRole("button", { name: "保存", exact: true })).toHaveProperty("disabled", true);
+  });
+
+  it("mounts CodeReviewPage inside workbench-stage with sidebar visible and closes it on sidebar navigation", async () => {
+    useMiniCodeShell();
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    useAppStore.setState({ isConnected: true, leftSidebarWidth: 280 });
+    try {
+      render(<WorkbenchShell />);
+      await act(async () => { openCodeReview(); });
+
+      const reviewPage = await screen.findByTestId("code-review-page");
+      const stage = document.querySelector<HTMLElement>(".workbench-stage")!;
+      expect(stage.contains(reviewPage)).toBe(true);
+      expect(reviewPage.getAttribute("data-open")).toBe("true");
+
+      const sidebar = leftSidebar()!;
+      expect(sidebar.getAttribute("aria-hidden")).toBe("false");
+      const reviewNavBtn = within(sidebar).getByRole("button", { name: "代码审查", exact: true });
+      expect(reviewNavBtn.getAttribute("aria-current")).toBe("page");
+
+      // Right sidebar is hidden when Code Review is open.
+      expect(screen.getByTestId("right-sidebar").getAttribute("data-visible")).toBe("false");
+
+      // Navigating to Plugins cleanly closes Code Review.
+      fireEvent.click(within(sidebar).getByRole("button", { name: "插件", exact: true }));
+      expect(getCodeReviewRoute().open).toBe(false);
+
+      // Return from Plugins catalog back to threads navigation and reopen Code Review via sidebar button.
+      fireEvent.click(within(sidebar).getByRole("button", { name: "返回应用", exact: true }));
+      fireEvent.click(within(sidebar).getByRole("button", { name: "代码审查", exact: true }));
+      expect(getCodeReviewRoute().open).toBe(true);
+
+      // Navigating to New chat cleanly closes Code Review.
+      fireEvent.click(within(sidebar).getByRole("button", { name: "新聊天", exact: true }));
+      expect(getCodeReviewRoute().open).toBe(false);
+
+      // Reopen Code Review and click a conversation row -> cleanly closes Code Review.
+      fireEvent.click(within(sidebar).getByRole("button", { name: "代码审查", exact: true }));
+      expect(getCodeReviewRoute().open).toBe(true);
+      fireEvent.click(within(sidebar).getByRole("button", { name: /Test/ }));
+      expect(getCodeReviewRoute().open).toBe(false);
+
+      // Reopen Code Review and allow floating sidebar when collapsed.
+      act(() => { useAppStore.setState({ leftSidebarWidth: 0 }); });
+      await act(async () => { openCodeReview(); });
+      expect(getCodeReviewRoute().open).toBe(true);
+      expect(leftSidebar()).toBeTruthy();
+    } finally {
+      act(closeCodeReview);
+    }
   });
 
 });
