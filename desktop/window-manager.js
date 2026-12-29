@@ -40,6 +40,15 @@ function windowButtonPosition(zoomFactor) {
   return { x: 16, y: Math.round((headerHeight * zoomFactor - 14) / 2) };
 }
 
+// Codex 49173 early-bootstrap-601-25fd1694ab86a9a9.js, detached / ezC / ezI.
+function detachedTitleBarOverlay(zoomFactor) {
+  return {
+    color: "#00000000",
+    symbolColor: require("electron").nativeTheme?.shouldUseDarkColors ? "#ffffff" : "#1f1f1f",
+    height: Math.round(WINDOW_GEOMETRY_TOKENS.windowsTitleBarHeight * zoomFactor),
+  };
+}
+
 // Original VS Code getMacOSWindowControlsPosition, MIT; see
 // NOTICE.source-vscode-workbench-chrome. Only the source Code row uses it.
 function getMacOSWindowControlsPosition(height, osVersion, horizontalInset) {
@@ -586,6 +595,7 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     && !conversationId && !initialSettingsTarget && !initialWorkspaceRoot && initialCodeWorkspace === undefined);
   const initialBackdrop = initialWindowBackdropOptions();
   const isCompactHeader = Boolean(popout || detached);
+  const detachedBrowser = detached && detachedKind === "browser";
   const mainWindow = new BrowserWindow({
     x: savedWindowState.x,
     y: savedWindowState.y,
@@ -596,7 +606,11 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     resizable: true,
     maximizable: true,
     show: false,
-    ...(process.platform === "darwin"
+    ...(detachedBrowser
+      ? process.platform === "darwin"
+        ? { titleBarStyle: "hiddenInset", titleBarOverlay: true, trafficLightPosition: windowButtonPosition(1, 44) }
+        : { titleBarStyle: "hidden", titleBarOverlay: detachedTitleBarOverlay(1) }
+      : process.platform === "darwin"
       ? { titleBarStyle: "hiddenInset", trafficLightPosition: windowButtonPosition(1, isCompactHeader ? 44 : 46), acceptFirstMouse: true }
       : { frame: false }),
     autoHideMenuBar: true,
@@ -855,6 +869,18 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
   mainWindow.on("enter-full-screen", publishState);
   mainWindow.on("leave-full-screen", publishState);
   mainWindow.webContents.on("zoom-changed", publishState);
+  if (detachedBrowser) {
+    mainWindow.on("always-on-top-changed", publishState);
+    if (process.platform !== "darwin") {
+      const { nativeTheme } = require("electron");
+      const updateOverlay = () => {
+        if (!mainWindow.isDestroyed()) mainWindow.setTitleBarOverlay(detachedTitleBarOverlay(mainWindow.webContents.getZoomFactor()));
+      };
+      mainWindow.webContents.on("zoom-changed", updateOverlay);
+      nativeTheme?.on("updated", updateOverlay);
+      mainWindow.once("closed", () => nativeTheme?.off("updated", updateOverlay));
+    }
+  }
 
   mainWindow.webContents.on("will-navigate", (event, url) => {
     if (isTrustedRendererUrl(target, url)) return;
@@ -918,9 +944,10 @@ function publishWindowState(win) {
   const state = getWindowState(win);
   const record = typeof mainWindows !== "undefined" && win?.webContents ? mainWindows.get(win.webContents) : null;
   if (process.platform === "darwin") {
+    const zoom = record?.detached && record.detachedKind === "browser" ? Math.min(1, state.zoomFactor) : state.zoomFactor;
     win.setWindowButtonPosition(record?.sourceTitlebarHeight
       ? getMacOSWindowControlsPosition(record.sourceTitlebarHeight, os.release(), 16)
-      : windowButtonPosition(state.zoomFactor, (record?.popout || record?.detached) ? 44 : 46));
+      : windowButtonPosition(zoom, (record?.popout || record?.detached) ? 44 : 46));
   }
   win.webContents.send("minicode:window:state", state);
 }

@@ -25,6 +25,9 @@
   user-select: none;
   -webkit-app-region: drag;
 }
+.mc-detached-titlebar[data-window-controls-right] {
+  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px);
+}
 .mc-detached-page-title { flex: 1; min-width: 0; }
 .mc-detached-titlebar :is(.mc-detached-page-title, [role="status"], button > span) {
   overflow: hidden;

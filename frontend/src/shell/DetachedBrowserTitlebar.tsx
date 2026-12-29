@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { ThreadBubbleIcon } from "../components/ThreadBubbleIcon";
 import { Tip } from "../components/Tooltip";
 import { getMacTitlebarInset, isMacDesktop } from "../desktop/platform";
@@ -11,6 +11,14 @@ import { PinWindowIcon, RestoreWindowIcon } from "./DetachedWindowIcons";
 import "./DetachedBrowserTitlebar.css";
 
 type Action = "focus" | "pin" | "restore";
+
+const controlsOverlay = () => (navigator as Navigator & { windowControlsOverlay?: EventTarget & { visible: boolean } }).windowControlsOverlay;
+const hasOverlay = () => controlsOverlay()?.visible === true;
+function watchOverlay(notify: () => void) {
+  const overlay = controlsOverlay();
+  overlay?.addEventListener("geometrychange", notify);
+  return () => overlay?.removeEventListener("geometrychange", notify);
+}
 
 // Codex 26.1218.102019, 860372.ef7d37dcc3.js F/H and 509236 DWFW.P.
 export function DetachedBrowserTitlebar({ title, restore }: { title: string; restore?: () => Promise<boolean> }) {
@@ -71,6 +79,7 @@ export function DetachedBrowserTitlebar({ title, restore }: { title: string; res
   const restoreLabel = english ? "Restore to main window" : "还原到主窗口";
   const platform = desktop()?.platformInfo?.platform;
   const mac = isMacDesktop();
+  const overlay = useSyncExternalStore(watchOverlay, hasOverlay, () => false);
   const actions = <>
     {state.isAlwaysOnTop != null && typeof desktop()?.windowControls.setAlwaysOnTop === "function" && (
       <Tip side="bottom" content={pinned ? unpin : pin}>
@@ -90,6 +99,7 @@ export function DetachedBrowserTitlebar({ title, restore }: { title: string; res
   const inset = mac ? getMacTitlebarInset(navigator.userAgent, state.isFullScreen) / (state.zoomFactor || 1) : 0;
   return (
     <header className="mc-detached-titlebar" data-window-titlebar="true" dir="ltr"
+      data-window-controls-right={overlay && !mac || undefined}
       style={{ "--detached-window-inset": `${inset}px` } as CSSProperties}>
       {platform === "win32" && actions}
       <span className="mc-detached-page-title" title={title}>{title}</span>
@@ -102,7 +112,7 @@ export function DetachedBrowserTitlebar({ title, restore }: { title: string; res
         </button>
       </Tip>
       {platform !== "win32" && actions}
-      {!mac && <DesktopWindowControls windowMaximized={state.isMaximized} />}
+      {!mac && !overlay && <DesktopWindowControls windowMaximized={state.isMaximized} />}
     </header>
   );
 }
