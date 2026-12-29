@@ -282,6 +282,32 @@ function getStatus() {
   return { codeSigned, ...lastStatus };
 }
 
+// Transport messages and stacks can contain signed URLs, headers and response
+// bodies. Only bounded diagnostics may reach logs, IPC or update-health.json.
+const updateErrorCodes = new Set([
+  "ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "ETIMEDOUT", "ENOSPC", "EACCES", "EPERM",
+  "ERR_CHECKSUM_MISMATCH", "ERR_UPDATER_INVALID_SIGNATURE", "ERR_UPDATER_INVALID_VERSION",
+  "ERR_UPDATER_INVALID_CHANNEL", "ERR_UPDATER_WEB_INSTALLER_DISABLED",
+]);
+function reportUpdateFailure(error, operation, since = statusSequence) {
+  // AppUpdater typically emits an error and then rejects the same operation.
+  if (statusSequence > since && lastStatus.message && (lastStatus.status === "error" || lastStatus.status === "ready")) {
+    return new Error(lastStatus.message);
+  }
+  const http = error?.statusCode;
+  const code = error?.code;
+  const reason = Number.isInteger(http) && http >= 400 && http < 600
+    ? `HTTP ${http}` : updateErrorCodes.has(code) ? code : "";
+  const message = operation === "installation" && error?.message === "No update filepath provided, can't quit and install"
+    ? "No update filepath provided, can't quit and install"
+    : `Update ${operation} failed${reason ? " (" + reason + ")" : ""}.`;
+  appendDesktopLog(`[updater] ${message}`);
+  if (installInFlight && updateHealth.status === "installing") recordInstallFailure(message);
+  const readyVersion = downloadedUpdateVersion();
+  emit(readyVersion ? "ready" : "error", { ...(readyVersion ? { version: readyVersion } : {}), message });
+  return new Error(message);
+}
+
 function downloadedUpdateVersion() {
   return downloadConfirmed && updateHealth.status === "downloaded"
     ? String(updateHealth.pending_version || "").trim()
@@ -291,10 +317,15 @@ function downloadedUpdateVersion() {
 function validatedFeedUrl(rawFeedUrl) {
   const feedUrl = String(rawFeedUrl || "").trim();
   if (!feedUrl) return "";
-  const parsed = new URL(feedUrl);
+  let parsed;
+  try {
+    parsed = new URL(feedUrl);
+  } catch {
+    throw new Error("Invalid update feed URL.");
+  }
   const allowInsecure = process.env.MINICODE_ALLOW_INSECURE_UPDATE_FEED === "1";
   const isLoopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsed.hostname.toLowerCase());
-  if (parsed.protocol !== "https:" && !(allowInsecure && isLoopback)) {
+  if (parsed.protocol !== "https:" && !(allowInsecure && isLoopback && parsed.protocol === "http:")) {
     throw new Error("Update feed must use HTTPS; insecure feeds are limited to explicit loopback testing.");
   }
   if (parsed.username || parsed.password) {
@@ -305,9 +336,10 @@ function validatedFeedUrl(rawFeedUrl) {
     .map((host) => host.trim().toLowerCase())
     .filter(Boolean);
   if (allowedHosts.length > 0 && !allowedHosts.includes(parsed.hostname.toLowerCase())) {
-    throw new Error(`Update feed host is not allowlisted: ${parsed.hostname}`);
+    throw new Error("Update feed host is not allowlisted.");
   }
-  return parsed.toString().replace(/\/$/, "");
+  // A trailing slash in a signed query belongs to the credential, not the path.
+  return parsed.search || parsed.hash ? parsed.toString() : parsed.toString().replace(/\/$/, "");
 }
 
 function readHealthState(filePath) {
@@ -829,6 +861,8 @@ async function init({ app, powerMonitor = null, getMainWindows: nextGetMainWindo
   }
   try {
     ({ autoUpdater } = require("electron-updater"));
+    // electron-updater otherwise logs the complete download URL and error stack.
+    autoUpdater.logger = null;
     autoUpdater.autoDownload = autoDownloadEnabled();
     autoUpdater.autoInstallOnAppQuit = false;
     if (!codeSigned) {
@@ -840,7 +874,7 @@ async function init({ app, powerMonitor = null, getMainWindows: nextGetMainWindo
     }
     if (feedUrl) {
       autoUpdater.setFeedURL({ provider: "generic", url: feedUrl });
-      appendDesktopLog(`[updater] using validated runtime feed override: ${feedUrl}`);
+      appendDesktopLog("[updater] using validated runtime feed override");
     } else {
       appendDesktopLog("[updater] using bundled signed release feed configuration");
     }
@@ -868,13 +902,8 @@ async function init({ app, powerMonitor = null, getMainWindows: nextGetMainWindo
       emit("ready", { version: info.version });
     });
     autoUpdater.on("error", (error) => {
-      appendDesktopLog(`[updater] ${error.message}`);
-      if (installInFlight && updateHealth.status === "installing") recordInstallFailure(error);
-      const readyVersion = downloadedUpdateVersion();
-      emit(readyVersion ? "ready" : "error", {
-        ...(readyVersion ? { version: readyVersion } : {}),
-        message: error.message,
-      });
+      const operation = installInFlight ? "installation" : lastStatus.status === "downloading" ? "download" : "check";
+      reportUpdateFailure(error, operation);
     });
 
     if (bootHealth.status === "rolled_back") {
@@ -888,20 +917,17 @@ async function init({ app, powerMonitor = null, getMainWindows: nextGetMainWindo
       return false;
     }
 
+    // check() reports failures for both interactive and scheduled requests.
+    const checkInBackground = () => { void check().catch(() => {}); };
     initialCheckTimer = setTimeout(() => {
       initialCheckTimer = null;
-      void check().catch((error) => {
-        appendDesktopLog(`[updater] automatic check failed: ${error.message}`);
-        emit("error", { message: error.message });
-      });
+      checkInBackground();
     }, 15000);
     initialCheckTimer?.unref?.();
     if (typeof setInterval === "function" && Number.isFinite(checkIntervalMs) && checkIntervalMs > 0) {
       periodicCheckTimer = setInterval(() => {
         if (installInFlight || downloadedUpdateVersion()) return;
-        void check().catch((error) => {
-          appendDesktopLog(`[updater] periodic check failed: ${error.message}`);
-        });
+        checkInBackground();
       }, checkIntervalMs);
       periodicCheckTimer?.unref?.();
     }
@@ -919,8 +945,9 @@ async function init({ app, powerMonitor = null, getMainWindows: nextGetMainWindo
     });
     idleUpdateInstaller.start();
   } catch (error) {
-    appendDesktopLog(`[updater] failed to initialize: ${error.message}`);
-    emit("error", { message: error.message });
+    dispose();
+    autoUpdater = null;
+    reportUpdateFailure(error, "initialization");
   }
   return false;
 }
@@ -949,19 +976,21 @@ async function check() {
   }
   if (checkInFlight) return checkInFlight;
   if (downloadInFlight) return downloadInFlight;
-  // The preference may have changed since the last check.
-  autoUpdater.autoDownload = autoDownloadEnabled();
+  const since = statusSequence;
   checkInFlight = (async () => {
+    let result;
     try {
-      const result = await autoUpdater.checkForUpdates();
-      // With autoDownload, the check resolves before the separate download
-      // settles. Share its rejection and cancellation with manual callers.
-      if (result?.downloadPromise) return await trackDownload(result.downloadPromise);
-      return true;
-    } finally {
-      checkInFlight = null;
+      // The preference may have changed since the last check.
+      autoUpdater.autoDownload = autoDownloadEnabled();
+      result = await autoUpdater.checkForUpdates();
+    } catch (error) {
+      throw reportUpdateFailure(error, "check", since);
     }
-  })();
+    // With autoDownload, the check resolves before the separate download
+    // settles. Share its rejection and cancellation with manual callers.
+    if (result?.downloadPromise) return trackDownload(() => result.downloadPromise, since);
+    return true;
+  })().finally(() => { checkInFlight = null; });
   return checkInFlight;
 }
 
@@ -971,15 +1000,20 @@ async function download() {
   if (downloadInFlight) return downloadInFlight;
   if (checkInFlight && autoUpdater.autoDownload) return checkInFlight;
   emit("downloading", { version: lastStatus.version });
-  return trackDownload(autoUpdater.downloadUpdate());
+  return trackDownload(() => autoUpdater.downloadUpdate());
 }
 
-function trackDownload(promise) {
-  downloadInFlight = promise.then(() => true, error => {
-    // AppUpdater emits update-cancelled, then rejects the download promise.
-    if (lastStatus.status === "cancelled") return false;
-    throw error;
-  }).finally(() => { downloadInFlight = null; });
+function trackDownload(start, since = statusSequence) {
+  downloadInFlight = (async () => {
+    try {
+      await start();
+      return true;
+    } catch (error) {
+      // AppUpdater emits update-cancelled, then rejects the download promise.
+      if (lastStatus.status === "cancelled") return false;
+      throw reportUpdateFailure(error, "download", since);
+    }
+  })().finally(() => { downloadInFlight = null; });
   return downloadInFlight;
 }
 
@@ -1179,14 +1213,14 @@ async function executeInstallTransaction({ fingerprint, readPreflight, createBac
   return { installed: true };
 }
 
-function recordInstallFailure(error) {
+function recordInstallFailure(message) {
   downloadConfirmed = false;
   installInFlight = false;
   updateHealth = {
     ...updateHealth,
     status: "install_failed",
     install_failed_at: new Date().toISOString(),
-    install_error: error.message,
+    install_error: message,
   };
   writeHealthState(healthFile, updateHealth);
 }
@@ -1199,6 +1233,7 @@ async function install({ fingerprint, reason = "idle" } = {}) {
     return { installed: false, reason: "install_locked", preflight: preflightForCurrentState({ reason }) };
   }
   installInFlight = true;
+  const since = statusSequence;
   let installRequested = false;
   try {
     const result = await executeInstallTransaction({
@@ -1230,14 +1265,8 @@ async function install({ fingerprint, reason = "idle" } = {}) {
     }
     return result;
   } catch (error) {
-    appendDesktopLog(`[updater] update installation failed: ${error.message}`);
-    if (updateHealth.status === "installing") recordInstallFailure(error);
-    const readyVersion = downloadedUpdateVersion();
-    emit(readyVersion ? "ready" : "error", {
-      ...(readyVersion ? { version: readyVersion } : {}),
-      message: `Update not installed: ${error.message}`,
-    });
-    return { installed: false, reason: "install_failed", message: error.message };
+    const failure = reportUpdateFailure(error, "installation", since);
+    return { installed: false, reason: "install_failed", message: failure.message };
   } finally {
     if (!installRequested) installInFlight = false;
   }
