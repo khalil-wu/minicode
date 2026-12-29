@@ -146,12 +146,13 @@ function folderPath(folder: BrowserBookmarkLibraryFolder, folders: Map<string, B
 export function bookmarkUrl(value: string) {
   try { const url = new URL(value); return url.protocol === "http:" || url.protocol === "https:" ? url.href : null; } catch { return null; }
 }
-export function BookmarkEditor({ bookmark, library, onAction, onClose, onOpenSaved }: {
+export function BookmarkEditor({ bookmark, library, onAction, onClose, onOpenSaved, presentation = "popover" }: {
+  presentation?: "dialog" | "popover";
   bookmark: BrowserBookmarkLibraryBookmark | { title: string; url: string; unsaved: true };
   library: BrowserBookmarkLibrary; onAction: Action;
   onClose: () => void; onOpenSaved?: (url: string) => void;
 }) {
-  const { locale } = useI18n(); const text = (en: string, zh: string) => locale === "en-US" ? en : zh;
+  const { locale, formatMessage } = useI18n(); const text = (en: string, zh: string) => locale === "en-US" ? en : zh;
   // 49173 keeps the URL at editor-open time even if another window updates the library.
   const [initial] = useState(bookmark);
   const persisted = "id" in initial ? initial : null;
@@ -211,7 +212,7 @@ export function BookmarkEditor({ bookmark, library, onAction, onClose, onOpenSav
     {onOpenSaved && bookmark.url === initial.url && bookmarkUrl(initial.url) && <button type="button" className="bookmark-button ghost"
       disabled={busy || blocked || titleChanged || urlChanged || folderId !== (savedFolder ?? null)}
       onClick={() => onOpenSaved(initial.url)}>{text("Open in new tab", "在新标签页中打开")}</button>}
-    <div className="bookmark-popover-title">{text("Bookmark", "书签")}</div>
+    {presentation === "popover" && <div className="bookmark-popover-title">{text("Bookmark", "书签")}</div>}
     <div className="bookmark-form-field"><label htmlFor={nameId}>{text("Name", "名称")}</label>
       <input id={nameId} autoFocus value={title} disabled={pending} readOnly={!canEdit}
         onChange={event => setTitle(event.target.value)} onFocus={event => event.target.select()} /></div>
@@ -221,7 +222,7 @@ export function BookmarkEditor({ bookmark, library, onAction, onClose, onOpenSav
         aria-invalid={invalid} aria-describedby={invalid ? urlErrorId : undefined}
         onChange={event => { setUrl(event.target.value); if (invalid) setReason(null); }} />
       {invalid && <p id={urlErrorId} role="alert" className="bookmark-error">
-        {text("Enter a valid HTTP or HTTPS URL", "请输入有效的 HTTP 或 HTTPS 网址")}
+        {formatMessage({ id: "browser.bookmarks.invalidUrl" })}
       </p>}
     </div>}
     <div className="bookmark-form-field"><span id={folderLabel} className="bookmark-field-label">{text("Folder", "文件夹")}</span>

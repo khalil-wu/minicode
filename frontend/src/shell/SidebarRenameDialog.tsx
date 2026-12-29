@@ -5,7 +5,7 @@ import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { mountDialog } from "../overlays/DialogService";
 import { synchronizeVisibleSpin } from "../components/loading-animation";
-import { SidebarCompactDialog } from "./SidebarCompactDialog";
+import { CompactDialogClose, SidebarCompactDialog } from "./SidebarCompactDialog";
 import "./SidebarRenameDialog.css";
 
 export interface SidebarRenameDialogMessages {
@@ -100,9 +100,7 @@ export function SidebarRenameDialog({ initialValue, requireNonEmpty, trimOnSave,
         {saving && <SavingIndicator />}{formatMessage(messages.submit)}
       </button>
     </>}
-    closeButton={!saving && <button ref={closeRef} type="button" className="mc-sidebar-rename-close" aria-label={formatMessage({ id: "codex.dialog.closeButton" })} onClick={close}>
-        <svg width="16" height="16" viewBox="0 0 21 21" fill="none" aria-hidden="true" data-sidebar-rename-source-icon="YWua"><path d="M14.6549 5.57307C14.9283 5.2997 15.3718 5.2997 15.6451 5.57307C15.9185 5.84643 15.9185 6.28993 15.6451 6.5633L11.3903 10.8182L15.6451 15.0731L15.735 15.1834C15.9141 15.4551 15.8842 15.8242 15.6451 16.0633C15.4061 16.3024 15.0369 16.3322 14.7653 16.1531L14.6549 16.0633L10.4 11.8084L6.14515 16.0633C5.87178 16.3367 5.42828 16.3367 5.15492 16.0633C4.88155 15.7899 4.88155 15.3464 5.15492 15.0731L9.4098 10.8182L5.15492 6.5633L5.06507 6.45295C4.88597 6.18128 4.91584 5.81214 5.15492 5.57307C5.39399 5.33399 5.76313 5.30413 6.0348 5.48322L6.14515 5.57307L10.4 9.82795L14.6549 5.57307Z" fill="currentColor" /></svg>
-      </button>}>
+    closeButton={!saving && <CompactDialogClose buttonRef={closeRef} onClose={close} />}>
     <div className="mc-sidebar-compact-section mc-sidebar-rename-fields">
       <input ref={inputRef} className="mc-sidebar-rename-input" value={value} readOnly={saving} aria-invalid={invalid || undefined}
         onFocus={event => {

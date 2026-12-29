@@ -1,5 +1,6 @@
 // Codex Desktop 26.1218.102019 (49173), webview.asar 175306 LkTL.k,
 // Ektb.v/z, Qbpr.t/v and 853387 zAo5.Z. The desktop library is authoritative.
+import type { MouseEvent } from "react";
 import type { ContextMenuItem } from "../components/ContextMenu";
 import type { BrowserBookmarkLibrary, BrowserBookmarkLibraryBookmark, BrowserBookmarkTreeNode } from "../desktop/runtime";
 import type { useI18n } from "../i18n";
@@ -14,6 +15,7 @@ export type BrowserBookmarkMenuActions = {
   library: BrowserBookmarkLibrary | null;
   loading: boolean;
   onBookmarkPage: () => void;
+  onContextMenu?: (event: MouseEvent<HTMLButtonElement>, bookmark: BrowserBookmarkLibraryBookmark) => void;
   onOpen: (bookmark: BrowserBookmarkLibraryBookmark, newTab: boolean) => void;
 };
 
@@ -28,7 +30,7 @@ function rootEntries(nodes: BrowserBookmarkTreeNode[]): BrowserBookmarkTreeNode[
 }
 
 export function browserBookmarksMenu({
-  library, loading, onOpen, onBookmarkPage, onOpenManager, visibility, onVisibilityChange, url, formatMessage,
+  library, loading, onOpen, onContextMenu, onBookmarkPage, onOpenManager, visibility, onVisibilityChange, url, formatMessage,
 }: BrowserBookmarkMenuActions & {
   onOpenManager?: () => void;
   visibility: BookmarksBarVisibility;
@@ -54,7 +56,7 @@ export function browserBookmarksMenu({
     { label: "", separator: true },
     { label, sectionHeader: true },
   ];
-  if (!library) items.push(disabled(loading ? "browser.bookmarks.loading" : "browser.bookmarks.unavailable"));
+  if (!library) items.push(disabled(loading ? "browser.bookmarks.loading" : "browser.bookmarks.libraryUnavailable"));
   else {
     const entries = new Map([...library.bookmarks, ...library.folders].map(item => [item.id, item]));
     const rows = (nodes: BrowserBookmarkTreeNode[]): ContextMenuItem[] => {
@@ -69,7 +71,10 @@ export function browserBookmarksMenu({
           const supported = !!normalizeBookmarkUrl(entry.url);
           result.push({
             id: entry.id, label: entry.title || entry.url, icon: <Globe size={16} aria-hidden="true" />,
-            disabled: !supported, tooltip: supported ? entry.url : formatMessage({ id: "browser.bookmarks.unsupportedUrl" }),
+            disabled: !supported,
+            ariaDescription: supported ? entry.url : formatMessage({ id: "browser.bookmarks.unsupportedUrl" }),
+            hoverTooltip: <><span className="truncate">{entry.url}</span>{!supported && formatMessage({ id: "browser.bookmarks.unsupportedUrl" })}</>,
+            onContextMenu: event => onContextMenu?.(event, entry),
             onClick: event => onOpen(entry, !!(event?.metaKey || event?.ctrlKey || event?.shiftKey)),
           });
         }

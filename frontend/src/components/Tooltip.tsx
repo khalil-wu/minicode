@@ -14,6 +14,8 @@ interface TipProps {
   sideOffset?: number;
   delayDuration?: number;
   interactive?: boolean;
+  /** Menu rows expose a URL separately via aria-description on keyboard focus. */
+  pointerOnly?: boolean;
   /** JyQW.g lets the enclosing row handle focus before it mounts the trigger. */
   lazyTrigger?: boolean;
   /** uU9h.w keeps a visible trigger hint until click while the primary button is held. */
@@ -40,7 +42,7 @@ export function Tip(props: TipProps) {
 }
 
 function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align = "center", sideOffset = 2, delayDuration = 150, lazyTrigger = false,
-  interactive = false, keepOpenOnPointerDown = false, preventDismissOnClick = false, inline = false, maxWidth = 320, contentClassName, contentLabel, children, group }: TipProps & { group: HintGroup }) {
+  pointerOnly = false, interactive = false, keepOpenOnPointerDown = false, preventDismissOnClick = false, inline = false, maxWidth = 320, contentClassName, contentLabel, children, group }: TipProps & { group: HintGroup }) {
   const sourceThemeStyle = useCodeSourceThemeStyle();
   const anchor = useRef<HTMLSpanElement>(null);
   const bubble = useRef<HTMLSpanElement>(null);
@@ -236,7 +238,7 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
       }}
       onFocus={(event) => {
         const { currentTarget, target } = event;
-        if (!currentTarget.contains(target) || !target.matches(":focus-visible")) return;
+        if (pointerOnly || !currentTarget.contains(target) || !target.matches(":focus-visible")) return;
         if (!lazyTrigger || activated.current) { show(); return; }
         queueMicrotask(() => {
           if (!event.defaultPrevented && anchor.current === currentTarget && currentTarget.matches(":focus-within")) show();

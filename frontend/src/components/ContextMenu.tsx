@@ -37,6 +37,9 @@ export interface ContextMenuItem {
   submenuMaxHeight?: number;
   alignToParentBottom?: boolean;
   tooltip?: string;
+  ariaDescription?: string;
+  hoverTooltip?: React.ReactNode;
+  onContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   checked?: boolean;
   checkType?: "radio" | "checkbox";
   /** Hisn renders a checkbox in the icon slot, reserving it even when unchecked. */
@@ -205,6 +208,12 @@ const containsPoint = (point: Point, polygon: Point[]) => {
 };
 
 // ChatGPT 26.1212.21740, TlQv → JJIm → C44c / Yln5 (and 999019 WX8l → 182679 G6yb align="end").
+function menuItemWithHint(item: ContextMenuItem, key: string, button: React.ReactElement) {
+  return item.hoverTooltip
+    ? <Tip key={key} side="bottom" pointerOnly content={item.hoverTooltip}>{button}</Tip>
+    : button;
+}
+
 // 49173 G6yb.e_ → RTGd.O and qb5k.o. Radix positions the outer wrapper
 // (including the 1px margin), aligning the first child to its trigger.
 function placeMenuFlyout(row: DOMRect, menu: DOMRect, width: number, height: number, style: CSSStyleDeclaration) {
@@ -779,7 +788,7 @@ function MenuSurface({ items, submenuIcon, menuFlyouts, position, anchor, trigge
           >
             {item.label}
           </div>
-        ) : item.content ? <div key={itemKey} className="mc-menu-custom-row" role="group" aria-label={item.label}>{item.content}</div> : (
+        ) : item.content ? <div key={itemKey} className="mc-menu-custom-row" role="group" aria-label={item.label}>{item.content}</div> : menuItemWithHint(item, itemKey,
           <button
             ref={el => {
               if (el) buttonRefs.current.set(itemKey, el);
@@ -790,6 +799,8 @@ function MenuSurface({ items, submenuIcon, menuFlyouts, position, anchor, trigge
             tabIndex={compactDropdown && tabStop === itemKey ? 0 : -1}
             role={item.checked === undefined ? "menuitem" : item.checkType === "checkbox" ? "menuitemcheckbox" : "menuitemradio"}
             aria-label={item.ariaLabel}
+            aria-description={item.ariaDescription}
+            onContextMenu={item.onContextMenu}
             aria-checked={item.checked}
             data-menu-index={i}
             aria-disabled={item.disabled || undefined}
@@ -913,7 +924,7 @@ function MenuSurface({ items, submenuIcon, menuFlyouts, position, anchor, trigge
               : <span className="shrink-0" aria-hidden="true">{item.rightIcon}</span>)}
             {item.submenu && (submenuIcon ?? (pointAnchor ? <ChevronRightCompact size={16} data-menu-source-icon="submenu" data-rtl-flip="" />
               : compactDropdown ? <SidebarSortSourceIcon kind="dropdown-chevron" /> : <MenuSourceIcon kind="submenu" />))}
-          </button>
+          </button>,
         ),
       )}
     </div>
