@@ -270,7 +270,7 @@ export function SourceEnvironmentsTab({
       {draft.parseError && (
         <div className="settings-card source-environment-project-state source-environment-project-error" role="alert" data-testid="invalid-environment-warning">
           <span>
-            {locale === "en-US"
+            {isEn
               ? "This environment file is invalid. Saving will replace its contents."
               : "此环境文件无效，保存将覆盖其内容。"}
           </span>
@@ -290,7 +290,7 @@ export function SourceEnvironmentsTab({
           : <button type="button" className="settings-action-button" disabled={busy || Boolean(saveDisabledReason)} title={saveDisabledReason || undefined} aria-describedby={showNoChangesHint ? saveHintId : undefined} onClick={() => void save()}>{busy ? t("正在保存…") : t("保存")}</button>}
       </div>
     </div> : info ? <>
-      <header className="source-environment-section-heading source-environment-summary-heading"><h2>{document?.environment?.name || project.name}</h2><button type="button" className="settings-action-button" disabled={busy} aria-label={document?.environment ? t("编辑环境 {name}", { name: document.environment.name }) : undefined} onClick={() => document ? void openEditor(document.config_path) : createEnvironment()}>{(document?.environment || document?.error) ? <><Pencil size={14} />{t("编辑")}</> : t("创建本地环境")}</button></header>
+      <header className="source-environment-section-heading source-environment-summary-heading"><h2>{document?.environment?.name || project.name}</h2><button type="button" className="settings-action-button" data-primary={!(document?.environment || document?.error) ? "true" : undefined} disabled={busy} aria-label={document?.environment ? t("编辑环境 {name}", { name: document.environment.name }) : undefined} onClick={() => document ? void openEditor(document.config_path) : createEnvironment()}>{(document?.environment || document?.error) ? <><Pencil size={14} />{t("编辑")}</> : t("创建本地环境")}</button></header>
       {document?.error ? <div className="settings-card source-environment-project-state source-environment-project-error" role="alert"><span>{document.file_name || document.config_path}</span><p>{document.error.message || document.error.code}</p><code>{document.config_path}</code></div> : document?.environment ? <div className="source-environment-summary" key={document.config_path}>
         <ScriptSummary kind="setup" value={document.environment.setup} />
         <ScriptSummary kind="cleanup" value={document.environment.cleanup} />
@@ -334,13 +334,14 @@ function ProjectEnvironmentGroup({ project, active, executionRoot, onOpen }: { p
 }
 
 function ScriptSummary({ kind, value }: { kind: "setup" | "cleanup"; value: EnvironmentScript }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const [platform, setPlatform] = useState<typeof platforms[number]>("default");
   const label = kind === "setup" ? t("设置脚本") : t("清理脚本");
   const hasScript = platforms.some(item => Boolean(item === "default" ? value.script : value[item]?.script));
   const fallback = platform !== "default" && !value[platform]?.script && Boolean(value.script);
   const script = platform === "default" ? value.script : value[platform]?.script || value.script;
-  return <div className="source-environment-script"><h3>{label}</h3><p className="settings-section-description">{kind === "setup" ? t("创建工作树时在项目根目录运行") : t("清理工作树前在项目根目录运行")}</p>{hasScript && <div className="source-environment-platforms" role="tablist" aria-label={label}>{platforms.map(item => <button type="button" role="tab" aria-selected={platform === item} key={item} onClick={() => setPlatform(item)}>{item === "default" ? t("默认") : item === "darwin" ? "macOS" : item === "linux" ? "Linux" : "Windows"}</button>)}</div>}{fallback && <p>{t("没有平台覆盖，使用默认脚本")}</p>}{script ? <pre>{script}</pre> : <div className="settings-card source-environment-empty">{platform !== "default" && hasScript ? t("此平台未配置脚本") : t("未配置脚本")}</div>}</div>;
+  return <div className="source-environment-script"><h3>{label}</h3><p className="settings-section-description">{kind === "setup" ? (isEn ? "This script runs on worktree creation" : "此脚本在创建工作树时运行") : t("清理工作树前在项目根目录运行")}</p>{hasScript && <div className="source-environment-platforms" role="tablist" aria-label={label}>{platforms.map(item => <button type="button" role="tab" aria-selected={platform === item} key={item} onClick={() => setPlatform(item)}>{item === "default" ? t("默认") : item === "darwin" ? "macOS" : item === "linux" ? "Linux" : "Windows"}</button>)}</div>}{fallback && <p>{t("没有平台覆盖，使用默认脚本")}</p>}{script ? <pre>{script}</pre> : <div className="settings-card source-environment-empty">{platform !== "default" && hasScript ? t("此平台未配置脚本") : t("未配置脚本")}</div>}</div>;
 }
 
 function ActionSummary({ action }: { action: LocalEnvironmentAction }) {

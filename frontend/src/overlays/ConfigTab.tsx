@@ -9,7 +9,6 @@ import "./ConfigTab.css";
 import { managedSources, readSettingsAgentConfig as readConfig, updateSettingsAgentConfig as updateConfig, type AgentConfigFields, type AgentConfigSnapshot, type ConfigDiagnostic, type ConfigScope, type WriteField } from "../protocol/agent-config-settings";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
-import { capabilityFeatureEnabled } from "../protocol/capabilities";
 
 const SANDBOX_TABLE_ERROR_RE = /sandbox_workspace_write|inline[\s_-]?sandbox[\s_-]?table/i;
 
@@ -35,8 +34,6 @@ const pendingConfigWrites = new Map<string, Promise<void>>();
 export function ConfigTab({ active, children }: { active: boolean; children?: ReactNode }) {
   const { t, locale } = useI18n();
   const workspaceRoot = useAppStore(state => state.workingDirectory);
-  const runtimeCapabilities = useAppStore(state => state.runtimeCapabilities);
-  const agentEditorEnabled = capabilityFeatureEnabled(runtimeCapabilities, "agent_editor", true);
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const windowHostId = currentSettingsHost().id;
   const configCwd = hostId === "local" && windowHostId === "local" ? workspaceRoot || null : null;
@@ -250,13 +247,13 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
         <span className="settings-host-scope-banner-copy">
           <span className="settings-host-scope-dot" aria-hidden="true" />
           <span>
-            {locale === "en-US"
+            {isEn
               ? `Editing agent configuration on remote host: ${selectedHost.displayName}`
               : `当前正在编辑远程主机「${selectedHost.displayName}」的智能体配置`}
           </span>
         </span>
         <button type="button" className="settings-action-button" onClick={() => selectHost?.("local")}>
-          {locale === "en-US" ? "Switch to Local" : "切回本地"}
+          {isEn ? "Switch to Local" : "切回本地"}
         </button>
       </div>
     )}
@@ -369,62 +366,15 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
           "danger-full-access": t("可以编辑此工作区之外的文件"),
         })}
         {value("sandbox_mode") === "workspace-write" && row("network_access", t("允许网络访问"),
-          <button type="button" className="settings-toggle" role="switch" aria-label={t("允许网络访问")}
-            aria-describedby="config-description-network_access" disabled={disabled("network_access")}
-            aria-checked={value("network_access") ?? false} data-active={value("network_access") ?? false}
-            onClick={() => { void save("network_access", !value("network_access")); }}><span /></button>)}
+          <div className="settings-row-control">
+            <button type="button" className="settings-toggle" role="switch" aria-label={t("允许网络访问")}
+              aria-describedby="config-description-network_access" disabled={disabled("network_access")}
+              aria-checked={value("network_access") ?? false} data-active={value("network_access") ?? false}
+              onClick={() => { void save("network_access", !value("network_access")); }}><span /></button>
+          </div>)}
         {choice("web_search", t("网页搜索"), webOptions)}
         {choice("model_verbosity", t("回复详细程度"), [modelDefault, "low", "medium", "high"])}
         {choice("model_reasoning_summary", t("推理摘要"), ["auto", "concise", "detailed", "none"])}
-      </div>
-    </section>
-    {agentEditorEnabled && (
-      <section className="settings-group">
-        <h3 className="settings-group-title">{t("自定义智能体")}</h3>
-        <div className="settings-card">
-          <div className="settings-row">
-            <div className="settings-row-copy">
-              <div className="settings-row-title">{t("智能体编辑器")}</div>
-              <div className="settings-row-description">{t("管理当前项目和用户目录中的自定义子智能体角色配置。")}</div>
-            </div>
-            <div className="settings-row-control">
-              <button
-                type="button"
-                className="settings-action-button"
-                aria-label={t("打开智能体编辑器")}
-                onClick={() => {
-                  const state = useAppStore.getState();
-                  if (capabilityFeatureEnabled(state.runtimeCapabilities, "agent_editor", true) && !state.agentEditorOpen) {
-                    state.toggleAgentEditor();
-                  }
-                }}
-              >
-                {t("管理")}
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-    )}
-    <section className="settings-group">
-      <h3 className="settings-group-title">{t("实验功能")}</h3>
-      <div className="settings-card">
-        <div className="settings-row">
-          <div className="settings-row-copy">
-            <div className="settings-row-title">{t("实验功能")}</div>
-            <div className="settings-row-description">{t("启用或停用当前运行时支持的实验能力。")}</div>
-          </div>
-          <div className="settings-row-control">
-            <button
-              type="button"
-              className="settings-action-button"
-              aria-label={t("管理实验功能")}
-              onClick={() => useAppStore.getState().setSettingsTab("features")}
-            >
-              {t("管理")}
-            </button>
-          </div>
-        </div>
       </div>
     </section>
     {children}

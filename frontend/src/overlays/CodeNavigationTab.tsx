@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Trash2 } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { useSettingsHost } from "../hooks/useSettingsHost";
@@ -178,6 +179,7 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean; searchT
   const visibleLanguages = (snapshot?.languages ?? [])
     .filter((language) => OFFICIAL_CODE_NAVIGATION_LANGUAGES.has(language.id))
     .sort((a, b) => a.label.localeCompare(b.label, "en"));
+  const visibleServers = (snapshot?.servers ?? []).filter((server) => server.installed || server.status === "running");
 
   return (
     <div className="settings-general-groups">
@@ -186,13 +188,13 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean; searchT
           <span className="settings-host-scope-banner-copy">
             <span className="settings-host-scope-dot" aria-hidden="true" />
             <span>
-              {locale === "en-US"
+              {isEn
                 ? `Managing code navigation on remote host: ${selectedHost.displayName}`
                 : `当前正在管理远程主机「${selectedHost.displayName}」的代码导航设置`}
             </span>
           </span>
           <button type="button" className="settings-action-button" onClick={() => selectHost?.("local")}>
-            {locale === "en-US" ? "Switch to Local" : "切回本地"}
+            {isEn ? "Switch to Local" : "切回本地"}
           </button>
         </div>
       )}
@@ -367,21 +369,22 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean; searchT
                 </button>
               </div>
             </div>
-          ) : !snapshot || snapshot.servers.filter((server) => server.installed || server.status === "running").length === 0 ? (
+          ) : visibleServers.length === 0 ? (
             <div className="settings-row settings-row-compact">
               <div className="settings-row-copy">
                 <div className="settings-row-title">{t("未安装任何语言服务器")}</div>
               </div>
             </div>
           ) : (
-            snapshot.servers.filter((server) => server.installed || server.status === "running").map((server) => {
+            visibleServers.map((server) => {
               const statusText = server.status === "running"
                 ? t("运行中（{count}）", { count: server.running_count })
                 : t("已安装");
+              const serverTitle = formatServerTitle(server.name, server.version);
               return (
                 <div className="settings-row settings-row-compact" key={server.id}>
                   <div className="settings-row-copy">
-                    <div className="settings-row-title">{formatServerTitle(server.name, server.version)}</div>
+                    <div className="settings-row-title">{serverTitle}</div>
                     <div className="settings-row-description">
                       {[server.languages.join(" / "), statusText].filter(Boolean).join(" · ")}
                     </div>
@@ -402,12 +405,12 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean; searchT
                       {server.can_remove && (
                         <button
                           type="button"
-                          className="settings-action-button"
-                          aria-label={locale === "en-US" ? `Remove ${server.name}` : `移除 ${server.name}`}
+                          className="settings-icon-button"
+                          aria-label={isEn ? `Delete ${server.name}` : `删除 ${server.name}`}
                           disabled={!active || busy}
                           onClick={() => removeServer(server.id)}
                         >
-                          {locale === "en-US" ? "Remove" : "移除"}
+                          <Trash2 size={16} aria-hidden="true" />
                         </button>
                       )}
                     </div>
@@ -417,8 +420,14 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean; searchT
             })
           )}
         </div>
-        {snapshot && snapshot.servers.some((server) => server.installed || server.status === "running") && (
-          <p className="settings-page-note">{t("内置或系统链接的语言服务器无法从设置中删除。")}</p>
+        {visibleServers.length > 0 && (
+          <p className="settings-page-note">
+            {visibleServers.some((server) => !server.can_remove)
+              ? t("内置或系统链接的语言服务器无法从设置中删除。")
+              : (isEn
+                ? "Before deleting a server, close any older MiniCode app that uses it"
+                : "删除服务器前，请先关闭使用该服务器的旧版 MiniCode 应用")}
+          </p>
         )}
       </section>
     </div>

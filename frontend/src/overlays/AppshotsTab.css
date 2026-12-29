@@ -1,4 +1,4 @@
-.settings-appshots { display: flex; flex-direction: column; gap: 20px; }
+.settings-appshots { display: flex; flex-direction: column; gap: var(--padding-panel, 20px); }
 .settings-appshots-hero { container-type: inline-size; padding: 16px 12px 16px 20px; box-sizing: border-box; overflow: hidden; border-radius: 24px; background: var(--surface-base); box-shadow: 0 0 0 .5px var(--border-subtle), 0 0 2px 0 rgb(0 0 0 / 5%), 0 4px 6px 0 rgb(0 0 0 / 2%); }
 .settings-appshots-hero-body { display: flex; align-items: center; gap: 8px; }
 .settings-appshots-visual { display: flex; align-items: center; justify-content: center; align-self: center; flex: 0 0 48px; width: 48px; height: 48px; }
@@ -6,7 +6,7 @@
 .settings-appshots-copy { min-width: 0; flex: 1; text-wrap: pretty; }
 .settings-appshots-hero .settings-row-title { font-size: calc(14px * var(--app-text-scale)); line-height: 1.5; }
 .settings-appshots-hero .settings-row-description { font-size: var(--text-chrome); line-height: 1.25; }
-.settings-appshots-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.settings-appshots-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--padding-panel, 20px); align-items: start; }
 .settings-appshots-hotkey-description { display: flex; flex-direction: column; gap: 4px; }
 .settings-appshots-hotkey-error { color: var(--color-text-danger); }
 
@@ -37,6 +37,7 @@
   line-height: calc(1.25 / .875);
   color: var(--text-secondary);
 }
-.settings-appshots-video { display: block; width: 100%; aspect-ratio: 901 / 1095; border-radius: 16px; object-fit: cover; background: color-mix(in oklab, var(--surface-sunken) 92%, transparent); }
+.settings-appshots-video-card { align-self: start; overflow: hidden; }
+.settings-appshots-video { display: block; width: 100%; aspect-ratio: 901 / 1095; object-fit: cover; background: color-mix(in oklab, var(--surface-sunken) 92%, transparent); }
 @container (max-width: 400px) { .settings-appshots-hero-body { align-items: start; } }
-@media (max-width: 1023px) { .settings-appshots-columns { grid-template-columns: minmax(0, 1fr); } .settings-appshots-video { width: 50%; justify-self: center; } }
+@media (max-width: 1023px) { .settings-appshots-columns { grid-template-columns: minmax(0, 1fr); } .settings-appshots-video-card { width: 50%; justify-self: center; } }
