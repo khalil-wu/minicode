@@ -704,12 +704,30 @@ def load_config_layers_state(
 
     # 3. User (20): discover ~/.codex/config.toml alongside state_root/config.toml & settings.json
     codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser().resolve()
+    native_user_toml_path = (codex_home / "config.toml").resolve()
     user_toml_path = (root / "config.toml").resolve()
-    user_toml_config = merge_user_config_documents(root, {})
+    user_toml_paths = (
+        [native_user_toml_path, user_toml_path]
+        if native_user_toml_path != user_toml_path
+        else [user_toml_path]
+    )
+    user_toml_config: dict[str, Any] = {}
+    user_toml_profile_source = user_toml_path
+    profile_source_paths: dict[str, Path] = {}
+    for toml_path in user_toml_paths:
+        if not toml_path.is_file():
+            continue
+        toml_doc = _load_toml_object(toml_path, required=False)
+        if "profile" in toml_doc:
+            user_toml_profile_source = toml_path
+        raw_profiles = toml_doc.get("profiles")
+        if isinstance(raw_profiles, Mapping):
+            for profile_key in raw_profiles:
+                profile_source_paths[str(profile_key)] = toml_path
+        layers.append(ConfigLayer(ConfigLayerSource("user", file=str(toml_path)), toml_doc))
+        _deep_merge(user_toml_config, toml_doc)
     user_json_config = _load_json_object(user_file, required=False)
-    user_config = copy.deepcopy(user_toml_config)
-    _deep_merge(user_config, user_json_config)
-    layers.append(ConfigLayer(ConfigLayerSource("user", file=str(user_file)), user_config))
+    layers.append(ConfigLayer(ConfigLayerSource("user", file=str(user_file)), user_json_config))
 
     # Codex config.toml top-level `profile = "<name>"` activation when no explicit
     # CLI/env profile override was supplied.
@@ -736,13 +754,14 @@ def load_config_layers_state(
             )
         toml_profiles = user_toml_config.get("profiles")
         if isinstance(toml_profiles, Mapping) and selected_profile in toml_profiles:
+            profile_source_path = profile_source_paths.get(selected_profile, user_toml_path)
             resolved_toml_profile = _resolve_toml_profile_table(
-                toml_profiles, selected_profile, source_path=user_toml_path
+                toml_profiles, selected_profile, source_path=profile_source_path
             )
             layers.append(
                 ConfigLayer(
                     ConfigLayerSource(
-                        "user", file=str(user_toml_path), profile=selected_profile
+                        "user", file=str(profile_source_path), profile=selected_profile
                     ),
                     resolved_toml_profile,
                 )
@@ -757,7 +776,7 @@ def load_config_layers_state(
                 and not (isinstance(toml_profiles, Mapping) and selected_profile in toml_profiles)
             ):
                 warnings.append(
-                    f"Config profile {selected_profile!r} declared in {user_toml_path} "
+                    f"Config profile {selected_profile!r} declared in {user_toml_profile_source} "
                     f"was not found in [profiles.{selected_profile}] or {profile_path}."
                 )
             layers.append(
@@ -881,19 +900,7 @@ def load_config_layers_state(
         enterprise_layers=enterprise_requirements_layers,
         mdm_layers=mdm_requirements_layers,
     )
-    config_warnings, deprecation_notices = _collect_config_diagnostics(
-        layers,
-        user_toml_path=str(user_toml_path) if user_toml_config else "",
-        user_toml_keys=frozenset(str(k) for k in user_toml_config.keys()) if user_toml_config else frozenset(),
-        user_toml_feature_keys=frozenset(
-            f"{sec}.{str(k).strip().lower()}"
-            for sec in ("features", "feature_flags")
-            if isinstance(user_toml_config.get(sec), Mapping)
-            for k in user_toml_config.get(sec, {}).keys()
-        )
-        if user_toml_config
-        else frozenset(),
-    )
+    config_warnings, deprecation_notices = _collect_config_diagnostics(layers)
     for item in config_warnings:
         summary = str(item.get("summary") or "").strip()
         if summary and summary not in warnings:

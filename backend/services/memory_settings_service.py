@@ -25,7 +25,10 @@ def get_memory_settings() -> dict:
     feature_locked = "memories" in stack.requirements.feature_requirements or "MINICODE_FEATURE_MEMORIES" in os.environ
     feature_origin = origins.get("features.memories")
     feature_locked = feature_locked or feature_origin is not None and feature_origin.source.kind in MANAGED_SOURCES
-    user = next(layer for layer in stack.get_layers() if layer.source.kind == "user")
+    user = next(
+        (layer for layer in reversed(stack.get_layers()) if layer.source.kind == "user" and not layer.source.profile),
+        None,
+    ) or next(layer for layer in reversed(stack.get_layers()) if layer.source.kind == "user")
     return {"feature_enabled": features.enabled("memories"), "memories": asdict(memories), "path": user.source.file,
         "locked_fields": locked, "feature_locked": bool(feature_locked)}
 

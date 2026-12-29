@@ -21,6 +21,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Awaitable, Callable
 
 from backend.config import DATA_ROOT, PROJECT_ROOT
+from backend.config_layers import _deep_merge
 from backend.mcp.client import (
     CODEX_MCP_PROTOCOL_VERSION,
     MCPClient,
@@ -1734,6 +1735,7 @@ class MCPServerManager:
         get_layers = getattr(config_stack, "get_layers", None)
         layers = get_layers() if callable(get_layers) else getattr(config_stack, "layers", ())
         user_merged: dict[str, MCPServerConfig] = {}
+        user_raw_by_name: dict[str, dict[str, Any]] = {}
         project_merged: dict[str, MCPServerConfig] = {}
         priority_base = 500
         for layer_index, layer in enumerate(layers or ()):
@@ -1788,6 +1790,15 @@ class MCPServerManager:
                     )
                     project_merged[config.name] = config
                 else:
+                    if kind == "user":
+                        prior = user_raw_by_name.get(name)
+                        if prior is not None and not any(
+                            key in normalized_conf for key in ("command", "url", "transport")
+                        ):
+                            merged_conf = deepcopy(prior)
+                            _deep_merge(merged_conf, normalized_conf)
+                            normalized_conf = merged_conf
+                        user_raw_by_name[name] = deepcopy(normalized_conf)
                     file_raw = str(getattr(source_obj, "file", "") or "")
                     file_path = Path(file_raw) if file_raw else None
                     base_dir = (

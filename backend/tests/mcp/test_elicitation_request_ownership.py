@@ -53,9 +53,15 @@ async def test_sdk_related_request_metadata_selects_original_parallel_owner(monk
         return {"action": "accept", "content": {"selected": True}}
     client = MCPClient("parallel", elicitation_handler=elicit)
     monkeypatch.setattr("backend.mcp.client.feature_enabled", lambda name: name == "mcp_elicitation")
-    async with _LifecycleClientSession(client_read, client_write, transport_closed=asyncio.Event(),
-        cancellation_tasks=client._active_request_tasks,
-        elicitation_callback=client._sdk_elicitation_callback) as sdk:
+    async with (
+        server_write,
+        client_read,
+        client_write,
+        server_read,
+        _LifecycleClientSession(client_read, client_write, transport_closed=asyncio.Event(),
+            cancellation_tasks=client._active_request_tasks,
+            elicitation_callback=client._sdk_elicitation_callback) as sdk,
+    ):
         sdk._tool_output_schemas.update(cell_a=None, cell_b=None)
         client._session, client._connected = sdk, True
         owner = {"session_id": "session", "conversation_id": "conversation", "task_id": "task", "run_id": "run"}

@@ -161,3 +161,180 @@ def test_managed_source_identity_keeps_policy_and_rule_projection(kind):
     legacy = ConfigLayerStack((user, managed)) if kind.startswith("legacy_") else None
     if legacy is not None:
         assert legacy.effective_non_project_config()["permissions"]["allow"] == ["user-write", "managed-read"]
+
+
+def test_codex_home_config_toml_attributes_origins_diagnostics_and_mcp_without_state_toml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.mcp.manager import MCPServerManager
+
+    codex_home = tmp_path / "codex"
+    state_root = tmp_path / "state"
+    user_file = state_root / "settings.json"
+    codex_toml = codex_home / "config.toml"
+    state_toml = state_root / "config.toml"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    _write(
+        codex_toml,
+        'web_search = "live"\n'
+        'bogus_codex_key = true\n'
+        'experimental_network = {}\n'
+        '[features]\n'
+        'codex_hooks = true\n'
+        '[mcp_servers.codex_only]\n'
+        'command = "node"\n'
+        'args = ["server.js"]\n'
+        '[mcp_servers.codex_partial]\n'
+        'command = "node"\n'
+        'args = ["partial.js"]\n',
+    )
+    _write(
+        user_file,
+        json.dumps(
+            {
+                "bogus_settings_key": True,
+                "mcp_servers": {"codex_partial": {"enabled": False}},
+            }
+        ),
+    )
+    assert not state_toml.exists()
+
+    stack = load_config_layers_state(
+        state_root=state_root,
+        user_config_file=user_file,
+        system_config_path=tmp_path / "missing-system.toml",
+        requirements_path=tmp_path / "missing-requirements.toml",
+    )
+
+    user_layers = [layer for layer in stack.get_layers() if layer.source.kind == "user"]
+    assert [layer.source.file for layer in user_layers] == [
+        str(codex_toml.resolve()),
+        str(user_file.resolve()),
+    ]
+    origins = stack.origins()
+    assert origins["web_search"].source.file == str(codex_toml.resolve())
+    assert origins["mcp_servers.codex_only.command"].source.file == str(codex_toml.resolve())
+
+    warnings_by_key = {item.get("key"): item.get("path") for item in stack.config_warnings}
+    assert warnings_by_key["bogus_codex_key"] == str(codex_toml.resolve())
+    assert warnings_by_key["bogus_settings_key"] == str(user_file.resolve())
+
+    deprecations_by_key = {item.get("key"): item.get("path") for item in stack.deprecation_notices}
+    assert deprecations_by_key["experimental_network"] == str(codex_toml.resolve())
+    assert deprecations_by_key["features.codex_hooks"] == str(codex_toml.resolve())
+
+    manager = MCPServerManager(config_path=state_root / "mcp.json", workspace_root=None)
+    user_mcp, project_mcp = manager._load_config_stack_mcp_configs(stack)
+    assert project_mcp == []
+    by_name = {cfg.name: cfg for cfg in user_mcp}
+    assert by_name["codex_only"].config_path == str(codex_toml.resolve())
+    assert by_name["codex_only"].source == "user"
+    assert by_name["codex_partial"].command == "node"
+    assert by_name["codex_partial"].args == ["partial.js"]
+    assert by_name["codex_partial"].enabled is False
+
+
+def test_memory_settings_resolves_writable_settings_json_with_codex_home_toml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend import config_helpers
+    from backend.services import memory_settings_service
+
+    codex_home = tmp_path / "codex"
+    state_root = tmp_path / "state"
+    user_file = state_root / "settings.json"
+    codex_toml = codex_home / "config.toml"
+    state_toml = state_root / "config.toml"
+    profile_toml = state_root / "work.config.toml"
+    _write(codex_toml, "[memories]\ngenerate_memories = true\n")
+    _write(state_toml, "[memories]\nuse_memories = true\n")
+    _write(profile_toml, "[memories]\ndisable_on_external_context = false\n")
+    _write(user_file, json.dumps({}))
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("MINICODE_SYSTEM_CONFIG_FILE", str(tmp_path / "missing-system.toml"))
+    monkeypatch.setenv("MINICODE_REQUIREMENTS_FILE", str(tmp_path / "missing-requirements.toml"))
+    monkeypatch.setattr(config_helpers, "STATE_ROOT", state_root)
+    monkeypatch.setattr(config_helpers, "SETTINGS_FILE", user_file)
+
+    monkeypatch.delenv("CODEX_PROFILE", raising=False)
+    monkeypatch.delenv("MINICODE_PROFILE", raising=False)
+    payload = memory_settings_service.get_memory_settings()
+    assert payload["path"] == str(user_file.resolve())
+    assert payload["memories"]["generate_memories"] is True
+    assert payload["memories"]["use_memories"] is True
+
+    monkeypatch.setenv("MINICODE_PROFILE", "work")
+    profile_payload = memory_settings_service.get_memory_settings()
+    assert profile_payload["path"] == str(user_file.resolve())
+    assert profile_payload["memories"]["disable_on_external_context"] is False
+
+
+def test_agent_config_round_trip_and_origin_with_only_codex_home_toml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend import config_helpers
+    from backend.api import routes_llm
+    from backend.services import agent_config_settings_service as service
+
+    codex_home = tmp_path / "codex"
+    state_root = tmp_path / "state"
+    user_file = state_root / "settings.json"
+    codex_toml = codex_home / "config.toml"
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    _write(codex_toml, 'web_search = "live"\nmodel_reasoning_summary = "detailed"\n')
+    _write(user_file, json.dumps({"model_verbosity": "low"}))
+    assert not (state_root / "config.toml").exists()
+
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("MINICODE_SYSTEM_CONFIG_FILE", str(tmp_path / "missing-system.toml"))
+    monkeypatch.setenv("MINICODE_MANAGED_SETTINGS_DIR", str(managed))
+    monkeypatch.setenv("MINICODE_REQUIREMENTS_FILE", str(tmp_path / "missing-requirements.toml"))
+    monkeypatch.delenv("CODEX_PROFILE", raising=False)
+    monkeypatch.delenv("MINICODE_PROFILE", raising=False)
+    monkeypatch.setattr(config_helpers, "STATE_ROOT", state_root)
+    monkeypatch.setattr(config_helpers, "SETTINGS_FILE", user_file)
+    monkeypatch.setattr(service, "run_config_change_hook", AsyncMock(return_value=None))
+
+    app = FastAPI()
+    app.include_router(routes_llm.router)
+    with TestClient(app) as client:
+        before = client.get("/api/settings/agent-config")
+        assert before.status_code == 200, before.text
+        before_json = before.json()
+        assert before_json["origins"]["web_search"]["source"]["file"] == str(codex_toml.resolve())
+        assert before_json["origins"]["model_verbosity"]["source"]["file"] == str(user_file.resolve())
+        user_scope = next(s for s in before_json["scopes"] if s["id"] == "user")
+        assert user_scope["path"] == str(user_file.resolve())
+
+        saved = client.put(
+            "/api/settings/agent-config",
+            json={
+                "scope_id": "user",
+                "expected_version": user_scope["version"],
+                "model_verbosity": "high",
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        saved_json = saved.json()
+        assert saved_json["effective"]["model_verbosity"] == "high"
+        assert saved_json["effective"]["web_search"] == "live"
+        after_scope = next(s for s in saved_json["scopes"] if s["id"] == "user")
+        assert saved_json["write"]["version"] == after_scope["version"]
+
+        # Stale version after external CODEX_HOME/config.toml change must return 409.
+        _write(codex_toml, 'web_search = "cached"\nmodel_reasoning_summary = "detailed"\n')
+        stale = client.put(
+            "/api/settings/agent-config",
+            json={
+                "scope_id": "user",
+                "expected_version": after_scope["version"],
+                "model_verbosity": "low",
+            },
+        )
+        assert stale.status_code == 409, stale.text
