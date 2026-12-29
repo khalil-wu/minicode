@@ -391,6 +391,183 @@ test("manual loopback reaches the native proxy before loading and never grants a
   } finally { h.manager.disposeAll(); }
 });
 
+async function loopbackHistoryFixture(t) {
+  const owner = { id: "local", conversation_id: "owner", window_instance_id: "fixture-window" };
+  const typed = { manualNavigation: true };
+  const origins = ["http://127.0.0.1:54397", "http://127.0.0.1:54398"];
+  const urls = origins.map(origin => origin + "/page");
+  const targets = [];
+  const entries = [];
+  let active = -1;
+  let hold;
+  let release;
+  let loading = false;
+  const moves = [];
+  const h = browserHarness({}, { async loadURL(contents, url) {
+    if (contents !== h.views[0].webContents) return;
+    active++;
+    entries.splice(active, entries.length, { url, title: url });
+    const move = index => {
+      loading = true;
+      const { url } = entries[index];
+      moves.push(index);
+      contents.emit("did-start-navigation", { isMainFrame: true, url });
+    };
+    contents.isLoading = () => loading;
+    contents.navigationHistory = {
+      length: () => entries.length, getActiveIndex: () => active, getEntryAtIndex: index => entries[index],
+      canGoBack: () => active > 0, canGoForward: () => active < entries.length - 1,
+      goBack: () => move(active - 1), goForward: () => move(active + 1), goToIndex: move,
+    };
+  } });
+  t.after(() => { release?.(); h.manager.disposeAll(); });
+  h.manager.init({ nativeBrowserProxy: {
+    async attachSession() {},
+    async setApprovedOrigins(origins) {
+      targets.push(Array.from(origins));
+      if (hold) { hold = false; await new Promise(resolve => { release = resolve; }); }
+    },
+  } });
+  await h.manager.create({ ...owner, url: urls[0] }, typed);
+  await h.manager.navigate({ ...owner, url: urls[1] }, typed);
+  h.manager.activate(owner.id, owner.conversation_id, owner.window_instance_id);
+  const contents = h.views[0].webContents;
+  const cancelled = (id, url) => new Promise(resolve => {
+    h.beforeRequest({ id, webContentsId: contents.id, resourceType: "mainFrame", url }, result => resolve(result.cancel));
+  });
+  function stop() {
+    loading = false;
+    contents.emit("did-stop-loading");
+  }
+  function commit(index) {
+    active = index;
+    contents.url = contents.mainFrame.url = entries[index].url;
+    contents.emit("did-navigate", {}, entries[index].url);
+    stop();
+  }
+  const back = () => h.manager.runNavigationAction({ ...owner, action: "back" }, typed);
+  return { ...h, owner, typed, contents, targets, entries, moves, origins, urls, cancelled, commit, back, stop,
+    hold: () => { hold = true; }, release: () => release() };
+}
+
+test("manual loopback history grants only the clicked live tab's exact entry and original main-frame request", async t => {
+  const h = await loopbackHistoryFixture(t);
+  const { owner, targets, moves, urls, origins, typed } = h;
+  const action = { ...owner, action: "back", manualNavigation: true };
+  const [item] = await h.manager.getNavigationHistory({ ...owner, direction: "back" });
+  assert.equal(await h.cancelled(1, urls[0]), true);
+  assert.equal(h.manager.runNavigationAction(action), false);
+  assert.equal(h.manager.goToHistoryEntry({ ...owner, entryId: item.id, manualNavigation: true }), false);
+  assert.deepEqual(targets.at(-1), [origins[1]]);
+  assert.deepEqual(moves, []);
+  h.hold();
+  const result = h.back();
+  assert.equal(h.back(), false);
+  assert.deepEqual(targets.at(-1), [origins[0]]);
+  assert.equal(await h.cancelled(2, urls[0]), true);
+  assert.deepEqual(moves, []);
+  h.release();
+  await new Promise(setImmediate);
+  assert.deepEqual(moves, [0]);
+  assert.equal(await h.cancelled(3, urls[0] + "/unrelated"), true);
+  assert.equal(await h.cancelled(4, urls[0]), false);
+  assert.equal(await h.cancelled(5, urls[0]), true);
+  h.commit(0);
+  assert.equal(await result, true);
+  assert.deepEqual(targets.at(-1), [origins[0]]);
+  const [next] = await h.manager.getNavigationHistory({ ...owner, direction: "forward" });
+  const forward = h.manager.goToHistoryEntry({ ...owner, entryId: next.id }, typed);
+  await new Promise(setImmediate);
+  assert.deepEqual(moves, [0, 1]);
+  assert.equal(await h.cancelled(6, urls[1]), false);
+  h.commit(1);
+  assert.equal(await forward, true);
+  assert.deepEqual(targets.at(-1), [origins[1]]);
+  assert.equal(await h.cancelled(7, urls[0]), true);
+});
+
+test("manual loopback history disarms abandoned, failed and replaced navigations", async t => {
+  const h = await loopbackHistoryFixture(t);
+  const { owner, contents, targets, urls, origins } = h;
+  const failed = h.back();
+  await new Promise(setImmediate);
+  contents.emit("did-fail-load", {}, -106, "ERR_INTERNET_DISCONNECTED", urls[0], true);
+  h.stop();
+  assert.equal(await failed, false);
+  assert.deepEqual(targets.at(-1), [origins[1]]);
+  const replaced = h.back();
+  await new Promise(setImmediate);
+  contents.emit("did-start-navigation", { isMainFrame: true, url: urls[0], initiator: contents.mainFrame });
+  assert.equal(await h.cancelled(1, urls[0]), true);
+  h.stop();
+  assert.equal(await replaced, false);
+  assert.deepEqual(targets.at(-1), [origins[1]]);
+  h.manager.setBounds({ ...owner, x: 0, y: 0, width: 400, height: 400 });
+  assert.equal(h.manager.runMenuCommand(h.ownerWindow, contents, "back"), true);
+  await new Promise(setImmediate);
+  assert.equal(await h.cancelled(2, urls[0]), false);
+  h.commit(0);
+  await new Promise(setImmediate);
+  assert.deepEqual(targets.at(-1), [origins[0]]);
+  await h.manager.clearSiteData(owner);
+  assert.deepEqual(targets.at(-1), []);
+  const next = h.manager.runNavigationAction({ ...owner, action: "forward" }, h.typed);
+  await new Promise(setImmediate);
+  h.commit(1);
+  assert.equal(await next, true);
+  assert.equal(h.back(), false);
+  assert.deepEqual(targets.at(-1), [origins[1]]);
+});
+
+test("manual loopback history cannot derive destinations from restored entries or another tab", async t => {
+  const h = await loopbackHistoryFixture(t);
+  const { owner, origins, urls, typed, targets, entries } = h;
+  const other = { ...owner, id: "other" };
+  await h.manager.create({ ...other, url: "https://example.com/" }, typed);
+  h.manager.activate(other.id, other.conversation_id, other.window_instance_id);
+  h.views[1].webContents.navigationHistory = h.contents.navigationHistory;
+  assert.equal(h.manager.runNavigationAction({ ...other, action: "back" }, typed), false);
+  assert.equal(h.back(), false);
+  h.manager.activate(owner.id, owner.conversation_id, owner.window_instance_id);
+  for (const url of [urls[0] + "?changed", "http://127.0.0.1:54000/app"]) {
+    entries[0] = { url, title: "Restored", pageState: "serialized state" };
+    assert.equal(h.back(), false);
+    const [item] = await h.manager.getNavigationHistory({ ...owner, direction: "back" });
+    assert.equal(h.manager.goToHistoryEntry({ ...owner, entryId: item.id }, typed), false);
+  }
+  assert.deepEqual(h.moves, []);
+  assert.deepEqual(targets.at(-1), [origins[1]]);
+});
+
+test("manual loopback history cancels stale, stopped and agent-owned destinations while the proxy is pending", async t => {
+  const h = await loopbackHistoryFixture(t);
+  const { owner, targets, urls, origins, typed } = h;
+  h.hold();
+  const stale = h.back();
+  h.entries[0].url += "#changed";
+  h.release();
+  assert.equal(await stale, false);
+  assert.deepEqual(targets.at(-1), [origins[1]]);
+  h.entries[0].url = urls[0];
+  h.hold();
+  const stopped = h.back();
+  assert.equal(h.manager.runNavigationAction({ ...owner, action: "stop" }, typed), true);
+  h.release();
+  assert.equal(await stopped, false);
+  assert.deepEqual(targets.at(-1), [origins[1]]);
+  h.hold();
+  const abandoned = h.back();
+  const agentControl = { id: "actual-control", turnId: "actual-turn" };
+  await h.executeCaptured({ ...owner, target_id: owner.id, action: "get_url" }, { agentControl });
+  assert.deepEqual(targets.at(-1), []);
+  assert.equal(h.manager.releaseAgentControl({ ...owner, control: agentControl }), 1);
+  h.release();
+  assert.equal(await abandoned, false);
+  assert.equal(h.back(), false);
+  assert.deepEqual(h.moves, []);
+  assert.deepEqual(targets.at(-1), []);
+});
+
 test("restoring a suspended manual page waits for its own loopback target before the first load", async t => {
   const origin = "http://127.0.0.1:54398";
   const owner = { id: "local", conversation_id: "owner", window_instance_id: "fixture-window" };

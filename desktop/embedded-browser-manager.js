@@ -123,6 +123,7 @@ const cookieTrackedSessions = new WeakSet();
 let extensionsRestoredSessions = new WeakSet();
 const entriesByWebContentsId = new Map();
 const navigationMenus = new WeakMap();
+const manualLoopbackHistory = new WeakMap();
 const activeDraggedImagesByOwnerWebContentsId = new Map();
 const MAX_DRAGGED_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_TRACKED_COOKIE_TIMESTAMPS = 4000;
@@ -330,6 +331,7 @@ function claimAgentControl(entry, control) {
   if (control.agentControl) {
     entry.agentControls.set(control.agentControl.id, control.agentControl);
     entry.manualNavigation = false;
+    manualLoopbackHistory.delete(entry.view?.webContents);
     const pending = pendingNavigations.get(entry.key);
     if (entry.manualLoopbackOrigin || pending?.manualLoopbackOrigin) {
       // Retire the typed destination even if the agent releases before the
@@ -3002,6 +3004,16 @@ function configureGuestSession(session) {
             || (request && pendingNavigations.get(entry.key) !== request)) {
             throw new Error("Browser navigation was cancelled.");
           }
+          if (request?.historyUrl) {
+            // The history action can resume only its own main-frame request.
+            // Fragments are present in Chromium history but omitted from HTTP.
+            if (!request.started || !request.isCurrent() || (request.historyRequestId !== undefined
+              ? request.historyRequestId !== details.id
+              : request.historyUrl.split("#", 1)[0] !== details.url.split("#", 1)[0])) {
+              throw new Error("Browser navigation was cancelled.");
+            }
+            request.historyRequestId = details.id;
+          }
           if (localOrigin && !navigation.privateNetworkApproved && manualLoopbackOrigin(entry) !== localOrigin
             && !approvedPrivateOrigin(entry, navigation.url) && !ownedPreviewTarget(navigation.url, entry.conversationId)) {
             throw new Error("Open the local address directly to navigate to it.");
@@ -4384,7 +4396,17 @@ function attachViewEvents(entry) {
     if (details?.reason !== "changed") navigationMenus.delete(webContents);
   });
   webContents.on("did-start-navigation", details => {
-    if (details.isMainFrame) navigationMenus.delete(webContents);
+    if (details.isMainFrame) {
+      navigationMenus.delete(webContents);
+      const pending = pendingNavigations.get(entry.key);
+      if (pending?.historyUrl) {
+        // Only the next browser-initiated navigation can consume this click.
+        if (pending.started || !pending.submitted || details.initiator || details.url !== pending.historyUrl) {
+          pendingNavigations.delete(entry.key);
+          syncNativeBrowserTargets();
+        } else pending.started = true;
+      }
+    }
     entry.webMcpGeneration++;
     entry.webMcpRegistrations.clear();
     if (details.isMainFrame) {
@@ -4714,6 +4736,7 @@ function attachViewEvents(entry) {
     entry.documentGrants.clear();
     dismissGuestPermissions(entry);
     entry.blobDownload = null;
+    manualLoopbackHistory.delete(webContents);
     const reason = details?.reason || "unknown";
     appendDesktopLog(`[desktop] embedded browser renderer exited: ${reason}`);
     if (reason === "clean-exit") return;
@@ -5109,6 +5132,7 @@ async function create(payload = {}, control = {}) {
     assertCurrent();
     entry.manualLoopbackOrigin = request.manualLoopbackOrigin && isManualNavigation(entry)
       && normalizeOrigin(entry.view.webContents.getURL()) === request.manualLoopbackOrigin ? request.manualLoopbackOrigin : "";
+    rememberManualLoopback(entry);
     return navigationState(entry, "updated");
   } finally {
     if (pendingNavigations.get(key) === request) {
@@ -5241,6 +5265,8 @@ async function clearSiteData(payload = {}) {
   if (entry.approvedPrivateOrigins instanceof Set) {
     entry.approvedPrivateOrigins.delete(origin);
     if (entry.manualLoopbackOrigin === origin) entry.manualLoopbackOrigin = "";
+    const visited = manualLoopbackHistory.get(entry.view?.webContents);
+    for (const [index, url] of visited ?? []) if (loopbackOrigin(url) === origin) visited.delete(index);
     syncNativeBrowserTargets();
   }
   return true;
@@ -6566,6 +6592,87 @@ async function getNavigationHistory(payload = {}) {
   return currentNavigationMenu(entry, contents, menu) ? result : [];
 }
 
+// Only successful, authenticated manual loads can populate this live tab's
+// replay list. Chromium pageState and restored menus supply no authority.
+function rememberManualLoopback(entry) {
+  const contents = entry.view.webContents;
+  if (!entry.manualLoopbackOrigin && !manualLoopbackHistory.has(contents)) return;
+  const history = contents.navigationHistory;
+  const index = history?.getActiveIndex?.();
+  if (!Number.isInteger(index) || index < 0) return;
+  const visited = manualLoopbackHistory.get(contents) ?? new Map();
+  // A new navigation replaces any forward branch.
+  for (const old of visited.keys()) if (old >= index) visited.delete(old);
+  const url = contents.getURL();
+  if (!entry.manualLoopbackOrigin || history.getEntryAtIndex?.(index)?.url !== url) return;
+  visited.set(index, url);
+  manualLoopbackHistory.set(contents, visited);
+}
+
+function canReplayManualLoopback(entry, url, index, request) {
+  const contents = entry.view?.webContents;
+  return Boolean(contents && !contents.isDestroyed() && views.get(entry.key) === entry
+    && activeViewIds.get(entry.windowInstanceId) === entry.id && !entry.window.isDestroyed() && !entry.pendingTeardown
+    && !entry.isSuspended && !entry.isRestoring && !entry.awaitingHandoff && !entry.deepLinkHandoff
+    && !entry.agentControls.size && pendingNavigations.get(entry.key) === request
+    && url && manualLoopbackHistory.get(contents)?.get(index) === url
+    && contents.navigationHistory.getEntryAtIndex(index)?.url === url);
+}
+
+async function replayManualHistory(entry, index, url, navigate) {
+  const { key, conversationId, windowInstanceId, navigationGeneration, navigationVersion } = entry;
+  const contents = entry.view.webContents;
+  const history = contents.navigationHistory;
+  const active = history.getActiveIndex();
+  const request = {
+    conversationId, windowInstanceId, control: { manualNavigation: true },
+    manualLoopbackOrigin: loopbackOrigin(url), historyUrl: url,
+  };
+  request.isCurrent = () => entry.key === key && entry.conversationId === conversationId
+    && entry.view?.webContents === contents && canReplayManualLoopback(entry, url, index, request);
+  pendingNavigations.set(key, request);
+  try {
+    await awaitNativeBrowserProxyReady(contents.session, syncNativeBrowserTargets());
+    if (!request.isCurrent() || entry.navigationVersion !== navigationVersion
+      || entry.navigationGeneration !== navigationGeneration || history.getActiveIndex() !== active) return false;
+    request.submitted = true;
+    navigate();
+    await waitForBrowserNavigation(entry, request.control);
+    if (!request.isCurrent() || history.getActiveIndex() !== index || contents.getURL() !== url || entry.loadError) return false;
+    entry.manualLoopbackOrigin = request.manualLoopbackOrigin;
+    return true;
+  } finally {
+    if (pendingNavigations.get(entry.key) === request) {
+      pendingNavigations.delete(entry.key);
+      syncNativeBrowserTargets();
+    }
+  }
+}
+
+function navigateHistory(entry, index, control, navigate) {
+  const url = entry.view.webContents.navigationHistory.getEntryAtIndex?.(index)?.url;
+  const origin = nativeBrowserProxy && url && loopbackOrigin(url);
+  if (origin && pendingNavigations.has(entry.key)) return false;
+  if (origin && manualLoopbackOrigin(entry) !== origin && !approvedPrivateOrigin(entry, url)
+    && !ownedPreviewTarget(url, entry.conversationId)) {
+    if (control.manualNavigation !== true || control.agentControl || !canReplayManualLoopback(entry, url, index)) return false;
+    return replayManualHistory(entry, index, url, navigate);
+  }
+  navigate();
+  return true;
+}
+
+function navigateHistoryDirection(entry, action, control) {
+  const history = entry.view.webContents.navigationHistory;
+  if (action === "back" && history?.canGoBack?.()) {
+    return navigateHistory(entry, history.getActiveIndex?.() - 1, control, () => history.goBack());
+  }
+  if (action === "forward" && history?.canGoForward?.()) {
+    return navigateHistory(entry, history.getActiveIndex?.() + 1, control, () => history.goForward());
+  }
+  return false;
+}
+
 function goToHistoryEntry(payload = {}, control = {}) {
   const entry = historyTab(payload);
   if (!entry) return false;
@@ -6576,10 +6683,9 @@ function goToHistoryEntry(payload = {}, control = {}) {
   const history = contents.navigationHistory;
   if (history.getEntryAtIndex(target.index).url !== target.url) return false;
   navigationMenus.delete(contents);
-  if (control.manualNavigation === true) entry.manualNavigation = true;
+  if (control.manualNavigation === true && !entry.agentControls.size) entry.manualNavigation = true;
   entry.visitSource = "other";
-  history.goToIndex(target.index);
-  return true;
+  return navigateHistory(entry, target.index, control, () => history.goToIndex(target.index));
 }
 
 function runNavigationAction(payload = {}, control = {}) {
@@ -6604,12 +6710,10 @@ function runNavigationAction(payload = {}, control = {}) {
     webContents.focus();
     return true;
   }
-  if (control.manualNavigation === true) entry.manualNavigation = true;
-  const history = webContents.navigationHistory;
+  if (control.manualNavigation === true && !entry.agentControls.size) entry.manualNavigation = true;
   entry.visitSource = "other";
-  if (action === "back" && history?.canGoBack?.()) history.goBack();
-  else if (action === "forward" && history?.canGoForward?.()) history.goForward();
-  else if (action === "reload" && payload.ignoreCache === true) webContents.reloadIgnoringCache();
+  if (action === "back" || action === "forward") return navigateHistoryDirection(entry, action, control);
+  if (action === "reload" && payload.ignoreCache === true) webContents.reloadIgnoringCache();
   else if (action === "reload") webContents.reload();
   else if (action === "stop") {
     if (pendingNavigations.get(entry.key)?.conversationId === entry.conversationId) {
@@ -6664,10 +6768,10 @@ function runMenuCommand(window, focusedContents, action, source = "button") {
     contents.setZoomFactor(percent / 100);
     emit(entry, "zoom-changed", { zoomFactor: percent / 100, zoomPercent: percent });
   } else if (action === "back" || action === "forward") {
-    entry.manualNavigation = true;
-    const history = contents.navigationHistory;
-    if (action === "back" && history.canGoBack()) history.goBack();
-    if (action === "forward" && history.canGoForward()) history.goForward();
+    if (!entry.agentControls.size) entry.manualNavigation = true;
+    entry.visitSource = "other";
+    const handled = navigateHistoryDirection(entry, action, { manualNavigation: true });
+    handled.catch?.(error => appendDesktopLog(`[desktop] browser history navigation failed: ${error.message}`));
   } else if (action === "copy-url") {
     const currentUrl = typeof contents.getURL === "function" ? String(contents.getURL() || entry.url || "") : String(entry.url || "");
     if (!currentUrl) return false;
