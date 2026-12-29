@@ -18,8 +18,6 @@
   "登录时启动": "Launch at login",
   "正在检查启动状态…": "Checking startup status…",
   "启动状态不可用": "Startup status unavailable",
-  "允许 MiniCode 使用已安装的插件。": "Allow MiniCode to use installed plugins",
-  "重启 MiniCode 以完整应用此更改。": "Restart MiniCode to fully apply this change",
   "搜索语言": "Search languages",
   "项目外聊天文件夹": "Projectless chat folder",
   "在项目外发起的聊天，其数据的默认存储位置。": "Default location for data from chats started outside projects",

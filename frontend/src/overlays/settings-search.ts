@@ -90,6 +90,13 @@ export const PET_SETTINGS = {
 
 export const AVAILABLE_REASONING_SETTING_ID = "general-available-reasoning-efforts";
 export const AUTO_ARCHIVE_SETTING_ID = "general-auto-archive";
+// 49173 webview.asar 950469.k7qQ.J / PHk2.I.
+export const GENERAL_PLUGINS_SETTING = {
+  tab: "general", settingId: "general-plugins", titleId: "settings.general.plugins.label",
+  title: "插件", enTitle: "Plugins", descriptionId: "settings.general.plugins.description",
+  description: "允许 MiniCode 使用已安装的插件", enDescription: "Allow MiniCode to use your connected plugins",
+  keywords: "plugins enable feature 启用 插件",
+} as const satisfies SettingsOption;
 // 49173 webview.asar 950469.Cp5G supplies the same description values to search and se.
 export const ROLLOUT_COMPRESSION_SETTING = {
   tab: "general", settingId: "general-rollout-compression", titleId: "settings.general.rolloutCompression.label",
@@ -284,7 +291,7 @@ export function translateSettingsOptionTitle(option: SettingsOption, { t, locale
 export function translateSettingsOptionDescription(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
   if (option.descriptionId) {
     const text = formatMessage({ id: option.descriptionId, defaultMessage: locale === "zh-CN" ? option.description : option.enDescription }, option.descriptionValues);
-    if (option.settingId === SPEED_SETTING.settingId) return text.replaceAll("ChatGPT", "MiniCode");
+    if (option.settingId === SPEED_SETTING.settingId || option.settingId === GENERAL_PLUGINS_SETTING.settingId) return text.replaceAll("ChatGPT", "MiniCode");
     if (option.descriptionId === "settings.general.composer.plainTextMode.messageFormattingDescription") return text.replaceAll("Codex", "MiniCode");
     return text;
   }
@@ -333,7 +340,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
       enTitle: "Open source licenses",
       enDescription: "Third-party notices for bundled dependencies",
     }],
-    ["插件", "允许 MiniCode 使用已安装的插件。", "plugins enable feature 启用 插件"],
+    [GENERAL_PLUGINS_SETTING.title, GENERAL_PLUGINS_SETTING.description, GENERAL_PLUGINS_SETTING.keywords, GENERAL_PLUGINS_SETTING],
     ["显示上下文使用情况", "查看当前聊天距离上下文上限还有多少空间", "context window usage composer token 上下文 窗口 使用情况 显示上下文窗口使用情况", {
       titleId: "settings.general.contextUsageIndicator.label",
       descriptionId: "settings.composer.contextUsage.help",

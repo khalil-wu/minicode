@@ -27,7 +27,7 @@ const fixture = vi.hoisted(() => ({ update: vi.fn(), updates: vi.fn(), platform:
 }, targets: null as DesktopPreferenceTargets | null, targetsError: "" }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: fixture.preferences, error: "", update: fixture.update }) }));
 vi.mock("../hooks/useDesktopPreferenceTargets", () => ({ useDesktopPreferenceTargets: () => ({ targets: fixture.targets, error: fixture.targetsError }) }));
-vi.mock("../hooks/usePluginsFeature", () => ({ usePluginsFeature: () => ({ enabled: false, locked: false, error: "" }), setPluginsFeatureEnabled: vi.fn() }));
+vi.mock("../hooks/usePluginsFeature", () => ({ usePluginsFeature: () => ({ enabled: false, appsEnabled: true, locked: false, error: "" }), setPluginsFeatureEnabled: vi.fn() }));
 vi.mock("../desktop/runtime", () => ({ isDesktop: () => true, desktop: () => ({ platformInfo: { platform: fixture.platform },
   ...(fixture.quickChat ? { quickChat: fixture.quickChat } : {}),
   ...(fixture.help ? { help: fixture.help } : {}),
@@ -179,7 +179,7 @@ it("uses live updater states on Windows including cancellation, a newer status t
 it("persists native idle updates without changing the unsent draft", () => {
   render(<GeneralTab />);
   const licensesRow = screen.getByText("打开源许可证").closest(".settings-row")!;
-  const pluginsSwitch = screen.getByRole("switch", { name: "启用插件" });
+  const pluginsSwitch = screen.getByRole("switch", { name: "切换插件" });
   const idleUpdatesSwitch = screen.getByRole("switch", { name: "在空闲时更新应用" });
   expect(licensesRow.compareDocumentPosition(pluginsSwitch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(pluginsSwitch.compareDocumentPosition(idleUpdatesSwitch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -9,7 +9,7 @@ import type { DesktopPreferences, DesktopPreferenceTargets } from "../desktop/ru
 
 const native = vi.hoisted(() => ({ preferences: null as DesktopPreferences | null, targets: null as DesktopPreferenceTargets | null, pendingKeys: new Set<string>(), update: vi.fn(), openExternal: vi.fn(),
   pickNotificationSound: vi.fn(), importNotificationSound: vi.fn(), previewNotificationSound: vi.fn(), getStartupStatus: vi.fn(), openStartupSettings: vi.fn() }));
-const pluginsFeature = vi.hoisted(() => ({ state: { enabled: true, locked: false, error: "" }, set: vi.fn() }));
+const pluginsFeature = vi.hoisted(() => ({ state: { enabled: true, appsEnabled: true, locked: false, error: "" }, set: vi.fn() }));
 vi.mock("../hooks/usePluginsFeature", () => ({ usePluginsFeature: () => pluginsFeature.state, setPluginsFeatureEnabled: pluginsFeature.set }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ ...native, error: "" }) }));
 vi.mock("../hooks/useDesktopPreferenceTargets", () => ({ useDesktopPreferenceTargets: () => ({ targets: native.targets, error: "" }) }));
@@ -47,8 +47,8 @@ beforeEach(() => {
   native.previewNotificationSound.mockReset();
   native.getStartupStatus.mockReset().mockResolvedValue(false);
   native.openStartupSettings.mockReset().mockResolvedValue(undefined);
-  pluginsFeature.state = { enabled: true, locked: false, error: "" };
-  pluginsFeature.set.mockReset().mockResolvedValue(undefined);
+  pluginsFeature.state = { enabled: true, appsEnabled: true, locked: false, error: "" };
+  pluginsFeature.set.mockReset().mockResolvedValue(true);
   useAppStore.setState({ draft: "ORIGINAL UNSENT DRAFT", availableModelOptions: [], allowedRemoteImageDomains: [], permissionMode: "confirm", sendShortcut: "enter", followUpBehavior: "queue" });
 });
 afterEach(cleanup);
@@ -290,17 +290,37 @@ it("uses the real Startup Apps and license detail consumers without changing unr
 });
 
 it("the global plugins switch uses the true feature mutation and preserves per-chat state", async () => {
-  let complete: () => void;
-  pluginsFeature.set.mockReturnValueOnce(new Promise<void>(resolve => { complete = resolve; }));
-  render(<GeneralTab />);
+  let complete!: (value: boolean) => void;
+  pluginsFeature.set.mockReturnValueOnce(new Promise<boolean>(resolve => { complete = resolve; }));
+  const view = render(<GeneralTab />);
   await act(async () => {});
-  fireEvent.click(screen.getByRole("switch", { name: "启用插件" }));
+  const toggle = screen.getByRole("switch", { name: "切换插件" });
+  expect(toggle.closest(".settings-row")?.id).toBe("general-plugins");
+  expect(screen.getByText("允许 MiniCode 使用已安装的插件")).toBeTruthy();
+  fireEvent.click(toggle);
   await vi.waitFor(() => expect(pluginsFeature.set).toHaveBeenCalledExactlyOnceWith(false));
-  expect(screen.queryByText("重启 MiniCode 以完整应用此更改。")).toBeNull();
-  await act(async () => { complete!(); });
+  expect(screen.queryByText("重启 MiniCode 以应用此更改")).toBeNull();
+  await act(async () => complete(true));
   expect(native.update).not.toHaveBeenCalled();
-  expect(await screen.findByText("重启 MiniCode 以完整应用此更改。")).toBeTruthy();
+  expect(await screen.findByText("重启 MiniCode 以应用此更改")).toBeTruthy();
+  view.rerender(<GeneralTab active={false} />);
+  view.rerender(<GeneralTab active />);
+  expect(screen.getByText("允许 MiniCode 使用已安装的插件")).toBeTruthy();
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
+});
+
+it("hides the general plugins row when apps is disabled and keeps a managed false disabled", async () => {
+  pluginsFeature.state.appsEnabled = false;
+  const view = render(<GeneralTab />);
+  await act(async () => {});
+  expect(screen.queryByRole("switch", { name: "切换插件" })).toBeNull();
+  pluginsFeature.state = { enabled: false, appsEnabled: true, locked: true, error: "" };
+  view.rerender(<GeneralTab />);
+  const toggle = screen.getByRole("switch", { name: "切换插件" });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(toggle).toHaveProperty("disabled", true);
+  fireEvent.click(toggle);
+  expect(pluginsFeature.set).not.toHaveBeenCalled();
 });
 
 it("selects Source's multiline Enter mode and displays the committed preference without changing the current draft", async () => {
