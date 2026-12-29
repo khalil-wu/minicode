@@ -70,6 +70,7 @@ function applicationMenuHarness(locale = "en-US", platform = "win32", extraConte
     Menu: { buildFromTemplate: (template) => wrapMenuItems(template, menuClicks), setApplicationMenu: (value) => { menu = value; },
       getApplicationMenu: () => ({ getMenuItemById(id) { const find = items => { for (const item of items) { if (item.id === id) return item; const nested = item.submenu && find(item.submenu); if (nested) return nested; } }; return find(menu); } }) },
     shell: { openExternal: (url) => { links.push(url); } },
+    dialog: { showMessageBox: async () => ({ response: 0 }) },
     updater: { isAvailable: () => updaterAvailable, check: () => { updateChecks++; }, download: () => { updateDownloads++; },
       getStatus: () => ({ ...updaterStatus }) },
     ...extraContext,
@@ -638,6 +639,59 @@ test("zoom targets the native page or the owner window, and help opens the actua
   assert.equal(submenu(h, "help").some(item => item.label === "Download Update 0.2.1"), false);
   const notice = submenu(h, "help").find(item => /Unsigned build/.test(item.label));
   assert.equal(notice.enabled, false);
+});
+
+test("the macOS update command follows Settings and manual checks report their result without leaking transport errors", async () => {
+  let status = "idle";
+  const dialogs = [];
+  const h = applicationMenuHarness("en-US", "darwin", {
+    updater: {
+      isAvailable: () => true,
+      getStatus: () => ({ status, version: "0.3.0" }),
+      check: async () => { if (status === "error") throw new Error("private request details"); return true; },
+      download: async () => { status = "cancelled"; return false; },
+    },
+    dialog: { showMessageBox: async options => { dialogs.push(options); } },
+  });
+  const application = () => submenu(h, "app");
+  const update = () => application().find(item => item.label === "Check for Updates…");
+  assert.equal(application().indexOf(update()), application().findIndex(item => item.label === "Settings…") + 1);
+  assert.equal(submenu(h, "help").some(item => item.label === "Check for Updates…"), false);
+  status = "current";
+  await update().click();
+  assert.equal(dialogs.at(-1).message, "MiniCode is up to date");
+  status = "error";
+  await update().click();
+  assert.equal(dialogs.at(-1).type, "error");
+  assert.equal(dialogs.at(-1).message, "Unable to check for MiniCode updates");
+  assert.equal(JSON.stringify(dialogs).includes("private request details"), false);
+  status = "available";
+  h.buildApplicationMenu(h.owner);
+  await application().find(item => item.label === "Download Update 0.3.0").click();
+  assert.equal(dialogs.length, 2);
+  h.buildApplicationMenu(h.owner);
+  assert.ok(application().some(item => item.label === "Download Update 0.3.0"));
+  status = "downloading";
+  h.buildApplicationMenu(h.owner);
+  assert.equal(update().enabled, false);
+});
+
+test("an install rejected by the second preflight shows the new blocker to the user", async () => {
+  const dialogs = [];
+  const h = applicationMenuHarness("en-US", "win32", {
+    updater: {
+      isAvailable: () => true,
+      getStatus: () => ({ status: "ready", version: "0.3.0" }),
+      preflight: async () => ({ allowed: true, fingerprint: "checked" }),
+      install: async ({ fingerprint }) => ({ installed: false, reason: "preflight_changed",
+        preflight: { checks: [{ severity: "blocking", message: fingerprint === "checked" ? "Editor tabs contain unsaved changes." : "unexpected" }] } }),
+    },
+    appendDesktopLog() {},
+    dialog: { showMessageBox: async options => { dialogs.push(options); } },
+  });
+  await submenu(h, "help").find(item => item.label === "Install Update 0.3.0 and Restart").click();
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0].detail, "Editor tabs contain unsaved changes.");
 });
 
 test("A11Y-01: browser back/forward never hijack Alt+Left/Right outside browser and editor/terminal focus yield conflicting accelerators", () => {

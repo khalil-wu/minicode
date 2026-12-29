@@ -450,6 +450,7 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
           aria-checked={preferences.defaultWorkspaceFullView} data-active={preferences.defaultWorkspaceFullView}
           onClick={() => void update({ defaultWorkspaceFullView: !preferences.defaultWorkspaceFullView })}><span /></button>
       </SettingsRow>
+      {desktop()!.platformInfo.platform === "win32" && <ManualUpdateCheckRow active={active} />}
       {desktop()!.platformInfo.platform === "win32" && <StartupAppsPreference active={active} />}
       <SettingsRow title={t("底部面板")} description={t("在应用顶部显示底部面板入口。") }>
         <button type="button" className="settings-toggle" role="switch" aria-label={t("底部面板")}
@@ -492,7 +493,6 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
         <button type="button" className="settings-action-button" onClick={onOpenLicenses}>{formatMessage({ id: "settings.openSourceLicenses.view" })}</button>
       </SettingsRow>
       <PluginsFeaturePreference active={active} />
-      <ManualUpdateCheckRow active={active} />
       <SettingsRow
         title={formatMessage({ id: "settings.general.autoInstallUpdates.label" })}
         description={formatMessage({ id: "settings.general.autoInstallUpdates.description" })}
@@ -520,69 +520,78 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
   </>;
 };
 
+// 49173 webview 608374:nMPY, ClassicWindowsSettingsRows.
 const ManualUpdateCheckRow = ({ active }: { active: boolean }) => {
-  const { locale } = useI18n();
+  const { locale, formatMessage, t } = useI18n();
   const isEn = locale === "en-US";
   const updatesApi = desktop()?.updates;
   const [status, setStatus] = useState<UpdateStatus | null>(null);
-  const [checking, setChecking] = useState(false);
-  const [error, setError] = useState("");
+  const [pending, setPending] = useState<"check" | "download" | null>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (!active || !updatesApi?.check) return;
     let alive = true;
-    void Promise.resolve(updatesApi.getStatus?.()).then((next) => { if (alive && next) setStatus(next); }).catch(() => {});
-    const unsub = updatesApi.onStatus?.((next) => { if (alive && next) setStatus(next); });
+    let received = false;
+    const unsub = updatesApi.onStatus?.(next => {
+      if (!alive) return;
+      received = true;
+      setStatus(next);
+      setFailed(false);
+    });
+    // IPC can deliver a progress event before the initial status read returns.
+    void updatesApi.getStatus().then(next => {
+      if (alive && !received) setStatus(next);
+    }).catch(() => { if (alive && !received) setFailed(true); });
     return () => { alive = false; unsub?.(); };
   }, [active, updatesApi]);
 
   if (!updatesApi?.check) return null;
 
-  const handleCheck = async () => {
-    if (checking) return;
-    setChecking(true);
-    setError("");
+  const perform = async (action: "check" | "download") => {
+    if (pending || !active) return;
+    setPending(action);
+    setFailed(false);
     try {
-      const found = await updatesApi.check();
-      const latest = await updatesApi.getStatus?.().catch(() => null);
-      if (latest) setStatus(latest);
-      if (!found && (!latest || latest.status === "not-available" || latest.status === "idle")) {
-        pushToast(isEn ? "MiniCode is up to date." : "当前已是最新版本。", "info", 2400);
-      }
-    } catch (reason) {
-      const msg = reason instanceof Error ? reason.message : String(reason);
-      setError(msg);
-      pushToast(msg, "error");
+      await updatesApi[action]();
+      const next = await updatesApi.getStatus();
+      setStatus(current => (current?.sequence ?? 0) > (next.sequence ?? 0) ? current : next);
+    } catch {
+      setFailed(true);
     } finally {
-      setChecking(false);
+      setPending(null);
     }
   };
 
-  const statusText = error
-    ? error
-    : status?.status === "available"
-      ? (isEn ? `Update ${status.version || ""} available.` : `发现新版本 ${status.version || ""}。`)
-      : status?.status === "downloaded"
-        ? (isEn ? `Update ${status.version || ""} downloaded and ready to install.` : `版本 ${status.version || ""} 已下载，等待安装。`)
-        : status?.status === "checking" || checking
-          ? (isEn ? "Checking for updates…" : "正在检查更新…")
-          : status?.status === "not-available"
-            ? (isEn ? "You're up to date." : "当前已是最新版本。")
-            : (isEn ? "Manually check for MiniCode Desktop updates." : "手动检查 MiniCode 桌面端更新。");
+  const state = status?.status;
+  const unavailable = state === "unavailable" || state === "disabled";
+  const busy = !active || !!pending || state === "checking" || state === "downloading" || state === "installing";
+  const error = !pending && (failed || state === "error");
+  const version = status?.version || "";
+  const progress = typeof status?.percent === "number" ? ` ${Math.round(status.percent)}%` : "";
+  const statusText = () => {
+    if (error) return isEn ? "Could not complete this action" : "无法完成此操作";
+    if (state === "downloading" || pending === "download") return isEn ? `Downloading update…${progress}` : `正在下载更新…${progress}`;
+    if (state === "checking" || pending === "check") return isEn ? "Checking for updates…" : "正在检查更新…";
+    if (state === "cancelled") return isEn ? "Download cancelled." : "已取消下载。";
+    if (state === "available") return isEn ? `Update ${version} available.` : `发现新版本 ${version}。`;
+    if (state === "ready") return isEn ? `Update ${version} downloaded and ready to install.` : `版本 ${version} 已下载，等待安装。`;
+    if (state === "installing") return isEn ? "Installing update…" : "正在安装更新…";
+    if (state === "current") return isEn ? "You're up to date." : "当前已是最新版本。";
+    if (unavailable) return isEn ? "Automatic updates are unavailable right now." : "自动更新暂时不可用。";
+    return isEn ? "Check for a newer version of the desktop app" : "检查桌面应用是否有新版本";
+  };
 
   return (
     <SettingsRow
-      title={isEn ? "Check for updates" : "检查更新"}
-      description={<span data-testid="general-update-status">{statusText}</span>}
+      searchAnchor="classic-windows-updates"
+      title={isEn ? "Updates" : "更新"}
+      description={<span role="status" data-testid="general-update-status">{statusText()}</span>}
     >
       <div style={{ display: "inline-flex", gap: 6 }}>
-        {status?.status === "available" && updatesApi.download && (
-          <button
-            type="button"
-            className="settings-action-button"
-            data-primary="true"
-            onClick={() => void updatesApi.download().catch((reason) => setError(reason instanceof Error ? reason.message : String(reason)))}
-          >
+        {(state === "available" || state === "cancelled") && (
+          <button type="button" className="settings-action-button" data-primary="true" disabled={busy}
+            onClick={() => void perform("download")}>
             {isEn ? "Download update" : "下载更新"}
           </button>
         )}
@@ -590,10 +599,11 @@ const ManualUpdateCheckRow = ({ active }: { active: boolean }) => {
           type="button"
           className="settings-action-button"
           data-testid="general-check-updates-btn"
-          disabled={!active || checking}
-          onClick={() => void handleCheck()}
+          aria-busy={pending === "check" || state === "checking"}
+          disabled={busy || unavailable}
+          onClick={() => void perform("check")}
         >
-          {error ? (isEn ? "Retry" : "重试") : checking ? (isEn ? "Checking…" : "检查中…") : (isEn ? "Check for updates" : "检查更新")}
+          {error ? t("重试") : formatMessage({ id: "settings.classicWindows.checkForUpdates" })}
         </button>
       </div>
     </SettingsRow>

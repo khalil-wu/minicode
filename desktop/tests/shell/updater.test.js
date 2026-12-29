@@ -122,6 +122,7 @@ test("a delayed Squirrel error releases the install lock and requires a fresh do
   driver.quitAndInstall = () => {};
   const { updater, result, healthFile } = await beginUpdateInstallation(t, "darwin", driver);
   assert.equal(result.installed, true);
+  assert.equal(updater.getStatus().status, "installing");
   assert.equal(readHealthState(healthFile).status, "installing");
   assert.equal(await updater.check(), false);
   assert.equal(await updater.download(), false);
@@ -461,14 +462,14 @@ test("a manual fingerprint cannot authorize an idle update transaction", async (
 
 test("the native update menu explicitly requests user installation and preserves dirty editor refusal", async () => {
   const source = fs.readFileSync(path.join(desktopRoot, "main.js"), "utf8");
-  const start = source.indexOf("async function installUpdateFromMenu(label)");
+  const start = source.indexOf("async function requestUpdateFromMenu(label, action)");
   const end = source.indexOf("function buildApplicationMenu", start);
   assert.ok(start >= 0 && end > start);
   let activity = emptyActivity();
   const calls = [];
   const dialogs = [];
   const moduleBox = { exports: {} };
-  vm.runInNewContext(source.slice(start, end) + "\nmodule.exports = installUpdateFromMenu;", {
+  vm.runInNewContext(source.slice(start, end) + "\nmodule.exports = requestUpdateFromMenu;", {
     module: moduleBox,
     updater: {
       preflight: async (request) => { calls.push(["preflight", request.reason]);
@@ -479,11 +480,11 @@ test("the native update menu explicitly requests user installation and preserves
     dialog: { showMessageBox: async (request) => { dialogs.push(request); } },
     appendDesktopLog: () => {},
   });
-  await moduleBox.exports((_zh, en) => en);
+  await moduleBox.exports((_zh, en) => en, "install");
   assert.deepEqual(calls, [["preflight", "user"], ["install", "user"]]);
   assert.equal(dialogs.length, 0);
   activity = { ...emptyActivity(), dirtyEditors: ["unsaved.ts"] };
-  await moduleBox.exports((_zh, en) => en);
+  await moduleBox.exports((_zh, en) => en, "install");
   assert.deepEqual(calls, [["preflight", "user"], ["install", "user"], ["preflight", "user"]]);
   assert.equal(dialogs.length, 1);
   assert.match(dialogs[0].detail, /unsaved changes/);
