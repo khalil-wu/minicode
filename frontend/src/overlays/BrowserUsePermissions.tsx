@@ -1,18 +1,20 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { SelectMenu } from "../components/SelectMenu";
 import { SourceNavigationAddProject as AddSiteIcon, SourceNavigationChevronLeft, SourceNavigationChevronRight } from "../components/SourceNavigationButton";
 import { GoalClearIcon as ClearSiteIcon } from "../composer/goal-source-icons";
 import { openExternal, embeddedBrowserValidateUseOrigin, type BrowserUsePermissionValue, type BrowserUseResource, type BrowserUseSettings, type BrowserUseSettingsMutation, type BrowserUseSitePermissionValue } from "../desktop/runtime";
-import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useI18n, type Translate } from "../i18n";
-import { CircleAlert, LockKeyhole, X } from "../lib/icons";
+import { CircleAlert, LockKeyhole } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { reducedMotionFor } from "../stores/shared-helpers";
 import { BROWSER_PERMISSION_SETTINGS } from "./settings-search";
 import { PermissionLock, PermissionShield } from "./BrowserPermissionIcons";
 import type { BrowserExtensionSettings } from "../protocol/desktop-access-inputs";
+import { CompactDialogClose, SidebarCompactDialog } from "../shell/SidebarCompactDialog";
+import "../shell/SidebarRenameDialog.css";
 import "./BrowserIntegrationTab.css";
 
 type PermissionSettings = BrowserUseSettings | BrowserExtensionSettings["settings"];
@@ -47,7 +49,7 @@ function PermissionSelect({ resource, value, defaultValue, site, form, disabled,
   const unavailable = resource === "webMcp" && extension?.tools === false;
   const reason = unavailable ? t("settings.browserUse.webMcp.unavailableDescription")
     : locked ? t("settings.browserUse.managed.explanation") : undefined;
-  const control = <SelectMenu ariaLabel={label} className={`settings-select settings-browser-permission-select${form ? " settings-browser-permission-select-form" : ""}${inherited ? " settings-browser-permission-inherited" : ""}`} align="end" disabled={disabled || Boolean(reason)} value={value}
+  const control = <SelectMenu ariaLabel={label} className={`settings-select settings-browser-permission-select${form ? " settings-browser-permission-select-form" : ""}${site && value === "default" ? " settings-browser-permission-inherited" : ""}`} align="end" disabled={disabled || Boolean(reason)} value={value}
     renderOptionIcon={reason ? () => <PermissionLock size={12} aria-hidden="true" /> : undefined}
     selectedLabel={permissionLabel(t, resource, inherited ? defaultValue : value)} title={inherited ? t("使用默认权限") : undefined} onValueChange={value => onChange(value as BrowserUseSitePermissionValue)}>
     {site && <option value="default">{t("使用默认设置")}</option>}
@@ -346,16 +348,21 @@ function PermissionsMatrix({ backend, settings, saving, onChange, onRemove }: {
   </div>;
 }
 
-function PermissionDialog({ title, description, saving, onClose, children }: { title: string; description: string; saving: boolean; onClose: () => void; children: ReactNode }) {
-  const { t } = useI18n();
+// 49173 webview 774230 yPJ0.eP / eA → R9U2.l and xqfF.R.
+// Share the compact dialog's height animation, focus and outside-press handling.
+function PermissionDialog({ title, description, saving, pendingRef, onClose, onSubmit, children, actions }: {
+  title: string; description: string; saving: boolean; pendingRef: RefObject<boolean>;
+  onClose: () => void; onSubmit: () => void; children?: ReactNode; actions: ReactNode;
+}) {
   const trap = useFocusTrap(true);
   useWorkbenchFocusGuard(true);
-  return createPortal(<div className="settings-browser-import-backdrop" onClick={() => { if (!saving) onClose(); }}><div ref={trap} role="dialog" aria-modal="true" aria-labelledby="browser-site-permission-title" aria-describedby="browser-site-permission-description" tabIndex={-1} className="settings-browser-import-dialog settings-browser-permission-dialog" onClick={event => event.stopPropagation()} onKeyDown={event => {
-    if (isImeComposingEvent(event)) return;
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!saving) onClose(); }
-  }}>
-    <header><h2 id="browser-site-permission-title">{title}</h2><button type="button" aria-label={t("关闭")} disabled={saving} onClick={onClose}><X size={18} /></button><p id="browser-site-permission-description">{description}</p></header>{children}
-  </div></div>, document.body);
+  const dismiss = () => { if (!saving && !pendingRef.current) onClose(); };
+  return createPortal(<SidebarCompactDialog dialogRef={trap} pendingRef={pendingRef}
+    title={title} subtitle={description} backdropClassName="settings-browser-permission-dialog"
+    closeButton={<CompactDialogClose disabled={saving} onClose={dismiss} />} actions={actions}
+    onClose={dismiss} onSubmit={event => { event.preventDefault(); onSubmit(); }}>
+    {children}
+  </SidebarCompactDialog>, document.body);
 }
 
 // A native write can settle after leaving the tab or after another dialog
@@ -380,7 +387,7 @@ function usePermissionWrite(onChange: SavePermissions, onClose: () => void) {
       pending.current = false;
     }
   };
-  return { commit, submitting, error, clearError: () => setError("") };
+  return { commit, pending, submitting, error, clearError: () => setError("") };
 }
 
 function AddSiteDialog({ backend, settings, saving, onChange, onClose }: {
@@ -444,39 +451,44 @@ function AddSiteDialog({ backend, settings, saving, onChange, onClose }: {
     if (!canSubmit || !canonicalOrigin) return;
     void write.commit({ operation: "site", origin: canonicalOrigin, values: changes });
   };
-  return <PermissionDialog title={t("添加网站权限")} description={t("选择 MiniCode 在网站上拥有哪些访问权限")} saving={busy} onClose={onClose}>
-    <form className="settings-browser-permission-form" onSubmit={event => { event.preventDefault(); submit(); }}>
-      <fieldset disabled={busy}>
-        <label>
-          <span>{t("网站")}</span>
-          <input autoFocus aria-label={t("网站")} aria-invalid={invalid} aria-describedby={invalid ? "browser-use-add-origin-error" : undefined}
-            placeholder="https://example.com" value={origin} onChange={event => {
-              setValidation(null);
-              setOrigin(event.currentTarget.value);
-              write.clearError();
-            }} />
-          {invalid && <span id="browser-use-add-origin-error" role="alert" className="settings-browser-invalid-origin">
-            {t("请输入有效的网站来源，例如 https://example.com 或 https://*.example.com")}
-          </span>}
-        </label>
-        {(moreOptions ? resources : ["origin"] as const).map(resource =>
-          <div key={resource} className="settings-browser-permission-field">
-            <span>{t(RESOURCE_LABELS[resource])}</span>
-            <PermissionSelect extension={extension} resource={resource} value={values[resource]} defaultValue={settings.defaults[resource]} site form
-              disabled={Boolean(blocked || restricted(resource))} label={t("网站的{permission}权限", { permission: t(RESOURCE_LABELS[resource]) })}
-              onChange={value => setValues(current => ({ ...current, [resource]: value }))} />
-          </div>)}
-        {canonicalOrigin && !hasChanges && <p role="status" className="settings-browser-permissions-description">
-          {t("这些权限与默认设置相同，添加此网站不会产生任何变化")}
-        </p>}
-      </fieldset>
-      {error && <p role="alert">{error}</p>}
-      <footer>
-        {!moreOptions && <button type="button" className="settings-browser-more-permissions" disabled={busy} onClick={() => setMoreOptions(true)}>{t("更多选项")}</button>}
-        <button type="button" disabled={busy} onClick={onClose}>{t("取消")}</button>
-        <button type="submit" data-primary="true" disabled={!canSubmit}>{t("添加")}</button>
-      </footer>
-    </form>
+  return <PermissionDialog title={t("添加网站权限")} description={t("选择 MiniCode 在网站上的访问权限")}
+    saving={busy} pendingRef={write.pending} onClose={onClose} onSubmit={submit} actions={<>
+      {!moreOptions && resources.length > 1 && <button type="button"
+        className="mc-sidebar-compact-button settings-browser-more-permissions" data-color="ghost" disabled={busy}
+        onClick={event => {
+          event.currentTarget.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
+          setMoreOptions(true);
+        }}>{t("更多选项")}</button>}
+      <button type="button" className="mc-sidebar-compact-button" data-color="outline" disabled={busy}
+        onClick={onClose}>{t("取消")}</button>
+      <button type="submit" className="mc-sidebar-compact-button" data-color="primary" disabled={!canSubmit}
+        aria-busy={write.submitting}>{t("添加")}</button>
+    </>}>
+    <fieldset className="mc-sidebar-compact-section settings-browser-permission-form" disabled={busy}>
+      <label className="settings-browser-permission-field">
+        <span>{t("网站")}</span>
+        <input className="mc-sidebar-rename-input" autoFocus aria-label={t("网站")} aria-invalid={invalid} aria-describedby={invalid ? "browser-use-add-origin-error" : undefined}
+          placeholder="https://example.com" value={origin} onChange={event => {
+            setValidation(null);
+            setOrigin(event.currentTarget.value);
+            write.clearError();
+          }} />
+        {invalid && <span id="browser-use-add-origin-error" role="alert" className="settings-browser-invalid-origin">
+          {t("请输入有效的网站来源，例如 https://example.com 或 https://*.example.com")}
+        </span>}
+      </label>
+      {(moreOptions ? resources : ["origin"] as const).map(resource =>
+        <div key={resource} className="settings-browser-permission-field">
+          <span>{t(RESOURCE_LABELS[resource])}</span>
+          <PermissionSelect extension={extension} resource={resource} value={values[resource]} defaultValue={settings.defaults[resource]} site form
+            disabled={Boolean(blocked || restricted(resource))} label={t("网站的{permission}权限", { permission: t(RESOURCE_LABELS[resource]) })}
+            onChange={value => setValues(current => ({ ...current, [resource]: value }))} />
+        </div>)}
+      {canonicalOrigin && !hasChanges && <p role="status" className="settings-browser-permission-note">
+        {t("这些权限与默认设置相同，添加此网站不会产生任何变化")}
+      </p>}
+      {error && <p role="alert" className="settings-browser-invalid-origin">{error}</p>}
+    </fieldset>
   </PermissionDialog>;
 }
 
@@ -486,16 +498,15 @@ function RemoveSiteDialog({ origin, managed, saving, onChange, onClose }: {
   const { t } = useI18n();
   const write = usePermissionWrite(onChange, onClose);
   const busy = saving || write.submitting;
-  return <PermissionDialog title={t("移除 {origin} 的自定义权限？", { origin })} description={t("这会将此网站的自定义权限恢复为默认设置")} saving={busy} onClose={onClose}>
-    <form className="settings-browser-permission-form" onSubmit={event => {
-      event.preventDefault();
-      if (!managed && !busy) void write.commit({ operation: "remove", origin });
-    }}>
-      {write.error && <p role="alert">{write.error}</p>}
-      <footer>
-        <button type="button" disabled={busy} onClick={onClose}>{t("取消")}</button>
-        <button type="submit" className="settings-browser-permission-remove" disabled={busy || managed}>{t("移除")}</button>
-      </footer>
-    </form>
+  return <PermissionDialog title={t("移除 {origin} 的自定义权限？", { origin })}
+    description={t("这会将此网站的自定义权限恢复为默认设置")} saving={busy} pendingRef={write.pending}
+    onClose={onClose} onSubmit={() => { if (!managed && !busy) void write.commit({ operation: "remove", origin }); }}
+    actions={<>
+      <button type="button" className="mc-sidebar-compact-button" data-color="ghost" autoFocus disabled={busy}
+        onClick={onClose}>{t("取消")}</button>
+      <button type="submit" className="mc-sidebar-compact-button" data-color="danger" disabled={busy || managed}
+        aria-busy={write.submitting}>{t("移除")}</button>
+    </>}>
+    {write.error && <p role="alert" className="mc-sidebar-compact-section settings-browser-invalid-origin">{write.error}</p>}
   </PermissionDialog>;
 }

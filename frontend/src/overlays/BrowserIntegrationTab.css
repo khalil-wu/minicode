@@ -418,18 +418,62 @@
 .settings-browser-permission-inherited .mc-select-trigger-label { color: var(--text-secondary); }
 .settings-browser-full-cdp-row .settings-row-copy { max-width: 100%; }
 .settings-browser-risk { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; color: var(--state-warning); font-weight: var(--fw-medium); }
-.settings-browser-permission-form { display: grid; gap: 18px; }
-.settings-browser-permission-form fieldset { display: grid; gap: 14px; margin: 0; padding: 0; min-width: 0; border: 0; }
-.settings-browser-permission-form label, .settings-browser-permission-field { display: grid; min-width: 0; gap: 6px; }
-.settings-browser-permission-form label > span:first-child, .settings-browser-permission-field > span { font-weight: var(--fw-medium); }
-.settings-browser-permission-form input { box-sizing: border-box; min-width: 0; width: 100%; height: 36px; padding: 7px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-input); color: var(--text-primary); font: inherit; outline: none; }
-.settings-browser-permission-form input:focus,
-.settings-browser-permission-form input:focus-visible { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 30%, transparent); }
-.settings-browser-permission-form input[aria-invalid="true"] { border-color: var(--state-danger); }
-.settings-browser-permission-form input[aria-invalid="true"]:focus,
-.settings-browser-permission-form input[aria-invalid="true"]:focus-visible { border-color: var(--state-danger); box-shadow: 0 0 0 2px color-mix(in oklab, var(--state-danger) 28%, transparent); }
+
+/* 49173 yPJ0.eP, xqfF.R compact body and MEPh footer. */
+.settings-browser-permission-dialog .mc-sidebar-compact-form {
+  max-height: min(calc(85dvh / var(--codex-window-zoom, 1)), 704px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.settings-browser-permission-dialog .mc-sidebar-compact-heading h2 {
+  font-size: var(--text-heading-sm);
+  overflow-wrap: anywhere;
+}
+.settings-browser-permission-form {
+  gap: 12px;
+  margin: 0;
+  padding: 12px 0 0;
+  min-width: 0;
+  border: 0;
+}
+.settings-browser-permission-field { display: flex; flex-direction: column; min-width: 0; gap: 6px; }
+.settings-browser-permission-field > span:first-child {
+  font-size: var(--text-sm);
+  font-weight: var(--fw-medium);
+  line-height: var(--text-sm--line-height, calc(1.25 / .875));
+}
 .settings-browser-permission-select-form { width: 100%; font-weight: var(--fw-regular); }
-.settings-browser-permission-select-form .mc-select-trigger { height: 36px; }
-.settings-browser-invalid-origin { color: var(--state-danger); font-size: var(--mc-font-caption); }
-.settings-browser-permission-dialog footer .settings-browser-more-permissions { margin-inline-end: auto; background: transparent; }
-.settings-browser-permission-dialog footer .settings-browser-permission-remove { color: var(--state-danger); }
+.settings-browser-permission-select-form .mc-select-trigger {
+  height: 36px;
+  padding-inline: 10px;
+  border-radius: var(--radius-md);
+  border-color: var(--codex-border-default);
+  background: var(--codex-background-neutral-soft-alpha);
+}
+.settings-browser-permission-note,
+.settings-browser-invalid-origin { margin: 0; font-size: var(--text-xs); line-height: 16px; }
+.settings-browser-permission-note { color: var(--text-secondary); }
+.settings-browser-invalid-origin { color: var(--color-text-danger); }
+.settings-browser-permission-dialog .mc-sidebar-compact-button[data-color="ghost"] {
+  border-color: transparent;
+  color: var(--color-text-tertiary, var(--compact-description));
+  background: transparent;
+}
+.settings-browser-permission-dialog .mc-sidebar-compact-button[data-color="ghost"]:hover:not(:disabled) {
+  background: var(--codex-background-secondary-ghost-hover);
+}
+.settings-browser-permission-dialog .mc-sidebar-compact-button[data-color="danger"] {
+  border-color: transparent;
+  background: var(--color-background-danger-soft-alpha);
+  color: var(--color-text-danger-soft-alpha);
+}
+.settings-browser-permission-dialog .mc-sidebar-compact-button[data-color="danger"]:hover:not(:disabled) {
+  background: var(--color-background-danger-soft-alpha-hover);
+}
+.settings-browser-permission-dialog .mc-sidebar-compact-button[data-color="primary"] {
+  font-size: var(--text-sm);
+  border-radius: 9999px;
+  padding: 2px 8px;
+}
+.settings-browser-more-permissions { margin-inline-end: auto; }
+.settings-browser-permission-dialog .mc-sidebar-compact-button[data-color="outline"]:first-child { width: 100%; }
