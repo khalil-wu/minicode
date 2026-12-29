@@ -44,11 +44,29 @@ function passwordOrigin(value) {
 function createBrowserPersonalData({ filePath, safeStorage }) {
   let data;
   const removedPasswords = [];
-  const available = () => safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== "basic_text";
-  function load() {
-    if (!available()) throw new Error("The operating system's secure storage is unavailable.");
+  // An OS availability query can itself request access to the login keychain.
+  // Rendering a capability must not attempt to open a personal-data store.
+  const storageSupported = typeof safeStorage?.isEncryptionAvailable === "function"
+    && typeof safeStorage.encryptString === "function" && typeof safeStorage.decryptString === "function";
+  let storageUnavailable = false;
+  const canClearContacts = () => storageSupported && !storageUnavailable;
+  // Treat a missing file as empty, but never mistake an access error for
+  // an empty profile or report a successful clear of inaccessible records.
+  const hasStore = () => fs.statSync(filePath, { throwIfNoEntry: false }) !== undefined;
+  const mayContain = kind => data === undefined ? hasStore() : data[kind].length > 0;
+  function load({ optional = false } = {}) {
+    // Recheck authorization even with a decoded cache, including after denial.
+    try {
+      storageUnavailable = !storageSupported || !safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === "basic_text";
+    } catch {
+      storageUnavailable = true;
+    }
+    if (storageUnavailable) {
+      if (optional) return null;
+      throw new Error("The operating system's secure storage is unavailable.");
+    }
     if (data !== undefined) return data;
-    if (!fs.existsSync(filePath)) {
+    if (!hasStore()) {
       data = { passwordAutofillEnabled: true, contactAutofillEnabled: true, passwords: [], contacts: [] };
       return data;
     }
@@ -70,9 +88,15 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     if (!item) throw new Error("The saved password no longer exists.");
     return item;
   }
-  function listPasswords() {
-    if (!available()) return { available: false, passwordAutofillEnabled: false, contactAutofillEnabled: false, items: [] };
-    const current = load();
+  function listPasswords(options) {
+    // On a fresh profile, a page submission can offer Save without asking for
+    // keychain access. Only the user's Save calls savePassword and load().
+    if (options?.forSavePrompt && !mayContain("passwords")) {
+      return { available: storageSupported && !storageUnavailable, passwordAutofillEnabled: data?.passwordAutofillEnabled ?? true,
+        contactAutofillEnabled: data?.contactAutofillEnabled ?? true, items: [] };
+    }
+    const current = load({ optional: true });
+    if (!current) return { available: false, passwordAutofillEnabled: false, contactAutofillEnabled: false, items: [] };
     return { available: true, passwordAutofillEnabled: current.passwordAutofillEnabled, contactAutofillEnabled: current.contactAutofillEnabled,
       items: current.passwords.map(({ id, origin, username }) => ({ id, origin, username })) };
   }
@@ -146,7 +170,9 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     commit({ ...current, contacts: current.contacts.filter(item => item.id !== id) });
   }
   function clearContacts(options = undefined) {
+    if (!mayContain("contacts")) return true;
     const current = load();
+    if (!current.contacts.length) return true;
     const since = Number(options && typeof options === "object" ? options.since : 0);
     if (Number.isFinite(since) && since > 0) {
       const remaining = current.contacts.filter(contact => {
@@ -173,12 +199,14 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     return listPasswords();
   }
   function passwordsForOrigin(origin) {
-    const current = load();
-    return current.passwordAutofillEnabled ? current.passwords.filter(item => item.origin === origin).map(({ id, username }) => ({ id, username })) : [];
+    if (!mayContain("passwords")) return [];
+    const current = load({ optional: true });
+    return current?.passwordAutofillEnabled ? current.passwords.filter(item => item.origin === origin).map(({ id, username }) => ({ id, username })) : [];
   }
   function contactChoices() {
-    const current = load();
-    return current.contactAutofillEnabled ? current.contacts.map(contact => ({ id: contact.id, label: contactSummaryLabel(contact) })) : [];
+    if (!mayContain("contacts")) return [];
+    const current = load({ optional: true });
+    return current?.contactAutofillEnabled ? current.contacts.map(contact => ({ id: contact.id, label: contactSummaryLabel(contact) })) : [];
   }
   function passwordForFill(id, origin) {
     const item = passwordById(id);
@@ -192,7 +220,7 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     if (!contact) throw new Error("The saved contact no longer exists.");
     return { ...contact };
   }
-  return { listPasswords, getPassword, savePassword, removePassword, undoRemovePassword, listContacts, saveContact, removeContact, clearContacts, setAutofillSettings,
+  return { listPasswords, getPassword, savePassword, removePassword, undoRemovePassword, listContacts, saveContact, removeContact, canClearContacts, clearContacts, setAutofillSettings,
     passwordsForOrigin, contactChoices, passwordForFill, contactForFill };
 }
 

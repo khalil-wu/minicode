@@ -79,6 +79,18 @@ test("contact fill consumes recognized autocomplete fields without touching pass
   assert.equal(form.hidden.value, "");
 });
 
+test("opening an editable guest menu does not query the password inventory", async () => {
+  const h = menuFixture();
+  let inventoryCalls = 0;
+  h.repository.listPasswords = () => { inventoryCalls++; return { available: true }; };
+  h.repository.passwordsForOrigin = () => [];
+  h.repository.contactChoices = () => [];
+  const menu = await h.open();
+  assert.equal(inventoryCalls, 0);
+  assert.equal(menu.some(item => item.label === "Passwords" || item.label === "Contact info"), false);
+  assert.equal(h.prompts.length, 0);
+});
+
 test("native choices contain metadata only and resolve credentials after explicit owner selection", async () => {
   const h = menuFixture();
   const template = await h.open();
