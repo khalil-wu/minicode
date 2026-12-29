@@ -2740,7 +2740,15 @@ function registerIpcHandlers() {
     }
     const forward = record.detached && record.detachedKind === "browser"
       ? request => handOffComment(win, record, request) : undefined;
-    return embeddedBrowser.commentOverlay(browserPayload(event, payload), forward);
+    const ownsDetachedPage = target => {
+      if (!target || target === win || target.isDestroyed() || record.detachedKind === "browser"
+        || record.unloadIntent || record.closeDialogPending) return false;
+      const child = getWindowRecord(target);
+      return child?.detached && child.detachedKind === "browser" && !child.unloadIntent && !child.closeDialogPending
+        && child.sourceWindowInstanceId === record.windowInstanceId
+        && (child.remoteHostId ?? null) === (record.remoteHostId ?? null);
+    };
+    return embeddedBrowser.commentOverlay(browserPayload(event, payload), forward, ownsDetachedPage);
   }));
   ipcMain.handle("minicode:embeddedBrowser:designOverlay", withMainSender("minicode:embeddedBrowser:designOverlay", (event, payload) => embeddedBrowser.designOverlay(browserPayload(event, payload))));
   ipcMain.handle("minicode:embeddedBrowser:recover", withMainSender("minicode:embeddedBrowser:recover", (event, payload) => embeddedBrowser.recover(browserPayload(event, payload))));

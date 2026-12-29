@@ -1316,7 +1316,8 @@ test("detached browser comments can be claimed once by the exact source while th
     getWindowByInstanceId: manager.getWindowByInstanceId, focusMainWindow: win => { focuses++; manager.focusMainWindow(win); },
     getRemoteDesktop: () => ({ invokes: () => false }),
     embeddedBrowserManager: {
-      commentOverlay: (request, forward) => {
+      commentOverlay: (request, forward, ownsDetachedPage) => {
+        if (request.action === "remove-linked") return ownsDetachedPage(detached);
         if (!forward) return { local: true };
         assert.equal(request.window_instance_id, manager.getWindowRecord(detached).windowInstanceId);
         return forward({ ...target, comment, mode, transferredFrom, active: () => active });
@@ -1338,6 +1339,13 @@ test("detached browser comments can be claimed once by the exact source while th
   };
 
   assert.equal(call(source, { action: "submit-direct", sourceWindowInstanceId: sourceId }).local, true);
+  const unlink = { ...target, action: "remove-linked", window_instance_id: sourceId };
+  assert.equal(call(source, unlink), true);
+  assert.equal(call(other, unlink), false);
+  assert.equal(call(detached, unlink), false);
+  manager.getWindowRecord(detached).unloadIntent = "close";
+  assert.equal(call(source, unlink), false);
+  manager.getWindowRecord(detached).unloadIntent = null;
   const first = submit();
   const request = claim();
   assert.equal(call(other, request).ok, false);
@@ -1380,6 +1388,7 @@ test("detached browser comments can be claimed once by the exact source while th
   assert.equal(await submit(), false);
   transferredFrom = sourceId;
   manager.getWindowRecord(source).remoteHostId = "remote";
+  assert.equal(call(source, unlink), false);
   assert.equal(await submit(), false);
   manager.getWindowRecord(source).remoteHostId = null;
   const pending = submit();

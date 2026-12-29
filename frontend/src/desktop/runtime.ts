@@ -2196,6 +2196,7 @@ export interface MiniCodeDesktop {
         | "submit-direct"
         | "attach"
         | "claim-submission"
+        | "remove-linked"
         | "delete-comment"
         | "close"
         | "cancel";

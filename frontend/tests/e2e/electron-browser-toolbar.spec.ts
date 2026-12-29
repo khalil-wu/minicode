@@ -1699,7 +1699,21 @@ test("batch comments replace one linked reference and preserve text, undo histor
     await card.getByRole("button", { name: "删除" }).click();
     await expect(chip).toHaveCount(0);
     await expect.poll(state).toEqual({ ...baseline, draft: original + "!", notes: [] });
-    await writeFile(info.outputPath("actions.json"), JSON.stringify({ original, edited: original + "!", first, revised, final: await state() }));
+    await expect(picker).toBeVisible();
+    await guest.mouse.click(75, 80);
+    await body.fill("Remove from the composer");
+    await body.press("Enter");
+    await expect(chip).toHaveCount(1);
+    const hasMarker = () => guest.evaluate(() =>
+      document.elementFromPoint(86, 67)?.hasAttribute("data-minicode-browser-annotation-root"));
+    await expect.poll(hasMarker).toBe(true);
+    await page.getByRole("button", { name: "从上下文中移除 Point at this", exact: true }).click();
+    await expect(chip).toHaveCount(0);
+    await expect.poll(hasMarker).toBe(false);
+    await expect.poll(state).toEqual({ ...baseline, draft: original + "!", notes: [] });
+    await writeFile(info.outputPath("actions.json"), JSON.stringify({
+      original, edited: original + "!", first, revised, markerCleared: !await hasMarker(), final: await state(),
+    }));
   } finally {
     await fixture.close();
   }
@@ -1815,6 +1829,30 @@ test("detached page comments go to their source only, including after a switch a
       await trigger.click();
     };
     await batch("Saved in a separate window");
+    await trigger.click();
+    await expect(pick).toBeVisible();
+    await guest.mouse.click(75, 80);
+    await input.fill("Remove this saved copy");
+    await input.press("Enter");
+    await expect(pick).toBeVisible();
+    await expect.poll(() => state(page)).toMatchObject({ notes: ["Remove this saved copy"] });
+    await guest.mouse.click(86, 67);
+    await expect(input).toHaveValue("Remove this saved copy");
+    const unsavedRevision = "Unsaved text in the detached window";
+    await input.fill(unsavedRevision);
+    const dismiss = page.getByRole("button", { name: "从上下文中移除 Point at this", exact: true });
+    await dismiss.click();
+    await expect.poll(() => state(page)).toMatchObject({ notes: [] });
+    await expect(inline.getByRole("button", { name: "删除" })).toHaveCount(0);
+    await expect(input).toHaveValue(unsavedRevision);
+    await input.press("Enter");
+    await expect(pick).toBeVisible();
+    await expect.poll(() => state(page)).toMatchObject({ notes: [unsavedRevision] });
+    await dismiss.click();
+    await expect.poll(() => guest.evaluate(() =>
+      document.elementFromPoint(86, 67)?.hasAttribute("data-minicode-browser-annotation-root"))).toBe(false);
+    await expect.poll(() => state(page)).toMatchObject({ notes: [] });
+    await trigger.click();
     await trigger.click({ button: "right" });
     await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
     await guest.mouse.click(75, 80);
@@ -1883,7 +1921,9 @@ test("detached page comments go to their source only, including after a switch a
     await screenshot(detached, info, "comment-source-closed");
     await pin.click();
     await expect(comments.locator("[data-saved-comments]")).toContainText(third);
-    await writeFile(info.outputPath("actions.json"), JSON.stringify({ moved: true, recovered: first, saved, retainedByOwner: second, pinned: third }));
+    await writeFile(info.outputPath("actions.json"), JSON.stringify({
+      moved: true, unsavedRevision, recovered: first, saved, retainedByOwner: second, pinned: third,
+    }));
   } finally {
     try {
       if (popout && !popout.isClosed()) {

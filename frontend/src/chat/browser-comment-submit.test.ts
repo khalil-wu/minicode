@@ -6,6 +6,7 @@ import { draftBrowserOwnerId } from "../stores/browser-workbench";
 import { emptyComposerDraft } from "../stores/composer-drafts";
 import type { ConversationDraftContext } from "../stores/types";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
+import { dismissBrowserComment } from "./browser-comment-link";
 import { submitBrowserComment } from "./browser-comment-submit";
 import { sendChatMessage } from "./send-chat-message";
 
@@ -87,6 +88,32 @@ describe("linked browser annotations", () => {
     useAppStore.setState({ conversationId: null, activeConversationDraftId: "home" });
     await deliver(owner, "tab");
     expect(state().selectedMentions).toMatchObject([{ targetId: "tab" }]);
+  });
+
+  it("dismisses the exact current chip only, never a stale or unrelated reference", async () => {
+    const overlay = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("__MINICODE_RUNTIME__", { desktop: { embeddedBrowser: { commentOverlay: overlay } } });
+    try {
+      await deliver("live", "tab:a");
+      const ref = state().selectedMentions[0];
+      if (ref.kind !== "browser_annotation") throw new Error("Annotation expected");
+      dismissBrowserComment(ref);
+      expect(overlay).toHaveBeenCalledWith({
+        action: "remove-linked", conversationId: "live", id: "tab:a", commentId: comment.id,
+        expectedUrl: comment.url, text: comment.text,
+      });
+      await deliver("live", "tab:a", "New revision");
+      dismissBrowserComment(ref);
+      for (const item of [
+        { ...ref, targetId: "different" }, { ...ref, path: ref.path + "%" }, { ...ref, path: "browser-comment:old:1" },
+      ]) {
+        useAppStore.setState({ selectedMentions: [item] });
+        dismissBrowserComment(item);
+      }
+      expect(overlay).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("ignores non-batch and unlinked input to the passive delivery path", async () => {

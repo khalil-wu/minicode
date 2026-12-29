@@ -93,6 +93,8 @@ export function BrowserCommentOverlay({
         setSession((cur) => (cur && event.comment && cur.sessionId === event.comment.id ? null : cur));
       } else if (event.type === "comment-overlay-deleted") {
         if (Array.isArray(event.comments)) setSavedComments(event.comments);
+        setSession(cur => cur && event.commentId && cur.editCommentId === event.commentId
+          ? { ...cur, editCommentId: undefined } : cur);
       } else if (event.type === "comment-overlay-closed") {
         setSession((cur) => (cur && (!event.sessionId || cur.sessionId === event.sessionId) ? null : cur));
       }
