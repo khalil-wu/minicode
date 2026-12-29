@@ -87,7 +87,7 @@ test("every browser site category exposes the right controls and restores its na
       await expect(page.getByRole("listbox")).toBeHidden();
     }
     await page.screenshot({ path: info.outputPath("category-" + id + ".png") });
-    await button(panel, "网站设置").click();
+    await button(page.locator(".settings-panel-toolbar nav"), "网站设置").click();
     await expect(rows).toHaveCount(initial.categories.length);
   });
   expect(await policy(page)).toEqual(initial);
@@ -137,7 +137,7 @@ test("a site exception validates input, survives restart and resets camera and m
   await button(reopened, "重置权限").click();
   await expect.poll(() => policy(next)).toEqual(before);
   await expect(reopened.getByRole("heading", { name: origin, exact: true })).toBeVisible();
-  await button(reopened, "网站设置").click();
+  await button(next.locator(".settings-panel-toolbar nav"), "网站设置").click();
   await expect(button(reopened, origin)).toHaveCount(0);
   await expect(reopened).toContainText("尚未保存网站权限");
 });
