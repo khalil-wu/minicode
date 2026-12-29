@@ -1,6 +1,6 @@
 import { useI18n, type Translate } from "../i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { CalendarClock, History, MessageSquareText, Play, Plus, RotateCcw, Square, Trash2 } from "../lib/icons";
+import { AlertTriangle, CalendarClock, History, MessageSquareText, Play, Plus, RotateCcw, Square, Trash2 } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import type { ClientCommand } from "../protocol/events";
@@ -65,7 +65,7 @@ export const SchedulerTab = ({ editor, onClose, ...props }: SchedulerTabProps) =
   : <SchedulerSettingsTab {...props} />;
 
 const SchedulerSettingsTab = ({ title, description = "", active = true }: Omit<SchedulerTabProps, "editor" | "onClose">) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const taskInventory = useAppStore((s) => s.scheduledTasks);
   const runInventory = useAppStore((s) => s.scheduledTaskRuns);
   const selectedConversationId = useAppStore((s) => s.conversationId);
@@ -209,7 +209,10 @@ const SchedulerSettingsTab = ({ title, description = "", active = true }: Omit<S
       ...(settingsIntent ? { task_workspace_root: settingsIntent.task.workspace_root } : {}),
       owner_conversation_id: conversationId, workspace_root: workingDirectory }, "scheduler.list").then((result) => {
       if (cancelled) return;
-      if (!commandResultSucceeded(result)) throw new Error(result.message || tr("无法读取定时任务。"));
+      if (!commandResultSucceeded(result)) throw new Error(result.message || formatMessage({
+        id: "automations.scheduled.loadError",
+        defaultMessage: locale === "en-US" ? "Couldn’t load scheduled tasks" : "无法读取定时任务。",
+      }));
       if (settingsIntent) {
         const data = result.data as unknown as { tasks: ScheduledTaskEntry[]; runs: ScheduledTaskRunEntry[] };
         setSettingsSnapshot({ scopeKey, tasks: data.tasks, runs: data.runs });
@@ -310,9 +313,28 @@ const SchedulerSettingsTab = ({ title, description = "", active = true }: Omit<S
     taskId,
     { type: "scheduler.remove", task_id: taskId, task_workspace_root: scheduledTasks.find(task => task.id === taskId)?.workspace_root, ...ownerScope },
     "scheduler.remove",
-    tr("删除定时任务"),
+    formatMessage({
+      id: "inbox.automations.deleteConfirm.confirm",
+      defaultMessage: locale === "en-US" ? "Delete scheduled task" : "删除定时任务",
+    }),
     tr("已删除定时任务：{v0}", { v0: name }),
-    { title: tr("删除定时任务"), message: tr("确定删除“{v0}”？已有运行记录会保留。", { v0: name }), confirmLabel: tr("删除"), danger: true },
+    {
+      title: formatMessage({
+        id: "inbox.automations.deleteConfirm.title",
+        defaultMessage: locale === "en-US" ? "Delete {name}?" : "删除 {name}？",
+      }, { name }),
+      message: formatMessage({
+        id: "inbox.automations.deleteConfirm.descriptionNoPeriod",
+        defaultMessage: locale === "en-US"
+          ? "This will permanently delete the scheduled task and stop future runs"
+          : "这将永久删除定时任务，并停止日后的运行",
+      }),
+      confirmLabel: formatMessage({
+        id: "settings.automations.delete",
+        defaultMessage: locale === "en-US" ? "Delete" : "删除",
+      }),
+      danger: true,
+    },
   );
 
   const runHistoryAction = async (
@@ -349,16 +371,25 @@ const SchedulerSettingsTab = ({ title, description = "", active = true }: Omit<S
 
   return (
     <Section title={title ?? tr("已安排")} description={description}>
-      {listState === "loading" && <p role="status">{tr("正在读取定时任务…")}</p>}
-      {listError && <div role="alert" className="settings-page-note">
-        {listState === "error" ? tr("读取定时任务失败：") : ""}{listError}
+      {listState === "loading" && <p className="settings-note" role="status">{formatMessage({
+        id: "settings.teams.shared.automations.loading",
+        defaultMessage: locale === "en-US" ? "Loading scheduled tasks…" : "正在读取定时任务…",
+      })}</p>}
+      {listError && <div role="alert" className="settings-page-note flex items-center gap-2">
+        <AlertTriangle size={14} aria-hidden="true" className="shrink-0" />
+        <span className="flex-1 min-w-0">
+          {listState === "error" ? `${formatMessage({
+            id: "automations.scheduled.loadError",
+            defaultMessage: locale === "en-US" ? "Couldn’t load scheduled tasks" : "读取定时任务失败",
+          })}${locale === "en-US" ? ": " : "："}` : ""}{listError}
+        </span>
         {listState === "error" && <button type="button" className="settings-inline-action" style={secondaryActionStyle}
           onClick={() => setRefreshVersion((version) => version + 1)}>{tr("重试")}</button>}
       </div>}
       {scheduledTasks.length > 0 && (
-        <div className="flex flex-col gap-1.5">
+        <div className="settings-card">
           {scheduledTasks.map((t) => (
-            <div key={t.id} className="scheduler-task-row flex items-center gap-2 px-2.5 py-1.5 rounded" style={{ background: "var(--surface-soft)" }}>
+            <div key={t.id} className="settings-row settings-row-compact scheduler-task-row flex items-center gap-2 px-2.5 py-1.5">
               <span className="w-2 h-2 rounded-full shrink-0" style={{ background: t.enabled ? "var(--state-success)" : "var(--text-muted)" }} />
               <div className="flex-1 min-w-0">
                 <button type="button" className="scheduler-task-title" onClick={() => editTask(t)} aria-label={tr("编辑 {v0}", { v0: t.name })}>{t.name}</button>
@@ -371,55 +402,79 @@ const SchedulerSettingsTab = ({ title, description = "", active = true }: Omit<S
               <div className="scheduler-task-last" style={{ color: "var(--text-muted)", fontSize: "var(--mc-font-caption)" }}>
                 {t.last_run_at && <span>{tr("上次运行：")}{runDate(t.last_run_at, t.timezone || localTimezone)} · {t.timezone || localTimezone}</span>}
               </div>
-              <button
-                type="button"
-                onClick={() => void runTaskAction(
-                  t.id,
-                  { type: "scheduler.toggle", task_id: t.id, task_workspace_root: t.workspace_root, enabled: !t.enabled, ...ownerScope },
-                  "scheduler.toggle",
-                  t.enabled ? tr("停用定时任务") : tr("启用定时任务"),
-                  tr("{v0}定时任务：{v1}", { v0: t.enabled ? tr("已停用") : tr("已启用"), v1: t.name }),
-                )}
-                disabled={Boolean(pendingTaskActions[t.id])}
-                className="settings-inline-action px-1.5 py-0.5 text-[11px]"
-                style={secondaryActionStyle}
-              >
-                {pendingTaskActions[t.id] === "scheduler.toggle" ? tr("处理中…") : t.enabled ? tr("停用") : tr("启用")}
-              </button>
-              <button
-                type="button"
-                onClick={() => void runTaskAction(
-                  t.id,
-                  { type: "scheduler.run_now", task_id: t.id, task_workspace_root: t.workspace_root, ...ownerScope },
-                  "scheduler.run_now",
-                  tr("立即运行定时任务"),
-                  tr("已开始运行：{v0}", { v0: t.name }),
-                )}
-                disabled={Boolean(pendingTaskActions[t.id])}
-                className="mc-icon-button mc-icon-button-compact"
-                aria-label={tr("立即运行 {v0}", { v0: t.name })}
-                title={tr("立即运行")}
-              >
-                {pendingTaskActions[t.id] === "scheduler.run_now" ? <RotateCcw size={14} className="settings-spin" /> : <Play size={14} />}
-              </button>
-              <button
-                type="button"
-                onClick={() => void removeTask(t.id, t.name)}
-                disabled={Boolean(pendingTaskActions[t.id])}
-                className="mc-icon-button mc-icon-button-compact mc-icon-button-danger"
-                aria-label={tr("删除 {v0}", { v0: t.name })}
-                title={tr("删除")}
-              >
-                {pendingTaskActions[t.id] === "scheduler.remove" ? <RotateCcw size={14} className="settings-spin" /> : <Trash2 size={14} />}
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0" role="group" aria-label={formatMessage({
+                id: "settings.automations.actionsAria",
+                defaultMessage: locale === "en-US" ? "Scheduled task actions" : "定时任务操作",
+              })}>
+                <button
+                  type="button"
+                  onClick={() => void runTaskAction(
+                    t.id,
+                    { type: "scheduler.toggle", task_id: t.id, task_workspace_root: t.workspace_root, enabled: !t.enabled, ...ownerScope },
+                    "scheduler.toggle",
+                    formatMessage({
+                      id: "inbox.automations.updateError",
+                      defaultMessage: locale === "en-US" ? "Could not update scheduled task" : "无法更新定时任务",
+                    }),
+                    tr("{v0}定时任务：{v1}", { v0: t.enabled ? tr("已停用") : tr("已启用"), v1: t.name }),
+                  )}
+                  disabled={Boolean(pendingTaskActions[t.id])}
+                  title={formatMessage({
+                    id: t.enabled ? "inbox.automations.pauseTooltip" : "inbox.automations.resumeTooltip",
+                    defaultMessage: locale === "en-US" ? (t.enabled ? "Pause" : "Resume") : (t.enabled ? "暂停" : "继续"),
+                  })}
+                  className="settings-inline-action px-1.5 py-0.5 text-[11px]"
+                  style={secondaryActionStyle}
+                >
+                  {pendingTaskActions[t.id] === "scheduler.toggle" ? tr("处理中…") : t.enabled ? tr("停用") : tr("启用")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runTaskAction(
+                    t.id,
+                    { type: "scheduler.run_now", task_id: t.id, task_workspace_root: t.workspace_root, ...ownerScope },
+                    "scheduler.run_now",
+                    formatMessage({
+                      id: "inbox.automations.runNowError",
+                      defaultMessage: locale === "en-US" ? "Could not start scheduled task" : "无法启动定时任务",
+                    }),
+                    tr("已开始运行：{v0}", { v0: t.name }),
+                  )}
+                  disabled={Boolean(pendingTaskActions[t.id])}
+                  className="mc-icon-button mc-icon-button-compact"
+                  aria-label={tr("立即运行 {v0}", { v0: t.name })}
+                  title={formatMessage({
+                    id: "settings.automations.runNow",
+                    defaultMessage: locale === "en-US" ? "Run now" : "立即运行",
+                  })}
+                >
+                  {pendingTaskActions[t.id] === "scheduler.run_now" ? <RotateCcw size={14} className="settings-spin" /> : <Play size={14} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void removeTask(t.id, t.name)}
+                  disabled={Boolean(pendingTaskActions[t.id])}
+                  className="mc-icon-button mc-icon-button-compact mc-icon-button-danger"
+                  aria-label={tr("删除 {v0}", { v0: t.name })}
+                  title={formatMessage({
+                    id: "settings.automations.delete",
+                    defaultMessage: locale === "en-US" ? "Delete" : "删除",
+                  })}
+                >
+                  {pendingTaskActions[t.id] === "scheduler.remove" ? <RotateCcw size={14} className="settings-spin" /> : <Trash2 size={14} />}
+                </button>
+              </div>
             </div>
           ))}
         </div>
       )}
       {scheduledTasks.length === 0 && listState === "ready" && (
-        <div className="scheduler-empty">
+        <div className="scheduler-empty" role="status">
           <CalendarClock aria-hidden="true" />
-          <div><strong>{tr("暂无定时任务")}</strong><span>{tr("创建后会在设定时间自动运行。")}</span></div>
+          <div><strong>{formatMessage({
+            id: "codex.pages.automations.noScheduledTasks",
+            defaultMessage: locale === "en-US" ? "No scheduled tasks" : "暂无定时任务",
+          })}</strong><span>{tr("创建后会在设定时间自动运行。")}</span></div>
         </div>
       )}
       {(historyRuns.length > 0 || editingTaskId) && (
@@ -484,17 +539,29 @@ const SchedulerSettingsTab = ({ title, description = "", active = true }: Omit<S
             );
           })}
           {(historyCount < historyRuns.length || !historyPage || historyPage.has_more) && <button type="button" className="settings-action-button"
-            disabled={historyLoading} onClick={() => void loadMoreHistory()}>{historyLoading ? tr("正在读取…") : tr("显示更多运行记录")}</button>}
+            disabled={historyLoading} onClick={() => void loadMoreHistory()}>{historyLoading ? formatMessage({
+              id: "settings.teams.shared.automations.loadingMore",
+              defaultMessage: locale === "en-US" ? "Loading scheduled tasks…" : "正在读取…",
+            }) : tr("显示更多运行记录")}</button>}
           {historyError && <p role="alert">{historyError}</p>}
         </div>
       )}
       <div className="scheduler-editor" ref={editorRef}>
-        <div className="scheduler-editor-heading"><strong>{editingTaskId ? tr("编辑定时任务") : tr("添加定时任务")}</strong><span>{tr("设置提示词、频率和运行工作区。")}{(newTaskName || newTaskPrompt) && <span className="settings-unsaved">{tr("草稿会保留")}</span>}</span>
+        <div className="scheduler-editor-heading"><strong>{editingTaskId ? tr("编辑定时任务") : formatMessage({
+          id: "settings.teams.shared.automations.add",
+          defaultMessage: locale === "en-US" ? "Add scheduled task" : "添加定时任务",
+        })}</strong><span>{tr("设置提示词、频率和运行工作区。")}{(newTaskName || newTaskPrompt) && <span className="settings-unsaved">{tr("草稿会保留")}</span>}</span>
           {editingTaskId && <button type="button" className="settings-action-button" onClick={createTask}>{tr("返回新建任务")}</button>}
         </div>
         <input
-          placeholder={tr("任务名称")}
-          aria-label={tr("任务名称")}
+          placeholder={formatMessage({
+            id: "automations.configuration.namePlaceholder",
+            defaultMessage: locale === "en-US" ? "Task name" : "任务名称",
+          })}
+          aria-label={formatMessage({
+            id: "automations.configuration.namePlaceholder",
+            defaultMessage: locale === "en-US" ? "Task name" : "任务名称",
+          })}
           value={newTaskName}
           onChange={(e) => setNewTaskName(e.target.value)}
           style={inputStyle}

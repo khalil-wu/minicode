@@ -4,6 +4,7 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectionsTab } from "./ConnectionsTab";
+import type { RemoteDesktopConnection } from "../desktop/runtime";
 import { hasActiveFocusTrap, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { LanguageProvider, translate } from "../i18n";
 import { useAppStore } from "../stores";
@@ -585,7 +586,7 @@ describe("desktop remote connection controls", () => {
     await screen.findByText("Build server");
     fireEvent.click(screen.getByRole("button", { name: "添加" }));
     const dialog = await screen.findByRole("dialog", { name: "添加 SSH 连接" });
-    expect(within(dialog).getByText("未找到 SSH 连接")).toBeTruthy();
+    expect(within(dialog).getByText("未发现 SSH 连接")).toBeTruthy();
     expect((within(dialog).getByRole("button", { name: "添加" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(within(dialog).getByRole("button", { name: "手动添加" }));
     fireEvent.change(screen.getByLabelText("显示名称"), { target: { value: "Manual host" } });
@@ -1223,14 +1224,15 @@ describe("desktop remote connection controls", () => {
       // Same delete failure in en-US -> localized Codex English error and clean retry succeeds.
       view.rerender(<LanguageProvider locale="en-US"><ConnectionsTab active /></LanguageProvider>);
       api.remove.mockRejectedValueOnce(new Error("EISDIR: illegal operation on a directory, rename '/tmp/connections.json'"));
-      fireEvent.click(screen.getByRole("button", { name: "Build server connection actions" }));
+      fireEvent.click(screen.getByRole("button", { name: "Build server actions" }));
       fireEvent.click(await screen.findByRole("menuitem", { name: "Remove connection" }));
       const enAlert = await screen.findByRole("alert");
+      expect(enAlert.classList.contains("remote-connection-error-banner")).toBe(true);
       expect(enAlert.textContent).toBe("Failed to save remote connections");
       expect(enAlert.textContent).not.toMatch(/EISDIR|connections\.json/);
 
       api.remove.mockResolvedValueOnce(undefined);
-      fireEvent.click(screen.getByRole("button", { name: "Build server connection actions" }));
+      fireEvent.click(screen.getByRole("button", { name: "Build server actions" }));
       fireEvent.click(await screen.findByRole("menuitem", { name: "Remove connection" }));
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
       expect(api.remove).toHaveBeenCalledTimes(4);
@@ -1390,6 +1392,40 @@ describe("desktop remote connection controls", () => {
     // 5. WSL tab renders WSL-specific upgrade tooltip guidance
     fireEvent.click(screen.getByRole("button", { name: "WSL", exact: true }));
     expect(await screen.findByText(/Open the Ubuntu-24\.04 distribution/)).toBeTruthy();
+  });
+
+  it("renders authentic 49173 remoteConnections copy in en-US for empty, loading, status dot, and editor labels", async () => {
+    let resolveList!: (value: RemoteDesktopConnection[]) => void;
+    api.list.mockImplementationOnce(() => new Promise(resolve => { resolveList = resolve; }));
+    const view = render(<LanguageProvider locale="en-US"><ConnectionsTab active /></LanguageProvider>);
+    expect(screen.getByRole("status").textContent).toBe("Loading SSH connections…");
+    await act(async () => { resolveList([]); });
+    expect(await screen.findByText("Connect to a remote device through SSH connection")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add" })).toBeTruthy();
+
+    api.list.mockResolvedValueOnce([{
+      id: "en-box",
+      displayName: "Staging",
+      kind: "ssh",
+      source: "manual",
+      sshHost: "staging.example.com",
+      status: "connected",
+      appServerVersion: "0.2.4",
+    }]);
+    view.rerender(<LanguageProvider locale="en-US"><ConnectionsTab active={false} /></LanguageProvider>);
+    view.rerender(<LanguageProvider locale="en-US"><ConnectionsTab active /></LanguageProvider>);
+    await screen.findByText("Staging");
+    expect(view.container.querySelector('.remote-connection-status-dot[data-connected="true"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Staging actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Details" }));
+    const detailsDialog = await screen.findByRole("dialog", { name: "Staging" });
+    expect(within(detailsDialog).getByText("Host")).toBeTruthy();
+    expect(within(detailsDialog).getByText("Version")).toBeTruthy();
+    fireEvent.click(within(detailsDialog).getByRole("button", { name: "Edit connection" }));
+    const editDialog = await screen.findByRole("dialog", { name: "Edit connection" });
+    expect(within(editDialog).getByRole("button", { name: "Identity" })).toBeTruthy();
+    expect(within(editDialog).getByRole("button", { name: "Save" })).toBeTruthy();
+    expect(within(editDialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
   });
 
   it("renders the SettingsSection.Header divider directly under the remote connections heading in empty and populated states", async () => {
