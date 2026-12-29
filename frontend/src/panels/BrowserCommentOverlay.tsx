@@ -15,6 +15,11 @@ export interface BrowserCommentOverlayProps {
   tabId: string;
   url: string;
   canSubmitToChat: boolean;
+  initialSelection?: {
+    anchors: Partial<BrowserOverlayAnchor>[];
+    viewport: { width: number; height: number };
+    text: string;
+  };
   onPickElement: () => Promise<BrowserOverlayAnchor | null>;
   onPickRegion: () => Promise<BrowserOverlayAnchor | null>;
   onSubmitComment: (comment: BrowserSavedComment, mode: "attach" | "send") => Promise<void> | void;
@@ -26,6 +31,7 @@ export function BrowserCommentOverlay({
   tabId,
   url,
   canSubmitToChat,
+  initialSelection,
   onPickElement,
   onPickRegion,
   onSubmitComment,
@@ -37,50 +43,36 @@ export function BrowserCommentOverlay({
   const [savedComments, setSavedComments] = useState<BrowserSavedComment[]>([]);
   const [draftText, setDraftText] = useState("");
   const [manualSelector, setManualSelector] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>("opening");
   const [error, setError] = useState("");
 
-  const callOverlay = useCallback(async (payload: Omit<Parameters<NonNullable<NonNullable<ReturnType<typeof desktop>>["embeddedBrowser"]["commentOverlay"]>>[0], "id" | "conversationId">) => {
+  const callOverlay = useCallback(async (payload: Omit<Parameters<NonNullable<NonNullable<ReturnType<typeof desktop>>["embeddedBrowser"]["commentOverlay"]>>[0], "id" | "conversationId" | "expectedUrl">) => {
     const fn = desktop()?.embeddedBrowser?.commentOverlay;
     if (!fn) throw new Error(isEn ? "Comment overlay IPC is unavailable." : "当前环境不支持页面评论气泡 IPC。");
-    return fn({ id: tabId, conversationId, ...payload });
-  }, [conversationId, isEn, tabId]);
+    const result = await fn({ id: tabId, conversationId, expectedUrl: url, ...payload });
+    if (result?.ok === false) throw new Error(isEn ? "The page changed. Select the target again." : "浏览器页面已经变化，请重新选择批注位置。");
+    return result;
+  }, [conversationId, isEn, tabId, url]);
 
+  // 49173 zaJQ.j receives anchorState.anchor plus additionalAnchors and the
+  // body from the original selection. Read it only when opening the editor.
+  const [selection] = useState(initialSelection);
   useEffect(() => {
     let active = true;
-    // W10FW4-06: Clear stale session/draft state immediately when switching tab, conversation, or URL.
-    setSession(null);
-    setDraftText("");
-    setError("");
-    setSavedComments([]);
-    const fn = desktop()?.embeddedBrowser?.commentOverlay;
-    if (!fn) return () => { active = false; };
-    void fn({ id: tabId, conversationId, action: "list" }).then((res) => {
-      if (!active || !res) return;
-      const sessions = Array.isArray(res.sessions) ? (res.sessions as BrowserCommentOverlaySession[]) : [];
-      const comments = Array.isArray(res.comments) ? (res.comments as BrowserSavedComment[]) : [];
-      setSavedComments(comments);
-      if (sessions.length > 0) {
-        const latest = sessions[sessions.length - 1];
-        setSession(latest);
-        setDraftText(latest.text || "");
-      } else {
-        setSession(null);
-        setDraftText("");
-      }
-    }).catch(() => {});
-
+    let receivedSession = false;
+    const restore = (next: BrowserCommentOverlaySession) => {
+      if (!active || next.url !== url) return;
+      setSession(next);
+      setDraftText(next.text || "");
+    };
     const unsubscribe = onEmbeddedBrowserEvent((event) => {
-      if (event.id !== tabId || event.conversationId !== conversationId) return;
+      if (event.id !== tabId || event.conversationId !== conversationId || event.url !== url) return;
       if (event.type === "comment-overlay-opened" || event.type === "comment-overlay-updated") {
-        if (event.commentOverlay) {
-          setSession(event.commentOverlay);
-          setDraftText(event.commentOverlay.text || "");
-        }
-      } else if (event.type === "comment-overlay-saved") {
+        if (!event.commentOverlay || event.commentOverlay.url !== url) return;
+        receivedSession = true;
+        restore(event.commentOverlay);
+      } else if (event.type === "comment-overlay-saved" || event.type === "comment-overlay-direct-submit") {
         if (Array.isArray(event.comments)) setSavedComments(event.comments);
-        setSession((cur) => (cur && event.comment && cur.sessionId === event.comment.id ? null : cur));
-      } else if (event.type === "comment-overlay-direct-submit") {
         setSession((cur) => (cur && event.comment && cur.sessionId === event.comment.id ? null : cur));
       } else if (event.type === "comment-overlay-deleted") {
         if (Array.isArray(event.comments)) setSavedComments(event.comments);
@@ -88,11 +80,29 @@ export function BrowserCommentOverlay({
         setSession((cur) => (cur && (!event.sessionId || cur.sessionId === event.sessionId) ? null : cur));
       }
     });
+    const resumeOrOpen = async () => {
+      const res = await callOverlay({ action: "list" });
+      if (!active || receivedSession) return;
+      const sessions = Array.isArray(res.sessions) ? res.sessions as BrowserCommentOverlaySession[] : [];
+      const comments = Array.isArray(res.comments) ? res.comments as BrowserSavedComment[] : [];
+      setSavedComments(comments.filter(comment => comment.url === url));
+      const latest = sessions.filter(item => item.url === url).at(-1);
+      if (latest) return restore(latest);
+      if (!selection?.anchors.length) return;
+      const [primaryAnchor, ...additionalAnchors] = selection.anchors;
+      const opened = await callOverlay({
+        action: "open", primaryAnchor, additionalAnchors, text: selection.text, viewport: selection.viewport,
+      });
+      if (!receivedSession && typeof opened.sessionId === "string") restore(opened as unknown as BrowserCommentOverlaySession);
+    };
+    void resumeOrOpen().catch(() => {
+      if (active) setError(isEn ? "Couldn’t open the comment. Try again." : "无法打开评论，请重试。");
+    }).finally(() => { if (active) setBusy(null); });
     return () => {
       active = false;
       unsubscribe?.();
     };
-  }, [conversationId, tabId, url]);
+  }, [callOverlay, conversationId, isEn, selection, tabId, url]);
 
   const openOrAddAnchor = async (picker: "element" | "region") => {
     setBusy(picker);
@@ -371,6 +381,7 @@ export function BrowserCommentOverlay({
           )}
 
           <textarea
+            autoFocus
             value={draftText}
             onChange={(event) => handleDraftChange(event.target.value)}
             placeholder={isEn ? "Describe the change or issue for this element…" : "描述此元素需要修改或确认的问题…"}

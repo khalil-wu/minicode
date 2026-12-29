@@ -7505,16 +7505,23 @@ async function captureOverlayPreview(entry, rect, viewport) {
     if (!image || image.isEmpty?.()) return { previewDataUrl: null, width: 0, height: 0 };
     if (rect && Number(rect.width) > 0 && Number(rect.height) > 0) {
       const size = image.getSize();
-      const vpW = Number(viewport?.width) > 0 ? Number(viewport.width) : size.width;
-      const vpH = Number(viewport?.height) > 0 ? Number(viewport.height) : size.height;
+      // Opening the comment editor shortens the WebContentsView. A CSS pixel
+      // still has the same scale on both axes, even if the height recorded at
+      // selection time is obsolete or a retake has no viewport argument.
+      const emulated = entry.aiViewport?.locked ? entry.aiViewport : entry.lastRequestedBounds?.payload?.viewport;
+      const currentWidth = emulated?.width || entry.view.getBounds?.().width;
+      const zoom = contents.getZoomFactor?.() || 1;
+      const cssWidth = currentWidth > 0 ? currentWidth / zoom : Number(viewport?.width) || size.width;
+      const scale = size.width / cssWidth;
       const pad = 12;
-      const x = Math.max(0, Math.floor((rect.x - pad) * size.width / vpW));
-      const y = Math.max(0, Math.floor((rect.y - pad) * size.height / vpH));
-      const right = Math.min(size.width, Math.ceil((rect.x + rect.width + pad) * size.width / vpW));
-      const bottom = Math.min(size.height, Math.ceil((rect.y + rect.height + pad) * size.height / vpH));
-      if (right > x && bottom > y && typeof image.crop === "function") {
-        image = image.crop({ x, y, width: right - x, height: bottom - y });
+      const x = Math.max(0, Math.floor((rect.x - pad) * scale));
+      const y = Math.max(0, Math.floor((rect.y - pad) * scale));
+      const right = Math.min(size.width, Math.ceil((rect.x + rect.width + pad) * scale));
+      const bottom = Math.min(size.height, Math.ceil((rect.y + rect.height + pad) * scale));
+      if (!(right > x && bottom > y) || typeof image.crop !== "function") {
+        return { previewDataUrl: null, width: 0, height: 0 };
       }
+      image = image.crop({ x, y, width: right - x, height: bottom - y });
     }
     const finalSize = image.getSize();
     return {
@@ -7535,6 +7542,16 @@ async function commentOverlay(payload = {}) {
   if (!contents || contents.isDestroyed?.()) {
     return { ok: false, destroyed: true };
   }
+  // The renderer may still be showing the previous document while the
+  // navigation or window transfer event is queued. Never create an anchor
+  // or return a preview from the page that replaced the selected one.
+  const { key, ownershipVersion, navigationGeneration, documentVersion } = entry;
+  const stale = () => contents.isDestroyed?.() || views.get(key) !== entry || entry.view?.webContents !== contents
+    || entry.ownershipVersion !== ownershipVersion || entry.navigationGeneration !== navigationGeneration
+    || entry.documentVersion !== documentVersion || entry.deepLinkHandoff || entry.pendingTeardown
+    || (payload.expectedUrl !== undefined && payload.expectedUrl !== contents.getURL());
+  const staleResult = () => ({ ok: false, stale: true, navigationGeneration: entry.navigationGeneration });
+  if (stale()) return staleResult();
   const action = String(payload.action || "").trim().toLowerCase();
 
   if (action === "list") {
@@ -7545,7 +7562,6 @@ async function commentOverlay(payload = {}) {
   }
 
   if (action === "open" || action === "prepare") {
-    const startGen = entry.navigationGeneration;
     const primaryAnchor = normalizeAnchorItem(payload.primaryAnchor ?? payload.anchor, 0);
     if (!primaryAnchor) throw new Error("A primary anchor is required to open a comment overlay.");
     const additionalAnchors = Array.isArray(payload.additionalAnchors)
@@ -7559,9 +7575,7 @@ async function commentOverlay(payload = {}) {
     if (payload.capturePreview !== false && !preview.previewDataUrl) {
       preview = await captureOverlayPreview(entry, primaryAnchor.rect, payload.viewport);
     }
-    if (contents.isDestroyed?.() || views.get(entry.key) !== entry || entry.navigationGeneration !== startGen) {
-      return { ok: false, stale: true, navigationGeneration: entry.navigationGeneration };
-    }
+    if (stale()) return staleResult();
     const record = {
       sessionId,
       url: contents.getURL() || entry.url || "",
@@ -7647,11 +7661,8 @@ async function commentOverlay(payload = {}) {
   }
 
   if (action === "capture-preview") {
-    const startGen = entry.navigationGeneration;
     const preview = await captureOverlayPreview(entry, payload.rect || sessionRecord.primaryAnchor?.rect, payload.viewport);
-    if (contents.isDestroyed?.() || views.get(entry.key) !== entry || entry.navigationGeneration !== startGen) {
-      return { ok: false, stale: true, navigationGeneration: entry.navigationGeneration };
-    }
+    if (stale() || entry.commentOverlaySessions.get(sessionId) !== sessionRecord) return staleResult();
     sessionRecord.previewDataUrl = preview.previewDataUrl;
     sessionRecord.previewWidth = preview.width;
     sessionRecord.previewHeight = preview.height;

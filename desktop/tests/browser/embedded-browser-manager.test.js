@@ -2110,13 +2110,40 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
   assert.equal(manager.listDownloads().length, 0);
 
   // 5) W11DESK-02: commentOverlay multi-anchor, hover highlight, clean preview, save & direct submit
+  const expectedUrl = createdContents.getURL();
+  const request = { ...target, action: "open", expectedUrl, primaryAnchor: { selector: ".hero" } };
+  const sentBeforeStaleComment = guestSends.length;
+  const stale = await manager.commentOverlay({ ...request, expectedUrl: "https://other.example/" });
+  assert.equal(stale.stale, true);
+  assert.equal(guestSends.length, sentBeforeStaleComment, "a stale document cannot start a screenshot");
+  const capture = createdContents.capturePage;
+  createdContents.capturePage = async function () {
+    this.url = "https://other.example/";
+    return capture.call(this);
+  };
+  assert.equal((await manager.commentOverlay(request)).stale, true);
+  createdContents.url = expectedUrl;
+  createdContents.capturePage = capture;
+  assert.equal((await manager.commentOverlay({ ...target, action: "list" })).sessions.length, 0);
+  createdContents.setZoomFactor(1);
+  manager.setBounds({ ...target, x: 0, y: 0, width: 400, height: 300 });
+  const offscreen = await manager.commentOverlay({
+    ...request, primaryAnchor: { rect: { x: 0, y: 900, width: 40, height: 30 } },
+  });
+  assert.equal(offscreen.previewDataUrl, null, "never substitute a full screenshot for a clipped-away selection");
+  await manager.commentOverlay({ ...target, action: "cancel", sessionId: offscreen.sessionId });
   const session1 = await manager.commentOverlay({
     ...target,
     action: "open",
     primaryAnchor: { selector: ".hero", rect: { x: 10, y: 20, width: 100, height: 50 }, text: "Hero" },
-    viewport: { width: 400, height: 300 },
+    viewport: { width: 400, height: 600 },
   });
   assert.ok(session1.previewDataUrl.startsWith("data:image/png;base64,"));
+  assert.deepEqual([session1.previewWidth, session1.previewHeight], [122, 74]);
+  createdContents.setZoomFactor(1.5);
+  const retake = await manager.commentOverlay({ ...target, action: "capture-preview", sessionId: session1.sessionId });
+  assert.deepEqual([retake.previewWidth, retake.previewHeight], [183, 111]);
+  manager.setBounds({ ...target, x: 0, y: 0, width: 800, height: 600 });
   assert.ok(guestSends.some(m => m.payload?.type === "prepare-comment-screenshot"));
   assert.ok(guestSends.some(m => m.payload?.type === "clear-comment-screenshot"));
 
