@@ -49,6 +49,30 @@ test("deep link subscription precedes pending pull, deduplicates and respects cl
   assert.equal(ipc.listenerCount("minicode:deep-link"), 0);
 });
 
+test("only a native handoff adds the owner and transfer token to its destination browser route", () => {
+  const source = fs.readFileSync(path.join(desktopRoot, "main.js"), "utf8");
+  const code = source.slice(source.indexOf("function normalizeDeepLinkTarget(target)"), source.indexOf("function sendWorkbenchMenuEvent("));
+  const { normalizeDeepLinkTarget: parseDeepLinkTarget } = require("../../deep-link");
+  const pendingDeepLinksByWindow = new Map();
+  const sandbox = {
+    crypto: require("node:crypto"), parseDeepLinkTarget, pendingDeepLinksByWindow,
+    windowManager: { getWindowRecord: win => win, focusMainWindow() {} },
+  };
+  const dispatch = vm.runInNewContext(code + "\ndispatchDeepLink", sandbox);
+  const win = { windowInstanceId: "receiver", isDestroyed: () => false };
+  const target = { kind: "browser", url: "https://example.com/", viewId: "page" };
+  const handoff = { ...target, conversationId: "owner", transferToken: "single-use", windowInstanceId: win.windowInstanceId };
+  const route = options => {
+    assert.equal(dispatch({ ...target, conversationId: "input", transferToken: "input" }, win, options), true);
+    return { ...pendingDeepLinksByWindow.get(win.windowInstanceId).at(-1).target };
+  };
+  assert.deepEqual(route(), target);
+  assert.deepEqual(route({ handoff: { ...handoff, windowInstanceId: "other" } }), target);
+  assert.deepEqual(route({ handoff: { ...handoff, viewId: "other" } }), target);
+  assert.deepEqual(route({ handoff: { ...handoff, url: target.url + "other" } }), target);
+  assert.deepEqual(route({ handoff }), { ...target, conversationId: "owner", transferToken: "single-use" });
+});
+
 test("cold-start multiple queued deep links pump sequentially on ack with zero stranding", async () => {
   const mainSource = fs.readFileSync(path.join(desktopRoot, "main.js"), "utf8");
   const startIdx = mainSource.indexOf("function normalizeDeepLinkTarget(target)");

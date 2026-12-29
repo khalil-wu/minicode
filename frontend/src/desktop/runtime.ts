@@ -2168,7 +2168,7 @@ export interface MiniCodeDesktop {
     transferOwner(payload: { fromOwner: string; toOwner: string }): Promise<number>;
     activate(payload: { id: string; conversationId: string }): Promise<boolean>;
     setBounds(payload: EmbeddedBrowserBounds): Promise<boolean>;
-    navigate(payload: { id: string; url: string; conversationId: string }): Promise<EmbeddedBrowserState>;
+    navigate(payload: { id: string; url: string; conversationId: string; transferToken?: string }): Promise<EmbeddedBrowserState>;
     runAction(payload: { id: string; conversationId: string; action: "back" | "forward" | "reload" | "stop" | "focus" }): Promise<boolean>;
     inspect(payload: { id: string; conversationId: string; kind: "console" | "network" | "element" | "region" }): Promise<EmbeddedBrowserInspectionResult>;
     getSettings(payload: { url: string }): Promise<EmbeddedBrowserSettings>;

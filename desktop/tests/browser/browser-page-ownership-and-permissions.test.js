@@ -351,6 +351,99 @@ test("an inline permission follows the live page to its new owner and retires th
   assert.deepEqual(h.targetEvents.filter(event => event.type === "permission-resolved").map(event => event.requestId), [next.requestId]);
 });
 
+test("the renderer handoff accepts the waiting document in its own window once, never another navigation to the same URL", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  h.manager.setPermissionPromptMode(101, "inline");
+  const source = { ...h.source, conversation_id: "owner", url: "https://example.com/site" };
+  const target = { ...source, window_instance_id: h.target.window_instance_id };
+  await h.manager.create(source);
+  h.show(source);
+  const guest = h.views[0].webContents;
+  const results = [];
+  h.session.permissionRequest(guest, "geolocation", result => results.push(result), { requestingUrl: source.url });
+  const move = {
+    id: source.id, fromWindowInstanceId: source.window_instance_id, toWindowInstanceId: target.window_instance_id,
+    fromConversationId: source.conversation_id, toConversationId: target.conversation_id, deepLinkUrl: source.url,
+  };
+  assert.equal(h.manager.transferViewToWindow({ ...move, deepLinkUrl: source.url + "/other" }), null);
+  assert.equal(h.manager.transferViewToWindow({ ...move, fromConversationId: "unrelated" }), null);
+  const { handoff } = h.manager.transferViewToWindow(move);
+  const claim = { ...target, transferToken: handoff.transferToken };
+  assert.equal(handoff.conversationId, "owner");
+  assert.equal(handoff.windowInstanceId, target.window_instance_id);
+  assert.ok(handoff.transferToken);
+  await new Promise(setImmediate);
+  assert.throws(() => h.show(target), /awaiting transfer/);
+  assert.throws(() => h.manager.setBounds({ ...target, x: 0, y: 0, width: 320, height: 280 }), /awaiting transfer/);
+  await assert.rejects(h.manager.navigate(target), /transfer is no longer available/);
+  await assert.rejects(h.manager.navigate({ ...claim, id: "other-tab" }), /transfer is no longer available/);
+  await assert.rejects(h.manager.navigate({ ...claim, window_instance_id: source.window_instance_id }), /transfer is no longer available/);
+  await assert.rejects(h.manager.navigate({ ...claim, conversation_id: "unrelated" }), /another conversation/);
+  await assert.rejects(h.manager.navigate({ ...claim, url: target.url + "#other" }), /transfer is no longer available/);
+  const separate = { ...target, id: "separate" };
+  assert.equal((await h.manager.navigate(separate)).reusedTransferredView, undefined);
+  h.show(separate);
+  assert.equal(h.targetEvents.some(event => event.type === "permission-requested"), false);
+  assert.deepEqual(results, []);
+  const claimed = await h.manager.navigate(claim);
+  assert.equal(claimed.reusedTransferredView, true);
+  await assert.rejects(h.manager.navigate(claim), /transfer is no longer available/);
+  h.show(target);
+  const prompt = h.targetEvents.find(event => event.type === "permission-requested");
+  assert.equal(prompt.id, target.id);
+  assert.equal(h.manager.respondGuestPermission({ requestId: prompt.requestId, decision: "block" }, 202).handled, true);
+  await new Promise(setImmediate);
+  assert.deepEqual(results, [false]);
+  assert.deepEqual(guest.loadCalls, [source.url]);
+});
+
+test("two matching tab ids and URLs arriving at the same window retain separate handoffs", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  const source = { ...h.source, id: "t".repeat(96), conversation_id: "owner", url: "https://example.com/" };
+  const send = async () => {
+    await h.manager.create(source);
+    return h.manager.transferViewToWindow({
+      id: source.id, fromWindowInstanceId: source.window_instance_id, toWindowInstanceId: h.target.window_instance_id,
+      deepLinkUrl: source.url,
+    }).handoff;
+  };
+  const first = await send();
+  const second = await send();
+  assert.notEqual(first.viewId, second.viewId);
+  const claim = handoff => h.manager.navigate({
+    ...source, id: handoff.viewId, transferToken: handoff.transferToken, window_instance_id: handoff.windowInstanceId,
+  });
+  await assert.rejects(claim({ ...first, transferToken: second.transferToken }), /transfer is no longer available/);
+  assert.equal((await claim(second)).reusedTransferredView, true);
+  assert.equal((await claim(first)).reusedTransferredView, true);
+  assert.equal(h.manager.listTargets("owner", h.target.window_instance_id).length, 2);
+});
+
+test("a transfer becomes stale when the guest reloads the same URL or the destination window closes", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  const source = { ...h.source, conversation_id: "owner", url: "https://example.com/site" };
+  await h.manager.create(source);
+  h.show(source);
+  const guest = h.views[0].webContents;
+  const results = [];
+  h.session.permissionRequest(guest, "geolocation", granted => results.push(granted), { requestingUrl: source.url });
+  const { handoff } = h.manager.transferViewToWindow({
+    id: source.id, fromWindowInstanceId: source.window_instance_id, toWindowInstanceId: h.target.window_instance_id,
+    deepLinkUrl: source.url,
+  });
+  const claim = { ...source, window_instance_id: h.target.window_instance_id, transferToken: handoff.transferToken };
+  guest.emit("did-navigate", {}, source.url);
+  await assert.rejects(h.manager.navigate(claim), /transfer is no longer available/);
+  assert.deepEqual(results, [false]);
+  h.manager.releaseWindow(h.target.window_instance_id);
+  await assert.rejects(h.manager.navigate(claim), /transfer is no longer available/);
+  assert.equal(h.targetEvents.some(event => event.type === "permission-requested"), false);
+  assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
+});
+
 test("an in-flight native permission decision cannot outlive its presentation during window transfer", async t => {
   const dialog = permissionDialog();
   const h = permissionWindows(dialog);

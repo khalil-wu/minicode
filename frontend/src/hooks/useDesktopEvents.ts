@@ -1239,6 +1239,24 @@ export const useDesktopEvents = () => {
           useAppStore.setState({ modelsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false });
         }
         const openBrowserTarget = async () => {
+          if (browserTarget.transferToken && transferredViewId && browserTarget.conversationId) {
+            // The conversation acknowledgement restores the workbench after
+            // notifying subscribers. Present this exact page after that reset.
+            await Promise.resolve();
+            const owner = browserTarget.conversationId;
+            const stillSelected = () => {
+              const state = useAppStore.getState();
+              return state.conversationId === owner && !state.pendingConversationSwitchId;
+            };
+            if (!stillSelected()) return;
+            const page = await desktopRuntime.embeddedBrowser?.navigate({
+              id: transferredViewId, url: browserTarget.url, conversationId: owner, transferToken: browserTarget.transferToken,
+            }).catch(() => null);
+            if (page?.id === transferredViewId && page.conversationId === owner && stillSelected()) {
+              presentExistingBrowserPage(page);
+            }
+            return;
+          }
           const currentState = useAppStore.getState();
           if (!browserOwnerId(currentState)) {
             currentState.startConversationDraft({
@@ -1272,7 +1290,7 @@ export const useDesktopEvents = () => {
             ...(transferredViewId ? { targetId: transferredViewId } : {}),
           });
         };
-        if (browserTarget.conversationId && browserTarget.conversationId !== store.conversationId) {
+        if (browserTarget.conversationId && (browserTarget.conversationId !== store.conversationId || store.pendingConversationSwitchId)) {
           whenConversationSwitchSettled(browserTarget.conversationId, () => {
             void openBrowserTarget();
           });
