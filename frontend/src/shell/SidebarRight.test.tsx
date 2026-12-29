@@ -1423,6 +1423,52 @@ describe("SidebarRight activity", () => {
     }
   });
 
+  it("moves only live mouse drags outside the strip, reserves sidebar drops and rechecks the guest on release", async () => {
+    canMoveBrowserTabs = true;
+    useAppStore.setState({ rightStackTab: "browser", appMode: "cowork" });
+    const target = { id: "fixture-browser-1", url: "https://example.test/", title: "Fixture", muted: false, canDetach: true };
+    getBrowserTabMock.mockReturnValue(target);
+    render(<SidebarRight />);
+    const button = await screen.findByRole("tab", { name: "浏览器" });
+    const row = button.closest<HTMLElement>("[data-app-shell-tab-row]")!;
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(500, 8, 740, 28));
+    const strip = screen.getByRole("tablist", { name: "聊天选项卡" });
+    const capture = vi.spyOn(strip, "setPointerCapture");
+    const down = (pointerType = "mouse") => fireEvent.pointerDown(button, {
+      pointerId: 11, pointerType, button: 0, clientX: 550, clientY: 20,
+    });
+    const move = (x: number, y: number) => fireEvent.pointerMove(document.body, { pointerId: 11, clientX: x, clientY: y });
+    const up = (x: number, y: number) => fireEvent.pointerUp(document.body, { pointerId: 11, clientX: x, clientY: y });
+    down(); move(550, 30); up(550, 30);
+    expect(capture).not.toHaveBeenCalled();
+    down(); move(550, 42); up(550, 42);
+    expect(capture).toHaveBeenCalledWith(11);
+    down(); move(400, 210); fireEvent.keyDown(document, { key: "Escape" }); up(400, 210);
+    down(); move(400, 210); fireEvent.pointerCancel(document, { pointerId: 11 }); up(400, 210);
+    down(); move(400, 210); fireEvent.blur(window); up(400, 210);
+    down("touch"); move(400, 210); up(400, 210);
+    down(); move(400, 210);
+    getBrowserTabMock.mockReturnValue({ ...target, canDetach: false, isSuspended: true });
+    up(400, 210);
+    getBrowserTabMock.mockReturnValue(target);
+    const original = Object.getOwnPropertyDescriptor(document, "elementsFromPoint");
+    const session = document.createElement("button");
+    session.dataset.sessionThreadId = "another";
+    try {
+      Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [session] });
+      down(); move(90, 170); up(90, 170);
+      expect(moveBrowserTabMock).not.toHaveBeenCalled();
+      down(); move(-1, 170); up(-1, 170);
+      expect(moveBrowserTabMock).toHaveBeenCalledExactlyOnceWith(target.id);
+    } finally {
+      if (original) Object.defineProperty(document, "elementsFromPoint", original);
+      else Reflect.deleteProperty(document, "elementsFromPoint");
+    }
+    down(); move(550, 43); up(550, 43); up(550, 43);
+    expect(moveBrowserTabMock).toHaveBeenCalledTimes(2);
+    expect(browserCloseMock).not.toHaveBeenCalled();
+  });
+
   it("holds capture on the strip across multiple neighbours and restores the previous order on cancellation", async () => {
     browserFixtureCount = 5;
     useAppStore.setState({ rightStackTab: "browser", appMode: "cowork" });

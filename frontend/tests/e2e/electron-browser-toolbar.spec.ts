@@ -632,6 +632,47 @@ test("modified navigation copies the native history next to its opener and Shift
   } finally { await fixture.close(); }
 });
 
+test("dragging a browser page off the tab row can be cancelled or moved and returned", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/drag");
+    const draft = guest.getByRole("textbox", { name: "Draft" });
+    await draft.fill("survives dragging");
+    const tab = page.getByRole("tab", { name: /Document \/drag/ });
+    const begin = async () => {
+      await tab.hover();
+      const box = (await tab.boundingBox())!;
+      await page.mouse.down();
+      // Leave the 28px row on the first move, before the strip has capture.
+      await page.mouse.move(box.x - 120, box.y + 144);
+      await page.mouse.move(box.x - 180, box.y + 196);
+    };
+    const windows = app.windows().length;
+    await begin();
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await settle(page);
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(app.windows()).toHaveLength(windows);
+    await begin();
+    await screenshot(page, info, "drag-before-drop");
+    const [detached] = await Promise.all([app.waitForEvent("window"), page.mouse.up()]);
+    const restore = detached.getByRole("button", { name: "还原到主窗口", exact: true });
+    await expect(restore).toBeEnabled({ timeout: 15_000 });
+    await expect(tab).toHaveCount(0);
+    await expect(draft).toHaveValue("survives dragging");
+    await screenshot(detached, info, "drag-detached");
+    await restore.click();
+    await expect.poll(() => detached.isClosed(), { timeout: 15_000 }).toBe(true);
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(draft).toHaveValue("survives dragging");
+    expect(fixture.hits.filter(route => route === "/drag")).toHaveLength(1);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("the tab menu moves a live page to a new window and returns its unsaved form", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   const native = process.platform === "darwin" ? await installNativeContextMenuProbe(app) : null;

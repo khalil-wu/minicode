@@ -239,6 +239,19 @@ const LazyProposedPlanSidePanel = lazy(() => import("../panels/ProposedPlanSideP
 
 const MAX_SCOPED_TAB_ORDERS = 64;
 
+// Codex 49173 lVuL.eS/eO/tg. A tab can leave the window or land in
+// unoccupied space. Nearby rows and sidebar destinations own their drops.
+function panelTabDropTarget(x: number, y: number): "strip" | "window" | "sidebar" {
+  if (x < 0 || x >= window.innerWidth || y < 0 || y >= window.innerHeight) return "window";
+  for (const row of document.querySelectorAll<HTMLElement>("[data-app-shell-tab-row]")) {
+    const rect = row.getBoundingClientRect();
+    if (rect.width && rect.height && x >= rect.left - 6 && x <= rect.right + 6
+      && y >= rect.top - 6 && y <= rect.bottom + 6) return "strip";
+  }
+  const selector = "[data-session-thread-id],[data-pinned-sortable-id],[data-pinned-content-tab-drop-target],[data-codex-tab-conversation-drop-target]";
+  return document.elementsFromPoint?.(x, y).some(node => node.closest(selector)) ? "sidebar" : "window";
+}
+
 function setScopedTabOrder(
   previous: Record<string, string[]>,
   scope: string,
@@ -581,6 +594,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   const tabPointerDrag = useRef<{
     key: string; pointerId: number; x: number; y: number; active: boolean;
     element: HTMLDivElement; scope: string; previousOrder: string[];
+    browserTabId?: string; controller: AbortController;
   } | null>(null);
   const suppressTabClick = useRef(false);
   const tabById = useMemo(() => new Map(tabs.map((tab) => [tab.id, tab])), [tabs]);
@@ -672,6 +686,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     const drag = tabPointerDrag.current;
     if (!drag) return;
     tabPointerDrag.current = null;
+    drag.controller.abort();
     setDraggingTab(false);
     if (cancel && drag.active) {
       setTabOrderByScope(previous => setScopedTabOrder(previous, drag.scope, drag.previousOrder));
@@ -691,21 +706,26 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     document.addEventListener("keydown", cancel, true);
     return () => document.removeEventListener("keydown", cancel, true);
   }, [draggingTab, finishTabDrag]);
-  const dragHandlers: React.ComponentProps<typeof PanelTabStrip>["dragHandlers"] = {
-    onPointerMove: event => {
+  const trackTabDrag = (controller: AbortController, element: HTMLDivElement) => {
+    // A fast vertical gesture can leave the 28px row before activation.
+    // Keep listeners only for the duration of the original pointer press.
+    const options = { capture: true, signal: controller.signal };
+    document.addEventListener("pointermove", event => {
       const drag = tabPointerDrag.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
       if (!drag.active) {
-        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= 10) return;
         drag.active = true;
         setDraggingTab(true);
         // Capturing on a tab loses the pointer when React moves its DOM node
         // past the first neighbour. The enclosing strip never moves with it.
-        drag.element.setPointerCapture(drag.pointerId);
+        try { drag.element.setPointerCapture(drag.pointerId); }
+        catch { finishTabDrag(true); return; }
       }
       event.preventDefault(); event.stopPropagation();
       const frames = Array.from(drag.element.querySelectorAll<HTMLElement>('[data-panel-tab-present="true"] [data-workspace-tab-key]'));
       if (!frames.some(frame => frame.dataset.workspaceTabKey === drag.key)) { finishTabDrag(); return; }
+      if (drag.browserTabId && panelTabDropTarget(event.clientX, event.clientY) !== "strip") return;
       const others = frames.filter(frame => frame.dataset.workspaceTabKey !== drag.key);
       const rtl = getComputedStyle(drag.element).direction === "rtl";
       const position = others.findIndex(frame => {
@@ -716,18 +736,25 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       const keys = others.map(frame => frame.dataset.workspaceTabKey!);
       keys.splice(position < 0 ? keys.length : position, 0, drag.key);
       setTabOrderByScope(previous => setScopedTabOrder(previous, drag.scope, keys));
-    },
-    onPointerUp: event => {
+    }, options);
+    document.addEventListener("pointerup", event => {
       const drag = tabPointerDrag.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
       if (drag.active) { event.preventDefault(); event.stopPropagation(); }
-      finishTabDrag();
-    },
-    onPointerCancel: event => { if (event.pointerId === tabPointerDrag.current?.pointerId) finishTabDrag(true); },
-    onLostPointerCapture: event => {
-      const drag = tabPointerDrag.current;
-      if (drag && event.pointerId === drag.pointerId && event.target === drag.element) finishTabDrag(true);
-    },
+      const id = drag.active && drag.browserTabId;
+      const target = id ? panelTabDropTarget(event.clientX, event.clientY) : "strip";
+      finishTabDrag(target !== "strip");
+      if (id && target === "window" && drag.scope === tabScopeKeyRef.current
+        && tabFocusOwnerVisibleRef.current && browserPanelRef.current?.getTab?.(id)?.canDetach) {
+        void browserPanelRef.current.detach?.(id);
+      }
+    }, options);
+    const cancel = (event: PointerEvent) => {
+      if (event.pointerId === tabPointerDrag.current?.pointerId) finishTabDrag(true);
+    };
+    document.addEventListener("pointercancel", cancel, options);
+    element.addEventListener("lostpointercapture", event => { if (event.target === element) cancel(event); }, options);
+    window.addEventListener("blur", () => finishTabDrag(true), { signal: controller.signal });
   };
   const beginTabRename = (key: string) => {
     const frame = orderedTabs.find(tab => tab.key === key);
@@ -766,10 +793,16 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       if (event.button !== 0 || (event.ctrlKey && isMacShortcutPlatform()) || !tabListRef.current) return;
       const button = (event.target as HTMLElement).closest("button");
       if (button && (button.getAttribute("role") !== "tab" || button.disabled)) return;
+      if (tabPointerDrag.current) finishTabDrag(true);
+      const controller = new AbortController();
+      const frame = orderedTabs.find(tab => tab.key === key);
+      const browserTabId = frame?.panel.id === "browser" && event.pointerType === "mouse" && browserPanelRef.current?.detach
+        ? frame.nativeId : undefined;
       tabPointerDrag.current = {
         key, pointerId: event.pointerId, x: event.clientX, y: event.clientY, active: false,
-        element: tabListRef.current, scope: tabScopeKey, previousOrder: tabOrder,
+        element: tabListRef.current, scope: tabScopeKey, previousOrder: tabOrder, controller, browserTabId,
       };
+      trackTabDrag(controller, tabListRef.current);
       // Codex 49173 MJmV.$: regular mouse tabs activate on press, including
       // drags. Touch, stylus, and keyboard activations stay on click.
       if (button && event.pointerType === "mouse") {
@@ -1635,7 +1668,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
           onClick={() => appMode === "code" && initialTab === undefined ? returnToCodeMainChat() : setRightPanelExpanded(false)}
         ><MessageCircle size={15} /><span>{expanded ? mainConversationTitle : tr("主聊天")}</span></button>}
         <PanelTabStrip key={tabScopeKey} ref={tabListRef} scope={tabScopeKey} label={formatMessage({ id: "threadWorkspace.tabList" })}
-          dragging={draggingTab} dragHandlers={dragHandlers} reducedMotion={reducedMotion} tabs={orderedTabs.map(({ panel: t, nativeId, key, label }) => {
+          dragging={draggingTab} reducedMotion={reducedMotion} tabs={orderedTabs.map(({ panel: t, nativeId, key, label }) => {
             const isExternalNative = Boolean(nativeId && (t.id === "browser" || t.id === "terminal"));
             const isSideChatNative = Boolean(nativeId && t.id === "sidechat");
             const isTabActive = t.id === activeTab && (!nativeId || Boolean(nativeTabActive({ key, panel: t, nativeId, label })));
