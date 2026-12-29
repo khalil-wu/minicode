@@ -52,8 +52,10 @@ class ControlledProvider {
     else if (route === "cancel") content = "HARNESS_CANCEL_MUST_NOT_CONTINUE";
     else if (route === "plan") content = "<proposed_plan>\nHARNESS_PLAN_BODY\n- Read a real file.\n- Retain actual results.\n</proposed_plan>";
     else if (route === "implement") content = "HARNESS_PLAN_IMPLEMENTED\n\n**Semantic reply** with [documentation](https://example.test/docs).\n\n```ts\nconst value = 1;\nconsole.log(value);\n```\n\n| Name | Value |\n| --- | --- |\n| One | Two |";
-    else if (route === "context" && index === 0) calls = [{ id: "context-inspect", type: "function", function: { name: "tool_exec",
-      arguments: JSON.stringify({ code: 'text(await tools.get_context_remaining({})); text(await tools.read_file({file_path:"context-fact.txt"}));', yield_time_ms: 10000 }) } }];
+    else if (route === "context" && index === 0) calls = [{ id: "context-inspect", type: "function", function: { name: "exec",
+      arguments: JSON.stringify({ code: `text(await tools.get_context_remaining({})); text(await tools.exec_command(${JSON.stringify({
+        cmd: process.platform === "win32" ? "Get-Content -LiteralPath context-fact.txt" : "cat context-fact.txt", login: false,
+      })}));`, yield_time_ms: 10000 }) } }];
     else if (route === "context") calls = [{ id: "context-window-reset", type: "function", function: { name: "new_context", arguments: "{}" } }];
     else if (route === "context-followup") content = "HARNESS_CONTEXT_WINDOW_COMPLETE";
     else if (route === "side") content = "HARNESS_SIDE_CHAT_COMPLETE";
@@ -230,6 +232,11 @@ test("Source controls, context branches and compaction through the production de
     // The workspace Open in menu is offered for a real Git-backed project.
     execFileSync("git", ["-C", workspace, "init", "--template=", "-b", "main"], { windowsHide: true, env: environment });
     await mkdir(path.join(profile, "data"), { recursive: true });
+    // macOS cannot nest Seatbelt profiles. Only an already externally sandboxed
+    // runner can opt in, using this short-lived test profile and loopback provider.
+    if (process.platform === "darwin" && process.env.MINICODE_CONTROL_E2E_EXTERNAL_SANDBOX === "1") {
+      await writeFile(path.join(profile, "system.toml"), 'sandbox_mode = "external-sandbox"\n');
+    }
     await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({ localeOverride: "zh-CN", questionNotifications: false, turnCompletionNotifications: "never" }));
     await writeFile(path.join(profile, "data/active_workspace.json"), JSON.stringify({ root: workspace }));
     await writeFile(path.join(profile, "data/trusted_workspaces.json"), JSON.stringify({ version: 1, roots: [workspace] }));
@@ -268,7 +275,7 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
     const launching = _electron.launch({ executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
       args: [entry], cwd: path.join(root, "desktop"),
       env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(await port()), ...electronFrontendEnv(),
-        MINICODE_DISABLE_HARDWARE_ACCELERATION: "1", MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent-system.toml"),
+        MINICODE_DISABLE_HARDWARE_ACCELERATION: "1", MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "system.toml"),
         MINICODE_REQUIREMENTS_FILE: path.join(profile, "absent-requirements.toml"), MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"),
         LLM_PROVIDER: "custom", CUSTOM_API_KEY: "controlled-loopback-key", CUSTOM_BASE_URL: providerUrl, CUSTOM_MODEL: model, CUSTOM_WIRE_API: "chat",
         CUSTOM_REASONING_EFFORT: "", CUSTOM_SMALL_FAST_MODEL: "", OPENAI_API_KEY: "", OPENAI_BASE_URL: "", OPENAI_MODEL: "",
@@ -337,8 +344,11 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
     await expect(page.locator(".composer-input-region")).toBeHidden();
     await page.evaluate(() => (window as any).__zustandStore.getState().setDraft("UNSENT_PLAN_DRAFT"));
     await expect(page.locator(".inline-request-other")).toHaveAttribute("placeholder", "不，告诉 Codex 该如何调整");
+    const parent = await page.evaluate(() => (window as any).__zustandStore.getState().conversationId);
     await capture(app, page, "05-plan-bottom-request.png");
     await page.getByRole("radio", { name: "是，实施此计划", exact: true }).click();
+    await expect.poll(() => wire.some(frame => frame.type === "item.completed" && frame.conversation_id === parent
+      && frame.item?.type === "agent_message" && frame.item?.text?.startsWith("HARNESS_PLAN_IMPLEMENTED")), { timeout: 30_000 }).toBe(true);
     await expect(page.getByText("HARNESS_PLAN_IMPLEMENTED", { exact: true })).toBeVisible();
     await expect(page.locator(".message-list-content").getByText("是的，执行此计划", { exact: true }).first()).toBeVisible();
     const implementation = provider.requests.find(request => request.route === "implement")!;
@@ -357,7 +367,6 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
     checks.push({ scenario: "Plan bottom surface submits the source prefix and plan once with actual default-mode admission", passed: true });
     await capture(app, page, "06-plan-implemented-draft-restored.png");
 
-    const parent = await page.evaluate(() => (window as any).__zustandStore.getState().conversationId);
     const answer = page.locator('.assistant-cell-wrap').filter({ has: page.getByText("HARNESS_PLAN_IMPLEMENTED", { exact: true }) });
     await expect(answer.locator('.assistant-cell-action-buttons button')).toHaveCount(2);
     await expect(answer.getByRole("button", { name: "引用回复" })).toHaveCount(0);
@@ -443,7 +452,15 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
     checks.push({ scenario: "real installed Open in submenu, Work filtering and global/per-path IPC preference persistence; external OS launch intercepted", passed: true });
 
     await answer.locator(".assistant-cell-actions").hover();
-    await answer.getByRole("button", { name: "从此处分支" }).click();
+    const replyMenu = answer.getByRole("button", { name: "更多操作", exact: true });
+    await replyMenu.click();
+    await expect(replyMenu).toHaveAttribute("aria-expanded", "true");
+    await page.getByRole("menuitem", { name: "从此处分支", exact: true }).click();
+    const forkDialog = page.getByRole("dialog", { name: "从此处分支聊天" });
+    await expect(forkDialog).toBeVisible();
+    await capture(app, page, "08a-fork-options.png");
+    await forkDialog.getByRole("radio", { name: /在当前工作区中继续/ }).check();
+    await forkDialog.getByRole("button", { name: "从此处分支", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).not.toBe(parent);
     await expect.poll(() => wire.some(event => event.type === "command.result" && event.command === "context.fork" && event.level === "success"
       && event.conversation_id === parent && event.data?.parent_conversation_id === parent)).toBe(true);
@@ -484,9 +501,14 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
     await expect.poll(() => wire.some(frame => frame.type === "item.completed" && frame.conversation_id === windowOwner
       && frame.item?.type === "agent_message" && frame.item?.text === "HARNESS_CONTEXT_WINDOW_COMPLETE"), { timeout: 30_000 }).toBe(true);
     await expect(page.getByText("HARNESS_CONTEXT_WINDOW_COMPLETE", { exact: true })).toBeVisible();
+    const inspection = provider.requests.find(request => request.route === "context" && request.index === 0);
+    expect(inspection?.tools).toContain("exec");
     const resetItem = wire.find(frame => frame.conversation_id === windowOwner && frame.type === "item.completed" && frame.item?.type === "context_compaction");
     expect(resetItem).toBeTruthy(); expect(resetItem.item.source).toBe("auto");
-    expect(wire.some(frame => frame.type === "tool_call" && frame.conversation_id === windowOwner && frame.name === "read_file")).toBe(true);
+    const fileRead = wire.find(frame => frame.type === "tool_call" && frame.conversation_id === windowOwner && frame.name === "exec_command");
+    expect(fileRead?.args?.cmd).toContain("context-fact.txt");
+    const inspected = provider.requests.find(request => request.route === "context" && request.index === 1);
+    expect(inspected?.messages.some((message: Fact) => message.role === "tool" && text(message).includes("WINDOW_FILE_FACT"))).toBe(true);
     const remainingCall = wire.find(frame => frame.type === "tool_call" && frame.conversation_id === windowOwner && frame.name === "get_context_remaining");
     expect(remainingCall).toBeTruthy();
     expect(wire.some(frame => frame.type === "tool_result" && frame.conversation_id === windowOwner && frame.id === remainingCall.id
