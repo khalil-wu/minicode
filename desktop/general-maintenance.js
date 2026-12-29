@@ -2,10 +2,11 @@
 
 const DEFAULT_MAINTENANCE_TIMEOUT_MS = 120_000;
 
-/** Compression runs at startup and when toggled on; auto-archive keeps Source sQe/oQe idle cadence. */
+/** 49173 eqh.sendEnablement requests compression on connection, not on a settings edit. */
 function startGeneralMaintenance({
   getPreferences,
   getCompressionEnabled = null,
+  onCompressionRead = () => {},
   getIdleSeconds,
   runMaintenance,
   onError = () => {},
@@ -112,59 +113,44 @@ function startGeneralMaintenance({
         return getCompressionEnabled();
       } catch (error) {
         if (!disposed) onError(error);
-        return false;
+        return undefined;
       }
     }
     return Boolean(getPreferences()?.localHistoryCompression);
   };
 
-  const initialCompression = resolveCompressionEnabled();
-  if (initialCompression && typeof initialCompression.then === "function") {
-    void initialCompression
-      .then((enabled) => {
-        if (disposed) return;
-        lastCompressionEnabled = Boolean(enabled);
-        if (lastCompressionEnabled) {
-          void triggerCompression();
-        }
-      })
-      .catch((error) => {
-        if (!disposed) onError(error);
-      });
-  } else {
-    lastCompressionEnabled = Boolean(initialCompression);
-    if (lastCompressionEnabled) {
-      void triggerCompression();
-    }
-  }
-  ensureTimerState();
-
-  const syncPreferences = (patch = null) => {
+  let compressionRevision = 0;
+  const syncPreferences = (patch = null, { deferCompression = false } = {}) => {
     if (disposed) return;
     ensureTimerState();
+    const written = typeof patch?.localHistoryCompression === "boolean";
+    // The settings IPC also schedules the archive timer. Don't re-read or
+    // activate a saved compression choice until the next app start.
+    if (deferCompression && !written) return;
+    const revision = ++compressionRevision;
     const applyNext = (nextEnabled) => {
-      if (disposed) return;
-      const currentCompression = Boolean(nextEnabled);
-      const explicitlyEnabled = Boolean(patch && typeof patch === "object" && patch.localHistoryCompression === true);
-      const flippedOn = currentCompression && !lastCompressionEnabled;
-      lastCompressionEnabled = currentCompression;
-      if (explicitlyEnabled || flippedOn) {
+      if (disposed || revision !== compressionRevision || typeof nextEnabled !== "boolean") return;
+      if (!written) onCompressionRead(nextEnabled);
+      const requested = nextEnabled && (written || !lastCompressionEnabled);
+      lastCompressionEnabled = nextEnabled;
+      if (requested && !deferCompression) {
         void triggerCompression();
       }
     };
-    if (patch && typeof patch === "object" && typeof patch.localHistoryCompression === "boolean") {
+    if (written) {
       applyNext(patch.localHistoryCompression);
       return;
     }
     const nextOrPromise = resolveCompressionEnabled();
     if (nextOrPromise && typeof nextOrPromise.then === "function") {
       void nextOrPromise.then(applyNext).catch((error) => {
-        if (!disposed) onError(error);
+        if (!disposed && revision === compressionRevision) onError(error);
       });
     } else {
       applyNext(nextOrPromise);
     }
   };
+  syncPreferences();
 
   return {
     check,

@@ -2827,11 +2827,8 @@ async function attemptAppStartup(source = "startup") {
     generalMaintenance?.dispose();
     generalMaintenance = startGeneralMaintenance({
       getPreferences: desktopPreferences.getPreferences,
-      getCompressionEnabled: async () => {
-        const state = await readLocalHistoryCompressionFeature();
-        desktopPreferences.syncLocalHistoryCompressionCache?.(state.enabled);
-        return state.enabled;
-      },
+      getCompressionEnabled: async () => (await readLocalHistoryCompressionFeature()).enabled,
+      onCompressionRead: desktopPreferences.syncLocalHistoryCompressionCache,
       getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
       runMaintenance: async (payload, options = {}) => {
         const response = await fetch(`${resolvedApiBaseUrl}/api/settings/general/maintenance`, {
