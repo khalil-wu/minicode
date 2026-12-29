@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
+const { compileSwiftHelper } = require("./compile-swift-helper");
 
 function normalizeMacArchitecture(architecture = process.arch) {
   const normalized = typeof architecture === "string" ? architecture.trim().toLowerCase() : "";
@@ -23,11 +24,7 @@ function verifyCompiledBinary(binaryPath) {
 }
 
 function compileAppshotSlice(desktopRoot, arch, outputPath) {
-  const targetArch = arch === "arm64" ? "arm64" : "x86_64";
-  execFileSync("/usr/bin/xcrun", ["swiftc", "-O", "-target",
-    `${targetArch}-apple-macosx14.0`,
-    path.join(desktopRoot, "native", "native-window-support.swift"),
-    path.join(desktopRoot, "native", "appshot-macos.swift"), "-o", outputPath], { stdio: "inherit" });
+  compileSwiftHelper(desktopRoot, arch, "appshot-macos.swift", outputPath);
 }
 
 function prepareAppshotRuntime(rawArchitecture = process.arch) {

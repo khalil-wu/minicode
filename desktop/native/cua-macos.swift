@@ -269,7 +269,8 @@ private final class CuaRuntime {
         guard let app = NSRunningApplication(processIdentifier: pin.identity.processId), !app.isTerminated else {
             throw CaptureFailure("The selected macOS application is no longer running.")
         }
-        guard app.activate(options: [.activateIgnoringOtherApps]) else {
+        // This helper targets macOS 14+, where AppKit ignores the legacy activation flag.
+        guard app.activate(options: []) else {
             throw CaptureFailure("macOS did not activate the selected application.")
         }
         let raised = AXUIElementPerformAction(window, kAXRaiseAction as CFString)

@@ -3,7 +3,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFileSync } = require("node:child_process");
+const { compileSwiftHelper } = require("./compile-swift-helper");
 
 function normalizeMacArchitecture(architecture = process.arch) {
   const normalized = typeof architecture === "string" ? architecture.trim().toLowerCase() : "";
@@ -23,15 +23,11 @@ function verifyCompiledBinary(binaryPath) {
 }
 
 function compileCuaSlice(desktopRoot, arch) {
-  const targetArch = arch === "arm64" ? "arm64" : "x86_64";
   const nativeArchitecture = arch === "arm64" ? "aarch64" : "x86_64";
   const runtimeRoot = path.resolve(desktopRoot, "../backend/mcp/resources", `${nativeArchitecture}-apple-darwin`);
   const outputPath = path.join(runtimeRoot, "cua-macos");
   fs.mkdirSync(runtimeRoot, { recursive: true });
-  execFileSync("/usr/bin/xcrun", ["swiftc", "-O", "-target",
-    `${targetArch}-apple-macosx14.0`,
-    path.join(desktopRoot, "native", "native-window-support.swift"),
-    path.join(desktopRoot, "native", "cua-macos.swift"), "-o", outputPath], { stdio: "inherit" });
+  compileSwiftHelper(desktopRoot, arch, "cua-macos.swift", outputPath);
   return verifyCompiledBinary(outputPath);
 }
 
