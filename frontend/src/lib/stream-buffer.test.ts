@@ -120,4 +120,84 @@ describe("createStreamBuffer", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
+
+  it("projects both first deltas immediately and coalesces alternating replies by owner", () => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const writes: string[] = [];
+    const buffer = createStreamBuffer((text, owner, item, _metadata, message) => {
+      writes.push([owner, message, item, text].join("/"));
+    });
+    try {
+      for (const i of [1, 2, 3, 4]) {
+        buffer.push("a" + i, "A", "reply", { source: "model_final" }, "same-id");
+        buffer.push("b" + i, "B", "reply", { source: "model_final" }, "same-id");
+      }
+      expect(writes).toEqual(["A/same-id/reply/a1", "B/same-id/reply/b1"]);
+      buffer.flush();
+      expect(writes.slice(2)).toEqual(["A/same-id/reply/a2a3a4", "B/same-id/reply/b2b3b4"]);
+      buffer.destroy();
+      expect(writes).toHaveLength(4);
+    } finally {
+      buffer.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drains pending reasoning at content, item and turn boundaries", () => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const writes: string[] = [];
+    const buffer = createStreamBuffer((text, owner, item, metadata, message) => {
+      writes.push([owner, message, item, metadata?.content_index, text].join("/"));
+    });
+    try {
+      buffer.push("1", "A", "r", { content_index: 0 }, "m");
+      buffer.push("2", "A", "r", { content_index: 0 }, "m");
+      buffer.push("3", "A", "r", { content_index: 1 }, "m");
+      buffer.push("4", "A", "r", { content_index: 1 }, "m");
+      buffer.push("5", "A", "s", { content_index: 1 }, "m");
+      buffer.push("6", "A", "s", { content_index: 1 }, "m");
+      buffer.push("7", "A", "s", { content_index: 1 }, "retry");
+      expect(writes).toEqual([
+        "A/m/r/0/1", "A/m/r/0/2", "A/m/r/1/3", "A/m/r/1/4",
+        "A/m/s/1/5", "A/m/s/1/6", "A/retry/s/1/7",
+      ]);
+    } finally {
+      buffer.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("detaches both queues before a re-entrant push and ignores stale frames after reconnect", () => {
+    vi.useFakeTimers();
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const writes: string[] = [];
+    const buffer = createStreamBuffer((text) => {
+      writes.push(text);
+      if (text === "a2") buffer.push("b3", "B");
+    });
+    try {
+      buffer.push("a1", "A");
+      buffer.push("b1", "B");
+      buffer.push("a2", "A");
+      buffer.push("b2", "B");
+      vi.advanceTimersByTime(50);
+      expect(writes).toEqual(["a1", "b1", "a2", "b2"]);
+      buffer.destroy();
+      buffer.push("fresh", "B");
+      buffer.push("tail", "B");
+      for (const frame of frames.slice(0, -1)) frame(85);
+      expect(writes.slice(4)).toEqual(["b3", "fresh"]);
+      frames.at(-1)!(100);
+      vi.advanceTimersByTime(50);
+      expect(writes.slice(4)).toEqual(["b3", "fresh", "tail"]);
+    } finally {
+      buffer.destroy();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
 });
