@@ -845,12 +845,13 @@ async function init({ app, powerMonitor = null, getMainWindows: nextGetMainWindo
       const readyVersion = downloadedUpdateVersion();
       emit(readyVersion ? "ready" : "checking", readyVersion ? { version: readyVersion } : {});
     });
-    autoUpdater.on("update-available", (info) => emit("available", { version: info.version }));
+    autoUpdater.on("update-available", (info) => emit(autoUpdater.autoDownload ? "downloading" : "available", { version: info.version }));
     autoUpdater.on("update-not-available", (info) => {
       const readyVersion = downloadedUpdateVersion();
       emit(readyVersion ? "ready" : "current", { version: readyVersion || info.version });
     });
-    autoUpdater.on("download-progress", (progress) => emit("downloading", { percent: progress.percent }));
+    autoUpdater.on("download-progress", (progress) => emit("downloading", { version: lastStatus.version, percent: progress.percent }));
+    autoUpdater.on("update-cancelled", (info) => emit("cancelled", { version: info.version }));
     autoUpdater.on("update-downloaded", (info) => {
       updateHealth = {
         status: "downloaded",
@@ -944,11 +945,15 @@ async function check() {
     return true;
   }
   if (checkInFlight) return checkInFlight;
+  if (downloadInFlight) return downloadInFlight;
   // The preference may have changed since the last check.
   autoUpdater.autoDownload = autoDownloadEnabled();
   checkInFlight = (async () => {
     try {
-      await autoUpdater.checkForUpdates();
+      const result = await autoUpdater.checkForUpdates();
+      // With autoDownload, the check resolves before the separate download
+      // settles. Share its rejection and cancellation with manual callers.
+      if (result?.downloadPromise) return await trackDownload(result.downloadPromise);
       return true;
     } finally {
       checkInFlight = null;
@@ -961,14 +966,17 @@ async function download() {
   if (!autoUpdater || installInFlight) return false;
   if (downloadedUpdateVersion()) return true;
   if (downloadInFlight) return downloadInFlight;
-  downloadInFlight = (async () => {
-    try {
-      await autoUpdater.downloadUpdate();
-      return true;
-    } finally {
-      downloadInFlight = null;
-    }
-  })();
+  if (checkInFlight && autoUpdater.autoDownload) return checkInFlight;
+  emit("downloading", { version: lastStatus.version });
+  return trackDownload(autoUpdater.downloadUpdate());
+}
+
+function trackDownload(promise) {
+  downloadInFlight = promise.then(() => true, error => {
+    // AppUpdater emits update-cancelled, then rejects the download promise.
+    if (lastStatus.status === "cancelled") return false;
+    throw error;
+  }).finally(() => { downloadInFlight = null; });
   return downloadInFlight;
 }
 
