@@ -2303,7 +2303,7 @@ export interface MiniCodeDesktop {
     transferOwner(payload: { fromOwner: string; toOwner: string }): Promise<number>;
     activate(payload: { id: string; conversationId: string }): Promise<boolean>;
     setBounds(payload: EmbeddedBrowserBounds): Promise<boolean>;
-    navigate(payload: { id: string; url: string; conversationId: string; transferToken?: string }): Promise<EmbeddedBrowserState>;
+    navigate(payload: { id: string; url: string; conversationId: string; transferToken?: string; automaticRestore?: boolean }): Promise<EmbeddedBrowserState>;
     cloneTab(payload: { id: string; conversationId: string; navigation: "back" | "forward"; active: boolean }): Promise<boolean>;
     getNavigationHistory(payload: { id: string; conversationId: string; direction: "back" | "forward" }): Promise<BrowserNavigationItem[]>;
     goToHistoryEntry(payload: { id: string; conversationId: string; entryId: string }): Promise<boolean>;
@@ -2340,6 +2340,7 @@ export interface MiniCodeDesktop {
     } | null>;
     restoreTab?(payload: { id: string; conversationId: string; browserStorageId?: string }): Promise<{
       restored: boolean;
+      superseded?: boolean;
       usedNavigationHistory?: boolean;
       alreadyLive?: boolean;
       target?: EmbeddedBrowserState;
@@ -3037,8 +3038,8 @@ export const embeddedBrowserActivate = (conversationId: string, id: string) =>
   desktop()?.embeddedBrowser.activate({ id, conversationId });
 export const embeddedBrowserSetBounds = (bounds: EmbeddedBrowserBounds) =>
   desktop()?.embeddedBrowser.setBounds(bounds);
-export const embeddedBrowserNavigate = (conversationId: string, id: string, url: string) =>
-  desktop()?.embeddedBrowser.navigate({ id, url, conversationId });
+export const embeddedBrowserNavigate = (conversationId: string, id: string, url: string, options?: { automaticRestore: true }) =>
+  desktop()?.embeddedBrowser.navigate({ id, url, conversationId, ...options });
 export const embeddedBrowserCloneTab = (conversationId: string, id: string, navigation: "back" | "forward", active: boolean) =>
   desktop()?.embeddedBrowser.cloneTab({ id, conversationId, navigation, active }) ?? Promise.resolve(false);
 export const embeddedBrowserGetNavigationHistory = (conversationId: string, id: string, direction: "back" | "forward") =>

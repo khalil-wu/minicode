@@ -1980,6 +1980,241 @@ test("selected browser adjustments share one saved comment and restore the origi
   }
 });
 
+async function denyRestoredBrowserPrompts(app: ElectronApplication) {
+  // Hidden native windows cannot answer an OS dialog. Never grant consent on
+  // the user's behalf. Keep a count so duplicate or unrelated prompts fail.
+  return app.evaluateHandle(({ dialog }) => {
+    const original = dialog.showMessageBox;
+    const calls: string[] = [];
+    dialog.showMessageBox = (async (...args: unknown[]) => {
+      const { title } = args.at(-1) as { title?: string };
+      calls.push(title ?? "Unknown");
+      return { response: 0, checkboxChecked: false };
+    }) as typeof dialog.showMessageBox;
+    return { calls, restore() { dialog.showMessageBox = original; } };
+  });
+}
+
+test("a saved URL without a snapshot needs approval and leaves the active browser and its history alone", async ({ desktop }) => {
+  const { page, app } = desktop;
+  const fixture = await browserFixture(app, page);
+  const guard = await denyRestoredBrowserPrompts(app);
+  try {
+    const guest = await fixture.start();
+    const state = await page.evaluate(async () => {
+      const { embeddedBrowser } = (window as any).__MINICODE_RUNTIME__.desktop;
+      const { conversationId } = (window as any).__zustandStore.getState();
+      const [item] = await embeddedBrowser.list({ conversationId });
+      return { id: item.id as string, conversationId: conversationId as string };
+    });
+    const restore = (id: string, route: string) => page.evaluate(({ id, url, conversationId }) =>
+      (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.navigate({ id, url, conversationId, automaticRestore: true }),
+      { id, url: fixture.origin + route, conversationId: state.conversationId });
+    await expect(restore("saved-missing", "/annotation")).rejects.toThrow(/cancelled/);
+    expect(await guard.evaluate(({ calls }) => calls)).toEqual(["Open local browser target?"]);
+    expect(fixture.hits).not.toContain("/annotation");
+    await fixture.navigate("/second");
+    await expect(guest).toHaveURL(fixture.origin + "/second");
+    const hits = fixture.hits.filter(path => path === "/second").length;
+    for (const route of ["/annotation", "/second"]) {
+      expect(await restore(state.id, route)).toMatchObject({ id: state.id, url: fixture.origin + "/second" });
+      await expect(guest).toHaveURL(fixture.origin + "/second");
+    }
+    expect(fixture.hits.filter(path => path === "/second")).toHaveLength(hits);
+    expect(fixture.hits).not.toContain("/annotation");
+    await button(page, "返回").click();
+    await expect(guest).toHaveURL(fixture.origin + "/");
+    await button(page, "前进").click();
+    await expect(guest).toHaveURL(fixture.origin + "/second");
+    await fixture.navigate("/annotation");
+    await expect(guest.locator("#target")).toHaveText("Point at this");
+    expect(fixture.hits.filter(path => path === "/annotation")).toHaveLength(1);
+    expect(await guard.evaluate(({ calls }) => calls)).toEqual(["Open local browser target?"]);
+  } finally {
+    await guard.evaluate(({ restore }) => restore());
+    await guard.dispose();
+    await fixture.close();
+  }
+});
+
+test("the annotation toolbar sends the attached design change once through the owning composer and local model", async ({ desktop }, info) => {
+  test.setTimeout(125_000);
+  const model = "minicode-browser-test";
+  const turn = "LOCAL_BROWSER_TWEAK";
+  const response = "BROWSER_TWEAK_RECEIVED";
+  const requests: { url: string; model: string; stream: boolean; body: string }[] = [];
+  const provider = createServer(async (req, res) => {
+    if (req.method === "GET") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ object: "list", data: [{ id: model, object: "model" }] }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const messages = (body.messages ?? []).filter((item: { role: string }) => item.role === "user");
+    const content = messages.map((m: { content: string | { text?: string }[] }) => typeof m.content === "string"
+      ? m.content : m.content.map(part => part.text ?? "").join("\n")).join("\n");
+    const main = content.includes(turn) && body.tools?.length > 0;
+    const reply = main ? response : "Browser fixture";
+    const id = "chatcmpl-test-" + requests.length;
+    if (main) requests.push({ url: req.url ?? "", model: body.model, stream: !!body.stream, body: content });
+    if (!body.stream) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id, model, object: "chat.completion",
+        choices: [{ index: 0, message: { role: "assistant", content: reply }, finish_reason: "stop" }] }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    for (const [delta, finish_reason] of [[{ role: "assistant" }, null], [{ content: reply }, null], [{}, "stop"]]) {
+      res.write("data: " + JSON.stringify({ id, model, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  await new Promise<void>((ok, fail) => provider.once("error", fail).listen(0, "127.0.0.1", ok));
+  try {
+    const base = "http://127.0.0.1:" + (provider.address() as { port: number }).port + "/v1";
+    // Disposable profile created by desktop-session. No keychain, user
+    // configuration, external endpoint or browser clipboard is consulted.
+    desktop.app.context().on("dialog", dialog => { expect(dialog.type()).toBe("beforeunload"); });
+    const settings = path.join(desktop.profile, "settings.json");
+    await writeFile(settings, JSON.stringify({
+      llm: { provider: "custom", custom: { model, available_models: [model], base_url: base, wire_api: "chat",
+        api_key: "ephemeral-browser-test", model_metadata: { [model]: { context_window: 65536, max_output_tokens: 4096 } } } },
+      memory: { enabled: false },
+    }));
+    const page = await desktop.restart();
+    const { app } = desktop;
+    const fixture = await browserFixture(app, page);
+    try {
+      const guest = await fixture.start();
+      await fixture.navigate("/annotation");
+      await expect(guest).toHaveTitle("Annotate fixture");
+      const owner = await page.evaluate(() => (window as any).__zustandStore.getState().conversationId as string);
+      await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().currentModel)).toBe(model);
+      const draft = page.locator(".workbench-primary [data-composer-input]");
+      await draft.fill(turn);
+      await button(page, "提出修改要求").click();
+      await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
+      await guest.mouse.click(75, 80);
+      const card = page.getByRole("dialog", { name: "评论" });
+      await card.locator("textarea").fill("Make the button wider");
+      await card.getByRole("button", { name: "调整" }).click();
+      await card.getByRole("spinbutton", { name: "宽度", exact: true }).fill("202");
+      await expect(guest.locator("#target")).toHaveCSS("width", "202px");
+      await card.getByRole("button", { name: "添加", exact: true }).click();
+      const toolbarUrl = "/browser-annotation-toolbar.html";
+      const bars = () => app.context().pages().filter(item => item.url().endsWith(toolbarUrl));
+      await expect.poll(() => bars().length).toBe(1);
+      const send = bars()[0].getByRole("button", { name: "发送 1 条待处理批注" });
+      await expect(send).toBeEnabled();
+      await send.click();
+      await expect(draft).toHaveText(turn);
+      expect(requests).toHaveLength(0);
+      // The test desktop never displays or focuses a native window. Model
+      // only native focus for these two exact WebContents, after checking
+      // the inactive route. The click, IPC and chat admission remain real.
+      const focus = await app.evaluateHandle(({ BrowserWindow }, suffix) => {
+        for (const owner of BrowserWindow.getAllWindows()) {
+          const bar = owner.contentView.children.find((child: any) => child.webContents?.getURL().endsWith(suffix)) as any;
+          if (!bar) continue;
+          if (owner.isVisible()) throw Error("Native focus is simulated only in the hidden test fixture");
+          const wc = bar.webContents;
+          const previous = { owner: owner.isFocused, bar: wc.isFocused };
+          owner.isFocused = wc.isFocused = () => true;
+          return { owner, wc, previous };
+        }
+        throw Error("Missing native annotation toolbar");
+      }, toolbarUrl);
+      try {
+        await send.click();
+        await expect.poll(() => requests.length, { timeout: 15_000 }).toBe(1);
+      } finally {
+        await app.evaluate((_electron, { owner, wc, previous }) => {
+          owner.isFocused = previous.owner;
+          if (!wc.isDestroyed()) wc.isFocused = previous.bar;
+        }, focus);
+        await focus.dispose();
+      }
+      const received = requests[0];
+      expect(received).toMatchObject({ url: "/v1/chat/completions", model, stream: true });
+      const block = "Browser annotation: " + fixture.origin + "/annotation";
+      expect(received.body.split(block)).toHaveLength(2);
+      expect(received.body).toContain("Target: #target");
+      expect(received.body).toContain("Comment: Make the button wider\nwidth: 145px -> 202px");
+      expect(received.body).not.toContain("data:image/");
+      await expect(page.locator(".assistant-cell-wrap").filter({ hasText: response }).first()).toBeVisible();
+      await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().selectedMentions.length)).toBe(0);
+      await expect(guest.locator("#target")).toHaveCSS("width", "145px");
+      await expect.poll(() => bars().length).toBe(0);
+      await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().isStreaming)).toBe(false);
+      const chip = (target: Page) => target.locator(".user-cell-references .user-cell-attachment-chip")
+        .filter({ hasText: "Point at this" });
+      const title = fixture.origin + "/annotation\nMake the button wider\nwidth: 145px -> 202px";
+      await expect(chip(page)).toHaveAttribute("title", title);
+      await fixture.navigate("/second");
+      await expect(guest).toHaveURL(fixture.origin + "/second");
+      await chip(page).click();
+      await expect(guest).toHaveURL(fixture.origin + "/annotation");
+      await expect(guest.locator("#target")).toHaveCSS("width", "145px");
+      const annotationHits = () => fixture.hits.filter(path => path === "/annotation").length;
+      const initialHits = annotationHits();
+      // Keep the saved tab inactive while the test installs a deny-only
+      // handler in the new main process, before resuming the saved thread.
+      await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+      await page.waitForFunction(id => {
+        const state = (window as any).__zustandStore.getState();
+        return state.conversationId && state.conversationId !== id && !state.pendingConversationSwitchId;
+      }, owner);
+      const restored = await desktop.restart();
+      desktop.app.context().on("dialog", dialog => { expect(dialog.type()).toBe("beforeunload"); });
+      const guard = await denyRestoredBrowserPrompts(desktop.app);
+      try {
+        await restored.waitForFunction(id => (window as any).__zustandStore.getState().conversations.some((c: any) => c.id === id), owner);
+        await restored.evaluate(id => {
+          const store = (window as any).__zustandStore.getState();
+          store.requestConversationSwitch(id);
+        }, owner);
+        await restored.waitForFunction(id => {
+          const state = (window as any).__zustandStore.getState();
+          return state.conversationId === id && !state.pendingConversationSwitchId;
+        }, owner);
+        await expect(restored.locator(".assistant-cell-wrap").filter({ hasText: response }).first()).toBeVisible({ timeout: 20_000 });
+        await expect.poll(() => restored.evaluate(() => (window as any).__zustandStore.getState().selectedMentions.length)).toBe(0);
+        await expect(chip(restored)).toHaveAttribute("title", title);
+        await restored.evaluate(() => (window as any).__zustandStore.getState().setRightStackTab("browser"));
+        await expect.poll(() => guard.evaluate(({ calls }) => calls)).toEqual(["Open local browser target?"]);
+        await expect(restored.locator(".mc-browser-panel").getByRole("alert")).toBeVisible();
+        await settle(restored);
+        expect(annotationHits()).toBe(initialHits);
+        await chip(restored).click();
+        const restoredPages = () => desktop.app.context().pages().filter(candidate => candidate.url() === fixture.origin + "/annotation");
+        await expect.poll(() => restoredPages().length).toBe(1);
+        await expect(restoredPages()[0].locator("#target")).toHaveText("Point at this");
+        await expect(restored.getByRole("tab", { name: /Annotate fixture/ })).toHaveCount(1);
+        await expect(restored.locator(".mc-browser-panel").getByRole("alert")).toHaveCount(0);
+        expect(await guard.evaluate(({ calls }) => calls)).toEqual(["Open local browser target?"]);
+        expect(annotationHits()).toBe(initialHits + 1);
+      } finally {
+        await guard.evaluate(({ restore }) => restore());
+        await guard.dispose();
+      }
+      expect(requests).toHaveLength(1);
+      await writeFile(info.outputPath("actions.json"), JSON.stringify({
+        provider: { model, requests: requests.length, endpoint: received.url, stream: received.stream },
+        annotation: received.body.slice(received.body.indexOf(block), received.body.indexOf("145px -> 202px") + "145px -> 202px".length),
+        nativeFocusSimulated: true, response, restored: true, reopenedFromMessage: true,
+        restoredPrompt: "denied once", requestsBeforeDenial: initialHits, requestsAfterExplicitClick: annotationHits(),
+      }));
+    } finally {
+      await fixture.close();
+    }
+  } finally {
+    provider.closeAllConnections();
+    await new Promise<void>(ok => provider.close(() => ok()));
+  }
+});
+
 test("batch comments replace one linked reference and preserve text, undo history and failed uploads", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   page.setDefaultTimeout(6000);

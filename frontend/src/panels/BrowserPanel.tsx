@@ -159,6 +159,7 @@ interface BrowserTab {
     entries: BrowserNavigationSnapshotEntry[];
   };
   error?: string;
+  restoreFailed?: boolean;
   loadError?: BrowserLoadError | null;
   unresponsive?: boolean;
   crashed?: BrowserCrashInfo | null;
@@ -492,6 +493,11 @@ const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): Brows
       crashed: null,
     };
   }
+  // Late status events from a cancelled history restoration must not clear
+  // the retry action. A new load or another document supersedes the failure.
+  if (tab.restoreFailed && (event.type === "restored" || event.type === "updated")
+    && (!event.navigationGeneration || event.navigationGeneration === tab.navigationGeneration)
+    && (!event.url || event.url === tab.url || event.url === "about:blank")) return tab;
   const rawUrl = event.url || event.snapshot?.url || "";
   const explicitAboutBlank = tab.url === "about:blank" || tab.pendingNavigationUrl === "about:blank";
   const nextUrl = rawUrl === "about:blank" ? (explicitAboutBlank ? "about:blank" : "") : rawUrl || tab.url;
@@ -528,6 +534,7 @@ const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): Brows
     pendingNavigationUrl: urlChanged || settledPendingNavigation ? undefined : tab.pendingNavigationUrl,
     navigationGeneration: event.navigationGeneration ?? tab.navigationGeneration,
     loading: isSuspended ? false : event.loading,
+    restoreFailed: false,
     canGoBack: typeof event.snapshot?.canGoBack === "boolean" ? event.snapshot.canGoBack : event.canGoBack,
     canGoForward: typeof event.snapshot?.canGoForward === "boolean" ? event.snapshot.canGoForward : event.canGoForward,
     faviconUrl: event.faviconUrl ?? event.snapshot?.faviconUrl ?? tab.faviconUrl,
@@ -1465,7 +1472,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     return true;
   }, []);
 
-  const performNativeNavigation = useCallback(async (tabId: string, url: string): Promise<boolean> => {
+  const performNativeNavigation = useCallback(async (tabId: string, url: string, options?: { automaticRestore: true }): Promise<boolean> => {
     const owner = ownerRef.current;
     const generation = ownerGenerationRef.current;
     if (!owner) return false;
@@ -1477,7 +1484,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       && ownerGenerationRef.current === generation
       && navigationRequestsRef.current.get(tabId) === request;
     try {
-      const state = await embeddedBrowserNavigate(owner, tabId, url);
+      const state = options
+        ? await embeddedBrowserNavigate(owner, tabId, url, options)
+        : await embeddedBrowserNavigate(owner, tabId, url);
       if (!isCurrent()) return false;
       if (
         !state
@@ -1487,7 +1496,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       createdIdsRef.current.add(tabId);
       visibleIdsRef.current.add(tabId);
       setTabs((current) => current.map((tab) => (
-        tab.id === tabId ? updateTabFromEvent(tab, state) : tab
+        tab.id === tabId ? updateTabFromEvent({ ...tab, restoreFailed: false }, state) : tab
       )));
       if (activeIdRef.current === tabId) {
         await embeddedBrowserActivate(owner, tabId);
@@ -1632,13 +1641,23 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         );
         if (canRestoreSnapshot) {
           savedPagesToRestoreRef.current.delete(activeId);
-          const navReq = navigationRequestsRef.current.get(activeId);
-          const stillCurrent = () => ownerRef.current === owner
+          const navReq = (navigationRequestsRef.current.get(activeId) ?? 0) + 1;
+          navigationRequestsRef.current.set(activeId, navReq);
+          inFlightNavigationsRef.current.add(activeId);
+          const stillOwned = () => ownerRef.current === owner
             && ownerGenerationRef.current === generation
-            && activeIdRef.current === activeId
             && navigationRequestsRef.current.get(activeId) === navReq;
+          const failed = (error?: unknown) => {
+            if (!stillOwned()) return;
+            // A restore can fail because the user declined a private target.
+            // Never turn this into a manual navigation to the persisted URL.
+            setTabs(current => current.map(tab => tab.id !== activeId ? tab : {
+              ...tab, loading: false, restoreFailed: true,
+              error: tab.error ?? (error instanceof Error ? error.message : translateApp("无法恢复浏览器标签页。")),
+            }));
+          };
           void restoreBrowserWorkbenchTab(owner, savedTab.id).then(async (res) => {
-            if (!stillCurrent()) return;
+            if (!stillOwned() || res.superseded) return;
             if (res.restored || res.alreadyLive) {
               createdIdsRef.current.add(savedTab.id);
               const restoredUrl = res.target?.url || res.snapshot?.url || savedTab.url;
@@ -1658,20 +1677,17 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
                   canGoForward: res.snapshot?.canGoForward ?? tab.canGoForward,
                 };
               }));
+              if (activeIdRef.current !== activeId) return;
               await embeddedBrowserActivate(owner, savedTab.id);
-              if (stillCurrent()) syncBounds();
+              if (stillOwned() && activeIdRef.current === activeId) syncBounds();
               return;
             }
-            if (savedTab.url) {
-              await performNativeNavigation(savedTab.id, savedTab.url);
-            }
-          }).catch(() => {
-            if (stillCurrent() && savedTab.url) {
-              void performNativeNavigation(savedTab.id, savedTab.url);
-            }
+            failed();
+          }).catch(failed).finally(() => {
+            if (stillOwned()) inFlightNavigationsRef.current.delete(activeId);
           });
         } else if (savedTab.url) {
-          void performNativeNavigation(savedTab.id, savedTab.url);
+          void performNativeNavigation(savedTab.id, savedTab.url, { automaticRestore: true });
         }
       }
       return;
@@ -2210,7 +2226,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         if (tab) {
           activeIdRef.current = tab.id;
           setActiveId(tab.id);
-          if (tab.url !== request.url) void performNativeNavigation(tab.id, request.url);
+          if (tab.url !== request.url || ((tab.error || tab.loadError || tab.restoreFailed)
+            && !inFlightNavigationsRef.current.has(tab.id))) {
+            void performNativeNavigation(tab.id, request.url);
+          }
         } else {
           openTab(request.url);
         }

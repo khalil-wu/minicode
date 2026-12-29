@@ -4079,6 +4079,7 @@ async function restoreSuspendedEntry(entry, { snapshotOverride = null } = {}) {
   return {
     restored: Boolean(historyResult.restored),
     usedNavigationHistory: Boolean(historyResult.usedNavigationHistory),
+    ...(historyResult.superseded ? { superseded: true } : {}),
     target: targetState(entry),
   };
 }
@@ -4214,6 +4215,7 @@ async function restoreTab(payload = {}) {
   return {
     restored: Boolean(historyResult.restored),
     usedNavigationHistory: Boolean(historyResult.usedNavigationHistory),
+    ...(historyResult.superseded ? { superseded: true } : {}),
     target: targetState(entry),
   };
 }
@@ -5622,6 +5624,16 @@ async function create(payload = {}, control = {}) {
   if (claimedOwner && claimedOwner !== conversationId) {
     throw new Error("Embedded browser tab id belongs to another conversation.");
   }
+  if (control.automaticRestore === true) {
+    // Hydration may have raced an explicit open. Never replay a saved URL
+    // with a live page's manual grants, supersede it, or claim a handoff.
+    if (pendingNavigations.has(key) || payload.transferToken !== undefined || entry?.awaitingHandoff
+      || entry?.deepLinkHandoff || entry?.pendingTeardown || entry?.isSuspended || entry?.isRestoring) {
+      throw new Error("Browser navigation was cancelled.");
+    }
+    if (entry) return navigationState(entry, "updated");
+    control = { ...control, manualNavigation: false };
+  }
   // DESKTOP-03 / W9FDR-05: Losslessly claim a transferred WebContentsView awaiting handoff
   // on this window (matching conversation ownership + live URL) without reloading.
   const claimedTransferred = claimTransferredView({
@@ -5657,6 +5669,7 @@ async function create(payload = {}, control = {}) {
     const requestedUrl = navigation.url;
     // Approval/DNS can yield; only this still-owned request may publish a view.
     entry = views.get(key);
+    if (control.automaticRestore === true && entry) throw new Error("Browser navigation was cancelled.");
     if (!entry) {
       entry = createViewEntry({
         id: requestedId,
