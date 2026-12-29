@@ -100,10 +100,12 @@ function applyBatchedToolOutputChunk(batch: ToolOutputStreamChunk) {
       };
       s.updateToolCall(batch.toolCallId, patch, conversationId, resolution.matchScope, messageId);
     } else {
-      recordToolProjectionRejection(batch.toolCallId, delta, resolution);
+      recordToolProjectionRejection(batch.toolCallId, delta, resolution, conversationId);
     }
     addInspectorPayload("tool_call", batch.toolCallId, {
       event: "tool_output_delta",
+      conversation_id: conversationId,
+      message_id: messageId,
       stream: batch.stream ?? "stdout",
       output: batch.output,
       turn_id: delta.turn_id,
@@ -141,7 +143,7 @@ function applyBatchedToolOutputChunk(batch: ToolOutputStreamChunk) {
     );
   }
   if (toolCallId && commandResolution && !commandResolution.record) {
-    recordToolProjectionRejection(toolCallId, ev, commandResolution);
+    recordToolProjectionRejection(toolCallId, ev, commandResolution, conversationId);
   }
   addInspectorPayload(
     toolCallId || commandTool ? "tool_call" : "message",
@@ -581,13 +583,14 @@ const recordToolProjectionRejection = (
   id: string,
   event: ServerEvent,
   resolution: ToolCallResolution,
+  conversationId: string | undefined,
 ): void => {
   if (resolution.record) return;
   addInspectorPayload("tool_call", id || "unknown", {
     event: event.type,
     projected: false,
     projection_reason: resolution.reason || "unresolved_tool_call",
-    conversation_id: (event as unknown as { conversation_id?: unknown }).conversation_id,
+    conversation_id: conversationId,
     message_id: eventMessageId(event),
     turn_id: eventTurnId(event),
     iteration_id: (event as unknown as { iteration_id?: unknown }).iteration_id,
@@ -1264,7 +1267,7 @@ const applyChatStreamEvent = (
         const record = reduceToolCallStart(new Map(), e).get(e.id);
         if (record) s.appendToolCallBlock(record, conversationId, messageId);
       } else {
-        recordToolProjectionRejection(e.id, e, resolution);
+        recordToolProjectionRejection(e.id, e, resolution, conversationId);
       }
       addInspectorPayload("tool_call", e.id, {
         event: "tool_call",
@@ -1386,7 +1389,7 @@ const applyChatStreamEvent = (
           s.updateToolCall(e.id, { ...updated, seq: e.seq }, conversationId, resolution.matchScope, messageId);
         }
       } else {
-        recordToolProjectionRejection(e.id, e, resolution);
+        recordToolProjectionRejection(e.id, e, resolution, conversationId);
       }
       addInspectorPayload("tool_call", e.id, {
         event: "tool_result",
@@ -1477,10 +1480,12 @@ const applyChatStreamEvent = (
           };
           s.updateToolCall(ev.tool_call_id, patch, conversationId, undefined, messageId);
         } else if (!existing) {
-          recordToolProjectionRejection(ev.tool_call_id, e, resolution);
+          recordToolProjectionRejection(ev.tool_call_id, e, resolution, conversationId);
         }
         addInspectorPayload("tool_call", ev.tool_call_id, {
           event: "permission.decision",
+          conversation_id: conversationId,
+          message_id: messageId,
           tool_name: toolName,
           decision,
           source: ev.source,

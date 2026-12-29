@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { StreamBuffer } from "../lib/stream-buffer";
 import type { ServerEvent } from "../protocol/events";
 import { useAppStore } from "../stores";
+import { entryMatchesInspectorFocus } from "../stores/inspector-slice";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
 import { handleChatStreamEvent, resetStreamResumePages } from "./chat-stream-events";
 import { projectMessagesToTurns } from "./chat-surface-state";
@@ -308,7 +309,7 @@ describe("handleChatStreamEvent typed lifecycle", () => {
         isStreaming: true,
       }),
     ]);
-    expect(useAppStore.getState().messages[0]?.blocks[0]).toHaveProperty("source", "pending");
+    expect(useAppStore.getState().messages[0]?.blocks?.[0]).toHaveProperty("source", "pending");
 
     let turns = projectMessagesToTurns(useAppStore.getState().messages, true);
     expect(turns[0]?.activeCell).toMatchObject({
@@ -368,7 +369,7 @@ describe("handleChatStreamEvent typed lifecycle", () => {
       message_id: "assistant-stream",
     } as ServerEvent);
 
-    expect(useAppStore.getState().messages[0]?.blocks[0]).toMatchObject({
+    expect(useAppStore.getState().messages[0]?.blocks?.[0]).toMatchObject({
       type: "text",
       source: "model_final",
       content: "Legacy completion without a source.",
@@ -423,7 +424,7 @@ describe("handleChatStreamEvent typed lifecycle", () => {
         itemId: "final-message",
       }),
     ]);
-    expect(useAppStore.getState().messages[0]?.blocks[0]).toHaveProperty("source", "model_final");
+    expect(useAppStore.getState().messages[0]?.blocks?.[0]).toHaveProperty("source", "model_final");
   });
 
   it("flushes pending thinking before final text at item completion", () => {
@@ -694,6 +695,83 @@ describe("handleChatStreamEvent typed lifecycle", () => {
 
     expect(useAppStore.getState().messages[0]?.isThinkingStreaming).toBe(false);
     expect(useAppStore.getState().messages[0]?.blocks).toEqual([]);
+  });
+
+  it("keeps background output and permission details with the owner of a reused tool id", async () => {
+    const { createToolOutputStreamBuffer } = await import("./chat-stream-events");
+    const toolOutputBuffer = createToolOutputStreamBuffer();
+    const outputHandlers = { ...handlers, toolOutputBuffer };
+    const foreground = { conversation_id: "conv-stream", message_id: "assistant-stream" };
+    const background = { conversation_id: "conv-background", message_id: "assistant-background" };
+    useAppStore.setState(state => ({
+      conversationMessages: { "conv-background": [{ ...state.messages[0], id: background.message_id }] },
+      conversationStreaming: { ...state.conversationStreaming, "conv-background": true },
+    }));
+    const id = "same-tool";
+    for (const owner of [foreground, background]) handle({
+      ...owner, type: "tool_call", id, name: "run_command", args: {}, status: "running",
+    } as ServerEvent);
+    const focus = { kind: "tool_call" as const, id, conversationId: foreground.conversation_id };
+    const records = () => useAppStore.getState().inspectorEntries.filter(entry => entry.targetId === id);
+    const visible = () => records().filter(entry => entryMatchesInspectorFocus(entry, focus, foreground.conversation_id));
+    try {
+      for (const output of ["first", " second"]) handleChatStreamEvent({
+        ...background, type: "tool_output_delta", id, output, stream: "stdout",
+      } as ServerEvent, foreground.conversation_id, outputHandlers);
+      toolOutputBuffer.flush();
+      expect(records()).toHaveLength(2);
+      expect(visible().map(entry => entry.payload.event)).toEqual(["tool_call"]);
+      expect(records().at(-1)?.payload).toMatchObject({ ...background, event: "tool_output_delta", output: " second" });
+      handle({ ...background, type: "permission.decision", tool_call_id: id, tool_name: "run_command",
+        decision: "ask", source: "policy", scope: { boundary: "background" } } as ServerEvent);
+      expect(records().at(-1)?.payload).toMatchObject({ ...background, event: "permission.decision", decision: "ask" });
+      expect(visible().map(entry => entry.payload.event)).toEqual(["tool_call"]);
+      handle({ ...foreground, type: "tool_output_delta", id, output: "active", stream: "stdout" } as ServerEvent);
+      expect(visible().map(entry => entry.payload.output)).toEqual(["active"]);
+      expect(records()).toHaveLength(2);
+      expect(records()[0]?.payload).toMatchObject({ ...background, event: "permission.decision" });
+      const state = useAppStore.getState();
+      expect(getToolCallsFromMessage(state.messages[0])[0]).toMatchObject({ status: "running", stdoutPreview: "active" });
+      expect(getToolCallsFromMessage(state.conversationMessages["conv-background"][0])[0])
+        .toMatchObject({ status: "pending", stdoutPreview: "first second" });
+    } finally {
+      toolOutputBuffer.destroy();
+    }
+  });
+
+  it("keeps identical tool, message and turn ids separate after a fresh resume", () => {
+    const owners = ["conv-stream", "conv-background"];
+    const id = "shared-resume";
+    const scope = { message_id: "assistant-stream", turn_id: "same-turn" };
+    const record = { id, name: "run_command", args: {}, status: "running", turn_id: scope.turn_id };
+    resetStreamResumePages();
+    try {
+      for (const [index, conversation_id] of owners.entries()) {
+        handle({ type: "stream_resume", ...scope, conversation_id, stream_status: "running",
+          event_seq: index ? 10 : 100, tool_calls_pending: [record],
+          content_blocks: [{ type: "tool_call", record }] } as ServerEvent);
+      }
+      for (const [index, conversation_id] of owners.entries()) {
+        const output = { type: "tool_output_delta", ...scope, conversation_id, id, stream: "stdout" };
+        handle({ ...output, output: "covered", source_event_seq: 10 } as ServerEvent);
+        handle({ ...output, output: conversation_id, source_event_seq: index ? 11 : 101 } as ServerEvent);
+      }
+      const { inspectorEntries, messages, conversationMessages } = useAppStore.getState();
+      expect(inspectorEntries.filter(entry => entry.targetId === id).map(entry => [entry.conversationId, entry.payload.output]))
+        .toEqual(owners.map(owner => [owner, owner]));
+      expect(getToolCallsFromMessage(messages[0])[0]?.stdoutPreview).toBe(owners[0]);
+      expect(getToolCallsFromMessage(conversationMessages[owners[1]][0])[0]?.stdoutPreview).toBe(owners[1]);
+    } finally {
+      resetStreamResumePages();
+    }
+  });
+
+  it("keeps rejected projection diagnostics scoped when only the transport supplies the owner", () => {
+    handle({ type: "tool_output_delta", message_id: "assistant-stream", id: "unmatched-tool", output: "diagnostic" } as ServerEvent);
+    const entries = useAppStore.getState().inspectorEntries.filter(entry => entry.targetId === "unmatched-tool");
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ conversationId: "conv-stream",
+      payload: { projected: false, projection_reason: "tool_call_not_found", message_id: "assistant-stream" } });
   });
 
   it("does not add permission decisions as generic transcript progress", () => {
@@ -1812,7 +1890,7 @@ describe("handleChatStreamEvent typed lifecycle", () => {
     const errors = projectMessagesToTurns(useAppStore.getState().messages, false)[0]?.committedCells.filter(cell => cell.kind === "error");
     expect(errors).toHaveLength(1);
     expect(errors?.[0]).toMatchObject({ title: "响应未完整结束", recoverable: true });
-    useAppStore.getState().finishStreaming("conv-stream", { input_tokens: 10, output_tokens: 2 }, "completed", "assistant-stream");
+    useAppStore.getState().finishStreaming("conv-stream", { input: 10, output: 2 }, "completed", "assistant-stream");
     expect(useAppStore.getState().messages[0]?.failureMessage).toBeUndefined();
   });
 
@@ -2019,7 +2097,7 @@ describe("handleChatStreamEvent typed lifecycle", () => {
 
     const finalized = useAppStore.getState().messages[0];
     expect((finalized as unknown as { memory_citation?: unknown }).memory_citation).toEqual(citation);
-    const projected = projectMessagesToTurns([finalized]);
+    const projected = projectMessagesToTurns([finalized], false);
     expect(projected[0]?.finalAnswerCell?.turnDiagnostics?.memoryCitations.map((entry) => entry.title))
       .toContain("memories/release.md:3-9");
   });
