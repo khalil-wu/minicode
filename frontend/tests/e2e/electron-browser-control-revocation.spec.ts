@@ -169,3 +169,104 @@ test("browser permissions and site storage stay with the selected desktop profil
     if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+test("a simulated USB choice belongs to the presenting tab and current site policy", async ({ desktop }) => {
+  test.setTimeout(90_000);
+  const { page, app } = desktop;
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    response.end("<title>Device choice fixture</title><p>Simulated choices only</p>");
+  });
+  try {
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const url = "http://127.0.0.1:" + (server.address() as { port: number }).port + "/";
+    await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+    await page.waitForFunction(() => (window as any).__zustandStore.getState().conversationId);
+    await page.keyboard.press("ControlOrMeta+t");
+    const address = page.getByRole("textbox", { name: "搜索或输入网址", exact: true });
+    await address.fill(url);
+    await address.press("Enter");
+    const tab = page.getByRole("tab", { name: /Device choice fixture/ });
+    const presentation = () => page.evaluate(async url => {
+      const { conversationId } = (window as any).__zustandStore.getState();
+      const { embeddedBrowser } = (window as any).__MINICODE_RUNTIME__.desktop;
+      const targets = await embeddedBrowser.list({ conversationId });
+      return targets.find((target: { url: string }) => target.url === url)?.sessionState;
+    }, url);
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect.poll(presentation).toBe("live-attached");
+    // Exercise only the registered callback and a synthetic dialog reply.
+    // Do not call WebUSB or enumerate system devices.
+    const probe = await app.evaluateHandle(({ dialog, webContents }, url) => {
+      const guest = webContents.getAllWebContents().find(view => view.getURL() === url);
+      if (!guest) throw new Error("Local fixture missing");
+      const original = dialog.showMessageBox;
+      const state = { finish: null as ((response: number) => void) | null, results: [] as string[] };
+      dialog.showMessageBox = (...args: [Electron.BaseWindow, Electron.MessageBoxOptions] | [Electron.MessageBoxOptions]) => {
+        if (args.length === 2 && args[1].message.endsWith("wants to connect to a USB device")) {
+          return new Promise<Electron.MessageBoxReturnValue>(resolve => {
+            state.finish = response => resolve({ response, checkboxChecked: false });
+          });
+        }
+        return Reflect.apply(original, dialog, args);
+      };
+      return {
+        original,
+        begin: (empty: boolean) => {
+          const device = { deviceId: "test-only", vendorId: 123, productId: 456, productName: "Synthetic selection" };
+          let prevented = false;
+          const event = { preventDefault() { prevented = true; } };
+          const details = { frame: guest.mainFrame, deviceList: empty ? [] : [device] };
+          (guest.session as import("node:events").EventEmitter).emit("select-usb-device", event, details,
+            (id: string) => state.results.push(id));
+          return { prevented, pending: Boolean(state.finish) };
+        },
+        reply: async (response: number) => {
+          state.finish?.(response);
+          state.finish = null;
+          await new Promise<void>(resolve => setImmediate(resolve));
+          return state.results.splice(0);
+        },
+      };
+    }, url);
+    const begin = () => probe.evaluate(actor => actor.begin(false));
+    const reply = () => probe.evaluate(actor => actor.reply(0));
+    const devices = () => page.evaluate(async () =>
+      (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSitePolicy()).devices);
+    try {
+      expect(await begin()).toEqual({ prevented: true, pending: true });
+      await page.keyboard.press("ControlOrMeta+t");
+      await expect(tab).toHaveAttribute("aria-selected", "false");
+      await expect.poll(presentation).toBe("live-detached");
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected", "true");
+      await expect.poll(presentation).toBe("live-attached");
+      expect(await reply()).toEqual([""]);
+      expect(await devices()).toEqual([]);
+
+      expect(await begin()).toEqual({ prevented: true, pending: true });
+      await page.evaluate(async origin => {
+        const browser = (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser;
+        await browser.setSitePolicy({ origin, category: "usb", setting: "block" });
+        await browser.setSitePolicy({ origin, category: "usb", setting: "default" });
+      }, new URL(url).origin);
+      expect(await reply()).toEqual([""]);
+      expect(await probe.evaluate(actor => actor.begin(true))).toEqual({ prevented: true, pending: false });
+      expect(await reply()).toEqual([""]);
+      expect(await devices()).toEqual([]);
+
+      expect(await begin()).toEqual({ prevented: true, pending: true });
+      expect(await reply()).toEqual(["test-only"]);
+      const grants = await devices();
+      expect(grants).toEqual([{ id: expect.any(String), name: "Synthetic selection", origin: new URL(url).origin }]);
+      await page.evaluate(id => (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.removeSiteDevice({ id }), grants[0].id);
+      expect(await devices()).toEqual([]);
+    } finally {
+      await app.evaluate(({ dialog }, actor) => { dialog.showMessageBox = actor.original; }, probe);
+      await probe.dispose();
+    }
+  } finally {
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

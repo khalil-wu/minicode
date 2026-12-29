@@ -100,7 +100,7 @@ function valuesForAutofill(kind, values, targets) {
 // A tab can keep its live WebContents through a round trip to another
 // window or several tab switches. Neither restores the original decision.
 // Callers that fill a specific document must also verify its frame/version.
-function captureAutofillOwner(entry, contents) {
+function captureGuestOwner(entry, contents) {
   const { window: owner, view, conversationId, ownershipVersion, presentationVersion, mountGeneration } = entry;
   const ownsView = () => entry.window === owner && !owner.isDestroyed() && entry.view === view && view?.webContents === contents
     && !contents.isDestroyed() && entry.conversationId === conversationId && entry.ownershipVersion === ownershipVersion
@@ -308,7 +308,7 @@ function attachGuestAutofill(entry, getRepository, {
       Menu.buildFromTemplate(buildFallbackTemplate(params)).popup(popupTarget);
       return;
     }
-    const ownsView = captureAutofillOwner(entry, contents);
+    const ownsView = captureGuestOwner(entry, contents);
     const ownsMenu = () => ownsView() && getRepository() === repository;
     if (!ownsMenu()) return;
     const { window: owner, documentVersion, navigationVersion } = entry;
@@ -371,4 +371,4 @@ function attachGuestAutofill(entry, getRepository, {
   });
 }
 
-module.exports = { attachGuestAutofill, captureAutofillOwner, fillBrowserForm, valuesForAutofill };
+module.exports = { attachGuestAutofill, captureGuestOwner, fillBrowserForm, valuesForAutofill };

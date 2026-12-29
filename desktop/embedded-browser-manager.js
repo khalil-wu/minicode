@@ -12,7 +12,7 @@ const { platform } = require("node:process");
 const { atomicWriteTextSync } = require("./utils");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const { isWithinTrustedWorkspace } = require("./security");
-const { attachGuestAutofill, captureAutofillOwner } = require("./browser-autofill");
+const { attachGuestAutofill, captureGuestOwner } = require("./browser-autofill");
 const { permissionDocument, browserUseDecision, browserUseState, updateBrowserUsePermissions, readBrowserUseRequirements } = require("./browser-use-permissions");
 const { rawCdpSubjectUrls } = require("./browser-cdp-policy");
 const {
@@ -760,6 +760,7 @@ function init(deps = {}) {
     draggedImageFetchTimeoutMs = DEFAULT_DRAGGED_IMAGE_FETCH_TIMEOUT_MS;
   }
   if (typeof deps.browserSettingsPath === "string" && deps.browserSettingsPath !== browserSettingsPath) {
+    cancelUsbChoices();
     browserSettingsPath = deps.browserSettingsPath;
     browserSettingsLoaded = false;
     browserSettings = { ...DEFAULT_BROWSER_SETTINGS };
@@ -1186,6 +1187,7 @@ function setSitePolicy({ origin: rawOrigin, category, setting }) {
     sitePolicy: policy,
   });
   saveSitePolicyMeta(meta);
+  if (category === "usb") cancelUsbChoices(origin);
   for (const entry of views.values()) {
     if (origin) {
       entry.documentGrants.get(origin)?.delete(category);
@@ -1202,9 +1204,11 @@ function setSitePolicy({ origin: rawOrigin, category, setting }) {
 
 function removeSiteDevice({ id }) {
   const policy = readSitePolicy();
+  const removed = sessionDeviceGrants.get(id) || policy.devices.find(item => item.id === id);
   policy.devices = policy.devices.filter(item => item.id !== id);
   saveBrowserSettings({ ...browserSettings, sitePolicy: policy });
   sessionDeviceGrants.delete(id);
+  if (removed) cancelUsbChoices(removed.origin);
   return getSitePolicy();
 }
 
@@ -1843,6 +1847,7 @@ function settleGuestPermissions(entry) {
 }
 
 function dismissGuestPermissions(entry) {
+  entry.usbChooser?.controller.abort();
   for (const request of entry.permissionRequests) {
     entry.permissionRequests.delete(request);
     pauseGuestPermission(entry, request);
@@ -1952,20 +1957,60 @@ function usbPermissionAllowed({ deviceType, origin, device }) {
   return [...readSitePolicy().devices, ...sessionDeviceGrants.values()].some(item => item.origin === origin && item.deviceKey === usbIdentity(device));
 }
 
+function cancelUsbChoices(origin) {
+  for (const { usbChooser } of views.values()) {
+    if (usbChooser && (!origin || usbChooser.origin === origin)) usbChooser.controller.abort();
+  }
+}
+
 async function selectUsbDevice(event, details, callback) {
   event.preventDefault();
-  const entry = [...views.values()].find(item => item.view.webContents.mainFrame === details.frame?.top);
-  const origin = normalizeOrigin(details.frame?.url);
-  if (!entry || !entry.presented || !origin || effectiveSiteSetting(origin, "usb") === "block") { callback(""); return; }
-  const navigation = entry.navigationVersion;
+  const frame = details?.frame;
+  if (!frame || frame.isDestroyed?.() || frame.detached || !frame.top || !details.deviceList?.length) {
+    callback("");
+    return;
+  }
+  const entry = [...views.values()].find(item => item.view && !item.view.webContents.isDestroyed()
+    && item.view.webContents.mainFrame === frame.top);
+  const origin = normalizeOrigin(frame.url);
+  if (!entry || entry.usbChooser || !origin || effectiveSiteSetting(origin, "usb") === "block") { callback(""); return; }
+  const contents = entry.view.webContents;
+  const ownsView = captureGuestOwner(entry, contents);
+  const { navigationVersion, documentVersion } = entry;
+  const current = () => ownsView() && views.get(entry.key) === entry
+    && entry.navigationVersion === navigationVersion && entry.documentVersion === documentVersion
+    && !frame.isDestroyed?.() && !frame.detached && frame.top === contents.mainFrame && normalizeOrigin(frame.url) === origin;
+  if (!current()) { callback(""); return; }
+
+  // The prompt belongs to this presentation only. Abort resolves Chromium
+  // immediately even if a native dialog posts a late selection after closing.
+  const controller = new AbortController();
+  const chooser = { controller, origin, frame };
+  entry.usbChooser = chooser;
+  const finish = id => {
+    if (entry.usbChooser !== chooser) return;
+    entry.usbChooser = null;
+    controller.signal.removeEventListener("abort", cancel);
+    callback(id);
+  };
+  const cancel = () => finish("");
+  controller.signal.addEventListener("abort", cancel, { once: true });
+  let selected = "";
   try {
+    const choices = details.deviceList.map(device => ({
+      id: device.deviceId, deviceKey: usbIdentity(device), persistent: Boolean(device.serialNumber),
+      name: device.productName || device.manufacturerName || "USB device",
+    }));
     const { response } = await dialog.showMessageBox(entry.window, { type: "question", message: `${new URL(origin).hostname} wants to connect to a USB device`,
-      buttons: [...details.deviceList.map(device => device.productName || device.manufacturerName || "USB device"), "Cancel"], defaultId: details.deviceList.length, cancelId: details.deviceList.length, noLink: true });
+      buttons: [...choices.map(item => item.name), "Cancel"], defaultId: choices.length, cancelId: choices.length, noLink: true,
+      signal: controller.signal });
+    if (controller.signal.aborted || !current() || effectiveSiteSetting(origin, "usb") === "block") return;
+    const choice = choices[response];
     const device = details.deviceList[response];
-    if (!device || entry.window.isDestroyed() || entry.view.webContents.isDestroyed() || navigation !== entry.navigationVersion) { callback(""); return; }
+    if (!choice?.id || device?.deviceId !== choice.id || usbIdentity(device) !== choice.deviceKey) return;
     const grantedAt = Date.now();
-    const grant = { id: randomUUID(), origin, name: device.productName || device.manufacturerName || "USB device", deviceKey: usbIdentity(device) };
-    if (device.serialNumber) {
+    const grant = { id: randomUUID(), origin, name: choice.name, deviceKey: choice.deviceKey };
+    if (choice.persistent) {
       const policy = readSitePolicy();
       policy.devices = [...policy.devices.filter(item => item.origin !== origin || item.deviceKey !== grant.deviceKey), grant];
       saveBrowserSettings({ ...browserSettings, sitePolicy: policy });
@@ -1973,15 +2018,19 @@ async function selectUsbDevice(event, details, callback) {
       meta.deviceGrantedAt[grant.id] = grantedAt;
       saveSitePolicyMeta(meta);
     } else sessionDeviceGrants.set(grant.id, { ...grant, grantedAt });
-    callback(device.deviceId);
-  } catch (error) { callback(""); emit(entry, "error", { error: error instanceof Error ? error.message : String(error) }); }
+    selected = choice.id;
+  } catch (error) {
+    if (!controller.signal.aborted && current()) emit(entry, "error", { error: error instanceof Error ? error.message : String(error) });
+  } finally {
+    finish(selected);
+  }
 }
 
 async function handlePasswordSubmission(event, payload) {
   const entry = entriesByWebContentsId.get(event.sender.id);
   const frame = event.senderFrame;
   if (!entry || !browserPersonalData || !frame || frame.detached || frame.isDestroyed?.()) return false;
-  const ownsView = captureAutofillOwner(entry, event.sender);
+  const ownsView = captureGuestOwner(entry, event.sender);
   if (!ownsView() || views.get(entry.key) !== entry) return false;
   const pageOrigin = normalizeOrigin(event.sender.getURL?.() || entry.url);
   const origin = normalizeOrigin(frame.url);
@@ -2407,6 +2456,7 @@ function removeSitePermissions({ origin: rawOrigin }) {
   delete meta.permissionUpdatedAt[origin];
   saveSitePolicyMeta(meta);
   for (const [id, device] of sessionDeviceGrants) if (device.origin === origin) sessionDeviceGrants.delete(id);
+  cancelUsbChoices(origin);
   for (const entry of views.values()) {
     entry.documentGrants.delete(origin);
     applyAudioPolicy(entry);
@@ -4360,7 +4410,10 @@ function syncViewPresentation(entry) {
   const bounds = entry.view.getBounds();
   const wasPresented = entry.presented;
   entry.presented = entry.layoutBound && activeViewIds.get(entry.windowInstanceId) === entry.id && bounds.width > 0 && bounds.height > 0;
-  if (wasPresented && !entry.presented) entry.presentationVersion = (entry.presentationVersion ?? 0) + 1;
+  if (wasPresented && !entry.presented) {
+    entry.presentationVersion = (entry.presentationVersion ?? 0) + 1;
+    entry.usbChooser?.controller.abort();
+  }
   entry.view.setVisible(entry.presented);
   syncPreviewThrottling(entry);
   if (entry.presented) {
@@ -4813,6 +4866,9 @@ function attachViewEvents(entry) {
     if (entry.view?.webContents === webContents) syncPreviewThrottling(entry);
   });
   webContents.on("did-start-navigation", details => {
+    if (entry.view?.webContents === webContents && entry.usbChooser && (details.isMainFrame || details.frame === entry.usbChooser.frame)) {
+      entry.usbChooser.controller.abort();
+    }
     if (details.isMainFrame) {
       if (entry.view?.webContents === webContents) {
         entry.previewUrl = details.url || entry.url;
@@ -6076,6 +6132,7 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
     browserPersonalData.clearContacts(cutoff > 0 ? { since: cutoff } : undefined);
   }
   if (types.includes("siteSettings")) {
+    cancelUsbChoices();
     loadBrowserSettings();
     if (cutoff === 0) {
       const next = {
@@ -8199,6 +8256,7 @@ function transferOwner(fromOwner, toOwner, windowInstanceId) {
   for (const entry of views.values()) {
     if (entry.windowInstanceId !== windowInstanceId || entry.conversationId !== source) continue;
     pauseGuestPermission(entry);
+    entry.usbChooser?.controller.abort();
     entry.annotationPicker?.cancel();
     entry.conversationId = target;
     entry.ownershipVersion = (entry.ownershipVersion ?? 0) + 1;
@@ -8265,6 +8323,7 @@ function transferViewToWindow({
     throw error;
   }
   pauseGuestPermission(entry);
+  entry.usbChooser?.controller.abort();
   navigationMenus.delete(entry.view?.webContents);
   clearViewHandoffState(entry);
   if (activeViewIds.get(fromWindowInstanceId) === entry.id) {

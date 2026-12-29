@@ -1710,6 +1710,101 @@ test("USB chooser grants only the selected real device and removal revokes futur
   assert.equal(h.session.devicePermission({ deviceType: "usb", origin: "https://example.com", device }), false);
 });
 
+function simulateUsbSelection(h, frame, deviceList) {
+  const results = [];
+  let prevented = false;
+  const choose = h.session.listeners.get("select-usb-device");
+  choose({ preventDefault() { prevented = true; } }, { frame, deviceList }, id => results.push(id));
+  assert.equal(prevented, true);
+  return results;
+}
+
+test("USB choices expire once when a view, frame, or site decision changes", async t => {
+  const origin = "https://example.com";
+  const device = { deviceId: "fixture-device", vendorId: 123, productId: 456, serialNumber: "fixture-serial" };
+  for (const change of ["hidden", "transfer", "owner", "main-frame", "subframe", "block", "reset", "clear", "profile", "close"]) {
+    let answer, signal;
+    const h = permissionWindows({ showMessageBox: (_owner, options) => new Promise(resolve => {
+      signal = options.signal;
+      answer = resolve;
+    }) });
+    t.after(() => h.manager.disposeAll());
+    await h.manager.create({ ...h.source, url: origin + "/" });
+    h.show(h.source);
+    const contents = h.views[0].webContents;
+    const frame = change === "subframe" ? { ...contents.mainFrame, parent: contents.mainFrame } : contents.mainFrame;
+    const results = simulateUsbSelection(h, frame, [device]);
+    assert.equal(typeof answer, "function", change);
+    assert.deepEqual(results, []);
+    switch (change) {
+      case "hidden":
+        h.manager.setBounds({ ...h.source, x: 0, y: 0, width: 0, height: 0 });
+        h.show(h.source);
+        break;
+      case "transfer": h.move(); break;
+      case "owner": h.manager.transferOwner(h.source.conversation_id, "created", h.source.window_instance_id); break;
+      case "main-frame":
+      case "subframe": contents.emit("did-start-navigation", { frame, url: frame.url, isMainFrame: change === "main-frame" }); break;
+      case "block":
+        h.manager.setSitePolicy({ category: "usb", origin, setting: "block" });
+        h.manager.setSitePolicy({ category: "usb", origin, setting: "default" });
+        break;
+      case "reset": h.manager.removeSitePermissions({ origin }); break;
+      case "clear": await h.manager.clearBrowsingData({ dataTypes: ["siteSettings"], timeRange: "allTime" }); break;
+      case "profile":
+        h.manager.init({ browserSettingsPath: path.join(makeTestDirectory(path.join(os.tmpdir(), "mc-device-profile-")), "settings.json") });
+        break;
+      case "close": h.manager.close(h.source); break;
+    }
+    assert.equal(signal?.aborted, true, change);
+    assert.deepEqual(results, [""], change);
+    answer({ response: 0 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(results, [""], change);
+    assert.equal(h.session.devicePermission({ deviceType: "usb", origin, device }), false);
+    assert.equal(h.manager.getSitePolicy().devices.length, 0);
+  }
+});
+
+test("USB chooser refuses empty, detached, replaced and cancelled selections and permits a fresh session choice", async t => {
+  let answer;
+  const h = permissionWindows({ showMessageBox: () => new Promise(resolve => { answer = resolve; }) });
+  t.after(() => h.manager.disposeAll());
+  const origin = "https://example.com";
+  await h.manager.create({ ...h.source, url: origin + "/" });
+  h.show(h.source);
+  const frame = h.views[0].webContents.mainFrame;
+  const device = { deviceId: "fixture-device", vendorId: 123, productId: 456, productName: "Synthetic device" };
+  assert.deepEqual(simulateUsbSelection(h, frame, []), [""]);
+  assert.deepEqual(simulateUsbSelection(h, { ...frame, detached: true }, [device]), [""]);
+  assert.equal(answer, undefined);
+  const list = [device];
+  const changed = simulateUsbSelection(h, frame, list);
+  list[0] = { ...device, deviceId: "replacement" };
+  answer({ response: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(changed, [""]);
+  const cancelled = simulateUsbSelection(h, frame, [device]);
+  assert.deepEqual(simulateUsbSelection(h, frame, [device]), [""]);
+  answer({ response: 1 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(cancelled, [""]);
+  assert.equal(h.manager.getSitePolicy().devices.length, 0);
+
+  const granted = simulateUsbSelection(h, frame, [device]);
+  h.manager.setSitePolicy({ origin: "https://other.example.com", category: "usb", setting: "block" });
+  answer({ response: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(granted, [device.deviceId]);
+  assert.equal(h.session.devicePermission({ deviceType: "usb", origin, device }), true);
+  const removed = simulateUsbSelection(h, frame, [device]);
+  h.manager.removeSiteDevice({ id: h.manager.getSitePolicy().devices[0].id });
+  answer({ response: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(removed, [""]);
+  assert.equal(h.session.devicePermission({ deviceType: "usb", origin, device }), false);
+});
+
 test("opening clear data and cancelling a first password save never unlock an empty browser profile", async t => {
   const dir = makeTestDirectory(path.join(os.tmpdir(), "mc-no-keychain-"));
   const filePath = path.join(dir, "personal.enc");
