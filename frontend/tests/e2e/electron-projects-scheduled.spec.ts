@@ -2,11 +2,11 @@ import { expect, type Page } from "@playwright/test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "./fixtures/desktop-session";
+import { openSidebarDestination as navigate } from "./fixtures/sidebar-destination";
 
 test.describe.configure({ timeout: 90_000 });
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
-const navigate = (page: Page, name: string) => page.locator("nav.mc-sidebar-nav").getByRole("button", { name, exact: true }).click();
 
 test("existing folder project persists changes and removal preserves its files", async ({ desktop: { app, page, profile } }, info) => {
   const folder = path.join(profile, "example-folder");

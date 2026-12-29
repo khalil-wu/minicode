@@ -463,6 +463,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   activityView = false,
   onAttentionChange,
   projectActionsHost,
+  onProjectNavigationChange,
 }: {
   conversationId: string;
   onNavigate?: () => void;
@@ -471,6 +472,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   activityView?: boolean;
   onAttentionChange?: (needsAttention: boolean) => void;
   projectActionsHost?: HTMLElement | null;
+  onProjectNavigationChange?: (visible: boolean) => void;
 }) {
   const { t: tr, locale, formatMessage } = useI18n();
   const [remoteConnections, setRemoteConnections] = useState<RemoteDesktopConnection[]>([]);
@@ -524,6 +526,9 @@ export const ConversationsTab = memo(function ConversationsTab({
       return "project";
     }
   });
+  useLayoutEffect(() => {
+    onProjectNavigationChange?.(organizeMode !== "project");
+  }, [organizeMode, onProjectNavigationChange]);
   const [showArchivedChats, setShowArchivedChats] = useState(false);
   const archivedPreviewId = useArchivedPreviewStore(state => state.conversation?.id);
   const [showProjectChats, setShowProjectChats] = useState(readShowProjectChatsInRecents);

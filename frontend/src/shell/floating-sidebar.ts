@@ -27,7 +27,12 @@ export function useFloatingSidebar(enabled: boolean, width: number, resizing: bo
     retainCount.current++;
     return () => {
       retainCount.current--;
-      update.current?.();
+      // A context menu can replace its parent in the same React commit.
+      // Wait for the incoming layout effect before dropping the floating
+      // panel when the pointer is already over a portal beyond its edge.
+      if (retainCount.current === 0) queueMicrotask(() => {
+        if (retainCount.current === 0) update.current?.();
+      });
     };
   }, []);
 

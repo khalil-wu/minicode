@@ -16,6 +16,7 @@ export interface ContextMenuItem {
   id?: string;
   label: string;
   ariaLabel?: string;
+  currentPage?: boolean;
   description?: string;
   content?: React.ReactNode;
   icon?: React.ReactNode;
@@ -65,7 +66,7 @@ interface ContextMenuProps {
   align?: "start" | "end";
   alignOffset?: number;
   focusFirst?: boolean;
-  initialFocus?: "first" | "last";
+  initialFocus?: "first" | "last" | "preserve";
   escapeBehavior?: "dismiss" | "back";
   /** TlQv anchored dropdown. Its opening gesture controls focus restoration. */
   compactDropdown?: "pointer" | "keyboard";
@@ -85,7 +86,7 @@ export const ContextMenu = ({ items, submenuIcon, menuFlyouts, position, onClose
   const surfaces = useRef<MenuSurfaces>(new Map());
   const surfaceRef = useRef<HTMLDivElement>(null);
   const closing = useRef(false);
-  const restoreOnSelect = useRef(compactDropdown !== "pointer");
+  const restoreOnSelect = useRef(compactDropdown !== "pointer" && initialFocus !== "preserve");
   const triggerRef = useRef(returnFocusTo ?? anchor ?? document.activeElement as HTMLElement);
   const focusListenerRef = useRef<(event: FocusEvent) => void>();
   const closeMenu = () => {
@@ -689,6 +690,7 @@ function MenuSurface({ items, submenuIcon, menuFlyouts, position, anchor, trigge
   // Focus the menu so keyboard events work
   const initialFocusApplied = useRef(false);
   useEffect(() => {
+    if (initialFocus === "preserve") return;
     const surface = ref.current!;
     if (initialFocus) {
       if (initialFocusApplied.current) return;
@@ -799,6 +801,7 @@ function MenuSurface({ items, submenuIcon, menuFlyouts, position, anchor, trigge
             tabIndex={compactDropdown && tabStop === itemKey ? 0 : -1}
             role={item.checked === undefined ? "menuitem" : item.checkType === "checkbox" ? "menuitemcheckbox" : "menuitemradio"}
             aria-label={item.ariaLabel}
+            aria-current={item.currentPage ? "page" : undefined}
             aria-description={item.ariaDescription}
             onContextMenu={item.onContextMenu}
             aria-checked={item.checked}

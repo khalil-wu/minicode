@@ -217,9 +217,11 @@ it("visits settings and catalog pages in the active root and preserves the chat 
 });
 
 it("opens Scheduled on the first click after New Chat and Projects, keeping the draft on Home", async () => {
+  localStorage.setItem("minicode.sidebar.organizeMode", "list");
   navigation();
   const click = (name: string) => fireEvent.click(screen.getAllByRole("button", { name, exact: true })[0]);
-  click("定时任务");
+  click("更多");
+  fireEvent.click(screen.getByRole("menuitem", { name: "定时任务" }));
   expect(getAutomationsPageState().open).toBe(true);
   await act(async () => { click("新聊天"); });
   const id = useAppStore.getState().activeConversationDraftId;
@@ -227,7 +229,8 @@ it("opens Scheduled on the first click after New Chat and Projects, keeping the 
   act(() => useAppStore.getState().setDraft("Keep the scheduled page separate"));
   click("项目");
   expect(useAppStore.getState().projectsOpen).toBe(true);
-  click("定时任务");
+  click("更多");
+  fireEvent.click(screen.getByRole("menuitem", { name: "定时任务" }));
   expect(getAutomationsPageState().open).toBe(true);
   expect(useAppStore.getState()).toMatchObject({ projectsOpen: false, pageNavigation: {
     activeRoot: "automations", pending: null, roots: { automations: { entries: [{ kind: "automations" }], index: 0 } },
@@ -238,6 +241,7 @@ it("opens Scheduled on the first click after New Chat and Projects, keeping the 
 });
 
 it.each(["draft", "conversation"])("resumes the plugin tab after returning to the same %s and visiting Projects", async kind => {
+  localStorage.setItem("minicode.sidebar.organizeMode", "list");
   const { back, forward } = navigation();
   const click = (name: string) => fireEvent.click(screen.getAllByRole("button", { name, exact: true })[0]);
   if (kind === "draft") await act(async () => { click("新聊天"); });

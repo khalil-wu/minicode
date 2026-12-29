@@ -999,7 +999,17 @@ html[data-theme="dark"] .workbench-empty-state {
 
 /* BwGo.tA → w3cH.j with interactiveTrailing. Keep the actions outside the
    navigation button and reserve their space while the row is unfocused. */
-.mc-sidebar-project-destination { display: contents; }
+.mc-sidebar-project-destination,
+.mc-sidebar-more { display: contents; }
+.mc-sidebar-more > .mc-sidebar-action[aria-expanded="true"] {
+  background: var(--codex-background-secondary-ghost-hover);
+}
+/* G6yb firstItemAlignedContent. The first item's text or icon determines
+   its height. The gutter is handled by the menu's anchor offset. */
+.mc-sidebar-more-menu {
+  --menu-rail-item-height: calc(max(16px, var(--text-chrome) * 1.4285714286) + 10px);
+  translate: 0 calc((var(--mc-sidebar-row-height) - var(--menu-rail-item-height)) / 2 - 1px);
+}
 .mc-sidebar-project-actions:empty { display: none; }
 
 .mc-sidebar-project-destination:has(.mc-sidebar-project-actions:not(:empty)) {

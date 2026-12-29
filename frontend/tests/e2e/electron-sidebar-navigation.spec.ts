@@ -1,9 +1,9 @@
 import { expect } from "@playwright/test";
 import { test } from "./fixtures/desktop-session";
+import { openSidebarDestination } from "./fixtures/sidebar-destination";
 
 test("Scheduled and the plugin catalog open on the first click after Projects", async ({ desktop: { page } }, info) => {
-  const sidebar = page.locator("nav.mc-sidebar-nav");
-  const open = (name: string) => sidebar.getByRole("button", { name, exact: true }).click();
+  const open = (name: Parameters<typeof openSidebarDestination>[1]) => openSidebarDestination(page, name);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const composer = page.getByRole("textbox", { name: "消息输入" });
   const scheduled = page.locator("main.scheduled-tasks-main");
