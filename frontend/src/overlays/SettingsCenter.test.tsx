@@ -2289,9 +2289,11 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect((screen.getByLabelText("默认模型") as HTMLSelectElement).value).toBe("deepseek-v4-flash");
     expect((screen.getByLabelText("deepseek-v4-flash 实际请求模型") as HTMLInputElement).value).toBe("deepseek-v4-flash");
     const apiKeyInput = screen.getByLabelText("API 密钥") as HTMLInputElement;
-    expect(apiKeyInput.type).toBe("text");
-    expect(apiKeyInput.value).toBe("sk-deepseek-visible");
-    expect(apiKeyInput.placeholder).toBe("API 密钥");
+    expect(apiKeyInput.type).toBe("password");
+    expect(apiKeyInput.value).toBe("");
+    expect(apiKeyInput.placeholder).toBe("••••••••");
+    expect(apiKeyInput.getAttribute("aria-description")).toBe("已保存密钥，留空保持不变。");
+    expect(document.body.innerHTML).not.toContain("sk-deepseek-visible");
     expect(screen.queryByText("This local key will be used for the selected endpoint.")).toBeNull();
     expect(screen.queryByPlaceholderText("Saved key in use. Paste a new key to replace it.")).toBeNull();
     expect(screen.queryByText("Saved locally for this endpoint. Leave empty to keep it, or paste a replacement.")).toBeNull();
@@ -2424,7 +2426,11 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(screen.getByDisplayValue("https://openrouter.ai/api/v1")).toBeTruthy();
     expect((screen.getByLabelText("默认模型") as HTMLSelectElement).value).toBe("anthropic/claude-sonnet-4");
     expect((screen.getByLabelText("anthropic/claude-sonnet-4 实际请求模型") as HTMLInputElement).value).toBe("anthropic/claude-sonnet-4");
-    expect((screen.getByLabelText("API 密钥") as HTMLInputElement).value).toBe("sk-openrouter-visible");
+    const field = screen.getByLabelText("API 密钥") as HTMLInputElement;
+    expect(field.type).toBe("password");
+    expect(field.value).toBe("");
+    expect(field.placeholder).toBe("••••••••");
+    expect(document.body.innerHTML).not.toContain("sk-openrouter-visible");
     expect(screen.getAllByText("OpenRouter").length).toBeGreaterThan(0);
   });
 
@@ -2899,11 +2905,9 @@ describe("SettingsCenter reasoning effort visibility", () => {
         updated_at: 10,
       }],
     };
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      expect(url).toContain("/api/llm/models/refresh");
-      const body = JSON.parse(String(init?.body));
-      expect(body.custom.api_key).toBe("test-local-key");
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+      // Make assertions outside fetch so the UI's failure handler cannot
+      // turn a broken request assertion into a misleading empty list.
       return new Response(JSON.stringify({
         provider: "custom",
         provider_id: "local-gateway",
@@ -2930,6 +2934,14 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(screen.queryByRole("combobox", { name: /实际请求模型/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [input, init] = fetchMock.mock.calls[0];
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    expect(url).toContain("/api/llm/models/refresh");
+    expect(init?.method).toBe("POST");
+    const body = JSON.parse(String(init?.body));
+    expect(body.custom.base_url).toBe("https://gateway.example/v1");
+    expect(body.custom).not.toHaveProperty("api_key");
+    expect(String(init?.body)).not.toContain("test-local-key");
     expect(screen.getByText("尚未添加模型")).toBeTruthy();
     expect(screen.queryByDisplayValue("model-a")).toBeNull();
 
@@ -2939,6 +2951,9 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.click(screen.getByRole("button", { name: /__draft_model_1 实际请求模型，当前/ }));
     expect(screen.getByRole("option", { name: "model-a" })).toBeTruthy();
     expect(screen.getByRole("option", { name: "model-b" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "model-b" }));
+    expect(screen.getByLabelText("model-b 实际请求模型")).toHaveProperty("value", "model-b");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("discovers models for the provider card being edited instead of the active custom provider", async () => {
