@@ -250,7 +250,7 @@ const MAX_RECOVERY_BUFFERED_EVENTS = 1000;
 // replay log carries a wire seq but no durable link; if the renderer moved
 // its cursor on it, the next durable event's previous_replay_seq would not
 // match and every later durable event would be dropped as a replay hole.
-// scripts/checks/check-protocol-sync.py keeps the two sets identical.
+// scripts/checks/check_protocol_sync.py keeps the two sets identical.
 const NON_REPLAYABLE_CURSOR_EVENT_TYPES = new Set<string>([
   "thread/readState/changed",
   "thread/realtime/started", "thread/realtime/itemAdded", "thread/realtime/item/started",

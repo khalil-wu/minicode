@@ -11,7 +11,7 @@ declared in that marketplace. Images are the logos declared by those manifests.
 `d420d13051bffe4543ed39e30fa46b87148e47dd`. MiniCode shows this catalog by default,
 matching Codex's curated marketplace selection for API model connections.
 
-Run `python scripts/catalogs/update-plugin-catalog.py <revision>` to regenerate the
+Run `python scripts/catalogs/update_plugin_catalog.py <revision>` to regenerate the
 snapshot from a checkout of the requested public revision. The snapshot is
 discovery metadata; installing a plugin obtains its actual package from its
 declared source. No plugin is installed or enabled by including it here.
