@@ -168,7 +168,9 @@ textarea:focus-visible {
   html:not([data-reduced-motion="false"]) *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* A nonzero duration starts an implicit transition on layout properties
+       even when the component declares no transition. */
+    transition-duration: 0s !important;
   }
 }
 

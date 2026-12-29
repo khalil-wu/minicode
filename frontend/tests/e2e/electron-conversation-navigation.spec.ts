@@ -129,3 +129,38 @@ test("pinned chat hit targets move with virtual slots during a reduced-motion re
   });
   expect(result).toEqual({ original: "reorder-0", current: "reorder-1", offset: 0 });
 });
+
+test("the chat sidebar follows the resize handle on the first frame with reduced motion", async ({ desktop }) => {
+  const { page } = desktop;
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.evaluate(() => (window as any).__zustandStore.setState({ reducedMotion: true }));
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
+  const handle = page.locator(".mc-sidebar-left-resize-handle:visible").first();
+  await expect(handle).toBeVisible();
+  const bounds = (await handle.boundingBox())!;
+  const x = bounds.x + bounds.width / 2;
+  const y = bounds.y + bounds.height / 2;
+  await page.mouse.move(x, y);
+  await expect(handle.locator('[data-panel-resizer="vertical"]')).toHaveCSS("cursor", "col-resize");
+  await page.mouse.down();
+  try {
+    await expect(handle).toHaveAttribute("data-resizing", "true");
+    const sidebar = page.locator(".mc-sidebar-left-inner:visible").first();
+    await sidebar.evaluate(inner => {
+      const store = (window as any).__zustandStore;
+      const before = store.getState().leftSidebarWidth;
+      const watcher = new MutationObserver(() => {
+        const width = store.getState().leftSidebarWidth;
+        if (width === before) return;
+        watcher.disconnect();
+        // Read in the same commit, before a CSS transition gets another frame.
+        inner.setAttribute("data-first-resize-gap", String(Math.abs(inner.getBoundingClientRect().width - width)));
+      });
+      watcher.observe(document.querySelector(".mc-desktop-shell")!, { subtree: true, attributes: true, attributeFilter: ["style"] });
+    });
+    await page.mouse.move(x + 96, y, { steps: 4 });
+    await expect(sidebar).toHaveAttribute("data-first-resize-gap", "0");
+  } finally {
+    await page.mouse.up();
+  }
+});
