@@ -1,4 +1,8 @@
-import { useRef, useState } from "react";
+import { useImperativeHandle, useRef, useState, type MouseEvent, type Ref } from "react";
+import manualIcon from "../../public/apps/sidebar-manual.svg?raw";
+import updatedIcon from "../../public/apps/sidebar-updated.svg?raw";
+import { desktop } from "../desktop/runtime";
+import { prepareNativeMenu, SidebarNativeMenu, type SidebarMenuItem } from "./SidebarNativeMenu";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { useI18n } from "../i18n";
@@ -9,7 +13,17 @@ import "./SidebarSortMenu.css";
 export type SidebarSortMode = "manual" | "updated_at";
 export type SidebarOrganizeMode = "project" | "connection" | "list";
 
+export type SidebarSortContext = (event: MouseEvent<HTMLDivElement>) => void;
+
+type ContextOpening = {
+  anchor: HTMLElement;
+  position: { x: number; y: number };
+  keyboard: boolean;
+  native: ReturnType<typeof prepareNativeMenu>;
+};
+
 type SidebarSortMenuProps = {
+  contextRef?: Ref<SidebarSortContext>;
   section: "projects" | "chats" | "pinned";
   mode: SidebarSortMode;
   onSelect: (mode: SidebarSortMode) => void;
@@ -23,22 +37,42 @@ type SidebarSortMenuProps = {
 };
 
 export const SidebarSortMenu = ({
-  section, mode, onSelect, organizeMode, onSelectOrganize, onNewSection,
+  section, mode, onSelect, contextRef, organizeMode, onSelectOrganize, onNewSection,
   showProjectChats, onToggleProjectChats, showArchivedChats = false, onToggleArchivedChats,
 }: SidebarSortMenuProps) => {
   const { formatMessage } = useI18n();
   const trigger = useRef<HTMLButtonElement>(null);
-  const [opening, setOpening] = useState<"pointer" | "first" | "last" | null>(null);
+  const [opening, setOpening] = useState<"pointer" | "first" | "last" | ContextOpening | null>(null);
   const label = formatMessage({ id: {
     projects: "sidebarElectron.flatProjectSidebar.projectOptionsLabel",
     chats: "sidebarElectron.flatProjectSidebar.chatOptionsLabel",
     pinned: "sidebarElectron.pinnedThreads.optionsLabel",
   }[section] });
   // gTtB.k supplies the same radios directly in Pinned and inside Sort elsewhere.
-  const sortItems: ContextMenuItem[] = [
-    { id: "sort-updated_at", label: formatMessage({ id: "sidebarElectron.sortMenu.updated" }), icon: <SidebarSortSourceIcon kind="updated" />, checkType: "radio", checked: mode === "updated_at", onClick: () => onSelect("updated_at") },
-    { id: "sort-manual", label: formatMessage({ id: "sidebarElectron.sortMenu.manual" }), icon: <SidebarSortSourceIcon kind="manual" />, checkType: "radio", checked: mode === "manual", onClick: () => onSelect("manual") },
+  const sortItems: SidebarMenuItem[] = [
+    { id: "sort-updated_at", label: formatMessage({ id: "sidebarElectron.sortMenu.updated" }), icon: <SidebarSortSourceIcon kind="updated" />,
+      nativeIcon: updatedIcon, checkType: "radio", checked: mode === "updated_at", onClick: () => onSelect("updated_at") },
+    { id: "sort-manual", label: formatMessage({ id: "sidebarElectron.sortMenu.manual" }), icon: <SidebarSortSourceIcon kind="manual" />,
+      nativeIcon: manualIcon, checkType: "radio", checked: mode === "manual", onClick: () => onSelect("manual") },
   ];
+
+  // w3cH.R asks the Pinned trigger for the same items on a title context click.
+  const context = typeof opening === "object" ? opening : null;
+  const showNative = section === "pinned" ? desktop()?.menu?.showContextMenu : undefined;
+  const openContext = (anchor: HTMLElement, position: ContextOpening["position"], keyboard: boolean) => {
+    if (anchor === trigger.current && !showNative) {
+      setOpening(keyboard ? "first" : "pointer");
+      return;
+    }
+    setOpening({ anchor, position, keyboard, native: showNative ? prepareNativeMenu(sortItems) : null });
+  };
+  useImperativeHandle(contextRef, () => event => {
+    if (event.defaultPrevented || section !== "pinned" || !trigger.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const anchor = event.target instanceof Element ? event.target.closest("button") : null;
+    openContext(anchor ?? trigger.current, { x: event.clientX, y: event.clientY }, event.button === -1);
+  });
 
   // ZmyD → eJrd. The non-Pages Show submenu has no leading icons on its checkboxes.
   const showItems: ContextMenuItem[] = [];
@@ -57,7 +91,7 @@ export const SidebarSortMenu = ({
   }
 
   const button = <button ref={trigger} type="button" className="mc-icon-button mc-sidebar-sort-trigger" aria-label={label}
-    aria-haspopup="menu" aria-expanded={opening !== null}
+    aria-haspopup="menu" aria-expanded={opening !== null && (!context || context.anchor === trigger.current)}
     onPointerDown={event => {
       if (event.button !== 0 || event.ctrlKey) return;
       if (opening) setOpening(null);
@@ -72,6 +106,14 @@ export const SidebarSortMenu = ({
         return;
       }
       if (event.defaultPrevented) return;
+      if (section === "pinned" && !event.altKey && !event.ctrlKey && !event.metaKey
+        && (event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)) {
+        event.preventDefault();
+        event.stopPropagation();
+        const rect = event.currentTarget.getBoundingClientRect();
+        openContext(event.currentTarget, { x: rect.left, y: rect.bottom }, true);
+        return;
+      }
       if (!["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -86,6 +128,14 @@ export const SidebarSortMenu = ({
       if (opening) setOpening(null);
       else setOpening("first");
     }}><Sliders aria-hidden="true" data-sidebar-source-icon="options" /></button>;
+
+  if (context) return <>
+    {button}
+    {context.native && showNative
+      ? <SidebarNativeMenu anchor={context.anchor} position={context.position} show={showNative} menu={context.native} onClose={() => setOpening(null)} />
+      : <ContextMenu pointAnchor position={context.position} returnFocusTo={context.anchor} focusFirst={context.keyboard}
+          ariaLabel={label} className="mc-sidebar-sort-menu" items={sortItems} onClose={() => setOpening(null)} />}
+  </>;
 
   return <>
     {button}
