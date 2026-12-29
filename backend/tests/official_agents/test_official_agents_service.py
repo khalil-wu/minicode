@@ -205,6 +205,43 @@ async def test_managed_profiles_remove_competing_auth_and_preserve_user_home(tmp
 
 
 @pytest.mark.asyncio
+async def test_official_connections_do_not_share_host_model_settings_or_other_agents_keys(tmp_path, monkeypatch):
+    ambient = {
+        "LLM_PROVIDER", "CUSTOM_BASE_URL", "CUSTOM_MODEL", "CUSTOM_SMALL_FAST_MODEL", "OPENAI_BASE_URL",
+        "OPENAI_MODEL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_MODEL", "ANTHROPIC_FOUNDRY_API_KEY",
+        "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AZURE_OPENAI_API_KEY",
+        "CHATGPT_ACCESS_TOKEN", "CODEX_API_KEY", "CODEX_WS_AUTH_TOKEN", "MINICODE_OAUTH_TOKEN",
+        "GOOGLE_APPLICATION_CREDENTIALS", "MINICODE_PROFILE_API_KEY_CUSTOM", "MiNiCoDe_Provider_Headers_A",
+        "CUSTOM_API_KEY_TEST", "MINICODE_CUSTOM_IMAGE_API_KEY_1", "XAI_API_KEY", "GLM_API_KEY",
+        "QODER_PERSONAL_ACCESS_TOKEN",
+    }
+    for name in ambient:
+        monkeypatch.setenv(name, "synthetic-value")
+    monkeypatch.setenv("FIXTURE_VISIBLE", "public")
+    service, first = await create_service(tmp_path, monkeypatch)
+    try:
+        profiles = set()
+        for provider, permitted in [
+            ("codex", set()), ("codex", set()), ("acp", set()), ("grok", {"XAI_API_KEY"}),
+            ("glm", {"GLM_API_KEY"}), ("qoder", {"QODER_PERSONAL_ACCESS_TOKEN"}),
+        ]:
+            connection = first if not profiles else (await service.create({
+                "provider": provider, "binary_path": sys.executable,
+            }))["connection"]["id"]
+            spec = service.connection_launch_spec(connection, cwd=tmp_path)
+            assert ambient.intersection(spec["env"]) == permitted
+            assert spec["env"]["FIXTURE_VISIBLE"] == "public"
+            if provider == "codex":
+                assert spec["env"]["CODEX_HOME"] == spec["profile_path"]
+            else:
+                assert "CODEX_HOME" not in spec["env"]
+            assert spec["profile_path"] not in profiles
+            profiles.add(spec["profile_path"])
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_missing_binary_does_not_claim_installed_or_logged_in(tmp_path, monkeypatch):
     service, connection_id = await create_service(tmp_path, monkeypatch)
     await service.update(connection_id, {"binary_path": str(tmp_path / "absent")})
@@ -274,7 +311,7 @@ async def test_codex_native_transport_handshake_and_profile_env_end_to_end(tmp_p
     executable.write_text("#!" + sys.executable + '''
 import json,os,sys
 assert sys.argv[1:] == ["app-server"]
-assert "OPENAI_API_KEY" not in os.environ
+assert not {"OPENAI_API_KEY", "CUSTOM_MODEL", "GLM_API_KEY", "AWS_SECRET_ACCESS_KEY"}.intersection(os.environ)
 assert "official-agents/codex" in os.environ["CODEX_HOME"]
 for line in sys.stdin:
     request=json.loads(line)
@@ -287,7 +324,8 @@ for line in sys.stdin:
     print(json.dumps({"id":request["id"],"result":result}),flush=True)
 ''')
     executable.chmod(0o700)
-    monkeypatch.setenv("OPENAI_API_KEY", "fixture-must-not-leak")
+    for name in ("OPENAI_API_KEY", "CUSTOM_MODEL", "GLM_API_KEY", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(name, "fixture-must-not-leak")
     service, connection_id = await create_service(tmp_path, monkeypatch)
     service._client_factory = None
     await service.update(connection_id, {"binary_path": str(executable)})
