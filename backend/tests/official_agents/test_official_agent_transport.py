@@ -249,6 +249,81 @@ for line in sys.stdin:
     assert interrupt.read_text() == "interrupted"
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", [
+    "model", "legacy", "effort", "reset-by-mode", "mode", "legacy-mode", "other-session",
+    "new-session-id", "missing-id", "matched", "omitted",
+])
+async def test_acp_checks_explicit_runtime_state_before_saving_or_sending(tmp_path, state):
+    spec = peer(tmp_path, f"state = {state!r}\n" + """
+def model(value):
+    return {'category':'model','id':'opaque-model','currentValue':value}
+def effort(value):
+    return {'category':'thought_level','type':'select','id':'reason','currentValue':value,
+            'options':[{'value':'deep'}]}
+def mode(value):
+    return {'category':'mode','id':'policy','currentValue':value,'options':[{'value':'plan'}]}
+for line in sys.stdin:
+    msg=json.loads(line)
+    method=msg.get('method')
+    result={}
+    if method=='initialize':
+        result={'protocolVersion':1,'agentCapabilities':{'loadSession':True}}
+    elif method in ('session/new','session/load'):
+        result={'sessionId':'native','configOptions':[model('initial')]}
+        if state=='other-session': result['sessionId']='other'
+        if state=='missing-id': result['sessionId']=''
+        if state=='legacy-mode':
+            result={'sessionId':'native','models':{'currentModelId':'selected'},
+                    'modes':{'availableModes':[{'id':'plan'}]}}
+        if state=='legacy': result={'sessionId':'native','models':{'currentModelId':'initial'}}
+    elif method=='session/set_model':
+        assert msg['params']['modelId']=='selected'
+        result={'models':{'currentModelId':'initial'}}
+    elif method=='session/set_mode':
+        result={'modes':{'currentModeId':'default'}}
+    elif method=='session/set_config_option' and state!='omitted':
+        key=msg['params']['configId']
+        assert msg['params']['value']=={'opaque-model':'selected','reason':'deep','policy':'plan'}[key]
+        chosen='other' if state=='model' or (state=='reset-by-mode' and key=='policy') else 'selected'
+        reasoning='low' if key=='opaque-model' or state=='effort' else 'deep'
+        policy='plan' if key=='policy' and state!='mode' else 'default'
+        result={'configOptions':[model(chosen),effort(reasoning),mode(policy)]}
+        if state=='new-session-id': result['sessionId']='other'
+    elif method=='session/prompt':
+        with open('delivery.json','w') as file:
+            json.dump(msg['params'],file)
+        result={'stopReason':'end_turn'}
+    if 'id' in msg:
+        print(json.dumps({'id':msg['id'],'result':result}),flush=True)
+""", "acp")
+    if state in {"effort", "reset-by-mode", "mode", "matched"}:
+        spec.update(reasoning_effort="deep", permission_mode="plan")
+    if state == "legacy-mode":
+        spec["permission_mode"] = "plan"
+    saved = []
+
+    async def save(value):
+        saved.append(value)
+
+    async def ignore(*_):
+        pass
+
+    task = run_acp(spec, prompt="synthetic", model="selected", session_id="native" if state == "other-session" else "",
+        emit=ignore, approve=ignore, save_session=save)
+    delivery = tmp_path / "delivery.json"
+    if state in {"matched", "omitted"}:
+        result = await asyncio.wait_for(task, 5)
+        assert result["status"] == "completed" and saved == ["native"]
+        assert json.loads(delivery.read_text()) == {
+            "sessionId": "native", "prompt": [{"type": "text", "text": "synthetic"}],
+        }
+    else:
+        with pytest.raises(AgentProtocolError, match="ACP"):
+            await asyncio.wait_for(task, 5)
+        assert not delivery.exists() and saved == []
+
+
+@pytest.mark.asyncio
 async def test_kiro_v3_uses_advertised_config_model_and_disables_autopilot(tmp_path):
     spec = peer(tmp_path, '''
 def send(**v):print(json.dumps(v),flush=True)
