@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { BrowserCommentEditor } from "./BrowserCommentEditor";
 import { BrowserCommentAdjustments } from "./BrowserCommentAdjustments";
 import { useBrowserCommentAdjustments } from "./use-browser-comment-adjustments";
+import { useBrowserCommentView } from "./use-browser-comment-view";
+import { isMacShortcutPlatform } from "../lib/shortcut-context";
 import type { BrowserCommentDelivery } from "../chat/browser-comment-submit";
 import { ArrowUp, Crosshair, LoaderCircle, MessageSquarePlus, RefreshCw, Scan, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
@@ -51,7 +53,7 @@ export function BrowserCommentOverlay({
   onSubmitComment,
   onClose,
 }: BrowserCommentOverlayProps) {
-  const { locale, t } = useI18n();
+  const { locale, t, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const [session, setSession] = useState<BrowserCommentOverlaySession | null>(null);
   const [savedComments, setSavedComments] = useState<BrowserSavedComment[]>([]);
@@ -223,9 +225,9 @@ export function BrowserCommentOverlay({
     }
   };
 
-  const handleFinalize = async (mode: "save" | "submit-direct") => {
+  const handleFinalize = async (mode: "save" | "submit-direct", body = draftText) => {
     if (!session || busy || finalizing.current || (mode === "submit-direct" && !canSubmitToChat)) return;
-    const text = draftText.trim();
+    const text = body.trim();
     if (tweaks.blocked || (!text && !tweaks.changed)) return;
     finalizing.current = true;
     setBusy(mode);
@@ -315,6 +317,14 @@ export function BrowserCommentOverlay({
     }
   };
 
+  const saved = savedComments.find(comment => comment.id === session?.editCommentId);
+  const offset = useRef({ x: 0, y: 0 });
+  const nativeEditor = useBrowserCommentView({
+    conversationId, tabId, navigationGeneration, session, saved, tweaks, offset, text: draftText,
+    busy: busy !== null, error: error || tweaks.error, canSend: canSubmitToChat,
+    onText: handleDraftChange, onSubmit: handleFinalize, onDelete: handleDeleteSaved,
+    onCancel: () => void handleCancelSession(true),
+  });
   const anchors: Array<{ item: BrowserOverlayAnchor; primary: boolean }> = session
     ? [
         { item: session.primaryAnchor, primary: true },
@@ -333,15 +343,19 @@ export function BrowserCommentOverlay({
       data-editing={Boolean(session?.editCommentId)}
       data-guest-pick={busy === "region" || busy === "element" || busy === "preview"}
     >
-      {(error || tweaks.error) && <div className="mc-browser-comment-error" role="alert">{error || tweaks.error}</div>}
-      {session && (
+      {!nativeEditor && (error || tweaks.error) && <div className="mc-browser-comment-error" role="alert">{error || tweaks.error}</div>}
+      {session && !nativeEditor && (
         <BrowserCommentEditor
           key={session.sessionId}
           session={session}
           stage={stage}
           inline={inline}
           edits={tweaks.state?.edits}
-          saved={savedComments.find(comment => comment.id === session.editCommentId)}
+          saved={saved}
+          formatMessage={formatMessage}
+          mac={isMacShortcutPlatform()}
+          initialOffset={offset.current}
+          onMove={position => { offset.current = position; }}
           value={draftText}
           busy={busy !== null}
           canSend={canSubmitToChat}
@@ -353,7 +367,7 @@ export function BrowserCommentOverlay({
           changed={tweaks.changed}
           blocked={tweaks.blocked}
           adjustments={tweaks.expanded && tweaks.state ? (
-            <BrowserCommentAdjustments state={tweaks.state} values={tweaks.values} onChange={tweaks.change} disabled={busy !== null} />
+            <BrowserCommentAdjustments formatMessage={formatMessage} state={tweaks.state} values={tweaks.values} onChange={tweaks.change} disabled={busy !== null} />
           ) : null}
           onHover={handleHoverAnchor}
           onRemove={handleRemoveAnchor}

@@ -1,15 +1,19 @@
 "use strict";
 
 const test = require("node:test");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { createAnnotationToolbars } = require("../../browser-annotation-toolbar");
 
-async function fixture() {
+async function fixture(editorDirectory) {
+  let nextId = 1;
   const commands = [], calls = [], children = [];
   let prefs;
   const owner = Object.assign(new EventEmitter(), {
-    webContents: { getZoomFactor: () => 1 },
+    webContents: { getZoomFactor: () => 1 }, getContentBounds: () => ({ width: 1246, height: 911 }),
     isDestroyed: () => false, isFocused: () => true,
     contentView: {
       addChildView: view => children.push(view),
@@ -30,7 +34,7 @@ async function fixture() {
     constructor(options) {
       prefs = options.webPreferences;
       this.webContents = Object.assign(new EventEmitter(), {
-        mainFrame: {}, isFocused: () => true,
+        id: nextId++, mainFrame: {}, isFocused: () => true, focus() {},
         send: (channel, command) => commands.push({ channel, ...command }),
         isDestroyed() { return !!this.closed; },
         close() { this.closed = true; this.emit("destroyed"); },
@@ -46,7 +50,7 @@ async function fixture() {
   }
   const api = createAnnotationToolbars(Surface, { fromPartition(name, opts) {
     assert.ok(!name.startsWith("persist:")); assert.equal(opts.cache, false); return isolated;
-  } });
+  } }, () => editorDirectory);
   const config = { requestId: "active-marker-owner", active: () => entry.key === key, notify: action => calls.push(action),
     state: { labels: {}, canSubmit: true, markersVisible: true, busy: false, count: 1 } };
   api.sync(entry, config);
@@ -79,7 +83,7 @@ test("a non-navigable toolbar gets no guest or network privileges", async () => 
     assert.equal(prevented, true, type);
   }
   for (const url of ["https://example.test/", "file:///something-else", "data:text/html,test", contents.url]) {
-    isolated.webRequest.allow({ url }, ({ cancel }) => assert.equal(cancel, url !== contents.url));
+    isolated.webRequest.allow({ url, webContentsId: contents.id }, ({ cancel }) => assert.equal(cancel, url !== contents.url));
   }
   contents.emit("did-navigate", null, "about:blank");
   assert.equal(contents.isDestroyed(), true);
@@ -168,4 +172,96 @@ test("movement, zoom and resizing remain inside page bounds; closing the page te
   assert.equal(children.length, 0);
   assert.equal(contents.isDestroyed(), true);
   assert.equal(owner.listenerCount("closed"), 0);
+});
+
+function testAssets(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mc-editor-"));
+  const assets = path.join(dir, "assets");
+  fs.mkdirSync(assets);
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  fs.writeFileSync(path.join(dir, "browser-comment-editor.html"),
+    '<link href="./assets/editor.css"><script type="module" src="./assets/editor.js"></script>');
+  for (const name of ["editor.js", "other.js", "editor.css"]) fs.writeFileSync(path.join(assets, name), "");
+  return dir;
+}
+
+async function editorFixture(t, dir = testAssets(t)) {
+  const state = await fixture(dir);
+  const { api, config, entry, children, commands, contents } = state;
+  const model = {
+    ...config, editor: true, requestId: "private-editor",
+    state: { adjusting: { revision: 2, declarations: [{ property: "width" }] }, canSend: true, acknowledged: 0 },
+  };
+  t.after(() => api.dispose(entry));
+  entry.presented = false;
+  api.sync(entry, model);
+  await Promise.resolve();
+  assert.equal(contents.isDestroyed(), true);
+  const editor = children[0];
+  const sender = editor?.webContents;
+  const origin = { sender, senderFrame: sender?.mainFrame };
+  const token = commands.at(-1).token;
+  const post = (control, event = origin, secret = token) =>
+    api.receive(event, { token: secret, action: "editor", control });
+  return { ...state, model, editor, sender, post, token };
+}
+
+test("editor uses the same toolbar slot and only that editor's declared assets", async t => {
+  const { editor, sender, children, token, entry, model, isolated, frame, calls, api, post, page } = await editorFixture(t);
+  assert.equal(children.length, 1);
+  assert.equal(editor.visible, false);
+  const permit = (name, resourceType, webContentsId = sender.id) => {
+    let allowed;
+    isolated.webRequest.allow({ url: new URL(name, sender.url).href, resourceType, webContentsId },
+      response => { allowed = !response.cancel; });
+    return allowed;
+  };
+  assert.ok(permit(sender.url, "mainFrame"));
+  assert.ok(permit("assets/editor.js", "script"));
+  assert.ok(permit("assets/editor.css", "stylesheet"));
+  assert.ok(!permit("assets/other.js", "script"));
+  assert.ok(!permit("assets/editor.js", "script", 12345));
+  assert.ok(!permit("assets/editor.js", "mainFrame"));
+  assert.ok(!permit("https://example.test/", "script"));
+  assert.ok(!permit("file:///index.html", "mainFrame"));
+  assert.ok(!permit("assets/editor.js?query", "script"));
+  assert.ok(!post({ action: "mounted" }, { sender, senderFrame: {} }));
+  assert.ok(!post({ action: "mounted" }, { sender: page, senderFrame: sender.mainFrame }));
+  assert.ok(!post({ action: "mounted" }, undefined, token + "-wrong"));
+  assert.ok(post({ action: "mounted" }));
+  assert.ok(!post({ action: "mounted" }));
+  assert.ok(!post({ action: "cancel" }));
+  assert.equal(editor.visible, false);
+  entry.presented = true;
+  api.sync(entry, model);
+  assert.equal(editor.visible, true);
+  assert.deepEqual(editor.bounds, { ...frame, width: frame.width - 8, height: frame.height - 8 });
+  assert.ok(!api.receive({ sender, senderFrame: sender.mainFrame }, { action: "send", token }));
+  assert.ok(!post({ action: "delete-comment" }));
+  assert.ok(!post({ action: "preview-comment", values: { selector: "body" }, revision: 1 }));
+  assert.ok(post({ action: "preview-comment", values: { width: "220px" }, revision: 1 }));
+  assert.ok(!post({ action: "preview-comment", values: { width: "200px" }, revision: 1 }));
+  const save = { action: "save", text: "wider", revision: 3 };
+  assert.ok(!post(save));
+  model.state.acknowledged = 1;
+  model.state.adjusting.revision = 3;
+  api.sync(entry, model);
+  assert.ok(!post({ ...save, revision: 2 }));
+  sender.isFocused = () => false;
+  assert.ok(!post({ ...save, action: "submit-direct" }));
+  assert.ok(post(save));
+  sender.emit("render-process-gone");
+  assert.equal(children.length, 0);
+  assert.ok(!post(save));
+  assert.deepEqual(calls.map(item => item.action), ["mounted", "preview-comment", "save", "unavailable"]);
+});
+
+test("a symlink replacing a declared editor script keeps the local renderer fallback", async t => {
+  const dir = testAssets(t);
+  const script = path.join(dir, "assets", "editor.js");
+  fs.unlinkSync(script);
+  fs.symlinkSync("other.js", script);
+  const { editor, calls } = await editorFixture(t, dir);
+  assert.equal(editor, undefined);
+  assert.deepEqual(calls, [{ action: "unavailable" }]);
 });

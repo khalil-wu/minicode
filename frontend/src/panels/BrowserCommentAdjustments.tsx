@@ -1,6 +1,6 @@
 import { useRef, useState, type PointerEvent } from "react";
 import type { BrowserAdjustmentState } from "../desktop/runtime";
-import { useI18n } from "../i18n";
+import type { CommentMessage } from "./browser-comment-view";
 import { RotateCcw } from "../lib/icons";
 import { BrowserAdjustmentPopover } from "./BrowserAdjustmentPopover";
 import "./BrowserCommentAdjustments.css";
@@ -8,6 +8,7 @@ import "./BrowserCommentAdjustments.css";
 // Codex 49173 webview 80172 nFeD.s, the single-element variant of the
 // adjustments editor. The host owns the declaration baseline and target.
 interface Props {
+  formatMessage: CommentMessage;
   state: BrowserAdjustmentState;
   values: Record<string, string>;
   onChange: (values: Record<string, string>) => void;
@@ -31,8 +32,7 @@ const labelKeys: Record<string, string> = {
   "border-radius": "borderRadius", "border-width": "borderWidth", width: "width", height: "height",
 };
 
-export function BrowserCommentAdjustments({ state, values, onChange, disabled }: Props) {
-  const { formatMessage } = useI18n();
+export function BrowserCommentAdjustments({ state, values, onChange, disabled, formatMessage }: Props) {
   const message = (key: string, args?: Record<string, string>) =>
     formatMessage({ id: "browserSidebarDesignEditor." + key }, args);
   const initial = Object.fromEntries(state.declarations.map(item => [item.property, item.previousValue]));

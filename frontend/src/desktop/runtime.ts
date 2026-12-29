@@ -1,4 +1,5 @@
 import { pushToast } from "../overlays/ToastContainer";
+import type { BrowserCommentControl, BrowserCommentView } from "../panels/browser-comment-view";
 import { MACOS_SYSTEM_NOTIFICATION_SOUNDS } from "./notification-sounds";
 import { setWorkspaceSearchEmptyReason, workspaceHasConversation, workspaceRequestOwner, workspaceRequestPath, workspaceViewRoot, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import type { DictationPreferences } from "../lib/workbench-preferences";
@@ -601,6 +602,7 @@ export interface EmbeddedBrowserState {
   markerRequestId?: string;
   toolbarAction?: "send" | "add" | "discard" | "toggle" | "exit" | "capture";
   toolbarCommentIds?: string[];
+  editorControl?: BrowserCommentControl;
   commentTransferId?: string;
   comment?: BrowserSavedComment;
   comments?: BrowserSavedComment[];
@@ -2203,9 +2205,11 @@ export interface MiniCodeDesktop {
       canSubmit?: boolean;
       busy?: boolean;
       toolbarLabels?: Record<string, string>;
+      editor?: BrowserCommentView;
       designRevision?: number;
       action:
         | "update-toolbar"
+        | "update-editor"
         | "set-markers"
         | "list"
         | "open"

@@ -41,24 +41,27 @@ const devCspRelaxPlugin = {
   },
 };
 
-// Mini has its own renderer. Loading main synchronously can initialize shared
-// services before the main window's settings host exists. Check emitted static
-// imports, including transitive shared chunks, without rejecting lazy imports.
+// Loading main in the Mini renderer or isolated annotation view can initialize
+// shared services without a settings host. Check emitted static imports,
+// including transitive shared chunks, without rejecting lazy imports.
 const miniEntryIsolation: Plugin = {
   name: "minicode-mini-entry-isolation",
   apply: "build",
   generateBundle(_options, bundle) {
     const entries = Object.values(bundle).filter((item) => item.type === "chunk" && item.isEntry);
     const main = entries.find((item) => item.name === "main");
-    const mini = entries.find((item) => item.name === "miniQuickChat");
-    if (!main || !mini) this.error("Expected main and miniQuickChat renderer entries");
-    const paths = new Map([[mini.fileName, [mini.fileName]]]);
-    for (const [fileName, route] of paths) {
-      if (fileName === main.fileName) this.error(`Mini statically imports main: ${route.join(" -> ")}`);
-      const chunk = bundle[fileName];
-      if (chunk?.type !== "chunk") continue;
-      for (const dependency of chunk.imports) {
-        if (!paths.has(dependency)) paths.set(dependency, [...route, dependency]);
+    if (!main) this.error("Expected the main renderer entry");
+    for (const name of ["miniQuickChat", "browserCommentEditor"]) {
+      const entry = entries.find(item => item.name === name);
+      if (!entry) this.error(`Expected the ${name} renderer entry`);
+      const paths = new Map([[entry.fileName, [entry.fileName]]]);
+      for (const [fileName, route] of paths) {
+        if (fileName === main.fileName) this.error(`${name} statically imports main: ${route.join(" -> ")}`);
+        const chunk = bundle[fileName];
+        if (chunk?.type !== "chunk") continue;
+        for (const dependency of chunk.imports) {
+          if (!paths.has(dependency)) paths.set(dependency, [...route, dependency]);
+        }
       }
     }
   },
@@ -116,7 +119,7 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
     // import graph in the initial scan so opening the editor cannot replace
     // optimized React dependencies while a lazy panel is being loaded.
     optimizeDeps: {
-      entries: ["index.html", "dictation-setup.html", "mini-quick-chat.html", "src/panels/workspace-typescript-worker.ts"],
+      entries: ["index.html", "dictation-setup.html", "mini-quick-chat.html", "browser-comment-editor.html", "src/panels/workspace-typescript-worker.ts"],
     },
     test: {
       setupFiles: [path.resolve(import.meta.dirname, "tests/support/setup-browser.ts")],
@@ -176,7 +179,12 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
         },
       },
       rollupOptions: {
-        input: { main: path.resolve(import.meta.dirname, "index.html"), dictationSetup: path.resolve(import.meta.dirname, "dictation-setup.html"), miniQuickChat: path.resolve(import.meta.dirname, "mini-quick-chat.html") },
+        input: {
+          main: path.resolve(import.meta.dirname, "index.html"),
+          dictationSetup: path.resolve(import.meta.dirname, "dictation-setup.html"),
+          miniQuickChat: path.resolve(import.meta.dirname, "mini-quick-chat.html"),
+          browserCommentEditor: path.resolve(import.meta.dirname, "browser-comment-editor.html"),
+        },
         output: {
           codeSplitting: {
             includeDependenciesRecursively: false,

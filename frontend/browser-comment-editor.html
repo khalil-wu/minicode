@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; connect-src 'none'; frame-src 'none'" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    :root { font-synthesis: none; text-rendering: optimizeLegibility; }
+    :root[data-font-smoothing], :root[data-font-smoothing] body { -webkit-font-smoothing: antialiased; }
+    html, body, #root { position: absolute; inset: 0; margin: 0; overflow: hidden; background: transparent; }
+    body { font: 430 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; user-select: none; }
+    button, input, textarea, fieldset { font: inherit; color: inherit; margin: 0; padding: 0; border: 0; border-radius: 0; outline: 0; background: transparent; }
+    button { cursor: var(--cursor-interaction, default); }
+    #root > [role="alert"] { position: absolute; z-index: 30; top: 2px; left: 12px; right: 12px; background: var(--codex-surface-elevated-secondary); color: var(--text-primary); }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/browser-comment-editor.tsx"></script>
+</body>
+</html>

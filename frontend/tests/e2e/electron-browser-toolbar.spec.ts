@@ -16,6 +16,36 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: info.outputPath(name + ".png") });
 }
 
+const editorViews = (app: ElectronApplication) => app.context().pages()
+  .filter(view => view.url().endsWith("/browser-comment-editor.html"));
+
+async function liveEditor(app: ElectronApplication, page: Page, guest: Page) {
+  await expect.poll(() => editorViews(app).length).toBe(1);
+  const editor = editorViews(app)[0];
+  await expect(editor.getByRole("dialog", { name: "评论" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "评论" })).toHaveCount(0);
+  await expect(page.locator(".mc-browser-occluded-snapshot")).toHaveCount(0);
+  await expect.poll(() => app.evaluate(({ BrowserWindow }, url) => {
+    for (const owner of BrowserWindow.getAllWindows()) {
+      const children = owner.contentView.children as import("electron").WebContentsView[];
+      const target = children.find(child => child.webContents?.getURL() === url);
+      const overlay = children.find(child => child.webContents?.getURL().endsWith("/browser-comment-editor.html"));
+      if (!target || !overlay) continue;
+      const viewport = target.getBounds();
+      const card = overlay.getBounds();
+      const [width, height] = owner.getContentSize();
+      return target.getVisible() && overlay.getVisible() && children.indexOf(overlay) > children.indexOf(target)
+        && card.x === viewport.x + (viewport.x <= 0 ? 8 : 0) && card.y === viewport.y + (viewport.y <= 0 ? 8 : 0)
+        && card.x + card.width === viewport.x + viewport.width - (viewport.x + viewport.width >= width ? 8 : 0)
+        && card.y + card.height === viewport.y + viewport.height - (viewport.y + viewport.height >= height ? 8 : 0);
+    }
+    return false;
+  }, guest.url())).toBe(true);
+  expect(await editor.evaluate(() => ["require", "__MINICODE_RUNTIME__", "process"].filter(name => name in window))).toEqual([]);
+  expect(await guest.evaluate(() => "browserCommentView" in window)).toBe(false);
+  return editor;
+}
+
 async function browserFixture(app: ElectronApplication, page: Page) {
   app.context().on("dialog", dialog => { expect(dialog.type()).toBe("beforeunload"); });
   const hits: string[] = [];
@@ -1012,10 +1042,12 @@ test("toolbar clicks open the anchored editor immediately and cancellation stays
     await adjust.click();
     // The full selector editor above remains in the advanced annotation flow.
     // A normal pick uses 49173 nFeD.s and cannot retarget another selector.
-    await expect(card.locator(".mc-tweak-target")).toHaveText("<button>");
-    await expect(card.getByRole("textbox", { name: "文本", exact: true })).toHaveValue("Point at this");
-    await expect(card.getByRole("spinbutton", { name: "宽度", exact: true })).toHaveValue("145");
-    await adjust.click();
+    const editor = await liveEditor(app, page, guest);
+    await expect(editor.locator(".mc-tweak-target")).toHaveText("<button>");
+    await expect(editor.getByRole("textbox", { name: "文本", exact: true })).toHaveValue("Point at this");
+    await expect(editor.getByRole("spinbutton", { name: "宽度", exact: true })).toHaveValue("145");
+    await editor.getByRole("button", { name: "调整" }).click();
+    await expect.poll(() => editorViews(app).length).toBe(0);
     await expect(input).toHaveValue(note);
     const backdrop = page.locator(".mc-browser-comment-backdrop");
     const cover = (await backdrop.boundingBox())!;
@@ -1850,10 +1882,17 @@ test("selected browser adjustments share one saved comment and restore the origi
     await expect(guest).toHaveTitle("Annotate fixture");
     const trigger = button(page, "提出修改要求");
     const picker = guest.locator("[data-minicode-picker=annotation]");
-    const card = page.getByRole("dialog", { name: "评论" });
-    const action = (name: string) => card.getByRole("button", { name, exact: true });
-    const field = (name: string) => card.locator('input[aria-label="' + name + '"]');
-    const body = card.locator("textarea");
+    const collapsed = page.getByRole("dialog", { name: "评论" });
+    let editor!: Page;
+    const card = () => editor.getByRole("dialog", { name: "评论" });
+    const expand = async () => {
+      await collapsed.getByRole("button", { name: "调整" }).click();
+      editor = await liveEditor(app, page, guest);
+      editor.setDefaultTimeout(6500);
+    };
+    const action = (name: string) => card().getByRole("button", { name, exact: true });
+    const field = (name: string) => card().locator('input[aria-label="' + name + '"]');
+    const body = () => card().locator("textarea");
     const target = guest.locator("#target");
     const note = "Remember this comment";
     const content = () => target.evaluate((el: HTMLElement) => {
@@ -1866,13 +1905,13 @@ test("selected browser adjustments share one saved comment and restore the origi
       .filter((item: any) => item.kind === "browser_annotation").map((item: any) => item.note));
     const metrics: Record<string, unknown> = {};
     const sample = async (key: string) => {
-      await settle(page);
-      const box = (await card.boundingBox())!;
-      metrics[key] = await card.locator("button,input").evaluateAll(nodes => nodes.map(e => {
+      await settle(editor);
+      const box = (await card().boundingBox())!;
+      metrics[key] = await card().locator("button,input").evaluateAll(nodes => nodes.map(e => {
         const { x, y, width, height } = e.getBoundingClientRect();
         return { label: e.getAttribute("aria-label"), box: { x, y, width, height } };
       }));
-      await page.screenshot({ path: info.outputPath("tweaks-" + key + ".png"), clip: {
+      await editor.screenshot({ path: info.outputPath("live-tweaks-" + key + ".png"), clip: {
         x: box.x - 12, y: box.y - 10, width: box.width + 24, height: box.height + 20,
       } });
       expect(box).toMatchObject({ width: 344, height: 336 });
@@ -1880,48 +1919,87 @@ test("selected browser adjustments share one saved comment and restore the origi
     const open = async () => {
       await expect(picker).toBeVisible();
       await guest.mouse.click(75, 80);
-      await expect(body).toBeFocused();
-      await action("调整").click();
+      await expect(collapsed.locator("textarea")).toBeFocused();
+      await expand();
       await expect(field("文本")).toHaveValue("Point at this");
-      await expect(body).toHaveAttribute("placeholder", "描述这些更改…");
+      await expect(body()).toHaveAttribute("placeholder", "描述这些更改…");
     };
     await trigger.click();
     await open();
     await expect(action("添加")).toBeDisabled();
-    const initial = (await card.boundingBox())!;
-    await page.mouse.move(initial.x + 48, initial.y + 58);
-    await page.mouse.down();
-    await page.mouse.move(initial.x + 154, initial.y + 190, { steps: 6 });
-    await page.mouse.up();
-    await page.mouse.move(15, 170);
+    const initial = (await card().boundingBox())!;
+    await editor.mouse.move(initial.x + 48, initial.y + 58);
+    await editor.mouse.down();
+    await editor.mouse.move(initial.x + 154, initial.y + 190, { steps: 6 });
+    await editor.mouse.up();
+    await editor.mouse.move(15, 170);
     for (const mode of ["light", "dark"]) {
       await page.evaluate(mode => (window as any).__zustandStore.getState().setThemeMode(mode), mode);
       await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
-      await body.fill(mode === "light" ? note : "");
+      await expect(editor.locator("html")).toHaveAttribute("data-theme", mode);
+      await body().fill(mode === "light" ? note : "");
       await sample(mode);
     }
     await page.evaluate(() => (window as any).__zustandStore.getState().setThemeMode("light"));
+    // Sample the composited guest and the transparent editor at one real
+    // target pixel, only while both native views are actually presented.
+    const sampleTarget = () => app.evaluate(async ({ BrowserWindow }, url) => {
+      for (const owner of BrowserWindow.getAllWindows()) {
+        const children = owner.contentView.children as import("electron").WebContentsView[];
+        const guest = children.find(child => child.webContents?.getURL() === url);
+        const overlay = children.find(child => child.webContents?.getURL().endsWith("/browser-comment-editor.html"));
+        if (!guest?.getVisible() || !overlay?.getVisible()) continue;
+        const sample = async (view: typeof guest) => {
+          if (!view.getVisible()) throw Error("View must be presented");
+          const image = await view.webContents.capturePage({ x: 42, y: 90, width: 2, height: 2 });
+          if (image.isEmpty()) return null;
+          const [b, g, r, a] = image.toBitmap();
+          return [r, g, b, a];
+        };
+        return { target: await sample(guest), overlay: await sample(overlay) };
+      }
+      return null;
+    }, guest.url());
+    metrics.before = await sampleTarget();
+    await action("背景").click();
+    const background = editor.getByRole("dialog", { name: "背景" });
+    await background.getByRole("textbox").fill("f44622");
+    await background.getByRole("textbox").press("Enter");
+    await expect(target).toHaveCSS("background-color", "rgb(244, 70, 34)");
+    await background.getByRole("textbox").press("Escape");
+    await expect(background).toBeHidden();
+    // NativeImage can round RGB by one level during color conversion.
+    await expect.poll(async () => {
+      const target = (await sampleTarget())?.target;
+      return target ? Math.max(...[244, 70, 34].map((channel, index) => Math.abs(target[index] - channel))) : Infinity;
+    }).toBeLessThanOrEqual(1);
+    const rendered = await sampleTarget();
+    expect(rendered?.target?.[3]).toBe(255);
+    expect(rendered?.overlay).toEqual([0, 0, 0, 0]);
+    metrics.after = rendered;
+    expect(metrics.before).not.toEqual(metrics.after);
     await action("字体").click();
-    await page.getByRole("menuitem", { name: "System" }).click();
+    await editor.getByRole("menuitem", { name: "System" }).click();
     await expect.poll(content).toMatchObject({ font: "system-ui, sans-serif" });
     await action("字重").click();
-    await page.getByRole("menuitem", { name: "700" }).click();
+    await editor.getByRole("menuitem", { name: "700" }).click();
     await expect.poll(content).toMatchObject({ weight: "700" });
     await action("文本颜色").click();
-    const color = page.getByRole("dialog", { name: "文本颜色" });
+    const color = editor.getByRole("dialog", { name: "文本颜色" });
     await color.getByRole("textbox").fill("aaee44");
     await color.getByRole("textbox").press("Enter");
     await expect.poll(content).toMatchObject({ color: "rgb(170, 238, 68)" });
     await color.getByRole("textbox").press("Escape");
     await expect(color).toBeHidden();
-    await expect(card).toBeVisible();
+    await expect(card()).toBeVisible();
     await action("文本颜色").click();
     await expect(color).toBeVisible();
-    const backdrop = page.locator(".mc-browser-comment-backdrop");
-    await backdrop.click({ position: { x: 20, y: 20 } });
+    const backdrop = editor.locator(".mc-browser-comment-backdrop");
+    await backdrop.click({ position: { x: 67, y: 72 } });
+    await expect(guest.locator("output")).toHaveText("0");
     await expect(color).toBeHidden();
-    await expect(card).toBeVisible();
-    expect(await card.evaluate(node => node.style.animation)).toBe("");
+    await expect(card()).toBeVisible();
+    expect(await card().evaluate(node => node.style.animation)).toBe("");
     await action("展开padding").click();
     await field("Padding top").fill("7");
     await expect(field("Padding bottom")).toHaveValue("7");
@@ -1933,15 +2011,33 @@ test("selected browser adjustments share one saved comment and restore the origi
     await expect(field("文本")).toHaveValue("Temporary text");
     await expect(action("添加")).toBeEnabled();
     await action("调整").click();
-    await expect(field("文本")).toBeHidden();
-    await action("调整").click();
+    await expect.poll(() => editorViews(app).length).toBe(0);
+    await expect(collapsed.locator('input[aria-label="文本"]')).toBeHidden();
+    await expand();
     await expect(field("文本")).toHaveValue("Temporary text");
+    await body().fill("Still here after losing the local surface");
+    await action("取消").evaluate(node => (node as HTMLButtonElement).click());
+    await settle(editor);
+    await expect(card()).toBeVisible();
+    // Losing this renderer must preserve the real comment session. Recover
+    // via the original form and then reopen the same element in a new view.
+    await app.evaluate(({ webContents }, url) => {
+      const local = webContents.getAllWebContents().find(wc => wc.getURL() === url);
+      if (!local || !url.endsWith("/browser-comment-editor.html")) throw Error("Expected scoped editor");
+      local.close({ waitForBeforeUnload: false });
+    }, editor.url());
+    await expect(collapsed.locator("textarea")).toHaveValue("Still here after losing the local surface");
+    await expect(collapsed.locator('input[aria-label="文本"]')).toHaveValue("Temporary text");
+    await collapsed.getByRole("button", { name: "调整" }).click();
+    await expand();
+    await expect(field("文本")).toHaveValue("Temporary text");
+    await expect(body()).toHaveValue("Still here after losing the local surface");
     await action("取消").click();
     await expect(picker).toBeVisible();
     await expect.poll(content).toEqual(original);
     expect(await notes()).toEqual([]);
     await open();
-    await body.fill(note);
+    await body().fill(note);
     await field("文本").fill("New target");
     await field("Opacity").fill("0.57");
     await field("边框圆角半径").fill("6");
@@ -1986,19 +2082,19 @@ test("selected browser adjustments share one saved comment and restore the origi
       await expect.poll(() => guest.evaluate(({ x, y }) =>
         document.elementFromPoint(x, y)?.hasAttribute("data-minicode-browser-annotation-root"), point)).toBe(true);
       await guest.mouse.click(point.x, point.y);
-      await expect(action("保存")).toBeVisible();
-      await action("调整").click();
+      await expect(collapsed.getByRole("button", { name: "保存" })).toBeVisible();
+      await expand();
       await expect(field("文本")).toHaveValue("New target");
     };
     await edit();
-    await expect(body).toHaveValue(note);
+    await expect(body()).toHaveValue(note);
     await field("文本").fill("Not saved");
     await expect.poll(content).toMatchObject({ text: "Not saved" });
     await action("取消").click();
     await expect.poll(content).toEqual(saved);
     await expect.poll(notes).toEqual([note + "\n" + changes]);
     await edit();
-    await body.fill("");
+    await body().fill("");
     await action("保存").click();
     await expect.poll(notes).toEqual([changes]);
     await edit();
@@ -2018,7 +2114,8 @@ test("selected browser adjustments share one saved comment and restore the origi
     }, guest.url());
     expect(await guest.evaluate(() => "__minicodeAdjustTarget" in window || "__minicodeBoundTargets" in window)).toBe(false);
     await guest.reload({ waitUntil: "load" });
-    await expect(card).toHaveCount(0);
+    await expect.poll(() => editorViews(app).length).toBe(0);
+    await expect(collapsed).toHaveCount(0);
     const stale = await page.evaluate(payload =>
       (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.designOverlay(payload), before);
     expect(stale).toMatchObject({ ok: false, stale: true });
@@ -2150,9 +2247,10 @@ test("the annotation toolbar sends the attached design change once through the o
       const card = page.getByRole("dialog", { name: "评论" });
       await card.locator("textarea").fill("Make the button wider");
       await card.getByRole("button", { name: "调整" }).click();
-      await card.getByRole("spinbutton", { name: "宽度", exact: true }).fill("202");
+      const adjustments = await liveEditor(app, page, guest);
+      await adjustments.getByRole("spinbutton", { name: "宽度", exact: true }).fill("202");
       await expect(guest.locator("#target")).toHaveCSS("width", "202px");
-      await card.getByRole("button", { name: "添加", exact: true }).click();
+      await adjustments.getByRole("button", { name: "添加", exact: true }).click();
       const toolbarUrl = "/browser-annotation-toolbar.html";
       const bars = () => app.context().pages().filter(item => item.url().endsWith(toolbarUrl));
       await expect.poll(() => bars().length).toBe(1);
@@ -2466,9 +2564,10 @@ test("detached page comments go to their source only, including after a switch a
     await expect(pick).toBeVisible();
     await guest.mouse.click(75, 80);
     await inline.getByRole("button", { name: "调整" }).click();
-    await inline.getByRole("spinbutton", { name: "Opacity" }).fill("0.6");
+    const adjustments = await liveEditor(app, detached, guest);
+    await adjustments.getByRole("spinbutton", { name: "Opacity" }).fill("0.6");
     await expect(guest.locator("#target")).toHaveCSS("opacity", "0.6");
-    await inline.getByRole("button", { name: "添加", exact: true }).click();
+    await adjustments.getByRole("button", { name: "添加", exact: true }).click();
     await expect.poll(() => state(page)).toMatchObject({ notes: ["opacity: 1 -> 0.6"] });
     expect(await state(detached)).toMatchObject({ currentCount: 0, notes: [] });
     await page.getByRole("button", { name: "从上下文中移除 Point at this", exact: true }).click();

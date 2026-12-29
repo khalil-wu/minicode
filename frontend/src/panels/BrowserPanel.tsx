@@ -1825,7 +1825,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       if (event.conversationId !== ownerRef.current) return;
       // The global desktop listener owns automatic presentation, including
       // current-owner and user-dismissal checks while this panel is unmounted.
-      if (event.type === "presentation-requested" || event.type === "teardown-requested") return;
+      if (event.type === "presentation-requested" || event.type === "teardown-requested" || event.type === "annotation-toolbar") return;
       if (event.type === "suspended") {
         visibleIdsRef.current.delete(event.id);
         createdIdsRef.current.delete(event.id);
