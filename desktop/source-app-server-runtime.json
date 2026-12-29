@@ -1,29 +1,33 @@
 {
-  "version": "0.174.0-alpha.17",
+  "version": "0.180.0-alpha.5.1",
   "sourceGitRevision": null,
   "referenceBuild": {
-    "appArchiveSha256": "05840a4e07133d80d22cb1653841c1679c903090bd230d0f59f523f0be1541ce",
-    "packageSha256": "8e6519a7bccef763bf62b29e44354f3846048b74e59e8f51405fbb3a09d679ec"
+    "desktopVersion": "26.1218.102019",
+    "desktopBuild": "49173",
+    "appArchiveSha256": "ae9f7458936080367bfb1f6f1f371cf8651557f06545f0c1fd0e5c03086eb5f9",
+    "packageSha256": "7744c5525dd0198a653cfb74727fe1adb2f5dabaafbafbf3842a39a50fddd5e0"
   },
   "targets": {
     "aarch64-apple-darwin": {
       "binary": "CodexCLI.app/Contents/MacOS/codex",
-      "sha256": "fc619f029971ada5ad68194b4fef0155f84d08d24378d8e07fde30ebf240ca30",
+      "sha256": "f1216cc853fff4bb8a82febef6aa2b6f5569741df1d35fd69c778127b9e1e268",
       "referencePath": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
       "bundle": "CodexCLI.app",
       "packageManifest": "codex-package.json",
       "bundleFiles": {
+        "Contents/CodeResources": "cb7e561c890edc241ead3703c7ff1c62ca53484c82381893f9e495f3f6237b17",
         "Contents/Info.plist": "c40b0e6b87b94ef5a232ab8312678c5db2156428f57c3f3d6c32525373be7f59",
+        "Contents/embedded.provisionprofile": "3e61e790c2b949afab19c726a6b6291adfe6518df678fd2eb28e88269a19ecac",
         "Contents/_CodeSignature/CodeResources": "a768efff8337bb3aa892c1ae2527cca49ef878abdba59ad6674e685ab3c4a288"
       }
     },
     "x86_64-pc-windows-msvc": {
       "binary": "bin/codex.exe",
-      "sha256": "c6daa68b459c8065c5b44209be4cdf3863e4faafa9a82de95e9f46a9cc732b4c",
+      "sha256": "0b53216fc02efdb798c4fb386ed67521fac391196b29a6e8d2eaef70151de486",
       "packageManifest": "codex-package.json",
       "referenceBuild": {
-        "npmArchiveSha256": "089ee69345353c883d83d6cfebae6e612a23321f6e3b5d4db97058f5e2922b10",
-        "packageSha256": "9c52eb3494132760a2ea6d9ccd67fa080516ddcff6e832d1e6f1379cef8e2670"
+        "npmArchiveSha256": "3a2918383a19156f6c666385d94cebdbf1500466bc62e6e7f9320a237bdbbc83",
+        "packageSha256": "eec5672e6e22a1e39b54ef945c3e5ffed650eb622fddb8d80dd78dcb416ded5e"
       }
     }
   }

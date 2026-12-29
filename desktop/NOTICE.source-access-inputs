@@ -24,7 +24,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Windows x64 native account input transport
-OpenAI Codex CLI, @openai/codex@0.174.0-alpha.17-win32-x64, Apache-2.0
+OpenAI Codex CLI, @openai/codex@0.180.0-alpha.5.1-win32-x64, Apache-2.0
 https://github.com/openai/codex
 License shipped in backend/agent/codex_prompt_resources/LICENSE.txt.
 The upstream executable and codex-package.json are copied unchanged from
