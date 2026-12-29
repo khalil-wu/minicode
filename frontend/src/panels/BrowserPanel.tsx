@@ -2862,7 +2862,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
                 label: t("在新窗口中打开"),
                 onClick: () => { void detachTab(targetTab.id); },
               }] : []),
-              { label: t("关闭"), onClick: () => { void closeTab(targetTab.id); } },
+              { label: formatMessage({ id: "codex.tabs.contextMenu.close", defaultMessage: locale === "en-US" ? "Close" : "关闭" }), onClick: () => { void closeTab(targetTab.id); } },
             ]}
           />
         );
@@ -2977,8 +2977,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
                   selectBrowserAddress(event.currentTarget);
                 }}
                 onBlur={() => { setAddressFocused(false); setAddressEdited(false); setAutocompleteIdx(-1); }}
-                placeholder={t("搜索或输入网址")}
-                aria-label={t("搜索或输入网址")}
+                placeholder={formatMessage({ id: "thread.browser.addressPlaceholder", defaultMessage: locale === "en-US" ? "Search or enter a URL" : "搜索或输入网址" })}
+                aria-label={formatMessage({ id: "thread.browser.addressPlaceholder", defaultMessage: locale === "en-US" ? "Search or enter a URL" : "搜索或输入网址" })}
                 onKeyDown={(event) => {
                   const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.keyCode === 229;
                   if (composing) {
@@ -3022,7 +3022,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
                 url={bookmarkUrl} title={activeTab.title} visible={browserVisible} library={bookmarkLibrary} />}
             </div>
             {autocompleteItems.length > 0 && (
-              <div className="mc-browser-autocomplete" role="listbox" aria-label={t("地址建议")}>
+              <div className="mc-browser-autocomplete" role="listbox" aria-label={formatMessage({ id: "thread.browser.addressSuggestions", defaultMessage: locale === "en-US" ? "Address suggestions" : "地址建议" })}>
                 {autocompleteItems.map((item, idx) => (
                   <button
                     key={`${item.kind}:${item.url}:${item.tabId ?? ""}`}
@@ -3050,9 +3050,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           <BrowserDownloadsControl onPopoverChange={schedulePopoverBounds} fallbackFocus={moreMenuButtonRef} />
           <BrowserCuaPipControl conversationId={conversationId} onPopoverChange={schedulePopoverBounds}
             controlling={!!agentControlByTab[activeTab.id] || agentCursorVisible} />
-          <Tip content={moreMenu ? null : t("浏览器选项")}>
+          <Tip content={moreMenu ? null : formatMessage({ id: "thread.browser.options", defaultMessage: "Browser options" })}>
             <button {...moreTrigger} ref={moreMenuButtonRef} type="button" className="mc-browser-options-button"
-              aria-label={t("浏览器选项")} data-browser-sidebar-skip-address-commit="true"
+              aria-label={formatMessage({ id: "thread.browser.options", defaultMessage: "Browser options" })} data-browser-sidebar-skip-address-commit="true"
               onClick={event => { event.stopPropagation(); moreTrigger.onClick?.(event); }}>
               <MoreHorizontal size={16} aria-hidden="true" />
             </button>

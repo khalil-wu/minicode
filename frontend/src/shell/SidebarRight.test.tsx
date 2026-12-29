@@ -1312,6 +1312,7 @@ describe("SidebarRight activity", () => {
     render(<SidebarRight />);
     const tab = await screen.findByRole("tab", { name: "打开变更" });
     const close = tab.parentElement!.querySelector<HTMLButtonElement>("[data-panel-tab-close]")!;
+    expect(close.getAttribute("data-app-shell-tab-close-button")).toBe("true");
     expect(fireEvent.keyDown(tab, { key: "F10" })).toBe(true);
     for (const shortcut of [{ key: "F10", shiftKey: true }, { key: "ContextMenu" }]) {
       for (const modifier of ["altKey", "ctrlKey", "metaKey"]) {

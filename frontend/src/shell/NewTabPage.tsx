@@ -16,7 +16,7 @@ import { NewTabSearch, type NewTabSearchFile } from "./NewTabSearch";
 import "./NewTabPage.css";
 
 /** A right panel destination offered by the Codex "新标签页" page. */
-export interface NewTabAction { id: string; title: string; icon: ReactNode; isDefaultShortcut?: boolean; keyboardShortcut?: string; menuOnly?: boolean }
+export interface NewTabAction { id: string; title: string; icon: ReactNode; isDefaultShortcut?: boolean; keyboardShortcut?: string; menuOnly?: boolean; pluginInstalledAtMs?: number }
 /** A file or image created in this chat, listed under Codex "在聊天中创建". */
 export interface NewTabArtifact { artifactId: string; title: string; kind: string; mediaType?: string; url?: string; generated?: boolean }
 /** Codex stores the full shortcut order plus the pinned subset (`workspace-new-tab-shortcut-orders`). */
@@ -25,6 +25,8 @@ export interface NewTabShortcutPrefs { order: string[]; pins: string[] }
 const CLICKS_KEY = "minicode.newTab.clicks";
 const PREFS_KEY = "minicode.newTab.pins";
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+// Codex 49173 TRnY.e: newly installed plugin badge stays visible for 14 days.
+const NEW_PLUGIN_BADGE_MS = 12096e5;
 // Codex default shortcut order (chat, review, terminal, then files); unknown actions follow.
 const DEFAULT_ORDER = ["sidechat", "diff", "terminal", "files"];
 const SHORTCUT_COUNT = 4;
@@ -80,11 +82,17 @@ export function newTabShortcuts(actions: NewTabAction[], now: number, prefs: New
   return autoRanked(actions, now).slice(0, SHORTCUT_COUNT);
 }
 
-function nextRecentClickExpiry(now: number, prefs: NewTabShortcutPrefs | null): number {
-  if (prefs !== null) return Infinity;
+function nextRecentClickExpiry(now: number, prefs: NewTabShortcutPrefs | null, actions: NewTabAction[] = []): number {
   let nextExpiry = Infinity;
-  for (const click of recentClicks(now)) {
-    const expiry = click.at + WEEK_MS;
+  if (prefs === null) {
+    for (const click of recentClicks(now)) {
+      const expiry = click.at + WEEK_MS;
+      if (expiry > now && expiry < nextExpiry) nextExpiry = expiry;
+    }
+  }
+  for (const action of actions) {
+    if (typeof action.pluginInstalledAtMs !== "number") continue;
+    const expiry = action.pluginInstalledAtMs + NEW_PLUGIN_BADGE_MS;
     if (expiry > now && expiry < nextExpiry) nextExpiry = expiry;
   }
   return nextExpiry;
@@ -157,7 +165,8 @@ export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, 
   actions: NewTabAction[]; onSelect: (id: string) => void; artifacts?: NewTabArtifact[]; onOpenArtifact?: (artifact: NewTabArtifact) => void;
   active?: boolean; onOpenFile?: (file: NewTabSearchFile) => void; onOpenUrl?: (url: string) => void;
 }) {
-  const { t } = useI18n();
+  const { locale, formatMessage } = useI18n();
+  const isEn = locale === "en-US";
   const [now, setNow] = useState(Date.now);
   const [prefs, setPrefs] = useState(readPrefs);
   const [customizing, setCustomizing] = useState(false);
@@ -167,7 +176,7 @@ export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, 
   const suppressNextClickRef = useRef(false);
   const suppressClickTimerRef = useRef<number | null>(null);
   const restoreTriggerFocusRef = useRef(false);
-  const nextExpiry = nextRecentClickExpiry(now, prefs);
+  const nextExpiry = nextRecentClickExpiry(now, prefs, actions);
   useEffect(() => {
     if (!Number.isFinite(nextExpiry)) return;
     const delay = Math.max(0, nextExpiry - Date.now());
@@ -183,6 +192,18 @@ export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, 
   const orderedActions = newTabOrderedActions(actions, now, prefs);
   const shortcuts = newTabShortcuts(actions, now, prefs);
   const pinned = new Set(prefs?.pins ?? shortcuts.map(action => action.id));
+  const newPluginIds = new Set(
+    actions
+      .filter(action => typeof action.pluginInstalledAtMs === "number" && action.pluginInstalledAtMs + NEW_PLUGIN_BADGE_MS > now)
+      .map(action => action.id),
+  );
+  const newPluginBadge = (
+    <span className="mc-new-tab-new-badge" data-new-plugin-badge="true">
+      <span className="mc-new-tab-sr-only">
+        {formatMessage({ id: "threadWorkspace.newTab.newPluginBadge", defaultMessage: isEn ? "New" : "新" })}
+      </span>
+    </span>
+  );
   const finishDrag = (suppressClick: boolean) => {
     if (suppressClick) {
       suppressNextClickRef.current = true;
@@ -245,7 +266,13 @@ export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, 
     const to = ids.indexOf(String(over.id));
     if (from >= 0 && to >= 0) reorder(arrayMove(ids, from, to));
   };
-  const optionsLabel = t("更多工具和快捷方式选项");
+  const optionsLabel = formatMessage({ id: "threadWorkspace.newTab.shortcutOptions", defaultMessage: "More tools and shortcut options" });
+  const customizeLabel = formatMessage({ id: "threadWorkspace.newTab.shortcuts.customize", defaultMessage: isEn ? "Customize" : "自定义" });
+  const openHeadingLabel = formatMessage({ id: "threadWorkspace.newTab.shortcuts.heading", defaultMessage: isEn ? "Open" : "打开" });
+  const doneLabel = formatMessage({ id: "threadWorkspace.newTab.shortcuts.done", defaultMessage: isEn ? "Done" : "完成" });
+  const createdHeadingLabel = formatMessage({ id: "threadWorkspace.newTab.createdInChat.heading", defaultMessage: isEn ? "Suggested" : "在聊天中创建" });
+  const generatedImageLabel = formatMessage({ id: "threadWorkspace.newTab.artifact.generatedImage", defaultMessage: isEn ? "Generated image" : "生成的图像" });
+  const resetLabel = formatMessage({ id: "threadWorkspace.newTab.resetShortcuts", defaultMessage: isEn ? "Reset to default" : "恢复默认" });
   return <div className="mc-new-tab-page" data-new-tab-scroll-root>
     <div className="mc-new-tab-content">
       {onOpenFile && onOpenUrl && <NewTabSearch active={active} onOpenFile={onOpenFile} onOpenUrl={onOpenUrl} />}
@@ -267,9 +294,9 @@ export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, 
         }}
       >
         <div className="mc-new-tab-section-header">
-          <h3 id="mc-new-tab-open" className="mc-new-tab-heading">{customizing ? t("newTab.customize") : t("打开")}</h3>
+          <h3 id="mc-new-tab-open" className="mc-new-tab-heading">{customizing ? customizeLabel : openHeadingLabel}</h3>
           {customizing
-            ? <button type="button" className="btn-ghost mc-new-tab-done" onClick={() => exitCustomizing(true)}>{t("完成")}</button>
+            ? <button type="button" className="btn-ghost mc-new-tab-done" onClick={() => exitCustomizing(true)}>{doneLabel}</button>
             : <button ref={trigger} type="button" className="btn-ghost mc-icon-button" aria-label={optionsLabel} title={optionsLabel}
               aria-haspopup="menu" aria-expanded={Boolean(menu)} onClick={() => {
                 const bounds = trigger.current!.getBoundingClientRect();
@@ -288,7 +315,7 @@ export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, 
               <div className="mc-new-tab-grid">
                 {orderedActions.map(action => <SortableShortcutCard key={action.id} action={action}
                   pinned={pinned.has(action.id)} onToggle={toggleCardPin}
-                  moveLabel={t("移动 {shortcut}", { shortcut: action.title })} />)}
+                  moveLabel={formatMessage({ id: "threadWorkspace.newTab.moveShortcut", defaultMessage: "Move {shortcut}" }, { shortcut: action.title })} />)}
               </div>
             </SortableContext>
           </DndContext>
@@ -305,7 +332,7 @@ export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, 
         )}
       </section>
       {artifacts.length > 0 && <section className="mc-new-tab-section" aria-labelledby="mc-new-tab-created">
-        <h3 id="mc-new-tab-created" className="mc-new-tab-heading">{t("在聊天中创建")}</h3>
+        <h3 id="mc-new-tab-created" className="mc-new-tab-heading">{createdHeadingLabel}</h3>
         <div className="mc-new-tab-artifacts">
           {artifacts.map(artifact => <button key={artifact.artifactId} type="button" className="mc-new-tab-artifact" title={artifact.title}
             onClick={() => onOpenArtifact?.(artifact)}>
@@ -314,7 +341,12 @@ export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, 
             </span>
             <span className="mc-new-tab-artifact-caption">
               <span className="mc-new-tab-artifact-title">{artifact.title}</span>
-              <span className="mc-new-tab-artifact-type">{artifact.generated ? t("生成的图像") : artifact.kind === "image" ? t("图像") : t("文件")}</span>
+              <span className="mc-new-tab-artifact-type">{artifact.generated ? generatedImageLabel : formatMessage({
+                id: "threadWorkspace.newTab.artifact.fileType",
+                defaultMessage: isEn
+                  ? "{fileType, select, artifactDocument {Document} document {Document} image {Image} pdf {PDF} presentation {Presentation} spreadsheet {Spreadsheet} website {Website} other {File}}"
+                  : "{fileType, select, artifactDocument {文档} document {文档} image {图像} pdf {PDF} presentation {演示文稿} spreadsheet {电子表格} website {网站} other {文件}}",
+              }, { fileType: artifact.kind === "image" ? "image" : "file" })}</span>
             </span>
           </button>)}
         </div>
@@ -325,15 +357,19 @@ export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, 
       onClose={() => setMenu(null)} items={[
         ...actions.map(action => ({ label: action.title, content: <span className="mc-new-tab-menu-row">
           <button type="button" className="mc-new-tab-menu-open" onClick={() => select(action)}>{action.icon}<span>{action.title}</span>
+            {newPluginIds.has(action.id) && newPluginBadge}
             {action.keyboardShortcut && <span className="mc-new-tab-menu-shortcut" aria-hidden="true">{action.keyboardShortcut}</span>}
           </button>
-          {!action.menuOnly && <button type="button" className="mc-new-tab-menu-pin" aria-label={t(pinned.has(action.id) ? "取消固定 {tool}" : "固定 {tool}", { tool: action.title })}
+          {!action.menuOnly && <button type="button" className="mc-new-tab-menu-pin" aria-label={formatMessage({
+            id: pinned.has(action.id) ? "threadWorkspace.newTab.shortcuts.unpin" : "threadWorkspace.newTab.shortcuts.pin",
+            defaultMessage: pinned.has(action.id) ? "Unpin {tool}" : "Pin {tool}",
+          }, { tool: action.title })}
             aria-pressed={pinned.has(action.id)} onClick={() => togglePin(action.id)}>{threadMenuIcon(pinned.has(action.id) ? "pin-row-filled" : "pin-row")}</button>
           }
         </span> })),
         { label: "", separator: true },
-        { label: t("newTab.customize"), icon: <Sliders size={16} />, onClick: () => { setMenu(null); setCustomizing(true); } },
-        { label: t("恢复默认"), disabled: prefs === null && recentClicks(now).length === 0,
+        { label: customizeLabel, icon: <Sliders size={16} />, onClick: () => { setMenu(null); setCustomizing(true); } },
+        { label: resetLabel, disabled: prefs === null && recentClicks(now).length === 0,
           onClick: () => { localStorage.removeItem(CLICKS_KEY); savePrefs(null); setMenu(null); setNow(Date.now()); } },
       ]} />}
   </div>;
