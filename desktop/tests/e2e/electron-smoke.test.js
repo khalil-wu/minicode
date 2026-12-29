@@ -1,6 +1,6 @@
 "use strict";
 const { desktopRoot } = require("../support/desktop");
-const { isolatedElectronArgs } = require("../support/isolated-electron");
+const { isolatedElectronArgs, isolatedCredentialEnv } = require("../support/isolated-electron");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -214,8 +214,10 @@ async function runSmoke(t, closeBeforeQuit) {
   const entry = path.join(userDataDir, "owned-close-entry.cjs");
   fs.writeFileSync(entry, `const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
+const isolation = require(${JSON.stringify(require.resolve("../support/isolated-electron"))});
+isolation.configureIsolatedElectron(app);
 app.once('browser-window-created', (_, window) => {
-  window.once('hide', () => process.stdout.write('[smoke] native window hidden\\n'));
+  isolation.observePrimaryWindowHide(window, () => process.stdout.write('[smoke] native window hidden\\n'));
   window.once('closed', () => process.stdout.write('[smoke] native window closed\\n'));
 });
 app.once('will-quit', () => {
@@ -247,6 +249,7 @@ require(${JSON.stringify(path.join(desktopRoot, "main.js"))});
     env: {
       ...process.env,
       ...peer.env,
+      ...isolatedCredentialEnv(),
       ELECTRON_ENABLE_LOGGING: "1",
       MINICODE_SKIP_BACKEND: "1",
       MINICODE_BACKEND_STARTUP_TIMEOUT_MS: "5000",

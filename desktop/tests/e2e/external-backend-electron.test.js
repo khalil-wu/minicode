@@ -154,19 +154,14 @@ test("external FastAPI attests its native host and runs real WS, browser and LSP
   const nativeQuitFile = path.join(root, "native-quit.json");
   fs.writeFileSync(entry, `const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict'), fs = require('node:fs');
-require(${JSON.stringify(require.resolve("../support/isolated-electron"))}).configureIsolatedElectron(app);
+const isolation = require(${JSON.stringify(require.resolve("../support/isolated-electron"))});
+isolation.configureIsolatedElectron(app);
 const quit = { explicitQuitRequested:false, beforeQuitWindows:[], willQuitEvents:0 };
 const recordQuit = () => fs.writeFileSync(${JSON.stringify(nativeQuitFile)}, JSON.stringify(quit), 'utf8');
 recordQuit();
 app.once('browser-window-created', (_, window) => {
-  if (process.env.MINICODE_E2E_ISOLATION_ROOT) {
-    // Exercise a real visible → hidden transition without taking keyboard focus.
-    window.setPosition(-16000, -16000);
-    window.show = () => window.showInactive();
-    window.setFocusable(false);
-  }
   const windowId = window.id;
-  window.once('hide', () => {
+  isolation.observePrimaryWindowHide(window, () => {
     fs.writeFileSync(${JSON.stringify(nativeHideFile)}, JSON.stringify({ windowId, hidden: true }), 'utf8');
     process.stdout.write('[external] native window hidden\\n');
   });

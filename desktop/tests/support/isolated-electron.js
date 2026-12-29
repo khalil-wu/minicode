@@ -38,14 +38,49 @@ function isolatedElectronArgs(entry, profile) {
   return ["--use-mock-keychain", "--user-data-dir=" + directory, entry];
 }
 
+function testDirectories() {
+  const requested = process.env.MINICODE_E2E_ISOLATION_ROOT;
+  if (requested === undefined) return null;
+  if (!path.isAbsolute(requested)) throw new Error("Expected an absolute test root");
+  const root = fs.realpathSync(requested);
+  if (root !== path.resolve(requested)) throw new Error("Expected a test root directory without symlinks");
+  const device = fs.statSync(root).dev;
+  function ownedDirectory(value) {
+    if (!value || !path.isAbsolute(value)) throw new Error(`Expected an absolute test path: ${value}`);
+    const directory = path.resolve(value);
+    if (directory.startsWith(root + path.sep) && fs.realpathSync(directory) === directory) {
+      const stats = fs.statSync(directory);
+      if (stats.dev === device && stats.isDirectory()) return directory;
+    }
+    throw new Error(`Desktop test path escapes ${root}: ${value}`);
+  }
+  function subdirectory(parent, name) {
+    const directory = path.join(parent, name);
+    fs.mkdirSync(directory, { recursive: true });
+    return ownedDirectory(directory);
+  }
+  return { home: ownedDirectory(process.env.HOME), ownedDirectory, subdirectory };
+}
+
 // --use-mock-keychain is Chromium-only. The Python sidecar inherits the
 // launch environment and has its own keyring backend.
-function isolatedCredentialEnv() {
-  if (process.platform !== "darwin") return {};
-  return {
+function isolatedCredentialEnv(paths = testDirectories()) {
+  const env = process.platform === "darwin" ? {
     MINICODE_CREDENTIALS_STORE: "ephemeral",
     CODEX_CREDENTIALS_STORE: "ephemeral",
     PYTHON_KEYRING_BACKEND: "keyring.backends.null.Keyring",
+  } : {};
+  if (!paths) return env;
+  // The native app-server probes the public plugin repository on startup,
+  // even when signed out. Keep local-only tests from starting Git transports
+  // or credential prompts. An inherited ban on file transport must stay in place.
+  const allowed = process.env.GIT_ALLOW_PROTOCOL;
+  return {
+    ...env,
+    CODEX_HOME: process.env.CODEX_HOME === undefined
+      ? paths.subdirectory(paths.home, ".codex") : paths.ownedDirectory(process.env.CODEX_HOME),
+    GIT_ALLOW_PROTOCOL: allowed === undefined || allowed.split(":").includes("file") ? "file" : "",
+    GIT_TERMINAL_PROMPT: "0",
   };
 }
 
@@ -60,29 +95,15 @@ function configureIsolatedElectron(app) {
   }
   // Test code must never change the user's default protocol handler.
   app.setAsDefaultProtocolClient = () => false;
-  const isolationRoot = process.env.MINICODE_E2E_ISOLATION_ROOT;
-  if (!isolationRoot) return;
-  const root = fs.realpathSync(isolationRoot);
-  const device = fs.statSync(root).dev;
-  function ownedDirectory(value) {
-    if (!value || !path.isAbsolute(value)) throw new Error(`Expected an absolute test path: ${value}`);
-    const directory = fs.realpathSync(value);
-    if (directory !== path.resolve(value) || !directory.startsWith(root + path.sep) || fs.statSync(directory).dev !== device) {
-      throw new Error(`Desktop test path escapes ${root}: ${value}`);
-    }
-    return directory;
-  }
-  const home = ownedDirectory(process.env.HOME);
+  const paths = testDirectories();
+  if (!paths) return;
+  const { home, ownedDirectory, subdirectory } = paths;
   const temporary = ownedDirectory(os.tmpdir());
   if (process.platform === "darwin" && (process.env.MAC_CHROMIUM_TMPDIR !== temporary || !/^[\x20-\x7e]{1,64}$/.test(temporary))) {
     throw new Error("Set MAC_CHROMIUM_TMPDIR before launch to the same short ASCII directory as TMPDIR");
   }
   const profile = ownedDirectory(process.env.MINICODE_USER_DATA_DIR);
-  function subdirectory(parent, name) {
-    const directory = path.join(parent, name);
-    fs.mkdirSync(directory, { recursive: true });
-    return ownedDirectory(directory);
-  }
+  Object.assign(process.env, isolatedCredentialEnv(paths));
   app.setPath("home", home);
   app.setPath("temp", temporary);
   app.setPath("appData", subdirectory(home, "app-data"));
@@ -94,4 +115,32 @@ function configureIsolatedElectron(app) {
   app.commandLine.appendSwitch("disk-cache-dir", subdirectory(profile, "disk-cache"));
 }
 
-module.exports = { isolatedElectronArgs, isolatedCredentialEnv, configureIsolatedElectron };
+function observePrimaryWindowHide(window, didHide) {
+  if (!process.env.MINICODE_E2E_ISOLATION_ROOT) {
+    window.once("hide", didHide);
+    return;
+  }
+  // Exercise a real visible → hidden transition without taking keyboard focus.
+  window.setPosition(-16000, -16000);
+  window.show = () => window.showInactive();
+  window.setFocusable(false);
+  let reported = false;
+  function report() {
+    if (reported) return;
+    reported = true;
+    didHide();
+  }
+  window.once("hide", report);
+  if (process.platform !== "darwin") return;
+  // An occluded, off-display NSWindow can omit both show and hide events.
+  // Observe its state across the real production close handler. A destroyed
+  // or already hidden window must not satisfy the close-to-hide assertion.
+  window.once("close", () => {
+    if (!window.isVisible()) return;
+    setImmediate(() => {
+      if (!window.isDestroyed() && !window.isVisible()) report();
+    });
+  });
+}
+
+module.exports = { isolatedElectronArgs, isolatedCredentialEnv, configureIsolatedElectron, observePrimaryWindowHide };
