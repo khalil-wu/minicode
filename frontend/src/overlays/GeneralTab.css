@@ -11,26 +11,26 @@
 
 /* 49173 R60d.v → mIrB.$ → CcBj.C, outline toolbar. Bordered feedback
    applies on press in Electron and on hover in the browser. */
-:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select .mc-select-trigger,
-:root[data-minicode-window-type="electron"] :is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select:not([data-open="true"]) .mc-select-trigger:hover:not(:active) {
+:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings, .settings-browser-site-permissions) .settings-select .mc-select-trigger,
+:root[data-minicode-window-type="electron"] :is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings, .settings-browser-site-permissions) .settings-select:not([data-open="true"]) .mc-select-trigger:hover:not(:active) {
   font-weight: var(--font-ui-weight);
   border-color: var(--codex-border-default);
   background: var(--codex-background-neutral-soft-alpha);
   transition: none;
 }
 
-:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select .mc-select-trigger > svg {
+:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings, .settings-browser-site-permissions) .settings-select .mc-select-trigger > svg {
   color: var(--codex-text-foreground-tertiary);
 }
 
-:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select .mc-select-trigger:hover:not(:disabled),
-:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select .mc-select-trigger:active:not(:disabled),
-:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select[data-open="true"] .mc-select-trigger {
+:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings, .settings-browser-site-permissions) .settings-select .mc-select-trigger:hover:not(:disabled),
+:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings, .settings-browser-site-permissions) .settings-select .mc-select-trigger:active:not(:disabled),
+:is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings, .settings-browser-site-permissions) .settings-select[data-open="true"] .mc-select-trigger {
   border-color: var(--codex-border-default);
   background: var(--codex-background-secondary-ghost-hover);
 }
 
-#root :is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings) .settings-select .mc-select-trigger:focus-visible {
+#root :is(.settings-general-groups, .settings-browser-destinations, .settings-browser-settings, .settings-browser-site-permissions) .settings-select .mc-select-trigger:focus-visible {
   outline: 2px solid transparent;
   outline-offset: 2px;
   box-shadow: 0 0 0 2px var(--codex-ring-secondary);

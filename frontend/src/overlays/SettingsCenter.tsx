@@ -1306,7 +1306,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
               )}
               {tab === "skills" && <SkillsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} loadInventory={settingsOpen && integrationOpen && !isDifferentFromWindowHost} search={integrationSearch} onSkillsChange={setSkillCount} />}
               {tab === "voice" && <VoiceSettings active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} recordingId={voiceRecordingId} onShowAllRecordings={showAllVoiceRecordings} searchTarget={searchTarget?.tab === "voice" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
-              {tab === "computerUse" && <ComputerUseSettings model={computerUse} deepLinkSubpath={computerUseSubpath} onClearDeepLink={() => setComputerUseSubpath(null)} />}
+              {tab === "computerUse" && <ComputerUseSettings model={computerUse} active={settingsOpen && tab === activeTab}
+                deepLinkSubpath={computerUseSubpath} onClearDeepLink={() => setComputerUseSubpath(null)} />}
               {tab === "appshots" && <AppshotsTab active={settingsOpen && tab === activeTab} />}
               {tab === "connectors" && <ConnectorsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} search={integrationSearch} editorRequest={mcpEditorRequest}
                 onEditorChange={onMcpEditorChange} />}

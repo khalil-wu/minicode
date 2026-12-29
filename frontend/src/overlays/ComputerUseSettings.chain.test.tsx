@@ -6,10 +6,12 @@ import { useAppStore } from "../stores";
 import { useComputerUseSettings } from "../hooks/useComputerUseSettings";
 import { ComputerUseSettings } from "./ComputerUseSettings";
 import type { ComputerUsePluginControl, ComputerUseSettingsSnapshot } from "../protocol/computer-use-settings";
+import type { BrowserExtensionSettings, DesktopAccessInputEvent } from "../protocol/desktop-access-inputs";
 import { browserUseSettings, embeddedBrowserSettings } from "../../tests/support/browser-settings";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), confirm: vi.fn(), toast: vi.fn(), command: vi.fn(), session: "original-session", desktop: false,
+  cloud: false, extension: { readBrowserExtensionSettings: vi.fn(), updateBrowserExtensionSettings: vi.fn(), onEvent: vi.fn() },
   platform: "darwin", settingsRequest: vi.fn(), listHosts: vi.fn(), browserStatus: vi.fn(), installedBrowsers: vi.fn(),
   openUrl: vi.fn(), openExtensionSettings: vi.fn(), getBrowserSettings: vi.fn(), setBrowserSettings: vi.fn(), browserSettingsChanged: vi.fn() }));
 vi.mock("../protocol/api", async (importOriginal) => {
@@ -23,6 +25,7 @@ vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: mock
 vi.mock("../desktop/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../desktop/runtime")>();
   return { ...actual, isDesktop: () => mocks.desktop, desktop: () => mocks.desktop ? { platformInfo: { platform: mocks.platform },
+    accessInputs: mocks.cloud ? mocks.extension : undefined,
     settings: { listHosts: mocks.listHosts, request: mocks.settingsRequest }, chromiumBrowser: {
       getInstalledBrowserFamilies: mocks.installedBrowsers, getExtensionStatus: mocks.browserStatus,
       openUrl: mocks.openUrl, openExtensionSettings: mocks.openExtensionSettings,
@@ -56,7 +59,7 @@ const browserRegistry = { browserExtensions: families.map(browserFamily => ({ br
   browserIconAssetPath: `assets/${browserFamily}.svg`, storeUrl: chromeStoreUrl })) };
 function Harness({ active = true, visible = active, deepLinkSubpath }: { active?: boolean; visible?: boolean; deepLinkSubpath?: string }) {
   const model = useComputerUseSettings(active, visible);
-  return <><span data-testid="navigation">{model.data?.navigation_visible ? "visible" : "hidden"}</span><ComputerUseSettings model={model} deepLinkSubpath={deepLinkSubpath} /></>;
+  return <><span data-testid="navigation">{model.data?.navigation_visible ? "visible" : "hidden"}</span><ComputerUseSettings model={model} active={active} deepLinkSubpath={deepLinkSubpath} /></>;
 }
 
 const deferConfirm = () => {
@@ -71,6 +74,10 @@ const deferConfirm = () => {
 
 beforeEach(() => {
   vi.clearAllMocks(); mocks.fetch.mockReset(); mocks.session = "original-session"; mocks.desktop = false; mocks.platform = "darwin";
+  mocks.cloud = false;
+  mocks.extension.readBrowserExtensionSettings.mockReset();
+  mocks.extension.updateBrowserExtensionSettings.mockReset();
+  mocks.extension.onEvent.mockReset().mockReturnValue(() => {});
   const local = { id: "local", displayName: "Local", kind: "local" as const };
   const remote = { id: "remote-A", displayName: "Remote A", kind: "ssh" as const };
   useSettingsHostStore.setState({ selectedHostId: "local", hosts: [local, remote], error: "" });
@@ -98,6 +105,130 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+const snapshotForExtension = (revision: number, overrides: Partial<BrowserExtensionSettings["settings"]> = {}, accountId = "A") => ({
+  status: "ready" as const,
+  data: {
+    revision, identity: { accountId, userId: "test-user" },
+    settings: { ...browserUseSettings(), chromeHistoryApprovalMode: "alwaysAsk" as const,
+      extension: { history: true, autoApproveHistory: true, autoApprove: true, tools: true }, ...overrides },
+  },
+});
+const useExtension = () => {
+  mocks.desktop = mocks.cloud = true;
+  const api = mocks.extension;
+  api.readBrowserExtensionSettings.mockResolvedValue(snapshotForExtension(1));
+  let listener: (event: DesktopAccessInputEvent) => void;
+  const off = vi.fn();
+  api.onEvent.mockImplementation(cb => { listener = cb; return off; });
+  return { ...api, off, notify: (event: DesktopAccessInputEvent) => act(() => listener(event)) };
+};
+
+it("retries a failed extension read, sends the account and revision, and never falls through to in-app permissions", async () => {
+  const api = useExtension();
+  api.readBrowserExtensionSettings.mockRejectedValueOnce(new Error("private account detail"));
+  render(<Harness deepLinkSubpath="browser/chrome" />);
+  await screen.findByText("无法加载浏览器扩展程序设置");
+  expect(screen.queryByText(/private account detail/)).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "重试", exact: true }));
+  const history = await screen.findByRole("button", { name: /^浏览器历史记录权限，当前：始终询问/ });
+  expect(api.readBrowserExtensionSettings).toHaveBeenLastCalledWith({ language: "zh-CN", force: true });
+  api.updateBrowserExtensionSettings.mockResolvedValue(snapshotForExtension(2, { chromeHistoryApprovalMode: "disabled" }));
+  fireEvent.click(history);
+  fireEvent.click(screen.getByRole("option", { name: "永不允许" }));
+  await screen.findByRole("button", { name: /^浏览器历史记录权限，当前：永不允许/ });
+  expect(api.updateBrowserExtensionSettings).toHaveBeenCalledWith({
+    language: "zh-CN", identity: { accountId: "A", userId: "test-user" }, expectedRevision: 1,
+    mutation: { operation: "preferences", chromeHistoryApprovalMode: "disabled" },
+  });
+  fireEvent.click(screen.getByTestId("computer-use-subpage-back"));
+  expect(api.off).toHaveBeenCalledOnce();
+  api.readBrowserExtensionSettings.mockResolvedValue(snapshotForExtension(2, { chromeHistoryApprovalMode: "disabled" }));
+  fireEvent.click(await screen.findByTestId("computer-use-open-chrome"));
+  expect(await screen.findByRole("button", { name: /^浏览器历史记录权限，当前：永不允许/ })).toBeTruthy();
+  expect(mocks.getBrowserSettings).not.toHaveBeenCalled();
+  expect(mocks.setBrowserSettings).not.toHaveBeenCalled();
+});
+
+it("reloads a conflict before allowing a second write against the new revision", async () => {
+  const api = useExtension();
+  const fresh = deferred<ReturnType<typeof snapshotForExtension>>();
+  api.readBrowserExtensionSettings.mockResolvedValueOnce(snapshotForExtension(1)).mockReturnValueOnce(fresh.promise);
+  api.updateBrowserExtensionSettings.mockResolvedValueOnce({ status: "error", httpStatus: 409 })
+    .mockResolvedValueOnce(snapshotForExtension(5, { fullCdpAccessEnabled: true }));
+  render(<Harness deepLinkSubpath="browser/chrome" />);
+  const toggle = await screen.findByRole("switch", { name: "启用完整的 CDP 访问权限" });
+  fireEvent.click(toggle);
+  await screen.findByText(/浏览器设置已在其他位置更改/);
+  expect(toggle).toHaveProperty("disabled", true);
+  expect(api.readBrowserExtensionSettings).toHaveBeenLastCalledWith({ language: "zh-CN", force: true });
+  await act(async () => fresh.resolve(snapshotForExtension(4)));
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  expect(api.updateBrowserExtensionSettings.mock.calls.map(([value]) => value.expectedRevision)).toEqual([1, 4]);
+  expect(screen.queryByText(/浏览器设置已在其他位置更改/)).toBeNull();
+  expect(mocks.setBrowserSettings).not.toHaveBeenCalled();
+});
+
+it("discards an account's pending write, site list and open form on an identity event, even with equal revisions", async () => {
+  const api = useExtension();
+  const pending = deferred<ReturnType<typeof snapshotForExtension>>();
+  const values = { ...browserUseSettings().defaults, origin: "block" as const };
+  api.readBrowserExtensionSettings.mockResolvedValueOnce(snapshotForExtension(1, { sites: [{ origin: "first.test", values }] }))
+    .mockResolvedValue(snapshotForExtension(1, { sites: [{ origin: "second.test", values }] }, "B"));
+  api.updateBrowserExtensionSettings.mockReturnValueOnce(pending.promise);
+  render(<Harness deepLinkSubpath="browser/chrome" />);
+  await screen.findByText("first.test");
+  fireEvent.click(screen.getByRole("button", { name: "移除 first.test 的自定义权限" }));
+  fireEvent.click(screen.getByRole("button", { name: "移除", exact: true }));
+  await waitFor(() => expect(api.updateBrowserExtensionSettings).toHaveBeenCalledOnce());
+  api.notify({ type: "identity" });
+  expect(screen.queryByText("first.test")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await screen.findByText("second.test");
+  await act(async () => pending.resolve(snapshotForExtension(2)));
+  expect(screen.getByText("second.test")).toBeTruthy();
+  act(() => useSettingsHostStore.getState().selectHost("remote-A"));
+  await screen.findByText("此远程主机的 Browser Use 权限配置尚不可用。");
+  expect(api.off).toHaveBeenCalledOnce();
+  expect(screen.queryByText("second.test")).toBeNull();
+  expect(mocks.getBrowserSettings).not.toHaveBeenCalled();
+  expect(mocks.setBrowserSettings).not.toHaveBeenCalled();
+});
+
+it("locks managed extension controls and re-reads a sibling window's update without overwriting its policy", async () => {
+  const api = useExtension();
+  api.readBrowserExtensionSettings.mockResolvedValueOnce(snapshotForExtension(9, {
+    fullCdpBlockedByPolicy: true, webMcpEnabled: false, managedByPolicy: true,
+    extension: { history: false, autoApproveHistory: false, autoApprove: false, tools: false },
+  }));
+  render(<Harness deepLinkSubpath="browser/chrome" />);
+  const add = await screen.findByRole("button", { name: "添加", exact: true });
+  expect(add).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: /^浏览器历史记录权限/ })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("switch", { name: "启用完整的 CDP 访问权限" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("switch", { name: "默认使用网站工具" })).toHaveProperty("disabled", true);
+  api.notify({ type: "browser-settings" });
+  await waitFor(() => expect(add).toHaveProperty("disabled", false));
+  expect(api.updateBrowserExtensionSettings).not.toHaveBeenCalled();
+});
+
+it("retires a hidden settings panel's extension dialog and resubscribes on return", async () => {
+  const api = useExtension();
+  const view = render(<Harness deepLinkSubpath="browser/chrome" />);
+  fireEvent.click(await screen.findByRole("button", { name: "添加", exact: true }));
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  view.rerender(<Harness active={false} deepLinkSubpath="browser/chrome" />);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(api.off).toHaveBeenCalledOnce();
+  fireEvent.focus(window);
+  expect(api.readBrowserExtensionSettings).toHaveBeenCalledOnce();
+  view.rerender(<Harness deepLinkSubpath="browser/chrome" />);
+  await screen.findByRole("button", { name: /^浏览器历史记录权限/ });
+  expect(api.readBrowserExtensionSettings).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 it.each(["chrome", "browser/chrome", "google-chrome", "browser/google-chrome"])("canonical browser deep link %s uses the real Chrome Browser Use owner and preserves old Messages preferences", async (deepLinkSubpath) => {
   mocks.desktop = true;
   useAppStore.getState().setWorkbenchPreferences({ computerUseMessagesPolicy: {
@@ -110,6 +241,8 @@ it.each(["chrome", "browser/chrome", "google-chrome", "browser/google-chrome"])(
   render(<Harness deepLinkSubpath={deepLinkSubpath} />);
   expect(await screen.findByRole("heading", { name: "Google Chrome", exact: true })).toBeTruthy();
   const history = await screen.findByRole("button", { name: /^浏览器历史记录权限，当前：始终允许/ });
+  expect(screen.queryByRole("table", { name: "网站权限" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: /CDP/ })).toBeNull();
   expect(mocks.settingsRequest.mock.calls).toContainEqual(["local", "read-plugins", { workspace_root: "C:/project-A" }]);
   expect(mocks.settingsRequest.mock.calls).toContainEqual(["local", "read-plugin-file", {
     plugin_id: "browser@minicode-bundled", path: "scripts/extension-ids.json", workspace_root: "C:/project-A",

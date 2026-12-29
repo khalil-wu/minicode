@@ -413,6 +413,8 @@
 .settings-browser-permissions-pager button:hover:not(:disabled), .settings-browser-remove-site:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }
 .settings-browser-permissions-pager button:disabled, .settings-browser-remove-site:disabled { opacity: .4; cursor: default; }
 .settings-browser-permission-select { width: max-content; max-width: 100%; color: var(--text-primary); }
+.settings-browser-permission-locked { display: inline-flex; max-width: 100%; }
+.settings-browser-permission-locked .mc-select-option-icon { color: var(--text-secondary); }
 .settings-browser-permission-inherited .mc-select-trigger-label { color: var(--text-secondary); }
 .settings-browser-full-cdp-row .settings-row-copy { max-width: 100%; }
 .settings-browser-risk { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; color: var(--state-warning); font-weight: var(--fw-medium); }

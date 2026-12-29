@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/Button";
 import { BrandIcon } from "../components/BrandIcon";
 import { ChevronLeft, LoaderCircle, Trash2 } from "../lib/icons";
-import { desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type BrowserUseSettings, type BrowserUseSettingsMutation, type ChromiumBrowserFamily } from "../desktop/runtime";
+import { desktop, isDesktop, type ChromiumBrowserFamily } from "../desktop/runtime";
 import { useChromiumBrowserStatus } from "../hooks/useChromiumBrowserStatus";
-import { BrowserUsePermissions } from "./BrowserUsePermissions";
+import { BrowserExtensionPermissions } from "./BrowserExtensionPermissions";
 import chromeIcon from "../assets/browser-icons/chrome.svg";
 import edgeIcon from "../../../backend/plugins/bundled/browser/assets/microsoft-edge.svg";
 import braveIcon from "../../../backend/plugins/bundled/browser/assets/brave.svg";
@@ -59,30 +59,11 @@ function BrowserExtensionPage({ family, browser, onBack }: {
   const setup = browser.setup.find(item => item.browserFamily === family);
   const status = browser.statuses[family];
   const storeUrl = setup?.storeUrl ?? status?.installUrl ?? null;
-  const [settings, setSettings] = useState<BrowserUseSettings | null>(null);
-  const [settingsError, setSettingsError] = useState("");
-  const [saving, setSaving] = useState(false);
   const alive = useRef(false);
   useEffect(() => {
     if (!browser.loading && !setup && !status?.installedExtensionId && !status?.detectionError) onBack();
   }, [browser.loading, setup, status, onBack]);
-  useEffect(() => {
-    alive.current = true;
-    if (!browser.localHost) return () => { alive.current = false; };
-    void Promise.resolve(embeddedBrowserGetSettings("") ?? Promise.reject(new Error("Browser Use settings are unavailable")))
-      .then(receipt => { if (alive.current) setSettings(receipt.browserUse); })
-      .catch(error => { if (alive.current) setSettingsError(String(error instanceof Error ? error.message : error)); });
-    const unsubscribe = onEmbeddedBrowserSettingsChanged(receipt => { if (alive.current) setSettings(receipt.browserUse); });
-    return () => { alive.current = false; unsubscribe?.(); };
-  }, [browser.localHost]);
-  const save = async (mutation: BrowserUseSettingsMutation) => {
-    setSaving(true);
-    try {
-      const receipt = await embeddedBrowserSetSettings({ browserUse: mutation });
-      if (!receipt) throw new Error("Browser Use settings are unavailable");
-      if (alive.current) setSettings(receipt.browserUse);
-    } finally { if (alive.current) setSaving(false); }
-  };
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const report = (action: Promise<void> | undefined, message: string) => {
     if (!action) { pushToast(message, "error"); return; }
     void action.catch(() => { if (alive.current) pushToast(message, "error"); });
@@ -104,19 +85,19 @@ function BrowserExtensionPage({ family, browser, onBack }: {
       ? (isEn ? `Allow this app to access ${metadata.name} in System Settings → Privacy & Security → Files & Folders, then retry` : `在系统设置 → 隐私与安全性 → 文件与文件夹中允许此应用访问 ${metadata.name}，然后重试`)
       : (isEn ? "Check this app’s permission to read browser data, then retry" : "检查此应用读取浏览器数据的权限，然后重试")}</p>}
     {browser.registryError && <p role="alert">{browser.registryError}</p>}
-    {browser.localHost ? settings
-      ? <BrowserUsePermissions backend="chrome" settings={settings} active saving={saving} onChange={save} />
-      : <p role={settingsError ? "alert" : "status"}>{settingsError || (isEn ? "Loading browser permissions…" : "正在加载浏览器权限…")}</p>
+    {browser.localHost ? <BrowserExtensionPermissions />
       : <p role="status">{isEn ? "Browser Use permissions are unavailable for this remote host." : "此远程主机的 Browser Use 权限配置尚不可用。"}</p>}
   </div>;
 }
 
 export function ComputerUseSettings({
   model,
+  active = true,
   deepLinkSubpath,
   onClearDeepLink,
 }: {
   model: ReturnType<typeof useComputerUseSettings>;
+  active?: boolean;
   deepLinkSubpath?: string | null;
   onClearDeepLink?: () => void;
 }) {
@@ -125,7 +106,7 @@ export function ComputerUseSettings({
   const resolvedTheme = useAppStore(state => state.resolvedTheme);
   const [subView, setSubView] = useState<SubViewTarget>(() => normalizeSubViewTarget(deepLinkSubpath));
   const [moreBrowsersExpanded, setMoreBrowsersExpanded] = useState(false);
-  const browser = useChromiumBrowserStatus(isDesktop());
+  const browser = useChromiumBrowserStatus(active && isDesktop());
 
   useEffect(() => {
     if (deepLinkSubpath) {
@@ -140,6 +121,7 @@ export function ComputerUseSettings({
     onClearDeepLink?.();
   };
 
+  if (!active) return null;
   if (subView) {
     return <BrowserExtensionPage key={`${browser.hostId}:${subView}`} family={subView} browser={browser} onBack={closeSubView} />;
   }
