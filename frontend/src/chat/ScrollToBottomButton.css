@@ -33,9 +33,15 @@
   outline-offset: 2px;
 }
 
+.mc-scroll-to-bottom:dir(rtl) {
+  transform: translateX(-50%);
+}
+
 .mc-scroll-to-bottom[data-visible="true"] {
   opacity: 1;
   pointer-events: auto;
+  /* Keep the small shadow on its own layer across hover and the exit fade. */
+  will-change: opacity;
 }
 
 .mc-scroll-to-bottom[data-visible="false"] {
@@ -62,7 +68,6 @@
   background-color: var(--surface-base);
   background-clip: padding-box;
   box-shadow: var(--codex-shadow-md);
-  transition: width var(--duration-scroll-to-bottom) var(--ease-out);
 }
 
 .mc-scroll-to-bottom[data-working="true"] .mc-scroll-to-bottom-surface {
@@ -123,6 +128,10 @@
   animation-delay: 0.2s;
 }
 
+.mc-scroll-to-bottom[data-visible="false"] .mc-working-dot {
+  animation-play-state: paused;
+}
+
 @keyframes mc-typing-dot-wave {
   0%, 10%, 100% {
     transform: translateY(0);
@@ -140,8 +149,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html:not([data-reduced-motion="false"]) .mc-scroll-to-bottom,
-  html:not([data-reduced-motion="false"]) .mc-scroll-to-bottom-surface {
+  html:not([data-reduced-motion="false"]) .mc-scroll-to-bottom {
     transition: none;
   }
 
@@ -150,8 +158,7 @@
   }
 }
 
-html[data-reduced-motion="true"] .mc-scroll-to-bottom,
-html[data-reduced-motion="true"] .mc-scroll-to-bottom-surface {
+html[data-reduced-motion="true"] .mc-scroll-to-bottom {
   transition: none;
 }
 

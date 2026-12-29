@@ -16,3 +16,21 @@ so it tracks the mounted overlays and measures the largest protrusion.
 
 4583f8ce672b.css near 62915 applies inline-size containment to turn rows.
 MiniCode exposes those rows as data-turn-id within message-list-content.
+
+Return to latest reply, Codex Desktop 26.1218.102019 (49173)
+
+Adapted from webview.asar, webview/assets/async/. No separate license or
+copyright declaration appears in these factories.
+
+742669.126e3b5261.js near 31300 and 32949 marks a virtual window when its
+last rendered row precedes its final row. MiniCode applies this to the
+historical window only, keeping its existing mounted recent replies.
+443922.ba41faad88.js near 32150, 32387, 41266 and 61001 handles explicit
+jumps, the two-viewport cutoff, the 260ms cubic curve, the 24px finish,
+the focused transcript End key and the 112px button threshold. Modifier
+and composition guards are hauU and nVmK in 182679.3d3ec8027c.js.
+104948.e2a860332a.js near 6504 (ygxD and H9jz) keeps a working button
+40px wide, switches only the inner surface on hover and pauses its dots
+while hidden. See paused-rkSVW2 in 0e65d6372d03.css near 2865.
+MiniCode requests an opacity layer only while the button is visible so
+the shadow stays isolated from the scrolling transcript during hover.

@@ -686,6 +686,71 @@ describe("MessageList cell UI", () => {
     }
   });
 
+  it.each([
+    { gap: 800, spacer: "data-virtualized-turns-below", instant: false },
+    { gap: 801, spacer: "data-virtualized-turns-below", instant: true },
+    { gap: 801, spacer: "data-turn-activity-spacer", instant: true },
+    { gap: 801, spacer: null, instant: false },
+  ])("uses the desktop jump cutoff for $gap px with $spacer", ({ gap, spacer, instant }) => {
+    const { reducedMotionPreference, reducedMotion } = useAppStore.getState();
+    useAppStore.setState({ reducedMotionPreference: "off", reducedMotion: false });
+    const frames = controlTranscriptFrames();
+    const view = render(<MessageList />);
+    try {
+      frames.advance();
+      frames.advance();
+      const scroll = screen.getByTestId("message-list-scroll");
+      const bottom = 1600;
+      let top = bottom - gap;
+      Object.defineProperties(scroll, {
+        scrollHeight: { configurable: true, value: bottom + 400 },
+        clientHeight: { configurable: true, value: 400 },
+        scrollTop: { configurable: true, get: () => top, set: value => { top = Math.min(value, bottom); } },
+      });
+      if (spacer) scroll.firstElementChild!.setAttribute(spacer, "true");
+      fireEvent.scroll(scroll);
+      fireEvent.click(screen.getByRole("button", { name: "回到底部" }));
+      expect(top).toBe(instant ? bottom : bottom - gap);
+      // A callback timestamp can predate the input event within the same frame.
+      frames.advance(-1);
+      expect(top).toBe(instant ? bottom : bottom - gap);
+      frames.advance(131);
+      expect(top).toBe(instant ? bottom : bottom - gap / 8);
+      frames.advance(130);
+      expect(top).toBe(bottom);
+    } finally {
+      view.unmount();
+      frames.restore();
+      useAppStore.setState({ reducedMotionPreference, reducedMotion });
+    }
+  });
+
+  it("routes only plain End on the focused transcript through the bottom jump", () => {
+    const { reducedMotionPreference, reducedMotion } = useAppStore.getState();
+    useAppStore.setState({ reducedMotionPreference: "on", reducedMotion: true });
+    const view = render(<MessageList />);
+    try {
+      const scroll = screen.getByTestId("message-list-scroll");
+      Object.defineProperties(scroll, {
+        scrollHeight: { configurable: true, value: 2200 },
+        clientHeight: { configurable: true, value: 400 },
+        scrollTop: { configurable: true, writable: true, value: 200 },
+      });
+      const end = (init: KeyboardEventInit = {}) => fireEvent.keyDown(scroll, { key: "End", ...init });
+      expect(end()).toBe(true);
+      scroll.focus();
+      for (const flag of ["shiftKey", "altKey", "ctrlKey", "metaKey", "repeat", "isComposing"]) {
+        expect(end({ [flag]: true })).toBe(true);
+      }
+      expect(scroll.scrollTop).toBe(200);
+      expect(end()).toBe(false);
+      expect(scroll.scrollTop).toBe(2200);
+    } finally {
+      view.unmount();
+      useAppStore.setState({ reducedMotionPreference, reducedMotion });
+    }
+  });
+
   it.each(["wheel", "keyboard", "scrollbar"])("hands an active bottom jump back to actual %s input", async (input) => {
     const previousMotion = useAppStore.getState().reducedMotion;
     const previousPref = useAppStore.getState().reducedMotionPreference;
@@ -1075,6 +1140,18 @@ describe("MessageList cell UI", () => {
       expect(surface).toBeTruthy();
       expect(surface?.querySelectorAll(".mc-scroll-to-bottom-dots-wrap .mc-working-dot")).toHaveLength(3);
       expect(surface?.querySelector("svg.mc-scroll-to-bottom-arrow")?.getAttribute("viewBox")).toBe("0 0 20 20");
+
+      const dots = surface?.querySelector(".mc-working-dots");
+      scroll.scrollTop = 800;
+      fireEvent.scroll(scroll);
+      expect(button.getAttribute("data-visible")).toBe("false");
+      expect(button.getAttribute("data-working")).toBe("true");
+      expect(button.tabIndex).toBe(-1);
+      expect(button.querySelector(".mc-working-dots")).toBe(dots);
+      scroll.scrollTop = 600;
+      fireEvent.scroll(scroll);
+      expect(button.getAttribute("data-visible")).toBe("true");
+      expect(button.querySelector(".mc-working-dots")).toBe(dots);
 
       act(() => useAppStore.setState({
         messages: [

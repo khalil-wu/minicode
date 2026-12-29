@@ -155,7 +155,8 @@ export function ScrollToBottomButton({
   testId?: string;
 }) {
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const showWorkingDots = Boolean(show && isWorking);
+  // Desktop keeps the working frame mounted while the button fades out.
+  const showWorkingDots = Boolean(isWorking);
   const buttonClass = className ? `mc-scroll-to-bottom ${className}` : "mc-scroll-to-bottom";
   useEffect(() => {
     if (!show && buttonRef.current && document.activeElement === buttonRef.current) {
