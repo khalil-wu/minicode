@@ -1,0 +1,55 @@
+/* Codex 49173 webview 7132d46ae795.css — faviconClip and faviconImage. */
+.mc-browser-tab-icon {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+
+.mc-browser-tab-icon-clip,
+.mc-browser-tab-spinner {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mc-browser-tab-icon-clip {
+  clip-path: circle(11.3137px);
+  transition: clip-path .25s linear(0, .0361 10%, .1296 20%, .2601 30%, .4096 40%, .5625 50%, .7056 60%, .8281 70%, .9216 80%, .9801 90%, 1);
+}
+
+.mc-browser-tab-icon-clip > .brand-icon {
+  transform: scale(1);
+  transition: transform .25s linear(0, .075975 10%, .272752 20%, .547399 30%, .862032 40%, 1 50%, 1);
+}
+
+.mc-browser-tab-icon[data-loading] .mc-browser-tab-icon-clip {
+  clip-path: circle(5px);
+  transition-timing-function: linear(0, .3439 10%, .5904 20%, .7599 30%, .8704 40%, .9375 50%, .9744 60%, .9919 70%, .9984 80%, .9999 90%, 1);
+}
+
+.mc-browser-tab-icon[data-loading] .brand-icon {
+  transform: scale(.625);
+  transition-timing-function: linear(0, 0 10%, .137968 20%, .494693 30%, .727248 40%, .868464 50%, .946123 60%, .982953 70%, .996633 80%, .99979 90%, 1);
+}
+
+.mc-browser-tab-icon[data-loading] .brand-icon:not([data-brand="website"]) { visibility: hidden; }
+.mc-browser-tab-icon-clip:not(:has([data-brand="website"])),
+.mc-browser-tab-icon .brand-icon:not([data-brand="website"]) { transition: none; }
+
+.mc-browser-tab-spinner {
+  pointer-events: none;
+  color: color-mix(in oklab, var(--text-primary) 70%, transparent);
+  contain: layout paint style;
+  animation: spin var(--duration-spin) linear infinite;
+  animation-play-state: var(--decorative-animation-play-state, running);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .mc-browser-tab-icon * { transition: none; animation: none; }
+}
+html[data-reduced-motion="true"] .mc-browser-tab-icon * { transition: none; animation: none; }
