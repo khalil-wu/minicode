@@ -336,6 +336,51 @@ test("unavailable or plaintext OS storage never writes a personal-data file", t 
   }
 });
 
+test("malformed outer and decrypted records never include parser input in main process errors", t => {
+  const marker = "LEAKCHK synthetic contact";
+  for (const outer of [true, false]) {
+    const { store, filePath } = fixture(t, { decryptString: () => marker });
+    const original = outer ? marker : JSON.stringify({ version: 1, encrypted: "AQID" });
+    fs.writeFileSync(filePath, original);
+    for (const attempt of [() => store.listContacts(), () => store.clearContacts(), () => store.saveContact(contact)]) {
+      assert.throws(attempt, { message: "Invalid browser personal data." });
+      assert.equal(fs.readFileSync(filePath, "utf8"), original);
+    }
+  }
+});
+
+test("secure storage read or write failures keep the prior version and omit provider error text", t => {
+  const marker = "LEAKCHK synthetic contact";
+  const { store, filePath } = fixture(t);
+  store.saveContact(contact);
+  const original = fs.readFileSync(filePath);
+  const contacts = store.listContacts();
+  let fault = "read";
+  const safeStorage = {
+    isEncryptionAvailable: () => true,
+    decryptString() {
+      if (fault === "read") throw new Error(marker);
+      return JSON.stringify({ contacts, passwords: [], contactAutofillEnabled: true, passwordAutofillEnabled: true });
+    },
+    encryptString() {
+      if (fault === "empty") return Buffer.alloc(0);
+      throw new Error(marker);
+    },
+  };
+  const reloaded = createBrowserPersonalData({ filePath, safeStorage });
+  const unavailable = { message: "The operating system's secure storage is unavailable." };
+  assert.throws(() => reloaded.listContacts(), unavailable);
+  fault = "write";
+  const unchanged = reloaded.captureAutofillRevision();
+  for (const mode of ["write", "empty"]) {
+    fault = mode;
+    assert.throws(() => reloaded.saveContact(contact), unavailable);
+    assert.equal(unchanged("contact"), true);
+    assert.deepEqual(reloaded.listContacts(), contacts);
+    assert.deepEqual(fs.readFileSync(filePath), original);
+  }
+});
+
 test("an unreadable encrypted store preserves the file and surfaces the error", t => {
   const { store, filePath } = fixture(t);
   const corrupt = JSON.stringify({ version: 1, encrypted: Buffer.from("invalid cipher").toString("base64") });
