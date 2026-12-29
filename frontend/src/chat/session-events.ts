@@ -304,6 +304,8 @@ export const toConversationMeta = (conversation: ConversationSummary) => ({
   revision: Number.isSafeInteger(conversation.revision) && Number(conversation.revision) >= 0
     ? Number(conversation.revision)
     : undefined,
+  ...(Number.isSafeInteger(conversation.message_count) && Number(conversation.message_count) >= 0
+    ? { messageCount: conversation.message_count } : {}),
   summary: maybeString(conversation.summary),
   compactionState: maybeString(conversation.compaction_state),
   conversationType: conversation.conversation_type === "side_chat" ? "side_chat" as const : "main" as const,

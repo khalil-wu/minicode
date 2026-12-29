@@ -28,6 +28,15 @@ const makeBuffer = (): StreamBuffer & { destroy: ReturnType<typeof vi.fn> } => (
   destroy: vi.fn(),
 });
 
+it("keeps an explicit zero message count distinct from absent or invalid metadata", () => {
+  const chat = { id: "empty", title: "New chat" };
+  expect(toConversationMeta({ ...chat, message_count: 0 })).toMatchObject({ messageCount: 0, title: "New chat" });
+  expect(toConversationMeta({ ...chat, message_count: 123 })).toMatchObject({ messageCount: 123 });
+  for (const count of [undefined, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(toConversationMeta({ ...chat, message_count: count })).not.toHaveProperty("messageCount");
+  }
+});
+
 it("distinguishes a saved side chat from a directory row that omits its persistence flag", () => {
   const sideChat = { id: "saved-side", conversation_type: "side_chat" as const };
   expect(toConversationMeta({ ...sideChat, ephemeral: false }).ephemeral).toBe(false);

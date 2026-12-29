@@ -36,6 +36,15 @@ describe("SessionRow hydration status", () => {
     vi.clearAllMocks();
   });
 
+  it.each([[0, "新聊天"], [1, "New chat"], [undefined, "New chat"]] as const)(
+    "shows the localized placeholder only for confirmed empty threads (%s)", (messageCount, title) => {
+      const { container } = render(<SessionRow {...callbacks}
+        conversation={{ id: "empty", title: "New chat", updatedAt: "today", messageCount }}
+        sessionStatus="idle" active menuOpen={false} renaming={false} renameValue="" waitingLabel={null} />);
+      expect(container.querySelector("[data-thread-title]")?.textContent).toBe(title);
+    },
+  );
+
   it("leaves the native text context menu available while the conversation title is being edited", () => {
     render(<SessionRow conversation={{ id: "renaming-owner", title: "Original title", updatedAt: "today" }}
       sessionStatus="idle" active={false} menuOpen={false} renaming renameValue="Unsubmitted title" waitingLabel={null} {...callbacks} />);

@@ -125,6 +125,21 @@ it("returns to an authored local draft and forwards to a real conversation throu
   expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
 });
 
+it("localizes the empty title while leaving stored names and nonempty threads untouched", () => {
+  const conversation = { id: "A", title: "New chat", messageCount: 0, updatedAt: "today" };
+  useAppStore.setState({ conversations: [conversation] });
+  const { container } = render(<HeaderBar nativeTitlebar showConversationTitle leftPanelAvailable leftPanelOpen
+    rightPanelAvailable rightPanelOpen onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} />);
+  const label = () => container.querySelector(".mc-header-thread-title-text")?.textContent;
+  expect(label()).toBe("新聊天");
+  expect(container.querySelector(".mc-header-thread-title")?.getAttribute("title")).toBe("新聊天");
+  expect(useAppStore.getState().conversations[0].title).toBe("New chat");
+  act(() => useAppStore.setState({ conversations: [{ ...conversation, messageCount: 1 }] }));
+  expect(label()).toBe("New chat");
+  act(() => useAppStore.setState({ conversations: [{ ...conversation, title: "Custom name" }] }));
+  expect(label()).toBe("Custom name");
+});
+
 it("keeps the title static and opens the separate conversation menu with keyboard focus restoration", async () => {
   const { container } = render(
     <><HeaderBar nativeTitlebar showConversationTitle leftPanelAvailable leftPanelOpen rightPanelAvailable rightPanelOpen
