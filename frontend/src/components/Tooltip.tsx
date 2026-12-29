@@ -217,10 +217,13 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
 
   return (
     <span ref={anchor} className={`mc-tip${inline ? " mc-tip-inline" : ""}`}
-      onPointerMoveCapture={activate} onPointerDownCapture={activate}
+      onPointerMoveCapture={activate}
       onPointerEnter={hover} onPointerMove={hover}
       onPointerLeave={(event) => leave(event, bubble.current)}
-      onPointerDown={(event) => {
+      // Browser actions preserve the input selection by stopping pointer
+      // events. Cancel pending and visible hints before the trigger runs.
+      onPointerDownCapture={(event) => {
+        activate?.();
         if (keepOpenOnPointerDown && visible && event.button === 0) return;
         if (!preventDismissOnClick && event.currentTarget.contains(event.target as Node)) close();
       }}
