@@ -228,3 +228,38 @@ def test_failed_project_move_restores_original_pin_before_releasing_concurrent_w
     assert repo.thread_sections.path.read_bytes() == before
     restarted = RecentProjectStore().list()[0]
     assert (restarted.name, restarted.pinned) == ("Later edit", prior_pin)
+
+
+@pytest.mark.asyncio
+async def test_project_pin_undo_can_restore_the_last_slot_without_reordering_a_neighbor(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.workspace.recent_projects.DEFAULT_STORE_PATH", tmp_path / "recent.json")
+    repo = ConversationRepository(tmp_path / "owner")
+    first = repo.create_conversation()
+    folder = tmp_path / "source"
+    folder.mkdir()
+    project = RecentProjectStore().create("Project", [str(folder)])
+    keys = ["thread:" + first.id, "project:" + canonical_file_path_key(project.path)]
+    section = repo.thread_sections.create("Work", item_keys=keys)
+    repo.thread_sections.move_project(project.path, "pinned")
+    session = SimpleNamespace(conversation_repo=repo, is_connected=True,
+        send_conversation_list=AsyncMock(), send_payload=AsyncMock())
+    monkeypatch.setattr(routes._state, "ws_manager", SimpleNamespace(
+        get_session={"owner": session}.get, iter_sessions=lambda: [session]))
+    app = FastAPI()
+    app.include_router(routes.router)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://metadata") as client:
+        body = {"kind": "project", "id": project.path, "section_id": section["id"], "append": True}
+        for invalid in ({"before_item_key": keys[0]}, {"section_id": None}, {"section_id": "pinned"}):
+            result = await client.post("/api/thread-metadata/sections/move",
+                params={"session_id": "owner"}, json=body | invalid)
+            assert result.status_code == 422
+        assert RecentProjectStore().list()[0].pinned
+        assert repo.thread_sections.list()[0]["item_keys"] == keys[:1]
+        result = await client.post("/api/thread-metadata/sections/move",
+            params={"session_id": "owner"}, json=body)
+        assert result.status_code == 200, result.text
+    assert not RecentProjectStore().list()[0].pinned
+    assert ConversationRepository(repo.storage_root).thread_sections.list()[0]["item_keys"] == keys
+    session.send_conversation_list.assert_awaited_once()
+    session.send_payload.assert_awaited_once()

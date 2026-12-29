@@ -319,7 +319,7 @@ class ThreadSectionStore:
                     self._write(previous_sections)
                 raise
 
-    def move_project(self, path, section_id, *, before_item_key=None):
+    def move_project(self, path, section_id, *, before_item_key=None, append=False):
         projects = RecentProjectStore()
         identity = canonical_file_path_key(path)
         pinned = is_builtin_pinned_section_id(section_id)
@@ -345,6 +345,7 @@ class ThreadSectionStore:
                     None if pinned else section_id,
                     before_item_key=before_item_key,
                     before_move=update_pin,
+                    append=append,
                 )
             except Exception:
                 if previous is not None:

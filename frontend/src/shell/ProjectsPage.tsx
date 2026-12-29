@@ -9,6 +9,7 @@ import { activateWorkspaceFolder } from "../workspace/open-workspace-folder";
 import { ProjectContextMenu } from "../workspace/ProjectContextMenu";
 import { ProjectDialog } from "../overlays/ProjectDialog";
 import { ProjectMarker } from "../components/ProjectMarker";
+import { setProjectPinned } from "../lib/project-pin";
 import { saveProject } from "../lib/project-registry";
 import { leaveProjectsToHome, visitNavigationRoot } from "../lib/page-navigation";
 import { useEscapeKey } from "../hooks/useFocusTrap";
@@ -234,7 +235,7 @@ export function ProjectsPage() {
                   onClick={event => setMenu(menu?.path === project.path ? null : {
                     path: project.path, anchor: event.currentTarget, method: event.detail === 0 ? "keyboard" : "pointer",
                   })}><MoreHorizontal size={17} /></button>
-                <button type="button" className="mc-project-icon" aria-label={t(project.pinned === true ? "取消置顶项目" : "置顶项目")} aria-pressed={project.pinned === true} onClick={() => { void saveProject({ path: project.path, pinned: !project.pinned }).catch(reason => pushToast(String(reason), "error")); }}><Pin size={16} fill={project.pinned === true ? "currentColor" : "none"} /></button>
+                <button type="button" className="mc-project-icon" aria-label={t(project.pinned === true ? "取消置顶项目" : "置顶项目")} aria-pressed={project.pinned === true} onClick={() => setProjectPinned(project.path, !project.pinned, formatMessage)}><Pin size={16} fill={project.pinned === true ? "currentColor" : "none"} /></button>
                 <button type="button" className="mc-project-icon" aria-label={t("在项目中开始新聊天")} onClick={() => newChat(project)}><SquarePen size={17} /></button>
               </div>
               {isExpanded && (

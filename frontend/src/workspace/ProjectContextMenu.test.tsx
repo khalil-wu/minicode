@@ -6,14 +6,18 @@ import { handleSessionEvent } from "../chat/session-events";
 import { markSideChatUnread, useSideChatMetaStore } from "../chat/open-side-chat";
 import type { ServerEvent } from "../protocol/events";
 import type { ConversationMeta } from "../stores/types";
+import { dispatchQueuedMessageHistory, resetQueuedMessageHistoryForTests, waitForQueuedMessageHistory } from "../composer/queued-message-undo";
 import { ProjectContextMenu } from "./ProjectContextMenu";
 
-const mocks = vi.hoisted(() => ({ send: vi.fn(), fetch: vi.fn(), confirm: vi.fn(), toast: vi.fn(), native: false, platform: undefined as string | undefined, open: vi.fn() }));
+const mocks = vi.hoisted(() => ({ send: vi.fn(), fetch: vi.fn(), confirm: vi.fn(), toast: vi.fn(), native: false, session: undefined as string | undefined, platform: undefined as string | undefined, open: vi.fn() }));
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true,
   value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 }));
 vi.mock("../protocol/ws-outbox", async load => ({ ...await load<typeof import("../protocol/ws-outbox")>(), sendClientCommandAwaitResult: mocks.send }));
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(), apiBase: () => "http://project-owner", fetchWithTimeout: mocks.fetch, authHeaders: () => ({}) }));
+vi.mock("../hooks/useWebSocket", async load => ({ ...await load<typeof import("../hooks/useWebSocket")>(),
+  getWebSocket: () => mocks.session ? { sessionId: mocks.session } : null,
+}));
 vi.mock("../desktop/runtime", () => ({
   isDesktop: () => mocks.native,
   desktop: () => mocks.native ? { openPreferredPath: mocks.open, ...(mocks.platform ? { platformInfo: { isDesktop: true, platform: mocks.platform, arch: "arm64" } } : {}) } : null,
@@ -28,7 +32,7 @@ const menu = (ids = ["owned", "legacy"], loadAllChats?: () => Promise<Conversati
     loadAllChats={loadAllChats} position={{ x: 100, y: 100 }} onClose={vi.fn()} />,
 );
 beforeEach(() => {
-  vi.clearAllMocks(); mocks.native = false; mocks.platform = undefined;
+  vi.clearAllMocks(); mocks.native = false; mocks.session = undefined; mocks.platform = undefined;
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   mocks.send.mockImplementation(async command => ({ type: "command.result", command: command.type, level: "success", message: "", data: {} }));
   mocks.confirm.mockResolvedValue(true); mocks.open.mockResolvedValue({});
@@ -48,7 +52,7 @@ beforeEach(() => {
       { id: "archived", title: "Archived A", updated_at: "today", project_id: "C:/A", workspace_root: "C:/A", archived: true, has_unread_turn: true },
     ] } as ServerEvent, { textStreamBuffer: { push: vi.fn(), flush: vi.fn(), destroy: vi.fn() }, thinkingStreamBuffer: { push: vi.fn(), flush: vi.fn(), destroy: vi.fn() } }); });
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { resetQueuedMessageHistoryForTests(); cleanup(); vi.unstubAllGlobals(); });
 
 it.each(["全部标为已读", "归档聊天"])("%s uses its caller's project group while preserving the current reader", async label => {
   expect(useAppStore.getState().conversations.find(chat => chat.id === "legacy")!.projectId).toBeNull();
@@ -184,6 +188,65 @@ it.each([false, true])("limits read updates to eight at a time and rechecks the 
   resolveFirst();
   await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(changed ? "已读状态已变更，请先查看最新结果后再重试。" : "read failed", "error"));
   expect(mocks.send).toHaveBeenCalledTimes(changed ? 8 : 10);
+});
+
+it.each([false, true])("restores a pinned project ahead of its original neighbor from index=%s", async index => {
+  mocks.session = "source";
+  const origin = { id: "work", name: "Work", appearance: null, item_keys: ["thread:before", "project:C:/A", "thread:after"] };
+  const setPin = (pinned: boolean) => useAppStore.setState(({ recentWorkspaces }) => ({
+    recentWorkspaces: recentWorkspaces.map(entry => ({ ...entry, pinned })),
+  }));
+  setPin(false);
+  const requests: unknown[] = [];
+  mocks.fetch.mockImplementation(async (url: URL, init: RequestInit) => {
+    expect(url.searchParams.get("session_id")).toBe("source");
+    if (!init.method) return Response.json({ sections: [origin] });
+    expect([url.pathname, init.method]).toEqual(["/api/thread-metadata/sections/move", "POST"]);
+    const body = JSON.parse(String(init.body));
+    requests.push(body);
+    setPin(body.section_id === "pinned");
+    return Response.json({});
+  });
+  render(<ProjectContextMenu path={project.path} chats={[]} position={{ x: 100, y: 100 }} onClose={vi.fn()}
+    sections={index ? undefined : [origin]} onNewChat={index ? vi.fn() : undefined} />);
+  fireEvent.click(screen.getByRole("menuitem", { name: "置顶项目", exact: true }));
+  const move = { kind: "project", id: project.path, section_id: "pinned" };
+  await waitFor(() => expect(requests).toEqual([move]));
+  expect(mocks.fetch).toHaveBeenCalledTimes(index ? 2 : 1);
+  const history = async (direction: "undo" | "redo") => {
+    expect(dispatchQueuedMessageHistory(direction)).toBe(true);
+    await act(async () => waitForQueuedMessageHistory());
+  };
+  await history("undo");
+  expect(requests[1]).toEqual({ ...move, section_id: "work", before_item_key: "thread:after" });
+  await history("redo");
+  expect(requests[2]).toEqual(move);
+  mocks.session = "other-window";
+  await history("undo");
+  expect(requests).toHaveLength(3);
+  expect(mocks.toast).toHaveBeenCalledWith("无法更新项目的置顶状态", "error");
+  expect(useAppStore.getState()).toMatchObject({ conversationId: "reader", workingDirectory: "C:/B", draft: "Keep this reader draft" });
+});
+
+it("keeps a failed project placement out of undo and permits a retry", async () => {
+  mocks.session = "owner";
+  const origin = { id: "work", name: "Work", appearance: null, item_keys: ["project:C:/A"] };
+  useAppStore.setState(({ recentWorkspaces }) => ({
+    recentWorkspaces: recentWorkspaces.map(entry => ({ ...entry, pinned: false })),
+  }));
+  mocks.fetch.mockResolvedValueOnce(new Response("Failure", { status: 500 })).mockResolvedValueOnce(Response.json({}));
+  const open = () => render(<ProjectContextMenu path={project.path} chats={[]} position={{ x: 100, y: 100 }}
+    onClose={vi.fn()} sections={[origin]} />);
+  const first = open();
+  fireEvent.click(screen.getByRole("menuitem", { name: "置顶项目" }));
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("无法更新项目的置顶状态", "error"));
+  expect(dispatchQueuedMessageHistory("undo")).toBe(false);
+  expect(useAppStore.getState().recentWorkspaces[0].pinned).toBe(false);
+  first.unmount();
+  open();
+  fireEvent.click(screen.getByRole("menuitem", { name: "置顶项目" }));
+  await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(2));
+  expect(JSON.parse(mocks.fetch.mock.calls[1][1].body)).toEqual({ kind: "project", id: project.path, section_id: "pinned" });
 });
 
 it("persists the project pin action and consumes its actual API receipt without changing the current workspace", async () => {

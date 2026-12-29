@@ -6,7 +6,8 @@ import { showConfirm } from "../overlays/DialogService";
 import { setConversationArchived } from "../chat/archive-conversation";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
-import { projectSourceFolders, saveProject } from "../lib/project-registry";
+import { projectSectionPlacement, setProjectPinned } from "../lib/project-pin";
+import { projectSourceFolders } from "../lib/project-registry";
 import type { ConversationMeta, SideChatThread } from "../stores/types";
 import type { SidebarSection } from "../protocol/thread-metadata";
 import { SourceNavigationNewChat } from "../components/SourceNavigationButton";
@@ -65,8 +66,8 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const state = useAppStore.getState();
   const projectKey = workspacePathComparisonKey(canonicalWorkspacePath(path));
-  const currentSection = sections.find(section => section.item_keys.some(key => key.startsWith("project:")
-    && workspacePathComparisonKey(canonicalWorkspacePath(key.slice(8))) === projectKey));
+  const placement = projectSectionPlacement(path, sections);
+  const currentSection = placement?.section;
   const project = state.recentWorkspaces.find(item => item.path === path)!;
   const sourceFolders = projectSourceFolders(project);
   const cursor = useAppStore(store => store.conversationDirectory?.projectCursors[projectKey]);
@@ -212,7 +213,7 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
     { id: pinned ? "unpin-project" : "pin-project",
       label: formatMessage({ id: pinned ? "chatgptProjectHome.unpinProject" : "chatgptProjectHome.pinProject" }),
       icon: pinned ? icons.unpin : icons.pin, ...letter("P"),
-      onClick: () => { void saveProject({ path, pinned: !pinned }).catch(reason => pushToast(String(reason), "error")); } },
+      onClick: () => setProjectPinned(path, !pinned, formatMessage, index ? undefined : placement) },
     { id: "edit-project", label: formatMessage({ id: index ? "projectsIndex.editProject" : "sidebarElectron.localProjectSettings" }),
       icon: <MenuControlSourceIcon icon="gear" />, ...letter("E"), onClick: onEdit || (() => useAppStore.setState({ projectEditTarget: path })) },
   );
