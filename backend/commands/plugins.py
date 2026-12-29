@@ -108,7 +108,7 @@ def _active_versioned_manifests(root: Path) -> list[Path]:
         try:
             from backend.plugins.store import PluginStore
 
-            records = PluginStore(root).list()
+            records = PluginStore(root).list(active_only=True)
         except Exception:
             return []
         result: list[Path] = []

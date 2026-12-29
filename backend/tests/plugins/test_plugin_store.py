@@ -101,6 +101,7 @@ def test_metadata_mismatch_is_not_runtime_loadable(
     metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
 
     assert store.list() == []
+    assert store.list(active_only=True) == []
     assert store.active("demo@trusted") is None
     report = store.reconcile()
     assert report["ok"] is False
@@ -296,6 +297,98 @@ def test_symlinked_store_version_is_fail_closed(tmp_path: Path) -> None:
     except OSError:
         pytest.skip("symlinks are unavailable in this environment")
     assert store.list() == []
+    assert store.list(active_only=True) == []
     report = store.reconcile()
     assert report["ok"] is False
     assert any("symlink" in str(error) for error in report["errors"])
+
+
+def test_runtime_discovery_reads_the_selected_record_once_and_repairs_damage(tmp_path, monkeypatch):
+    from backend.commands.plugins import _active_versioned_manifests
+
+    store = PluginStore(tmp_path / "store")
+    source = _plugin_source(tmp_path)
+    first, second = [
+        store.materialize(source, name="demo", marketplace="trusted", version=version,
+                          source=_source_descriptor(source), activate=version == "1.0.0")
+        for version in ("1.0.0", "2.0.0")
+    ]
+    paths = [record.path / ".minicode-plugin" / "plugin.json" for record in (first, second)]
+    reads = []
+    original = PluginStore._read_record
+
+    def observed(owner, path, *args, **kwargs):
+        assert owner._mutation_lock.is_locked
+        reads.append(path)
+        return original(owner, path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PluginStore, "_read_record", observed)
+        assert _active_versioned_manifests(store.root) == [paths[0]]
+        assert reads == [first.path]
+
+    assert [entry.version for entry in store.list()] == ["1.0.0", "2.0.0"]
+    store.activate(first.plugin_id, second.version)
+    assert _active_versioned_manifests(store.root) == [paths[1]]
+    (second.path / ".plugin-store.json").write_text("{}", encoding="utf-8")
+    assert _active_versioned_manifests(store.root) == [paths[0]]
+    selector = json.loads((first.path.parent / "active.json").read_text(encoding="utf-8"))
+    assert selector["version"] == first.version
+    (first.path / ".plugin-store.json").unlink()
+    assert _active_versioned_manifests(store.root) == []
+
+
+def test_active_scan_keeps_the_store_lock_and_follows_completed_switches(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from filelock import Timeout
+
+    writer = PluginStore(tmp_path / "store")
+    source = _plugin_source(tmp_path)
+    for version in ("1.0.0", "2.0.0"):
+        writer.materialize(source, name="demo", marketplace="trusted", version=version,
+                           source=_source_descriptor(source), activate=version == "1.0.0")
+
+    def read():
+        reader = PluginStore(writer.root)
+        reader._mutation_lock.timeout = 0
+        return [item.version for item in reader.list(active_only=True)]
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        assert worker.submit(read).result(timeout=5) == ["1.0.0"]
+        with writer._mutation_lock:
+            writer.activate("demo@trusted", "2.0.0")
+            with pytest.raises(Timeout):
+                worker.submit(read).result(timeout=5)
+        assert worker.submit(read).result(timeout=5) == ["2.0.0"]
+
+
+def test_active_scan_requires_the_physical_directory_name_to_match_the_selector(tmp_path):
+    store = PluginStore(tmp_path / "store")
+    source = _plugin_source(tmp_path)
+    record = store.materialize(source, name="demo", marketplace="trusted", version="V1.0.0",
+                               source=_source_descriptor(source))
+    temporary = record.path.with_name("renaming")
+    record.path.rename(temporary)
+    temporary.rename(record.path.with_name("v1.0.0"))
+
+    assert store.list() == []
+    assert store.list(active_only=True) == []
+
+
+def test_cancelled_active_scan_releases_the_store_lock(tmp_path, monkeypatch):
+    from asyncio import CancelledError
+
+    store = PluginStore(tmp_path / "store")
+    source = _plugin_source(tmp_path)
+    record = store.materialize(source, name="demo", source=_source_descriptor(source))
+
+    def interrupt(*_args, **_kwargs):
+        assert store._mutation_lock.is_locked
+        raise CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_read_record", interrupt)
+        with pytest.raises(CancelledError):
+            store.list(active_only=True)
+    assert not store._mutation_lock.is_locked
+    assert PluginStore(store.root).list(active_only=True) == [record]
