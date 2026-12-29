@@ -481,6 +481,62 @@ test("browser permission search and deep links focus each matching row without c
   expect(await policy()).toEqual(before);
 });
 
+test("website permission columns page together and restore a blocked site's preferences on restart", async ({ desktop }) => {
+  test.setTimeout(90_000);
+  const { app, page } = desktop;
+  const origin = "https://blocked.example.test";
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1360, 960));
+  await page.evaluate(async origin => {
+    await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.setSettings({
+      browserUse: { operation: "site", origin, values: { origin: "allow", download: "block" } },
+    });
+  }, origin);
+  const permissions = async (page: Page) => (await openBrowserSettings(page)).getByRole("table", { name: "网站权限" });
+  const table = await permissions(page);
+  const site = table.getByRole("row").filter({ hasText: origin });
+  const next = table.getByRole("button", { name: "下一组权限" });
+  const back = table.getByRole("button", { name: "上一组权限" });
+  const siteName = site.getByRole("rowheader");
+  await expect(table).toHaveAttribute("data-page-size", "3");
+  await table.evaluate(table => table.scrollIntoView({ block: "center", behavior: "instant" }));
+  const left = (await siteName.boundingBox())!.x;
+  await next.click();
+  await expect(next).toBeDisabled();
+  await expect.poll(() => table.evaluate(t => Math.abs(t.scrollWidth - t.clientWidth - t.scrollLeft))).toBeLessThan(1);
+  expect((await siteName.boundingBox())!.x).toBe(left);
+  const tools = site.getByRole("button", { name: /的网站工具权限/ });
+  await expect(tools).toHaveText("已启用");
+  await tools.click();
+  await page.getByRole("option", { name: "已禁用" }).click();
+  await expect(tools).toHaveText("已禁用");
+  await back.click();
+  await expect(back).toBeDisabled();
+  await expect.poll(() => table.evaluate(t => t.scrollLeft)).toBe(0);
+  await site.getByRole("button", { name: /的浏览权限/ }).click();
+  await page.getByRole("option", { name: "阻止" }).click();
+  await expect(site.getByText("—")).toHaveCount(3);
+  await expect(site.getByRole("button")).toHaveCount(2);
+
+  const restored = await desktop.restart();
+  const restoredTable = await permissions(restored);
+  const restoredSite = restoredTable.getByRole("row").filter({ hasText: origin });
+  await expect(restoredSite.getByText("—")).toHaveCount(3);
+  await restoredSite.getByRole("button", { name: /的浏览权限/ }).click();
+  await restored.getByRole("option", { name: "需要批准" }).click();
+  await expect(restoredSite.getByRole("button", { name: /的下载权限/ })).toHaveText("阻止");
+  await expect(restoredSite.getByRole("button", { name: /的网站工具权限/ })).toHaveText("已禁用");
+  const remove = restoredSite.getByRole("button", { name: /移除/ });
+  await remove.click();
+  const dialog = restored.getByRole("dialog");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(dialog).toBeHidden();
+  await remove.click();
+  await dialog.getByRole("button", { name: "移除" }).click();
+  await expect(restoredSite).toHaveCount(0);
+  expect(await restored.evaluate(async () =>
+    (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSettings({ url: "" })).browserUse.sites)).toEqual([]);
+});
+
 test("browser deep links switch between the default and local URL rows without duplicate landmarks", async ({ desktop: { page } }) => {
   const open = async (path: string) => {
     const accepted = await page.evaluate(path =>
