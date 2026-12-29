@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isolatedElectronArgs } from "../../desktop/tests/support/isolated-electron.js";
 import { runAudit } from "./audit-runtime.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -95,7 +96,8 @@ async function exercise(audit) {
   const environment = await audit.launchEnvironment(profile);
   const app = await audit.launch(() => _electron.launch({
     executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
-    args: [entry], cwd: path.join(root, "desktop"),
+    // A caller-provided profile can outlive this run and retain encrypted data.
+    args: process.argv[4] ? [entry] : isolatedElectronArgs(entry, profile), cwd: path.join(root, "desktop"),
     env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(backendPort),
       MINICODE_FRONTEND_URL: pathToFileURL(path.join(dist, "index.html")).href,
       MINICODE_DISABLE_HARDWARE_ACCELERATION: "0", NO_PROXY: "127.0.0.1,localhost,::1", no_proxy: "127.0.0.1,localhost,::1",

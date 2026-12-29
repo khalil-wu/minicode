@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isolatedElectronArgs } from "../../desktop/tests/support/isolated-electron.js";
 import { runAudit } from "./audit-runtime.mjs";
 import { auditProjectConfig } from "./audit-project-config.mjs";
 import { auditImportFlow } from "./audit-import-flow.mjs";
@@ -47,7 +48,7 @@ async function setup(audit) {
   const environment = await audit.launchEnvironment(profile, sourceHome);
   launchOptions = {
     executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
-    args: [path.join(root, "desktop/main.js")], cwd: path.join(root, "desktop"),
+    args: isolatedElectronArgs(path.join(root, "desktop/main.js"), profile), cwd: path.join(root, "desktop"),
     env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(backendPort), MINICODE_FRONTEND_URL: "",
       MINICODE_DISABLE_HARDWARE_ACCELERATION: "1", MINICODE_DISABLE_CHROMIUM_SANDBOX: "1",
       MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent-system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "absent-requirements.toml"),
