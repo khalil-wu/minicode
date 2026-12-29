@@ -43,7 +43,7 @@ function createDesktopAccessInputs({ applicationNetwork, env = process.env, cwd,
 
 // Native RPC listeners are owned by the requesting renderer lifetime. Each
 // sender gets one listener, independent from other windows and main resources.
-function registerAccessInputsIpc({ ipcMain, withMainSender, getAccessInputs }) {
+function registerAccessInputsIpc({ ipcMain, withMainSender, getAccessInputs, isLocalSender = () => false }) {
   const subscriptions = new Map();
   const channels = {
     readLocalChatGptAuth: "minicode:accessInputs:readLocalChatGptAuth",
@@ -64,6 +64,18 @@ function registerAccessInputsIpc({ ipcMain, withMainSender, getAccessInputs }) {
         return;
       }
       return inputs[method](...args);
+    }));
+  }
+  for (const method of ["readBrowserExtensionSettings", "updateBrowserExtensionSettings"]) {
+    const channel = `minicode:accessInputs:${method}`;
+    ipcMain.handle(channel, withMainSender(channel, (event, request) => {
+      const { sender, senderFrame } = event;
+      const inputs = getAccessInputs();
+      const current = () => !sender.isDestroyed() && sender.mainFrame === senderFrame
+        && getAccessInputs() === inputs && isLocalSender(event);
+      if (!inputs || !current()) return { status: "unavailable", reason: "connection" };
+      return require("./source-browser-extension-settings").requestBrowserExtensionSettings(
+        inputs, method === "updateBrowserExtensionSettings", request, current);
     }));
   }
   const unsubscribe = sender => {

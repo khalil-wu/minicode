@@ -1,3 +1,13 @@
+import type { BrowserUseSettings, BrowserUseSettingsMutation } from "../desktop/runtime";
+
+export interface BrowserExtensionSettings {
+  identity: { accountId: string; userId: string };
+  revision: string | number;
+  settings: Omit<BrowserUseSettings, "iabHistoryApprovalMode"> & {
+    extension: { history: boolean; autoApproveHistory: boolean; autoApprove: boolean; tools: boolean };
+  };
+}
+
 export type DesktopAccessReadResult<T> =
   | { status: "ready"; data: T }
   | { status: "unavailable"; reason: "connection" | "retired" | "identity" | "unsupported-auth" }
@@ -65,13 +75,17 @@ export interface DesktopWorkspaceSettings {
 }
 
 export type DesktopAccessInputSource = "account-info" | "accounts-check" | "workspace-settings";
-export type DesktopAccessInputEvent = { type: "identity" } | { type: "query"; source: DesktopAccessInputSource; accountId?: string };
+export type DesktopAccessInputEvent = { type: "identity" } | { type: "browser-settings" } | { type: "query"; source: DesktopAccessInputSource; accountId?: string };
 
 export interface DesktopAccessInputs {
   readLocalChatGptAuth(): Promise<DesktopAccessReadResult<{ expiresAtMs: number } | null>>;
   readAccountInfo(force?: boolean): Promise<DesktopAccessReadResult<DesktopAccountInfo>>;
   readAccounts(language: string, force?: boolean): Promise<DesktopAccessReadResult<DesktopAccountsCheck>>;
   readWorkspaceSettings(request: { accountId: string; profile: DesktopRequestProfile }, noCache?: boolean): Promise<DesktopAccessReadResult<DesktopWorkspaceSettings>>;
+  readBrowserExtensionSettings?(request: { language: string; force?: boolean }): Promise<DesktopAccessReadResult<BrowserExtensionSettings>>;
+  updateBrowserExtensionSettings?(request: {
+    language: string; identity: BrowserExtensionSettings["identity"]; expectedRevision: string | number; mutation: BrowserUseSettingsMutation;
+  }): Promise<DesktopAccessReadResult<BrowserExtensionSettings>>;
   publishChatGptRequestProfile(request: { accountId: string; userId: string; profile: Exclude<DesktopRequestProfile, { kind: "codex" }> }): Promise<boolean>;
   invalidate(source: DesktopAccessInputSource): Promise<void>;
   invalidateWorkspaceSettings(accountId: string): Promise<void>;

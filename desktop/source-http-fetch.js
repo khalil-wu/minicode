@@ -143,7 +143,10 @@ class HttpFetch {
       }
       if ((options.method ?? "GET") === "GET" && options.body == null) deleteHeader(headers, "Content-Type");
     }
-    return this.performDesktopFetch({ body: options.body == null ? undefined : JSON.stringify(options.body), expectedPrincipal: options.expectedPrincipal, headers, method: options.method ?? "GET", onDispatch: options.onDispatch, redirect: options.redirect, resolvedUrl: this.ensureAbsoluteUrl(path), signal: options.signal });
+    // CodexRequest.safeGet/safePatch explicitly use boolean false for
+    // extension settings. Native account reads keep their normal refresh.
+    const retry = options.retry === false ? "never" : undefined;
+    return this.performDesktopFetch({ body: options.body == null ? undefined : JSON.stringify(options.body), expectedPrincipal: options.expectedPrincipal, headers, method: options.method ?? "GET", onDispatch: options.onDispatch, redirect: options.redirect, resolvedUrl: this.ensureAbsoluteUrl(path), retry, signal: options.signal });
   }
   async performDesktopFetch({ body, cache, expectedPrincipal, headers, method, onDispatch, redirect, resolvedUrl, retry, signal, isStandaloneDecision = false }) {
     let requestSignal = signal;
