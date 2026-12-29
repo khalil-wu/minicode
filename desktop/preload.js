@@ -942,6 +942,7 @@ const runtimeConfig = {
       setBounds: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:setBounds", payload),
       navigate: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:navigate", payload),
       cloneTab: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:cloneTab", payload),
+      openLocalHtml: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:openLocalHtml", payload),
       getNavigationHistory: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:getNavigationHistory", payload),
       goToHistoryEntry: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:goToHistoryEntry", payload),
       runAction: (payload) => ipcRenderer.invoke("minicode:embeddedBrowser:runAction", payload),

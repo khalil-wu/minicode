@@ -98,7 +98,7 @@ function browserHarness(dialog = {}, options = {}) {
     require(name) {
       if (name === "node:process") return { platform: options.platform ?? process.platform };
       return name === "electron" ? { WebContentsView: View, app: { getPath: () => require("node:os").tmpdir(), getLocale: () => "en-US" }, dialog,
-        Menu: { getApplicationMenu: () => options.menu ?? null }, shell: { openPath: async value => value, showItemInFolder() {} }, session: { fromPartition: () => session } } : requireDesktop(name);
+        Menu: { getApplicationMenu: () => options.menu ?? null }, shell: { openPath: async value => value, showItemInFolder() {}, openExternal: options.openExternal }, session: { fromPartition: () => session } } : requireDesktop(name);
     },
   });
   const manager = moduleValue.exports;
@@ -666,6 +666,68 @@ for (const stage of ["proxy", "loading"]) test(`taking control retires an in-fli
   assert.deepEqual(targets, []);
   await h.manager.navigate({ ...owner, url: origin + "/typed-again" }, typed);
   assert.deepEqual(targets, [origin]);
+});
+
+test("local HTML opens only the true active document in a previously trusted workspace", async t => {
+  const { pathToFileURL } = require("node:url");
+  const security = require("../../security");
+  const root = makeTestDirectory(path.join(os.tmpdir(), "mc-local-html-"));
+  const workspace = path.join(root, "workspace");
+  fs.mkdirSync(workspace);
+  const page = path.join(workspace, "示例 #100%.HTML");
+  const other = path.join(workspace, "another.htm");
+  const text = path.join(workspace, "notes.txt");
+  const folder = path.join(workspace, "folder.html");
+  const outside = path.join(root, "other.html");
+  fs.mkdirSync(folder);
+  for (const file of [page, other, text, outside]) fs.writeFileSync(file, "fixture");
+  const previous = security.getTrustedWorkspaceRoots();
+  security.init({ initialRoots: [workspace] });
+  const opened = [];
+  const h = browserHarness({}, { openExternal: async url => { opened.push(url); } });
+  t.after(() => { h.manager.disposeAll(); security.init({ initialRoots: previous }); });
+  const owner = { id: "doc", conversation_id: "owner", window_instance_id: "fixture-window" };
+  const url = pathToFileURL(page).href + "?display=1#section";
+  const typed = { manualNavigation: true };
+  const open = (target = url, overrides = {}) => h.manager.openLocalHtml({ ...owner, url: target, ...overrides }, typed);
+  await h.manager.create({ ...owner, url }, typed);
+  assert.equal(await open(), false);
+  h.manager.activate(owner.id, owner.conversation_id, owner.window_instance_id);
+  h.manager.setBounds({ ...owner, x: 0, y: 0, width: 400, height: 400 });
+  const contents = h.views[0].webContents;
+  assert.equal(await h.manager.openLocalHtml({ ...owner, url, manualNavigation: true }), false);
+  assert.equal(await h.manager.openLocalHtml({ ...owner, url }, { ...typed, agentControl: {} }), false);
+  for (const overrides of [{ id: "other" }, { conversation_id: "other" }, { window_instance_id: "other" }]) {
+    assert.equal(await open(url, overrides), false);
+  }
+  assert.equal(await open(pathToFileURL(other).href), false);
+  assert.equal(await open(url + "-other"), false);
+  assert.equal(await open(), true);
+  assert.deepEqual(opened, [url]);
+  const stale = open();
+  contents.emit("did-start-navigation", { isMainFrame: true, url: pathToFileURL(other).href });
+  assert.equal(await stale, false);
+  await h.manager.navigate({ ...owner, url: pathToFileURL(other).href }, typed);
+  assert.equal(await open(pathToFileURL(other).href), true);
+  const rejected = [text, folder, outside, path.join(workspace, "missing.html")];
+  if (process.platform !== "win32") {
+    for (const file of [outside, text]) {
+      const alias = path.join(workspace, path.basename(file) + ".html");
+      fs.symlinkSync(file, alias);
+      rejected.push(alias);
+    }
+  }
+  for (const file of rejected) {
+    const target = pathToFileURL(file).href;
+    await h.manager.navigate({ ...owner, url: target }, typed);
+    assert.equal(await open(target), false);
+  }
+  for (const target of ["file://other-host/docs/page.html", "file:////server/share/page.html", "https://example.org/",
+    "file:///invalid%2Fsegment.htm", "about:blank", "not a URL"]) {
+    contents.url = target;
+    assert.equal(await open(target), false);
+  }
+  assert.deepEqual(opened, [url, pathToFileURL(other).href]);
 });
 
 test("manual mode preserves URL, owner and window admission instead of trusting payload authority", async () => {

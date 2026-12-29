@@ -2181,6 +2181,7 @@ export interface MiniCodeDesktop {
     cloneTab(payload: { id: string; conversationId: string; navigation: "back" | "forward"; active: boolean }): Promise<boolean>;
     getNavigationHistory(payload: { id: string; conversationId: string; direction: "back" | "forward" }): Promise<BrowserNavigationItem[]>;
     goToHistoryEntry(payload: { id: string; conversationId: string; entryId: string }): Promise<boolean>;
+    openLocalHtml(payload: { id: string; conversationId: string; url: string }): Promise<boolean>;
     runAction(payload: { id: string; conversationId: string; action: "back" | "forward" | "reload" | "stop" | "focus"; ignoreCache?: boolean }): Promise<boolean>;
     inspect(payload: { id: string; conversationId: string; kind: "console" | "network" | "element" | "region" }): Promise<EmbeddedBrowserInspectionResult>;
     getSettings(payload: { url: string }): Promise<EmbeddedBrowserSettings>;
@@ -2925,6 +2926,8 @@ export const embeddedBrowserGetNavigationHistory = (conversationId: string, id: 
   desktop()?.embeddedBrowser.getNavigationHistory({ id, conversationId, direction }) ?? Promise.resolve([]);
 export const embeddedBrowserGoToHistoryEntry = (conversationId: string, id: string, entryId: string) =>
   desktop()?.embeddedBrowser.goToHistoryEntry({ id, conversationId, entryId }) ?? Promise.resolve(false);
+export const embeddedBrowserOpenLocalHtml = (conversationId: string, id: string, url: string): Promise<boolean> =>
+  desktop()?.embeddedBrowser.openLocalHtml?.({ id, conversationId, url }) ?? Promise.resolve(false);
 export const embeddedBrowserRunAction = (
   conversationId: string,
   id: string,
