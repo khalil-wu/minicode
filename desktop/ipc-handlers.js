@@ -2681,18 +2681,22 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:embeddedBrowser:downloads", withMainSender("minicode:embeddedBrowser:downloads", () => embeddedBrowser.listDownloads()));
   ipcMain.handle("minicode:embeddedBrowser:downloadAction", withMainSender("minicode:embeddedBrowser:downloadAction", (_event, payload) => embeddedBrowser.runDownloadAction(payload)));
   ipcMain.handle("minicode:embeddedBrowser:inspect", withMainSender("minicode:embeddedBrowser:inspect", async (_event, payload) => {
-    const action = payload?.kind === "network"
-      ? "get_network_logs"
-      : payload?.kind === "element"
-        ? "pick_element"
-        : payload?.kind === "region"
-          ? "pick_region"
-        : "get_console_logs";
+    let action = "get_console_logs";
+    switch (payload?.kind) {
+      case "network": action = "get_network_logs"; break;
+      case "element": action = "pick_element"; break;
+      case "region": action = "pick_region"; break;
+      case "annotation": action = "pick_annotation"; break;
+      case "cancel-annotation": action = "cancel_annotation"; break;
+    }
     return embeddedBrowser?.executeControlCommand({
       action,
       target_id: payload?.id,
       conversation_id: payload?.conversationId || payload?.conversation_id,
       window_instance_id: getWindowInstanceId(_event),
+    }, {
+      annotationRequestId: payload?.annotation?.requestId,
+      expectedUrl: payload?.annotation?.expectedUrl,
     }) ?? { ok: false, value: [] };
   }));
   ipcMain.handle("minicode:embeddedBrowser:getSettings", withMainSender("minicode:embeddedBrowser:getSettings", (_event, payload) => {
