@@ -8,7 +8,7 @@ import {
 } from "../desktop/runtime";
 import { useI18n } from "../i18n";
 import { AppearanceDisclosureRight } from "../lib/appearance-disclosure-source-icons";
-import { clearBrowserData } from "../lib/browser-data";
+import { clearBrowserData, useBrowserDataClearing } from "../lib/browser-data";
 import { isBrowserProfileImportAllowed } from "../lib/browser-profile-import";
 import { RefreshCw } from "../lib/codex-source-icons";
 import { allowDebugMenu } from "../lib/desktop-debug";
@@ -134,7 +134,9 @@ export function BrowserOptionsMenu({
   const [showImport, setShowImport] = useState(false);
   const [settings, setSettings] = useState<Pick<EmbeddedBrowserSettingsSnapshot, "browserEnabled" | "deviceToolbarAlwaysOnNewTabs">>();
   const alwaysShowDeviceToolbar = Boolean(settings?.deviceToolbarAlwaysOnNewTabs);
-  const browserEnabled = settings?.browserEnabled !== false;
+  // ic6w.H excludes settings destinations while the host capability is loading.
+  const browserEnabled = settings?.browserEnabled === true;
+  const clearing = useBrowserDataClearing();
   const [localBookmarksBarMode, setLocalBookmarksBarMode] = useState<BookmarksBarVisibility>(() => bookmarksBarModeProp ?? loadBookmarksBarVisibility());
   const activeBookmarksBarMode = bookmarksBarModeProp ?? localBookmarksBarMode;
   useEffect(() => bookmarksBarModeProp === undefined
@@ -157,8 +159,8 @@ export function BrowserOptionsMenu({
     });
     void Promise.resolve(embeddedBrowserGetSettings("")).then(next => {
       if (active && !receivedSettings) setSettings(next);
-    }).catch(error => {
-      if (active && !receivedSettings) pushToast(String(error), "error");
+    }).catch(() => {
+      if (active && !receivedSettings) pushToast(formatMessage({ id: "settings.browserUse.config.loadError" }), "error");
     });
     void isBrowserProfileImportAllowed().then(allowed => { if (active) setShowImport(allowed); });
     return () => { active = false; stop?.(); };
@@ -168,9 +170,11 @@ export function BrowserOptionsMenu({
       .catch(() => pushToast(formatMessage({ id: "thread.browser.deviceToolbarPreferenceError" }), "error"));
   };
   const clearData = (type?: BrowserDataType) => {
-    void clearBrowserData(type).catch(error => {
-      console.error("[browser-data] clear_failed", error);
-      pushToast(t("无法清除浏览数据"), "error");
+    void clearBrowserData(type).catch(() => {
+      const id = type === "cookies" ? "settings.browserUse.browser.clearCookiesError"
+        : type === "downloads" ? "settings.browserUse.browser.clearDownloadsError"
+        : type === "cache" ? "settings.browserUse.browser.clearCacheError" : "settings.browserUse.clearBrowsingData.error";
+      pushToast(formatMessage({ id }), "error");
     });
   };
   const command = (action: "print" | "copy-screenshot") => {
@@ -245,10 +249,10 @@ export function BrowserOptionsMenu({
   const api = desktop()?.embeddedBrowser;
   if (api?.clearBrowsingData) {
     const label = formatMessage({ id: "thread.browser.clearBrowsingData" });
-    destinations.push(api.getBrowsingDataSummary ? { label, onClick: () => clearData() } : { label, submenu: [
-      { label: formatMessage({ id: "thread.browser.clearCookies" }), onClick: () => clearData("cookies") },
-      { label: formatMessage({ id: "thread.browser.clearCache" }), onClick: () => clearData("cache") },
-      { label: formatMessage({ id: "settings.browserUse.browser.clearDownloads" }), danger: true, onClick: () => clearData("downloads") },
+    destinations.push(api.getBrowsingDataSummary ? { label, disabled: clearing, onClick: () => clearData() } : { label, disabled: clearing, submenu: [
+      { label: formatMessage({ id: "thread.browser.clearCookies" }), disabled: clearing, onClick: () => clearData("cookies") },
+      { label: formatMessage({ id: "thread.browser.clearCache" }), disabled: clearing, onClick: () => clearData("cache") },
+      { label: formatMessage({ id: "settings.browserUse.browser.clearDownloads" }), disabled: clearing, danger: true, onClick: () => clearData("downloads") },
     ] });
   }
 

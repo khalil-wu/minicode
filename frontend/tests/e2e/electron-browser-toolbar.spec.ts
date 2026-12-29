@@ -462,8 +462,37 @@ test("settings destinations return to the active page and clearing only history 
     await page.keyboard.press("Escape");
     await expect(general).toBeHidden();
     const dialog = page.getByRole("dialog", { name: "清除浏览数据" });
-    await options(page, "清除浏览数据");
+    // Hold only the fixture session's cache size read. The real settings summary
+    // and clear dialog must remain single even after the menu unmounts.
+    const cache = await app.evaluateHandle(({ webContents }, url) => {
+      const session = webContents.getAllWebContents().find(view => view.getURL() === url)!.session;
+      const read = session.getCacheSize;
+      let release!: () => void;
+      const waiting = new Promise<void>(resolve => { release = resolve; });
+      let count = 0;
+      session.getCacheSize = async () => {
+        count++;
+        await waiting;
+        return read.call(session);
+      };
+      return { count: () => count, release() { session.getCacheSize = read; release(); } };
+    }, guest.url());
+    try {
+      await options(page, "清除浏览数据");
+      await expect.poll(() => cache.evaluate(gate => gate.count())).toBe(1);
+      await button(page, "浏览器选项").click();
+      const clear = page.getByRole("menuitem", { name: "清除浏览数据" });
+      await expect(clear).toBeDisabled();
+      await expect(dialog).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(clear).toBeHidden();
+      expect(await cache.evaluate(gate => gate.count())).toBe(1);
+    } finally {
+      await cache.evaluate(gate => gate.release());
+      await cache.dispose();
+    }
     await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveCount(1);
     await expect(dialog.getByRole("checkbox")).toHaveCount(6);
     await expect(dialog.getByRole("checkbox", { name: /自动填充表单数据/ })).toBeDisabled();
     const remove = dialog.getByRole("button", { name: "删除数据" });
