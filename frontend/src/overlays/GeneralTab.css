@@ -9,14 +9,6 @@
   border-radius: 16px;
 }
 
-.settings-general-groups,
-.settings-send-shortcut-menu,
-.settings-speed-menu,
-.settings-shortcut-external-menu,
-.settings-notification-menu {
-  --general-select-hover: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
-}
-
 /* 49173 R60d.v → mIrB.$ → CcBj.C, outline toolbar. Bordered feedback
    applies on press in Electron and on hover in the browser. */
 .settings-general-groups .settings-select .mc-select-trigger,
@@ -44,13 +36,11 @@
   box-shadow: 0 0 0 2px var(--codex-ring-secondary);
 }
 
-/* MrQ5.Content uses m-px at the end edge and a 5px visible gap (Lhpx.ot).
-   webview.asar v26.1218.51550: c1686baad7bb.css@92936,102504,256880,38154 paints a
-   single .5px ring (inset in dark mode) plus --shadow-xl. */
+/* 49173 G6yb.m.Content → p2IL uses surface-elevated-secondary/90,
+   a single .5px ring (inset in dark mode) and --shadow-xl. */
 .mc-select-popover:is(.settings-send-shortcut-menu, .settings-speed-menu, .settings-shortcut-external-menu, .settings-notification-menu)[data-settings-select="true"] {
-  --codex-background-secondary-soft-alpha: var(--general-select-hover);
-  --menu-surface: var(--codex-base-surface);
-  --settings-menu-ring: 0 0 0 .5px color-mix(in oklab, var(--codex-base-ink) 8%, transparent);
+  --menu-surface: var(--codex-surface-elevated-secondary);
+  --settings-menu-ring: 0 0 0 .5px var(--codex-border-default);
   --settings-menu-shadow: var(--settings-menu-ring), 0 8px 16px -4px rgb(0 0 0 / 12%);
   margin-inline-start: -1px;
   padding: 6px;
@@ -108,7 +98,7 @@
 }
 
 .settings-follow-up-buttons > button:hover:not(:disabled) {
-  background: var(--general-select-hover);
+  background: var(--codex-background-secondary-ghost-hover);
 }
 
 .settings-follow-up-buttons > button[aria-pressed="true"] {
