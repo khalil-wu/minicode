@@ -956,7 +956,8 @@ html[data-theme="dark"] .workbench-empty-state {
   corner-shape: round;
 }
 
-.mc-sidebar-section-body { overflow: hidden; }
+.mc-sidebar-section-body > div { display: grid; overflow: hidden; }
+.mc-sidebar-section-body > div > div { min-width: 0; min-height: 0; }
 .mc-sidebar-section-list { display: flex; flex-direction: column; gap: 1px; padding-top: 4px; }
 
 @media (hover: none) {
