@@ -151,6 +151,25 @@ it("renders the committed download directory and saves the native download promp
   expect(screen.getByRole("switch", { name: "下载前询问保存位置" }).getAttribute("aria-checked")).toBe("false");
 });
 
+it("shows the pending spinner only on the chooser and preserves the source anchors", async () => {
+  let finish!: (value: string) => void;
+  pickDirectory.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  update.mockResolvedValue(embeddedBrowserSettings({ downloadDirectory: "/Volumes/D/Downloads" }));
+  render(<BrowserIntegrationTab />);
+  const change = await screen.findByRole("button", { name: "更改" });
+  expect(change.closest("[data-settings-search-entry]")?.id).toBe("browser-download-location");
+  fireEvent.click(change);
+  expect(change.getAttribute("aria-busy")).toBe("true");
+  expect(change.querySelector("[data-loading-indicator]")).toBeTruthy();
+  expect(change).toHaveProperty("disabled", true);
+  expect(screen.getByRole("switch", { name: "下载前询问保存位置" })).toHaveProperty("disabled", false);
+  expect(update).not.toHaveBeenCalled();
+  await act(async () => finish("/Volumes/D/Downloads"));
+  expect(screen.getByText("/Volumes/D/Downloads")).toBeTruthy();
+  expect(change.hasAttribute("aria-busy")).toBe(false);
+  expect(change.querySelector("[data-loading-indicator]")).toBeNull();
+});
+
 it.each([null, ""])("preserves the download folder when the native picker cancels with %j", async result => {
   settings.mockResolvedValue(embeddedBrowserSettings({ downloadDirectory: "/Volumes/D/Downloads" }));
   pickDirectory.mockResolvedValueOnce(result);
@@ -474,19 +493,19 @@ it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW: shows localized action errors for downlo
     const view = render(<LanguageProvider locale="zh-CN"><BrowserIntegrationTab /></LanguageProvider>);
     const resetButton = await screen.findByRole("button", { name: "重置" });
     fireEvent.click(resetButton);
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("无法重置下载文件夹。"));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("无法重置下载文件夹"));
     expect(screen.getByRole("alert").textContent).not.toMatch(/EISDIR|browser-settings\.json|Error:/);
 
     fireEvent.click(screen.getByRole("switch", { name: "下载前询问保存位置" }));
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("无法保存下载询问偏好。"));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("无法保存下载提示偏好设置"));
 
     view.rerender(<LanguageProvider locale="en-US"><BrowserIntegrationTab /></LanguageProvider>);
     fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Unable to reset the downloads folder."));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Unable to reset the downloads folder"));
     expect(screen.getByRole("alert").textContent).not.toMatch(/EISDIR|browser-settings\.json|Error:/);
 
-    fireEvent.click(screen.getByRole("switch", { name: "Ask where to save each file before downloading" }));
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Unable to save the download prompt preference."));
+    fireEvent.click(screen.getByRole("switch", { name: "Ask where to save downloads" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Unable to save the download prompt preference"));
     expect(errorSpy).toHaveBeenCalled();
   } finally {
     errorSpy.mockRestore();

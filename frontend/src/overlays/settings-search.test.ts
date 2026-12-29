@@ -179,6 +179,11 @@ describe("Native Settings search destinations", () => {
     expect(browser.find(entry => entry.title === "显示完整 URL")?.description).toBe("在地址栏中显示路径、查询参数和片段");
     expect(browser.find(entry => entry.title === "浏览数据")?.description).toBe("清除应用内浏览器中的浏览历史记录、网站数据、缓存和下载历史记录");
     expect(browser.find(entry => entry.title === "浏览历史记录")?.description).toBe("查看和管理在内置浏览器中访问过的页面");
+    expect(browser.find(entry => entry.title === "下载位置")).toMatchObject({
+      description: "系统下载文件夹", settingId: "browser-download-location",
+    });
+    expect(browser.find(entry => entry.title === "下载前询问保存位置")?.settingId).toBe("browser-prompt-for-download-location");
+    expect(browser.find(entry => entry.title === "下载历史记录")?.settingId).toBe("browser-download-history");
     expect(browser.find(entry => entry.title === "批注截图")?.description).toBe("截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量");
 
     const voice = catalog.filter(entry => entry.tab === "voice");

@@ -2,7 +2,7 @@ import { useI18n } from "../i18n";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight } from "../lib/icons";
 import { desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type DesktopPreferencesPatch, type EmbeddedBrowserSettings, type EmbeddedBrowserSettingsPatch } from "../desktop/runtime";
-import { pushToast } from "./ToastContainer";
+import { pushToast, ToastLoadingIndicator } from "./ToastContainer";
 import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
@@ -60,6 +60,7 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
   const [browserSettings, setBrowserSettings] = useState<EmbeddedBrowserSettings>();
   const [browserError, setBrowserError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [choosingDirectory, setChoosingDirectory] = useState(false);
   const [bookmarksBarVisibility, setBookmarksBarVisibility] = useState<BookmarksBarVisibility>(() => loadBookmarksBarVisibility());
   const settingsRevision = useRef(0);
   useEffect(() => {
@@ -89,9 +90,9 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
   tRef.current = t;
   const formatBrowserSettingsSaveError = (patch: EmbeddedBrowserSettingsPatch): string => {
     if ("downloadDirectory" in patch) {
-      return patch.downloadDirectory === null ? t("无法重置下载文件夹。") : t("无法更改下载文件夹");
+      return formatMessage({ id: patch.downloadDirectory === null ? "settings.browserUse.downloads.location.resetError" : "settings.browserUse.downloads.location.changeError" });
     }
-    if ("promptForDownloadLocation" in patch) return t("无法保存下载询问偏好。");
+    if ("promptForDownloadLocation" in patch) return formatMessage({ id: "settings.browserUse.downloads.prompt.saveError" });
     return t("无法保存浏览器设置。");
   };
   const formatPreferenceSaveError = (patch: DesktopPreferencesPatch): string => {
@@ -140,7 +141,8 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
     });
   };
   const chooseDownloadDirectory = async () => {
-    setSaving(true); setBrowserError("");
+    setChoosingDirectory(true);
+    setBrowserError("");
     try {
       const directory = await desktop()!.pickDirectory();
       // The desktop directory picker returns an empty string on cancel.
@@ -152,7 +154,7 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
       setBrowserError(message);
       pushToast(message, "error");
     }
-    finally { setSaving(false); }
+    finally { setChoosingDirectory(false); }
   };
   if (bookmarksOpen) {
     return (
@@ -232,12 +234,80 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
       {([["passwords", "密码管理器", "添加、删除和编辑已保存的密码"], ["contacts", "联系信息", "添加、删除和编辑已保存的地址、电话号码及电子邮箱"]] as const).map(([section, title, description]) => <div className="settings-row" key={section}><div className="settings-row-copy"><div className="settings-row-title">{t(title)}</div><div className="settings-row-description">{t(description)}</div></div><button type="button" className="settings-action-button" aria-label={t("管理{title}", { title: t(title) })} onClick={() => setSection(section)}>{t("管理")}</button></div>)}
     </div></section>}
     {isDesktop() && (browserSettings?.extensions.enabled || typeof desktop()?.embeddedBrowser?.listExtensions === "function") && <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("扩展程序")}</h3><div className="settings-card"><div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("扩展程序管理器")}</div><div className="settings-row-description">{t("安装、移除和配置浏览器扩展程序")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理扩展程序")} onClick={() => setSection("extensions")}>{t("管理")}</button></div></div></section>}
-    {isDesktop() && <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("下载")}</h3><div className="settings-card">
-      {browserSettings && <>
-        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("位置")}</div><div className="settings-row-description">{browserSettings.downloadDirectory ? <span className="settings-path-description">{browserSettings.downloadDirectory}</span> : t("系统下载文件夹")}</div></div><div className="settings-row-control"><button type="button" className="settings-action-button" disabled={saving} onClick={() => void chooseDownloadDirectory()}>{t("更改")}</button>{browserSettings.downloadDirectory != null && <button type="button" className="settings-action-button" disabled={saving} onClick={() => updateBrowserSettings({ downloadDirectory: null })}>{t("重置")}</button>}</div></div>
-        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("下载前询问保存位置")}</div><div className="settings-row-description">{t("对在内置浏览器中发起的下载显示保存对话框")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("下载前询问保存位置")} aria-checked={browserSettings.promptForDownloadLocation} data-active={browserSettings.promptForDownloadLocation} disabled={saving} onClick={() => updateBrowserSettings({ promptForDownloadLocation: !browserSettings.promptForDownloadLocation })}><span /></button></div>
-      </>}
-      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("下载历史记录")}</div><div className="settings-row-description">{t("查看和管理从内置浏览器下载的文件")}</div></div><button type="button" className="settings-action-button" aria-label={formatMessage({ id: "settings.browserUse.downloads.history.manageAriaLabel" })} onClick={() => setSection("downloads")}>{t("管理")}</button></div></div></section>}
+    {/* 49173 webview.asar 560234.CBcf.te, entries from gKLv.a. */}
+    {isDesktop() && <section className="settings-group settings-browser-group settings-browser-downloads">
+      <h3 className="settings-group-title">{formatMessage({ id: "settings.browserUse.downloads.title" })}</h3>
+      <div className="settings-card">
+        {browserSettings && <>
+          <div id="browser-download-location" data-settings-search-entry="" tabIndex={-1} className="settings-row">
+            <div className="settings-row-copy">
+              <div className="settings-row-title">{formatMessage({ id: "settings.browserUse.downloads.location.downloadLocation" })}</div>
+              <div className="settings-row-description">
+                {browserSettings.downloadDirectory
+                  ? <span className="settings-browser-download-path">{browserSettings.downloadDirectory}</span>
+                  : formatMessage({ id: "settings.browserUse.downloads.location.system" })}
+              </div>
+            </div>
+            <div className="settings-row-control">
+              <button
+                type="button"
+                className="settings-action-button"
+                disabled={choosingDirectory || saving}
+                aria-busy={choosingDirectory || undefined}
+                onClick={() => void chooseDownloadDirectory()}
+              >
+                {choosingDirectory && <ToastLoadingIndicator size={12} />}
+                {formatMessage({ id: "settings.browserUse.downloads.location.change" })}
+              </button>
+              {browserSettings.downloadDirectory && (
+                <button
+                  type="button"
+                  className="settings-action-button settings-browser-download-reset"
+                  disabled={saving}
+                  onClick={() => updateBrowserSettings({ downloadDirectory: null })}
+                >
+                  {formatMessage({ id: "settings.browserUse.downloads.location.reset" })}
+                </button>
+              )}
+            </div>
+          </div>
+          <div id="browser-prompt-for-download-location" data-settings-search-entry="" tabIndex={-1} className="settings-row">
+            <div className="settings-row-copy">
+              <div className="settings-row-title">{formatMessage({ id: "settings.browserUse.downloads.prompt.label" })}</div>
+              <div className="settings-row-description">{formatMessage({ id: "settings.browserUse.downloads.prompt.description" })}</div>
+            </div>
+            <div className="settings-row-control">
+              <button
+                type="button"
+                className="settings-toggle"
+                role="switch"
+                aria-label={formatMessage({ id: "settings.browserUse.downloads.prompt.label" })}
+                aria-checked={browserSettings.promptForDownloadLocation}
+                data-active={browserSettings.promptForDownloadLocation}
+                disabled={saving}
+                onClick={() => updateBrowserSettings({ promptForDownloadLocation: !browserSettings.promptForDownloadLocation })}
+              ><span /></button>
+            </div>
+          </div>
+        </>}
+        <div id="browser-download-history" data-settings-search-entry="" tabIndex={-1} className="settings-row">
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{formatMessage({ id: "settings.browserUse.downloads.history.label" })}</div>
+            <div className="settings-row-description">{formatMessage({ id: "settings.browserUse.downloads.history.description" })}</div>
+          </div>
+          <div className="settings-row-control">
+            <button
+              type="button"
+              className="settings-action-button"
+              aria-label={formatMessage({ id: "settings.browserUse.downloads.history.manageAriaLabel" })}
+              onClick={() => setSection("downloads")}
+            >
+              {formatMessage({ id: "settings.browserUse.downloads.history.manage" })}
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>}
     {isDesktop() && browserSettings && <BrowserUsePermissions settings={browserSettings.browserUse} active={active} saving={saving} onChange={mutation => saveBrowserSettings({ browserUse: mutation })} onManageSites={() => setSection("sites")} />}
     {active && importOpen && <BrowserProfileImportDialog onClose={() => setImportOpen(false)} />}
   </div>;

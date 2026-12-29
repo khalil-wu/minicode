@@ -56,3 +56,26 @@ test("download folder survives a cancelled picker and restart, then resets indep
   await expect(restored.getByRole("button", { name: "重置", exact: true })).toHaveCount(0);
   await expect.poll(loadSettings).toMatchObject({ downloadDirectory: null, promptForDownloadLocation: true });
 });
+
+test("browser settings search reveals and focuses the matching download row", async ({ desktop: { page } }) => {
+  await page.keyboard.press("ControlOrMeta+,");
+  const sidebar = page.locator(".settings-workspace-sidebar");
+  for (const [input, anchor] of [
+    ["下载位置", "browser-download-location"],
+    ["下载前询问保存位置", "browser-prompt-for-download-location"],
+    ["下载历史记录", "browser-download-history"],
+  ]) {
+    await sidebar.getByRole("searchbox").fill(input);
+    await sidebar.locator(".settings-search-result").filter({ hasText: input }).first().click();
+    const target = page.locator("#" + anchor);
+    await expect(target).toBeFocused();
+    await expect(target).toBeInViewport();
+  }
+  await page.keyboard.press("Tab");
+  const manage = page.getByRole("button", { name: "管理下载历史记录" });
+  await expect(manage).toBeFocused();
+  await manage.press("Enter");
+  await expect(page.locator(".settings-browser-download-history")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(manage).toBeVisible();
+});
