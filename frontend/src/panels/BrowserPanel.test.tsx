@@ -3140,6 +3140,50 @@ describe("BrowserPanel", () => {
     toastSpy.mockRestore();
   });
 
+  it("clears a displayed occlusion frame on same-URL reload even if the next frame fails", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(16, 88, 398, 652));
+    const active = { ...page("same-url", "Preview", "https://example.com/preview", true), navigationGeneration: 1 };
+    runtimeMocks.list.mockResolvedValueOnce([active]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: active.title });
+    const dialog = render(<div role="dialog" aria-modal="true">Menu</div>);
+    await loadOccludedSnapshot();
+    const visibleFrame = () => document.querySelector(".mc-browser-occluded-snapshot");
+    act(() => emitNative({ ...active, title: "New title" }));
+    expect(visibleFrame()).not.toBeNull();
+    expect(runtimeMocks.capture).toHaveBeenCalledOnce();
+    const next = pending<Awaited<ReturnType<typeof runtimeMocks.capture>>>();
+    runtimeMocks.capture.mockImplementationOnce(() => next.promise);
+    act(() => emitNative({ ...active, navigationGeneration: 2 }));
+    expect(visibleFrame()).toBeNull();
+    await waitFor(() => expect(runtimeMocks.capture).toHaveBeenCalledTimes(2));
+    await act(async () => next.reject(new Error("UnknownVizError")));
+    expect(visibleFrame()).toBeNull();
+    dialog.unmount();
+  });
+
+  it("never asks a detached guest for another frame while the same menu covers its reload", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(16, 88, 398, 652));
+    const active = { ...page("detached-reload", "Preview", "https://example.com/", true), navigationGeneration: 1 };
+    runtimeMocks.list.mockResolvedValueOnce([active]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: active.title });
+    const dialog = render(<div role="dialog" aria-modal="true">Menu</div>);
+    await loadOccludedSnapshot();
+    for (const loading of [true, false]) {
+      act(() => emitNative({ ...active, navigationGeneration: 2, sessionState: "live-detached", loading }));
+      fireEvent(window, new Event("resize"));
+      expect(document.querySelector(".mc-browser-occluded-snapshot")).toBeNull();
+      expect(runtimeMocks.capture).toHaveBeenCalledOnce();
+    }
+    dialog.unmount();
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ width: 398, height: 652 })));
+    const reopened = render(<div role="dialog" aria-modal="true">Menu</div>);
+    await loadOccludedSnapshot();
+    expect(runtimeMocks.capture).toHaveBeenCalledTimes(2);
+    reopened.unmount();
+  });
+
   it("discards late occlusion snapshots after the tab navigates or ownership changes", async () => {
     const toastSpy = vi.spyOn(toastModule, "pushToast");
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(700, 150, 300, 600));

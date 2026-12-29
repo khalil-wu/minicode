@@ -667,6 +667,12 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-MISLEADING-TOAST: capture keeps guards intact
   assert.equal(annShot.url, "https://preview.example/app");
   assert.equal(annShot.data, Buffer.from("png-full").toString("base64"));
 
+  // Reloading the same URL must still invalidate any displayed screenshot.
+  const generation = manager.listTargets("owner-a", "win-capture")[0].navigationGeneration;
+  assert.equal(typeof generation, "number");
+  capturedView.webContents.emit("did-start-navigation", { isMainFrame: true });
+  assert.equal(manager.listTargets("owner-a", "win-capture")[0].navigationGeneration, generation + 1);
+
   // 2) Pre-capture URL mismatch separates occlusion wording from annotation prompt.
   await assert.rejects(
     () => manager.capture({
