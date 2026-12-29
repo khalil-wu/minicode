@@ -1,17 +1,18 @@
 Source browser bookmark model
 
-source-browser-bookmark-model.js contains the verbatim P4, P5, P6 and P8
-functions/classes from the installed Codex Desktop application archive:
+Codex Desktop 26.1218.102019, build 49173 for macOS arm64, production channel
+  ChatGPT.app/Contents/Resources/app.asar
+  .vite/build/early-bootstrap-601-25fd1694ab86a9a9.js
+  Asset SHA256 3c6927fe60df622ad1a16e7371abdaf7e4f58f36d91157ca4d8090164c52fdc6
+  UTF-8 byte range [1505792, 1511921)
+  Excerpt SHA256 b6e10da936803a459996992356f9b197fe6547f68c991da7c5a21f83590f4a37
 
-  /Applications/ChatGPT.app/Contents/Resources/app.asar
-  .vite/build/early-bootstrap-916-3539fd2a37f1bebe.js
-  Asset SHA256: 315d06c7a77bd4adee6d2c04041650e051449a239bd7bb04624a1dda36f26db2
-  UTF-8 byte range: [1189168, 1194080)
-  Excerpt SHA256: f45b0f461b3b7e9d0fc6bba376ca5f050e8f9b7272a020bd8d96dc91e82ba0bc
-
-The original declarations are retained. Only a CommonJS export is appended.
-The excerpt has no inline license declaration. This notice records provenance;
-it does not grant a license to the original source.
+source-browser-bookmark-model.js retains EK, EJ, EX, EQ, EY, EZ, E0 and E1
+verbatim. The wrapper supplies the HTTP(S) predicate from early-bootstrap.js
+module 8409 and the existing CommonJS exports. The bookmark editor adapts
+webview.asar webview/assets/async/764860.4f73ddce71.js to the same IPC bridge.
+The excerpt carries no inline license declaration. This notice records its
+origin and grants no license to the original source.
 
 browser-bookmarks.js adapts the existing MiniCode bookmark file to the native
 getTree/create/update/move/remove operations consumed by this source model.

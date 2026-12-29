@@ -1798,11 +1798,12 @@ it("DESK-018: the source bookmark UI and legacy import/clear helpers persist thr
     fireEvent.click(screen.getByRole("button", { name: "管理 Original Docs" }));
     fireEvent.change(screen.getByLabelText("名称"), { target: { value: "Edited Docs Title" } });
     fireEvent.click(screen.getByRole("button", { name: "保存对书签所做的更改" }));
-    await waitFor(() => expect(bookmarksApi.bookmarkAction).toHaveBeenCalledWith({ type: "update", id: originalBookmark.id, title: "Edited Docs Title", folderId: workFolderId }));
+    await waitFor(() => expect(bookmarksApi.bookmarkAction).toHaveBeenCalledWith({ type: "update", id: originalBookmark.id, title: "Edited Docs Title", expectedUrl: originalBookmark.url }));
     expect(await screen.findByRole("link", { name: "Edited Docs Title" })).toBeTruthy();
     await syncDesktopBrowserBookmarks();
     expect(JSON.parse(nodeFs.readFileSync(file, "utf8")).version).toBe(2);
     native.init(file);
+    expect(native.getLibrary().bookmarks[0].folderId).toBe(workFolderId);
     expect(native.list().map(item => item.title)).toContain("Edited Docs Title");
     expect((await importDesktopBrowserBookmarks([{ title: "Imported Guide", url: "https://guide.example.com/", folder: "Ref" }]))?.imported).toBe(1);
     fireEvent.change(screen.getByRole("textbox", { name: "搜索书签" }), { target: { value: "Imported Guide" } });
@@ -1814,7 +1815,7 @@ it("DESK-018: the source bookmark UI and legacy import/clear helpers persist thr
     expect(await syncDesktopBrowserBookmarks()).toEqual([]);
     native.init(file);
     expect(native.list()).toEqual([]);
-    expect(bookmarksApi.bookmarkAction).toHaveBeenCalledWith({ type: "update", id: originalBookmark.id, title: "Edited Docs Title", folderId: workFolderId });
+    expect(bookmarksApi.bookmarkAction).toHaveBeenCalledWith({ type: "update", id: originalBookmark.id, title: "Edited Docs Title", expectedUrl: originalBookmark.url });
   } finally {
     cleanup();
     bookmarksStore.adapter = null;

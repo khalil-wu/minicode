@@ -10,14 +10,10 @@ import {
   browserBookmarkLibraryAction, browserBookmarkLibraryGet, onDesktopBrowserBookmarkLibraryChanged,
   type BrowserBookmarkLibrary, type BrowserBookmarkLibraryAction, type BrowserBookmarkTreeNode,
 } from "../desktop/runtime";
-import { BookmarkEditor, BookmarkFolderEditor, BookmarkPopover } from "./BrowserBookmarkForms";
+import { bookmarkUrl, BookmarkEditor, BookmarkFolderEditor, BookmarkPopover } from "./BrowserBookmarkForms";
 import { BookmarkDragProvider, BookmarkDragRow, BookmarkDropFolder } from "./BrowserBookmarkDrag";
 import "./BrowserBookmarksSettings.css";
 
-// Original pWYp.eD: only navigable web URLs become anchors.
-function bookmarkUrl(value: string) {
-  try { const url = new URL(value); return url.protocol === "http:" || url.protocol === "https:" ? url.href : null; } catch { return null; }
-}
 export function bookmarkNodeMap(tree: BrowserBookmarkTreeNode[]) {
   const nodes = new Map<string, BrowserBookmarkTreeNode>();
   const visit = (node: BrowserBookmarkTreeNode) => { nodes.set(node.id, node); node.children?.forEach(visit); };
@@ -132,8 +128,9 @@ export function BrowserBookmarksSettings({ active = true, onBack }: { active?: b
     </BookmarkDragProvider>
     {popover && library && <BookmarkPopover anchor={popover.anchor} pending={pending} onClose={() => setPopover(null)} restoreFocus={restoreFocus}>
       {popover.id === "new" ? <><div className="bookmark-popover-title">{text("New folder", "新建文件夹")}</div><BookmarkFolderEditor folder={null} available={!pending} defaultFolderChildrenEditable={library.defaultFolderChildrenEditable} onAction={action} onSaved={entry => { setPopover(null); browse(entry.id); }} onCancel={() => setPopover(null)} /></>
-        : activeEntry?.kind === "bookmark" ? <>{bookmarkUrl(activeEntry.url) && <button type="button" className="bookmark-button ghost" disabled={pending} onClick={() => { setPopover(null); open(activeEntry.url, undefined, true); }}>{text("Open in new tab", "在新标签页中打开")}</button>}<BookmarkEditor key={`${activeEntry.id}:${activeEntry.editable}`} bookmark={activeEntry} library={library} onAction={action} onClose={() => setPopover(null)} /></>
-          : activeEntry?.kind === "folder" ? <BookmarkFolderEditor key={activeEntry.id} folder={activeEntry} available={!pending} defaultFolderChildrenEditable={library.defaultFolderChildrenEditable} onAction={action} onSaved={() => setPopover(null)} onCancel={() => setPopover(null)} removable={Boolean(nodes.get(nodes.get(activeEntry.id)?.parentId ?? "")?.childrenEditable)} onRemoved={() => setPopover(null)} /> : null}
+        : activeEntry?.kind === "bookmark" ? <BookmarkEditor key={activeEntry.id} bookmark={activeEntry} library={library}
+          onAction={action} onClose={() => setPopover(null)} onOpenSaved={url => { setPopover(null); open(url, undefined, true); }} />
+        : activeEntry?.kind === "folder" ? <BookmarkFolderEditor key={activeEntry.id} folder={activeEntry} available={!pending} defaultFolderChildrenEditable={library.defaultFolderChildrenEditable} onAction={action} onSaved={() => setPopover(null)} onCancel={() => setPopover(null)} removable={Boolean(nodes.get(nodes.get(activeEntry.id)?.parentId ?? "")?.childrenEditable)} onRemoved={() => setPopover(null)} /> : null}
     </BookmarkPopover>}
   </div>;
 }
