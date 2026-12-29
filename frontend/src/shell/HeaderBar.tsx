@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { isNewChatPlaceholder } from "./conversation-title";
 import { TemporaryChatIndicator, useTemporaryChatTitle } from "./TemporaryChat";
@@ -49,6 +50,7 @@ interface HeaderBarProps {
   onSourceWorkbenchOverlayChange?: (open: boolean) => void;
   nativeTitlebar?: boolean;
   leadingWidth?: number;
+  floatingSidebarHeader?: HTMLDivElement | null;
   showConversationTitle?: boolean;
   chatActionsRef?: Ref<HTMLDivElement>;
   rightTabsRef?: Ref<HTMLDivElement>;
@@ -68,6 +70,7 @@ export const HeaderBar = ({
   onSourceWorkbenchOverlayChange,
   nativeTitlebar = false,
   leadingWidth,
+  floatingSidebarHeader,
   showConversationTitle,
   chatActionsRef,
   rightTabsRef,
@@ -309,7 +312,18 @@ export const HeaderBar = ({
     <header className="header-bar mc-header" data-code-titlebar={nativeCodeChrome || undefined} data-settings-open={settingsOrModelsOpen ? "true" : undefined} style={nativeTitlebar ? {
       "--spacing-token-safe-header-left": `${getMacTitlebarInset(navigator.userAgent, windowState.isFullScreen) / windowState.zoomFactor + 6}px`,
     } as CSSProperties : undefined}>
+      {nativeNavigation && floatingSidebarHeader && createPortal(
+        <div className="mc-header-start" data-sidebar-controls="collapsed" style={{
+          "--spacing-token-safe-header-left": `${getMacTitlebarInset(navigator.userAgent, windowState.isFullScreen) / windowState.zoomFactor + 6}px`,
+        } as CSSProperties}>
+          <SourceHeaderIconButton label={tr("打开左侧栏")} expanded={false} onClick={onToggleLeftPanel}
+            bindings={shortcutBindings.leftSidebar} tooltip={isEn ? "Toggle sidebar" : "显示/隐藏侧边栏"} standalone={false}>
+            <SidebarHidden size={16} />
+          </SourceHeaderIconButton>
+          {navGroupNode}
+        </div>, floatingSidebarHeader)}
       <div className="mc-header-start" data-sidebar-controls={nativeNavigation && leftPanelAvailable ? (leftPanelOpen ? "expanded" : "collapsed") : undefined}
+        aria-hidden={floatingSidebarHeader ? true : undefined}
         style={nativeTitlebar && !nativeCodeChrome ? { minWidth: leadingWidth } : undefined}>
         {leftPanelAvailable && !nativeCodeChrome && (
           <SidebarHeaderControl
@@ -324,6 +338,7 @@ export const HeaderBar = ({
               bindings: shortcutBindings.leftSidebar,
               tooltip: isEn ? "Toggle sidebar" : "显示/隐藏侧边栏",
               standalone: leftPanelOpen,
+              sidebarTrigger: true,
             })}
             active={leftPanelOpen}
             ariaControls={leftPanelControls}
@@ -647,8 +662,8 @@ function HeaderNavigationButton({
 }
 
 const SourceHeaderIconButton = ({
-  ariaControls, buttonRef, className = "", children, expanded, label, onClick, pressed, testId, bindings, tooltip, standalone = true,
-}: Parameters<typeof IconButton>[0] & { bindings?: string[]; tooltip?: string; standalone?: boolean }) => (
+  ariaControls, buttonRef, className = "", children, expanded, label, onClick, pressed, testId, bindings, tooltip, standalone = true, sidebarTrigger,
+}: Parameters<typeof IconButton>[0] & { bindings?: string[]; tooltip?: string; standalone?: boolean; sidebarTrigger?: boolean }) => (
   <HeaderNavigationButton
     buttonRef={buttonRef}
     bindings={bindings}
@@ -658,6 +673,7 @@ const SourceHeaderIconButton = ({
     aria-expanded={expanded}
     aria-pressed={pressed}
     data-testid={testId}
+    data-app-shell-sidebar-trigger={sidebarTrigger || undefined}
     className={`mc-header-icon-button ${className}`}
     selected={false}
     standalone={standalone}

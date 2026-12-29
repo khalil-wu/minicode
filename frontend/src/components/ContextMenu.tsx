@@ -6,6 +6,7 @@ import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
 import { Tip } from "./Tooltip";
 import { usePanelVisible } from "../shell/panel-visibility";
+import { useRetainFloatingSidebar } from "../shell/floating-sidebar";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { useCodeSourceThemeStyle } from "../shell/code-source-theme";
 
@@ -71,6 +72,7 @@ type MenuSurfaces = Map<HTMLElement, (() => void) | undefined>;
 export const ContextMenu = ({ items, submenuIcon, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align, alignOffset = 0, focusFirst = false, initialFocus = focusFirst ? "first" : undefined, escapeBehavior = "dismiss", compactDropdown, pointAnchor, loopTab = false }: ContextMenuProps) => {
   const resolvedAlign = align ?? (compactDropdown ? "start" : "end");
   const visible = usePanelVisible();
+  useRetainFloatingSidebar(visible);
   const surfaces = useRef<MenuSurfaces>(new Map());
   const surfaceRef = useRef<HTMLDivElement>(null);
   const closing = useRef(false);

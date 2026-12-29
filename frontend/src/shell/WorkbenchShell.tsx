@@ -301,6 +301,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
   const showConversationTitle = !automationsOpen && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && appMode !== "chat";
   const compactPageGutter = !settingsOpen && !compact && leftPanelAvailable && leftSidebarWidth > 0;
   const [rightTabsTitlebar, setRightTabsTitlebar] = useState<HTMLDivElement | null>(null);
+  const [floatingSidebarHeader, setFloatingSidebarHeader] = useState<HTMLDivElement | null>(null);
   const retainedRightTab = useRef<RightStackTab | null>(null);
   const headerLeadingWidth = !compact && leftPanelAvailable && !settingsOpen
     ? effectiveLeftSidebarWidth(leftSidebarWidth, shellWidth, LEFT_SIDEBAR_MIN_WIDTH, { rightPanelOpen, rightPanelExpanded }) : 0;
@@ -416,6 +417,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
       <HeaderBar
         nativeTitlebar={nativeTitlebar}
         leadingWidth={headerLeadingWidth}
+        floatingSidebarHeader={floatingSidebarHeader}
         showConversationTitle={showConversationTitle}
         chatActionsRef={setTitlebarActions}
         rightTabsRef={nativeTitlebar ? setRightTabsTitlebar : undefined}
@@ -432,7 +434,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
 
       <div className="mc-desktop-body">
         <div className="workbench-mode-body mc-desktop-workspace" data-app-shell-compact-page-gutter={compactPageGutter ? "true" : undefined} hidden={settingsOpen} style={{ flex: 1, minHeight: 0, display: settingsOpen ? "none" : "flex", overflow: "hidden" }}>
-          {!compact && leftPanelAvailable && <SidebarLeft />}
+          {!compact && leftPanelAvailable && <SidebarLeft floatingHeaderRef={nativeTitlebar ? setFloatingSidebarHeader : undefined} />}
           <div className="workbench-stage" data-app-shell-main-divider={!compact && leftPanelAvailable && leftSidebarWidth > 0 || undefined} style={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
             <div className="workbench-primary" data-floating={expandedRight ? "true" : "false"} hidden={automationsOpen || skillsMarketplaceOpen || projectsOpen} style={{ flex: 1, minWidth: 0, minHeight: 0, display: automationsOpen || skillsMarketplaceOpen || projectsOpen ? "none" : "flex", flexDirection: "column", overflow: "hidden" }} onFocusCapture={() => { if (compact) setCompactPanel(null); }}>
               <PanelVisibilityContext.Provider value={!settingsOpen && !automationsOpen && !skillsMarketplaceOpen && !projectsOpen}>

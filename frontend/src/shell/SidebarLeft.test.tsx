@@ -135,6 +135,124 @@ describe("SidebarLeft session status", () => {
     window.innerWidth = initialWindowWidth;
   });
 
+  describe("49173 floating sidebar", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      useAppStore.setState({ leftSidebarWidth: 0, leftSidebarExpandedWidth: 260, reducedMotion: true,
+        modelsOpen: false, rightPanelOpen: false, draft: "unsent draft" });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      useAppStore.setState({ reducedMotion: false });
+    });
+    const move = (clientX: number) => {
+      fireEvent.mouseMove(window, { clientX, clientY: 121 });
+      act(() => vi.advanceTimersByTime(17));
+    };
+
+    it("opens only at the four-pixel edge, overlays the page and leaves the saved width untouched", () => {
+      const { container } = render(<SidebarLeft />);
+      const aside = container.querySelector<HTMLElement>(".mc-sidebar-left")!;
+      const content = aside.querySelector(".mc-sidebar-mode-content");
+      move(5);
+      expect(aside.inert).toBe(true);
+      move(4);
+      expect(screen.getByTestId("app-shell-floating-left-panel")).toBe(aside);
+      expect([aside.style.position, aside.style.width, aside.inert]).toEqual(["fixed", "260px", false]);
+      move(260);
+      expect(aside.inert).toBe(false);
+      move(261);
+      expect([aside.style.position, aside.style.width, aside.inert]).toEqual(["relative", "0px", true]);
+      expect(aside.querySelector(".mc-sidebar-mode-content")).toBe(content);
+      expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: 0, leftSidebarExpandedWidth: 260, draft: "unsent draft" });
+      expect(localStorage.getItem("minicode.layout.left-width")).toBeNull();
+    });
+
+    it("debounces the native toggle, keeps the panel under the pointer and pins without a second sidebar", () => {
+      const { container } = render(<><HeaderBar nativeTitlebar leftPanelAvailable leftPanelOpen={false}
+        rightPanelAvailable={false} rightPanelOpen={false}
+        onToggleLeftPanel={() => useAppStore.getState().toggleLeftSidebar()} onToggleRightPanel={vi.fn()} /><SidebarLeft /></>);
+      const trigger = container.querySelector("[data-app-shell-sidebar-trigger]")!;
+      fireEvent.pointerOver(trigger);
+      act(() => vi.advanceTimersByTime(99));
+      expect(screen.queryByTestId("app-shell-floating-left-panel")).toBeNull();
+      fireEvent.pointerOut(trigger);
+      act(() => vi.advanceTimersByTime(120));
+      expect(screen.queryByTestId("app-shell-floating-left-panel")).toBeNull();
+      fireEvent.pointerOver(trigger);
+      act(() => vi.advanceTimersByTime(100));
+      const aside = screen.getByTestId("app-shell-floating-left-panel");
+      move(124);
+      expect(aside.inert).toBe(false);
+      fireEvent.click(trigger);
+      expect(useAppStore.getState().leftSidebarWidth).toBe(260);
+      move(600);
+      expect(aside.style.position).toBe("relative");
+      expect(aside.inert).toBe(false);
+      expect(container.querySelectorAll(".mc-sidebar-left")).toHaveLength(1);
+    });
+
+    it.each(["切换工作模式", "打开个人资料菜单"])("retains %s across a portal and dismisses it on Escape", label => {
+      render(<SidebarLeft />);
+      move(1);
+      const aside = screen.getByTestId("app-shell-floating-left-panel");
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      const menu = screen.getByRole("menu");
+      move(480);
+      expect(aside.inert).toBe(false);
+      expect(menu.isConnected).toBe(true);
+      fireEvent.keyDown(menu, { key: "Escape" });
+      expect(aside.inert).toBe(true);
+      expect(menu.isConnected).toBe(false);
+      expect(useAppStore.getState().leftSidebarWidth).toBe(0);
+    });
+
+    it("resizes and resets the floating width without moving or pinning the workspace", () => {
+      render(<SidebarLeft />);
+      move(0);
+      const handle = screen.getByRole("separator");
+      const aside = screen.getByTestId("app-shell-floating-left-panel");
+      sidebarPointer(handle, "pointerdown", 260);
+      move(336);
+      sidebarPointer(window, "pointermove", 336);
+      expect(aside.style.width).toBe("336px");
+      expect(useAppStore.getState().leftSidebarWidth).toBe(0);
+      sidebarPointer(window, "pointerup", 336);
+      expect(localStorage.getItem("minicode.layout.left-expanded-width")).toBe("336");
+      expect(localStorage.getItem("minicode.layout.left-width")).toBe("0");
+      move(600);
+      move(3);
+      expect(aside.style.width).toBe("336px");
+      const resetHandle = screen.getByRole("separator");
+      expect(resetHandle.hasAttribute("data-mouse-ready")).toBe(true);
+      fireEvent.click(resetHandle, { detail: 2 });
+      expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: 0, leftSidebarExpandedWidth: 260 });
+    });
+
+    it("honors window focus, outside mouseout, and settings and ignores embedded drawers", () => {
+      const view = render(<SidebarLeft />);
+      fireEvent.blur(window);
+      move(1);
+      expect(screen.queryByTestId("app-shell-floating-left-panel")).toBeNull();
+      fireEvent.focus(window);
+      expect(screen.getByTestId("app-shell-floating-left-panel")).toBeTruthy();
+      fireEvent.mouseOut(window, { clientX: -1, clientY: 30 });
+      expect(screen.queryByTestId("app-shell-floating-left-panel")).toBeNull();
+      move(2);
+      act(() => useAppStore.setState({ settingsOpen: true }));
+      move(0);
+      expect(screen.queryByTestId("app-shell-floating-left-panel")).toBeNull();
+      act(() => useAppStore.setState({ settingsOpen: false, appMode: "code" }));
+      move(2);
+      expect(screen.queryByTestId("app-shell-floating-left-panel")).toBeNull();
+      act(() => useAppStore.setState({ appMode: "cowork" }));
+      view.rerender(<SidebarLeft embedded />);
+      move(0);
+      expect(screen.queryByTestId("app-shell-floating-left-panel")).toBeNull();
+      expect(view.container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("100%");
+    });
+  });
+
   it("keeps an already open extensions page open when its navigation item is clicked", () => {
     useAppStore.setState({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "skills" });
     render(<SidebarLeft />);

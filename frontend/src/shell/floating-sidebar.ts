@@ -1,0 +1,150 @@
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { animate } from "motion";
+import throttle from "lodash-es/throttle.js";
+
+// Codex Desktop 49173, 509236.CDmn.H and 946952.RSO8. Portalled menus
+// keep their owning sidebar open even when the pointer crosses its far edge.
+export const FloatingSidebarContext = createContext<(() => () => void) | null>(null);
+
+export function useRetainFloatingSidebar(active = true) {
+  const retain = useContext(FloatingSidebarContext);
+  useLayoutEffect(() => active ? retain?.() : undefined, [active, retain]);
+}
+
+const onTrigger = (target: EventTarget | null) =>
+  target instanceof Element && Boolean(target.closest("[data-app-shell-sidebar-trigger]"));
+
+// 946952.edf0b1fbea.js nc / nd, 509236.6d399853fc.js qudB / CDmn.
+// Electron page zoom already maps pointer coordinates to CSS pixels.
+export function useFloatingSidebar(enabled: boolean, width: number, resizing: boolean) {
+  const [open, setOpen] = useState(false);
+  const retainCount = useRef(0);
+  const trigger = useRef(false);
+  const pointer = useRef<number | null>(null);
+  const current = useRef({ width, resizing });
+  const update = useRef<() => void>();
+  const retain = useCallback(() => {
+    retainCount.current++;
+    return () => {
+      retainCount.current--;
+      update.current?.();
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    current.current = { width, resizing };
+    update.current?.();
+  }, [width, resizing]);
+
+  useLayoutEffect(() => {
+    if (!enabled) {
+      setOpen(false);
+      return;
+    }
+    let visible = false;
+    let focused = true;
+    let triggerReady = false;
+    let waitingForExit = document.querySelector("[data-app-shell-sidebar-trigger]:hover") !== null;
+    let timer: number | undefined;
+    const refresh = () => {
+      const x = pointer.current;
+      const edge = x !== null && x >= 0 && x <= 4;
+      const inside = x !== null && x >= 0 && x <= current.current.width;
+      if (waitingForExit && !trigger.current && !edge) waitingForExit = false;
+      const next = visible
+        ? inside || triggerReady || retainCount.current > 0 || current.current.resizing
+        : focused && !waitingForExit && !current.current.resizing && (edge || triggerReady);
+      if (next !== visible) {
+        visible = next;
+        setOpen(visible);
+      }
+    };
+    update.current = refresh;
+    const hoverTrigger = (active: boolean) => {
+      if (trigger.current === active) return;
+      trigger.current = active;
+      window.clearTimeout(timer);
+      triggerReady = false;
+      if (active && !waitingForExit) {
+        timer = window.setTimeout(() => { triggerReady = true; refresh(); }, 100);
+      } else refresh();
+    };
+    const over = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") hoverTrigger(onTrigger(event.target));
+    };
+    const out = (event: PointerEvent) => {
+      if (onTrigger(event.target) && !onTrigger(event.relatedTarget)) hoverTrigger(false);
+    };
+    const move = throttle((event: MouseEvent) => {
+      pointer.current = event.clientX;
+      hoverTrigger(onTrigger(event.target));
+      refresh();
+    }, 17);
+    const leave = (event: MouseEvent) => {
+      if (event.relatedTarget || (event.clientX >= 0 && event.clientX < window.innerWidth
+        && event.clientY >= 0 && event.clientY < window.innerHeight)) return;
+      move.cancel();
+      pointer.current = null;
+      hoverTrigger(false);
+      refresh();
+    };
+    const focus = () => { focused = true; refresh(); };
+    const blur = () => {
+      focused = false;
+      move.cancel();
+      pointer.current = null;
+      hoverTrigger(false);
+      refresh();
+    };
+    const passiveCapture = { capture: true, passive: true };
+    window.addEventListener("mousemove", move, passiveCapture);
+    window.addEventListener("mouseout", leave, passiveCapture);
+    window.addEventListener("pointerover", over, passiveCapture);
+    window.addEventListener("pointerout", out, passiveCapture);
+    window.addEventListener("blur", blur);
+    window.addEventListener("focus", focus);
+    return () => {
+      window.removeEventListener("mousemove", move, true);
+      window.removeEventListener("mouseout", leave, true);
+      window.removeEventListener("pointerover", over, true);
+      window.removeEventListener("pointerout", out, true);
+      window.removeEventListener("blur", blur);
+      window.removeEventListener("focus", focus);
+      window.clearTimeout(timer);
+      move.cancel();
+      trigger.current = false;
+      pointer.current = null;
+      update.current = undefined;
+    };
+  }, [enabled]);
+  return { open: enabled && open, retain };
+}
+
+// RSO8.nm / e6h3.m. Move the navigation and counter-move its titlebar
+// controls, leaving their screen position unchanged throughout the spring.
+export function useFloatingSidebarMotion(sidebar: RefObject<HTMLElement>, open: boolean, enabled: boolean, reduced: boolean) {
+  const [present, setPresent] = useState(false);
+  const floating = enabled && (open || (present && !reduced));
+  useLayoutEffect(() => {
+    const node = sidebar.current;
+    if (!floating || !node || reduced) {
+      setPresent(false);
+      return;
+    }
+    if (open) setPresent(true);
+    const header = node.querySelector<HTMLElement>(".mc-floating-sidebar-titlebar");
+    const spring = { type: "spring", duration: .5, bounce: .1 } as const;
+    const panel = animate(node, { x: open ? [-8, 0] : [0, -8], opacity: open ? [0, 1] : [1, 0] }, {
+      ...spring, onComplete: () => { if (!open) setPresent(false); },
+    });
+    const controls = header && animate(header, { x: open ? [8, 0] : [0, 8] }, spring);
+    return () => {
+      panel.cancel();
+      controls?.cancel();
+      node.style.removeProperty("transform");
+      node.style.opacity = node.dataset.open === "true" ? "1" : "0";
+      header?.style.removeProperty("transform");
+    };
+  }, [floating, open, reduced, sidebar]);
+  return floating;
+}
