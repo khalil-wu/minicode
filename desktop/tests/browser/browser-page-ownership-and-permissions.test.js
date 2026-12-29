@@ -2048,6 +2048,97 @@ function blobDebugger(contents) {
   return debuggerApi;
 }
 
+for (const change of ["disable", "policy", "conversation", "window", "document"]) {
+  test(`unconsumed agent download grants expire on a ${change} change`, async t => {
+    for (const kind of ["exact", "pending-blob", "resolved-blob"]) {
+      const h = permissionWindows();
+      t.after(() => h.manager.disposeAll());
+      await h.manager.create({ ...h.source, url: "https://site.example/page" });
+      h.show(h.source);
+      const contents = h.views[0].webContents;
+      const debuggerApi = blobDebugger(contents);
+      const url = kind === "exact" ? "https://site.example/file.txt" : "blob:https://site.example/object";
+      const begin = () => debuggerApi.emit("message", {}, "Page.downloadWillBegin", { frameId: "actual-main-frame", url });
+      const grant = page => h.executeCaptured({ ...page, target_id: page.id, url,
+        action: kind === "exact" ? "allow_download" : "set_blob_download_origin", origin: "https://site.example",
+      }, { agentControl: { id: "download", turnId: "turn" } });
+      await grant(h.source);
+      if (kind === "resolved-blob") begin();
+      let page = h.source;
+      if (change === "disable") {
+        h.manager.setBrowserSettings({ browserEnabled: false });
+        h.manager.setBrowserSettings({ browserEnabled: true });
+      } else if (change === "policy") {
+        const set = value => h.manager.setBrowserSettings({ browserUse: { operation: "default", resource: "download", value } });
+        set("block");
+        set("ask");
+      } else if (change === "conversation") {
+        page = { ...h.source, conversation_id: "materialized" };
+        h.manager.transferOwner(h.source.conversation_id, page.conversation_id, page.window_instance_id);
+      } else if (change === "window") {
+        assert.ok(h.move());
+        page = h.target;
+        h.show(page);
+      } else contents.emit("did-navigate", {}, contents.url);
+      if (kind === "pending-blob") begin();
+      const stale = attemptDownload(h, contents, url);
+      assert.equal(stale.prevented, true, kind);
+      assert.equal(stale.cancelled, 1, kind);
+      assert.equal(h.manager.listDownloads().length, 0);
+      await grant(page);
+      if (kind !== "exact") begin();
+      assert.equal(attemptDownload(h, contents, url).prevented, false, kind);
+      assert.equal(attemptDownload(h, contents, url).prevented, true, kind);
+    }
+  });
+}
+
+test("a late blob frame response cannot recreate a revoked agent download grant", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  await h.manager.create({ ...h.source, url: "https://site.example/page" });
+  const contents = h.views[0].webContents;
+  const debuggerApi = blobDebugger(contents);
+  const send = debuggerApi.sendCommand.bind(debuggerApi);
+  debuggerApi.sendCommand = async method => {
+    if (method === "Page.getFrameTree") {
+      h.manager.setBrowserSettings({ browserEnabled: false });
+      h.manager.setBrowserSettings({ browserEnabled: true });
+    }
+    return send(method);
+  };
+  await assert.rejects(h.executeCaptured({ ...h.source, action: "set_blob_download_origin", origin: "https://site.example" },
+    { agentControl: { id: "late", turnId: "turn" } }), /permissions changed/);
+  const url = "blob:https://site.example/late";
+  debuggerApi.emit("message", {}, "Page.downloadWillBegin", { frameId: "actual-main-frame", url });
+  assert.equal(attemptDownload(h, contents, url).prevented, true);
+});
+
+test("an agent download cannot be reauthorized by a stale preflight, but a fresh attachment may start loading", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  await h.manager.create({ ...h.source, url: "https://site.example/page" });
+  const contents = h.views[0].webContents;
+  let revoke = true;
+  h.manager.init({ lookupHostAddresses: async () => {
+    if (revoke) {
+      revoke = false;
+      h.manager.setBrowserSettings({ browserEnabled: false });
+      h.manager.setBrowserSettings({ browserEnabled: true });
+    }
+    return [{ address: "93.184.216.34", family: 4 }];
+  } });
+  const url = "https://site.example/file.txt";
+  const grant = () => h.executeCaptured({ ...h.source, action: "allow_download", url },
+    { agentControl: { id: "late", turnId: "turn" } });
+  await assert.rejects(grant(), /permissions changed/);
+  assert.equal(attemptDownload(h, contents, url).prevented, true);
+  await grant();
+  contents.emit("did-start-navigation", { isMainFrame: true, url });
+  assert.equal(attemptDownload(h, contents, url).prevented, false);
+  assert.equal(attemptDownload(h, contents, url).prevented, true);
+});
+
 test("unknown blob downloads require the actual original main-frame event before one exact allowance is produced", async () => {
   const h = browserHarness(); h.manager.init({ lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }] });
   const target = { id: "unknown-blob", target_id: "unknown-blob", conversation_id: "owner", window_instance_id: "fixture-window" };
