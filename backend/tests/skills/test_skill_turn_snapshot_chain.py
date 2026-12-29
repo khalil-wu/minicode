@@ -302,3 +302,46 @@ async def test_sdk_reused_run_context_and_real_environments_keep_current_turn_sk
         await parent.aclose()
         artifacts.shutdown()
         runtime.close(release_lease=True)
+
+
+def test_workspace_refresh_detaches_role_limits_and_roots_without_copying_old_inventory(tmp_path, monkeypatch):
+    a, b = tmp_path / "first", tmp_path / "second"
+    extra = tmp_path / "extra"
+    _skill(a, "first-only", "First project")
+    _skill(b, "second-only", "Second project")
+    _skill(extra, "extra-entry", "Runtime root")
+    _skill(b, "hidden-by-name", "Role disabled this name")
+    hidden = _skill(b, "hidden-by-path", "Role disabled this path")
+    _skill(tmp_path / "builtin", "bundled", "Role disabled bundled entries")
+    _skill(tmp_path / "plugin", "extension", "Role disabled plugin entries")
+
+    def dirs(loader):
+        return [
+            ("workspace", loader._project_root / "skills"),
+            ("builtin", tmp_path / "builtin" / "skills"),
+            ("plugin", tmp_path / "plugin" / "skills"),
+            *(("user", path) for path in loader._extra_roots),
+        ]
+
+    monkeypatch.setattr(SkillLoader, "_search_dirs", dirs)
+    loader = SkillLoader(a)
+    loader.restrict_role({
+        "config": [{"name": "hidden-by-name", "enabled": False}, {"path": str(hidden), "enabled": False}],
+        "bundled": {"enabled": False},
+    }, {"plugins": False})
+    roots = SimpleNamespace(roots=(extra / "skills",), revision=1)
+    host = SkillManager(loader, runtime_roots=roots)
+    host.discover()
+    assert loader.load_full("first-only") is not None
+    detached = host.clone_host_catalog(for_workspace_refresh=True)
+    assert detached.runtime_roots is None
+    assert not detached._discovered and not detached._loader._catalog
+    assert not detached._loader._full_cache and not detached._loader._path_cache
+    # Mutations after capture cannot affect the in-flight scan.
+    roots.roots = ()
+    roots.revision += 1
+    loader.restrict_role({"config": [{"name": "second-only", "enabled": False}]}, {})
+    current = detached.snapshot(b, config_stack=ConfigLayerStack(()), force_reload=True)
+    assert {m.name for m in current.list_metas()} == {"second-only", "extra-entry"}
+    assert host._loader._project_root == a
+    assert {m.name for m in host.list_metas()} == {"first-only"}

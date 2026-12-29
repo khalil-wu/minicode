@@ -117,8 +117,13 @@ class SkillManager:
         # the old workspace here would block the event loop on every invalidation.
         if not for_workspace_refresh:
             self._ensure_discovered()
-        clone = SkillManager(deepcopy(self._loader))
-        clone._discovered = self._discovered
+        # Only a forced workspace refresh discards discovered metadata.
+        # Normal turn snapshots and custom loaders retain their full state.
+        if for_workspace_refresh and type(self._loader) is SkillLoader:
+            clone = SkillManager(self._loader.for_workspace_refresh())
+        else:
+            clone = SkillManager(deepcopy(self._loader))
+            clone._discovered = self._discovered
         clone._is_snapshot = True
         if not for_workspace_refresh:
             clone.runtime_roots = self.runtime_roots
