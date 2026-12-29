@@ -10,6 +10,78 @@ const settle = (page: Page) => page.evaluate(async () => {
   await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 });
 
+test("More releases the floating sidebar after pointer, keyboard and context-menu handoffs", async ({ desktop: { page } }) => {
+  test.setTimeout(65_000);
+  const input = page.getByRole("textbox", { name: "消息输入", exact: true });
+  const sidebar = page.locator(".mc-sidebar-left");
+  const floating = page.getByTestId("app-shell-floating-left-panel");
+  const more = sidebar.getByRole("button", { name: "更多", exact: true });
+  const menu = page.getByRole("menu", { name: "更多", exact: true });
+  const row = menu.getByRole("menuitem", { name: "定时任务", exact: true });
+  const context = page.getByRole("menu", { name: "定时任务", exact: true });
+  const close = async () => {
+    await expect(menu).toBeHidden();
+    await expect(context).toBeHidden();
+    await expect(floating).toHaveCount(0);
+    await expect(sidebar).toHaveAttribute("aria-hidden", "true");
+    await expect(sidebar).toHaveJSProperty("inert", true);
+  };
+  const open = async () => {
+    await page.mouse.move(2, 180);
+    await expect(floating).toHaveCSS("opacity", "1");
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+  };
+  const draft = "切换菜单时保留的草稿";
+  await input.fill(draft);
+  await expect(more).toBeVisible();
+  await page.mouse.move(730, 323);
+  await page.keyboard.press("ControlOrMeta+Shift+s");
+  await close();
+  for (const key of ["ArrowDown", "ArrowUp", "Enter", "Space"]) {
+    await open();
+    await more.press(key);
+    await expect(row).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(more).toBeFocused();
+    await expect(menu).toBeHidden();
+    await more.hover();
+    await expect(row).toBeVisible();
+    const trigger = (await more.boundingBox())!;
+    const item = (await row.boundingBox())!;
+    const y = trigger.y + trigger.height / 2;
+    // Travel through the space separating the trigger from the portal in both directions.
+    for (let pass = 0; pass < 3; pass++) {
+      await page.mouse.move(trigger.x + trigger.width - 1, y);
+      await page.mouse.move(trigger.x + trigger.width + 2, y);
+      await page.mouse.move(item.x + 12, y);
+      await expect(menu).toBeVisible();
+      await expect(floating).toBeVisible();
+    }
+    await row.click({ button: "right" });
+    await expect(context).toBeVisible();
+    await expect(menu).toBeHidden();
+    await page.mouse.move(730, 323);
+    await expect(floating).toBeVisible();
+    await page.keyboard.press("Escape");
+    await close();
+  }
+  await open();
+  await more.hover();
+  await expect(row).toBeVisible();
+  await page.mouse.move(730, 323);
+  await close();
+  await page.keyboard.press("ControlOrMeta+b");
+  await expect(more).toBeVisible();
+  await more.press("Enter");
+  await expect(row).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+Shift+s");
+  await close();
+  await page.keyboard.press("ControlOrMeta+b");
+  await expect(more).toBeVisible();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(input).toHaveText(draft);
+});
+
 test("hovering the collapsed sidebar overlays the empty workspace and retains menus without pinning", async ({ desktop: { app, page, profile } }, info) => {
   test.setTimeout(90_000);
   const owner = await app.browserWindow(page);
