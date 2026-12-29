@@ -1957,18 +1957,14 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
   const manager = managerBox.exports;
   t.after(() => manager.disposeAll());
 
-  let passwordAutofillEnabled = false;
-  const savedPasswords = [];
+  const { store: personalData } = require("../support/browser-personal-data").personalDataFixture(t);
+  personalData.setAutofillSettings({ passwordAutofillEnabled: false });
   manager.init({
     browserSettingsPath: path.join(root, "browser-settings.json"),
     getWindowByInstanceId: () => fakeWin,
     getMainWindows: () => [fakeWin],
     lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
-    browserPersonalData: {
-      listPasswords: () => ({ available: true, passwordAutofillEnabled, items: savedPasswords }),
-      getPassword: ({ id }) => savedPasswords.find(p => p.id === id),
-      savePassword: (rec) => savedPasswords.push({ id: "pw1", ...rec }),
-    },
+    browserPersonalData: personalData,
   });
 
   const target = { id: "tab_dw3a", conversation_id: "conv-dw3a", window_instance_id: "win-dw3a" };
@@ -2038,14 +2034,14 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
   assert.equal(disabledResult, false);
   assert.equal(dialogCalls, 0);
 
-  passwordAutofillEnabled = true;
+  personalData.setAutofillSettings({ passwordAutofillEnabled: true });
   const enabledResult = await manager.handlePasswordSubmission(
     { sender: createdContents, senderFrame: subFrame },
     { origin: "https://app.example", documentUrl: subFrame.url, username: "alice", password: "secret" },
   );
   assert.equal(enabledResult, true);
   assert.equal(dialogCalls, 1);
-  assert.equal(savedPasswords.length, 1);
+  assert.equal(personalData.listPasswords().items.length, 1);
 
   // 3) W11DESK-08: copy-screenshot + zoom-changed with zoomPercent
   const copyRes = await manager.runPageCommand({ ...target, action: "copy-screenshot", rect: { x: 10, y: 10, width: 80, height: 60 }, viewport: { width: 400, height: 300 } });

@@ -1,4 +1,5 @@
 const { desktopRoot, requireDesktop } = require("../support/desktop");
+const { personalDataFixture } = require("../support/browser-personal-data");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -1745,11 +1746,56 @@ test("opening clear data and cancelling a first password save never unlock an em
   assert.equal(fs.existsSync(filePath), false);
 });
 
-test("trusted guest password submissions require an owner Save or Update and never expose password values in the prompt", async () => {
-  const prompts = []; const writes = []; let response = 0;
+test("a late password confirmation belongs only to the original visible tab and window", async t => {
+  let probes = 0;
+  const prompts = [];
+  const { store } = personalDataFixture(t, { isEncryptionAvailable() { probes++; return true; } });
+  const h = permissionWindows({ showMessageBox: (owner, options) => new Promise(resolve => {
+    prompts.push({ owner: owner.webContents.id, options, respond: resolve });
+  }) });
+  t.after(() => h.manager.disposeAll());
+  h.manager.init({ browserPersonalData: store });
+  await h.manager.create({ ...h.source, url: "https://example.com/login" });
+  h.show(h.source);
+  const contents = h.views[0].webContents;
+  const payload = { origin: "https://example.com", documentUrl: contents.url, username: "fixture", password: "old-owner-value" };
+  const submit = password => h.manager.handlePasswordSubmission({ sender: contents, senderFrame: contents.mainFrame }, { ...payload, password });
+  contents.mainFrame.detached = true;
+  assert.equal(await submit(payload.password), false);
+  contents.mainFrame.detached = false;
+  assert.equal(await h.manager.handlePasswordSubmission({ sender: { id: contents.id }, senderFrame: contents.mainFrame }, payload), false);
+  assert.equal(prompts.length, 0);
+  const hidden = submit(payload.password);
+  assert.equal(await submit("duplicate"), false);
+  assert.equal(prompts.length, 1);
+  h.manager.setBounds({ ...h.source, x: 0, y: 0, width: 0, height: 0 });
+  h.show(h.source);
+  prompts[0].respond({ response: 1 });
+  assert.equal(await hidden, false);
+  const moving = submit(payload.password);
+  assert.equal(h.move().awaitingHandoff, true);
+  assert.equal((await h.manager.create({ ...h.target, url: contents.url })).reusedTransferredView, true);
+  h.show(h.target);
+  const current = submit("current-owner-value");
+  assert.deepEqual(prompts.map(item => item.owner), [101, 101, 202]);
+  prompts[1].respond({ response: 1 });
+  assert.equal(await moving, false);
+  assert.equal(await submit("duplicate"), false);
+  assert.equal(probes, 0);
+  prompts[2].respond({ response: 1 });
+  assert.equal(await current, true);
+  assert.equal(probes, 1);
+  const { items } = store.listPasswords();
+  assert.equal(items.length, 1);
+  assert.equal(store.getPassword(items[0]).password, "current-owner-value");
+});
+
+test("trusted guest password submissions require an owner Save or Update and never expose password values in the prompt", async t => {
+  const prompts = []; let response = 0;
   const h = browserHarness({ showMessageBox: async (_owner, options) => { prompts.push(options); return { response }; } });
-  const repository = { listPasswords: () => ({ available: true, items: writes.map((item, index) => ({ id: String(index), origin: item.origin, username: item.username })) }),
-    getPassword: ({ id }) => writes[Number(id)], savePassword: item => { if (item.id) writes[Number(item.id)] = item; else writes.push(item); } };
+  t.after(() => h.manager.disposeAll());
+  const { store: repository } = personalDataFixture(t);
+  const saved = () => repository.listPasswords().items.map(item => repository.getPassword(item));
   h.manager.init({ browserPersonalData: repository, lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }] });
   const target = { id: "login", conversation_id: "owner", window_instance_id: "fixture-window" };
   await h.manager.create({ ...target, url: "https://example.com/login" });
@@ -1757,15 +1803,15 @@ test("trusted guest password submissions require an owner Save or Update and nev
   const contents = h.views[0].webContents; const event = { sender: contents, senderFrame: contents.mainFrame };
   const submission = { origin: "https://example.com", documentUrl: "https://example.com/login", username: "fixture-user", password: "first-secret" };
   assert.equal(await h.manager.handlePasswordSubmission({ ...event, senderFrame: { url: contents.url } }, submission), false);
-  assert.equal(await h.manager.handlePasswordSubmission(event, submission), false); assert.equal(writes.length, 0);
+  assert.equal(await h.manager.handlePasswordSubmission(event, submission), false); assert.equal(saved().length, 0);
   response = 1;
   assert.equal(await h.manager.handlePasswordSubmission(event, submission), true);
   assert.equal(prompts.at(-1).message, "Save password?"); assert.equal(JSON.stringify(prompts).includes(submission.password), false);
   assert.equal(await h.manager.handlePasswordSubmission(event, submission), false); assert.equal(prompts.length, 2);
   assert.equal(await h.manager.handlePasswordSubmission(event, { ...submission, password: "updated-secret" }), true);
-  assert.equal(prompts.at(-1).message, "Update password?"); assert.equal(writes[0].password, "updated-secret");
+  assert.equal(prompts.at(-1).message, "Update password?"); assert.equal(saved()[0].password, "updated-secret");
   assert.equal(await h.manager.handlePasswordSubmission(event, { ...submission, username: "", oldPassword: "updated-secret", password: "replacement-secret" }), true);
-  assert.equal(writes[0].username, "fixture-user"); assert.equal(writes[0].password, "replacement-secret");
+  assert.equal(saved()[0].username, "fixture-user"); assert.equal(saved()[0].password, "replacement-secret");
   assert.equal(JSON.stringify(prompts).includes("updated-secret"), false);
 });
 
@@ -2339,12 +2385,13 @@ test("same-name downloads reserve live paths before disk creation and release th
   assert.equal(manager.getActiveDownloadIds().length, 0);
 });
 
-test("browser locale reaches Save and Update without rejecting a normal post-submit navigation", async () => {
-  const writes = [], prompts = [];
+test("browser locale reaches Save and Update without rejecting a normal post-submit navigation", async t => {
+  const prompts = [];
   let response, locale = "zh-CN";
   const h = browserHarness({ showMessageBox: async (_window, options) => { prompts.push(options); return new Promise(resolve => { response = resolve; }); } });
-  const repository = { listPasswords: () => ({ available: true, items: writes.map(item => ({ id: item.id, origin: item.origin, username: item.username })) }),
-    getPassword: ({ id }) => writes.find(item => item.id === id), savePassword(item) { if (item.id) Object.assign(writes.find(record => record.id === item.id), item); else writes.push({ ...item, id: "account" }); } };
+  t.after(() => h.manager.disposeAll());
+  const { store: repository } = personalDataFixture(t);
+  const saved = () => repository.listPasswords().items.map(item => repository.getPassword(item));
   h.manager.init({ getLocale: () => locale, browserPersonalData: repository, lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }] });
   const target = { id: "locale-login", conversation_id: "owner", window_instance_id: "fixture-window" };
   await h.manager.create({ ...target, url: "https://example.com/login" });
@@ -2356,11 +2403,11 @@ test("browser locale reaches Save and Update without rejecting a normal post-sub
   contents.url = contents.mainFrame.url = "https://example.com/post-login";
   contents.emit("did-navigate", {}, contents.url);
   response({ response: 1 });
-  assert.equal(await pending, true); assert.equal(writes[0].origin, "https://example.com");
+  assert.equal(await pending, true); assert.equal(saved()[0].origin, "https://example.com");
   locale = "en-US";
   const update = h.manager.handlePasswordSubmission({ sender: contents, senderFrame: contents.mainFrame }, { ...submission, documentUrl: contents.url, password: "secret-two" });
   assert.equal(prompts[1].message, "Update password?"); response({ response: 1 });
-  assert.equal(await update, true); assert.equal(writes[0].password, "secret-two");
+  assert.equal(await update, true); assert.equal(saved()[0].password, "secret-two");
   assert.equal(JSON.stringify(prompts).includes("secret-one"), false); assert.equal(JSON.stringify(prompts).includes("secret-two"), false);
 });
 

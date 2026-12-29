@@ -3,33 +3,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const path = require("node:path");
-const os = require("node:os");
-const { createCipheriv, createDecipheriv, randomBytes } = require("node:crypto");
 const { createBrowserPersonalData } = require("../../browser-personal-data");
+const { personalDataFixture: fixture } = require("../support/browser-personal-data");
 
-function fixture(t, overrides = {}) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-personal-data-"));
-  t.after(() => { assert.equal(path.dirname(path.resolve(directory)), path.resolve(os.tmpdir())); fs.rmSync(directory, { recursive: true }); });
-  const key = randomBytes(32);
-  const safeStorage = {
-    isEncryptionAvailable: () => true,
-    encryptString(value) {
-      const iv = randomBytes(12);
-      const cipher = createCipheriv("aes-256-gcm", key, iv);
-      const encrypted = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
-      return Buffer.concat([iv, cipher.getAuthTag(), encrypted]);
-    },
-    decryptString(value) {
-      const decipher = createDecipheriv("aes-256-gcm", key, value.subarray(0, 12));
-      decipher.setAuthTag(value.subarray(12, 28));
-      return Buffer.concat([decipher.update(value.subarray(28)), decipher.final()]).toString("utf8");
-    },
-    ...overrides,
-  };
-  const filePath = path.join(directory, "browser-personal-data.enc");
-  return { store: createBrowserPersonalData({ filePath, safeStorage }), filePath, reopen: () => createBrowserPersonalData({ filePath, safeStorage }) };
-}
 const contact = { fullName: "Test Contact", organization: "Local Fixture", addressLine1: "123 Test Street", addressLine2: "", city: "Test City", region: "Test Region", postalCode: "12345", country: "US", email: "contact@example.test", phone: "123456789" };
 
 test("password and contact persistence uses the OS encryption boundary and metadata does not return secrets", t => {
@@ -98,6 +74,62 @@ test("each operation requires one fresh authorization, including a fill selected
   });
   const { undoToken } = once(() => store.removePassword({ id }));
   assert.equal(once(() => store.undoRemovePassword({ token: undoToken })).id, id);
+});
+
+test("a password change matches only one exact-origin account with a single authorization", t => {
+  let probes = 0, allowed = true;
+  const { store, filePath, reopen } = fixture(t, { isEncryptionAvailable() { probes++; return allowed; } });
+  const origin = "https://example.test";
+  const change = { origin, username: "", oldPassword: "first", password: "next" };
+  assert.deepEqual(store.preparePasswordSave(change), { origin, username: "", revision: 0 });
+  assert.equal(probes, 0);
+  store.savePassword({ origin, username: "one", password: "first", note: "private note" });
+  store.savePassword({ origin, username: "two", password: "second" });
+  store.savePassword({ origin: "https://other.test", username: "one", password: "first" });
+  const account = store.listPasswords().items[0];
+  const browser = reopen();
+  probes = 0;
+  const prompt = browser.preparePasswordSave(change);
+  assert.equal(probes, 1);
+  assert.deepEqual(prompt, { id: account.id, origin, username: "one", revision: 0 });
+  assert.equal(browser.preparePasswordSave({ ...change, password: "first" }), null);
+  assert.equal(probes, 2);
+  allowed = false;
+  const before = fs.readFileSync(filePath);
+  assert.throws(() => browser.confirmPasswordSave(prompt, change.password), /secure storage is unavailable/);
+  assert.equal(browser.preparePasswordSave(change), null);
+  assert.equal(probes, 4);
+  assert.deepEqual(fs.readFileSync(filePath), before);
+  allowed = true;
+  const retry = browser.preparePasswordSave(change);
+  assert.equal(browser.confirmPasswordSave(retry, change.password), true);
+  assert.equal(probes, 6);
+  assert.equal(browser.confirmPasswordSave(retry, "late"), false);
+  assert.deepEqual(reopen().getPassword(account), { ...account, password: "next", note: "private note" });
+  browser.savePassword({ origin, username: "another", password: "next" });
+  const ambiguous = browser.preparePasswordSave({ ...change, oldPassword: "next", password: "replacement" });
+  assert.equal(ambiguous.id, undefined);
+  assert.equal(ambiguous.username, "");
+});
+
+test("stale password confirmations cannot revert edits or outlive autofill revocation", t => {
+  const { store } = fixture(t);
+  const account = { origin: "https://example.test", username: "fixture", password: "first" };
+  store.savePassword(account);
+  const change = { ...account, password: "replacement" };
+  const editing = store.preparePasswordSave(change);
+  store.savePassword({ ...account, id: editing.id, password: "edited elsewhere" });
+  assert.equal(store.confirmPasswordSave(editing, change.password), false);
+  const revoking = store.preparePasswordSave(change);
+  store.setAutofillSettings({ passwordAutofillEnabled: false });
+  assert.equal(store.preparePasswordSave(change), null);
+  store.setAutofillSettings({ passwordAutofillEnabled: true });
+  assert.equal(store.confirmPasswordSave(revoking, change.password), false);
+  assert.equal(store.getPassword(editing).password, "edited elsewhere");
+  const retry = store.preparePasswordSave(change);
+  store.saveContact(contact);
+  assert.equal(store.confirmPasswordSave(retry, change.password), true);
+  assert.equal(store.getPassword(editing).password, change.password);
 });
 
 test("one secure snapshot serves both menu sections without authorizing a later fill", t => {

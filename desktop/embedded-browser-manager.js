@@ -12,7 +12,7 @@ const { platform } = require("node:process");
 const { atomicWriteTextSync } = require("./utils");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const { isWithinTrustedWorkspace } = require("./security");
-const { attachGuestAutofill } = require("./browser-autofill");
+const { attachGuestAutofill, captureAutofillOwner } = require("./browser-autofill");
 const { permissionDocument, browserUseDecision, browserUseState, updateBrowserUsePermissions, readBrowserUseRequirements } = require("./browser-use-permissions");
 const { rawCdpSubjectUrls } = require("./browser-cdp-policy");
 const {
@@ -1980,7 +1980,9 @@ async function selectUsbDevice(event, details, callback) {
 async function handlePasswordSubmission(event, payload) {
   const entry = entriesByWebContentsId.get(event.sender.id);
   const frame = event.senderFrame;
-  if (!entry || !browserPersonalData || !entry.presented || !frame) return false;
+  if (!entry || !browserPersonalData || !frame || frame.detached || frame.isDestroyed?.()) return false;
+  const ownsView = captureAutofillOwner(entry, event.sender);
+  if (!ownsView() || views.get(entry.key) !== entry) return false;
   const pageOrigin = normalizeOrigin(event.sender.getURL?.() || entry.url);
   const origin = normalizeOrigin(frame.url);
   // Allow top-level mainFrame as well as verified same-origin embedded login iframes; never cross-origin or detached/synthetic frames.
@@ -1988,40 +1990,33 @@ async function handlePasswordSubmission(event, payload) {
     frame !== event.sender.mainFrame
     && frame.top === event.sender.mainFrame
     && frame.parent
-    && !frame.detached
-    && !frame.isDestroyed?.()
     && pageOrigin
     && origin === pageOrigin
   );
   const isAllowedFrame = frame === event.sender.mainFrame || isSameOriginSubFrame;
   if (!isAllowedFrame || !origin || payload?.origin !== origin || payload.documentUrl !== frame.url
     || typeof payload.username !== "string" || typeof payload.password !== "string" || !payload.password
-    || payload.oldPassword !== undefined && typeof payload.oldPassword !== "string" || entry.passwordSavePending) return false;
-  entry.passwordSavePending = true;
+    || payload.oldPassword !== undefined && typeof payload.oldPassword !== "string" || entry.passwordSaveOwner?.()) return false;
+  entry.passwordSaveOwner = ownsView;
   try {
-    const status = browserPersonalData.listPasswords({ forSavePrompt: true });
-    // DTX-07: strictly respect passwordAutofillEnabled; silently ignore submissions when disabled.
-    if (!status.available || status.passwordAutofillEnabled === false) return false;
-    let username = payload.username.trim();
-    let previous = status.items.find(item => item.origin === origin && item.username === username);
-    if (!previous && !username && payload.oldPassword) {
-      const matches = status.items.filter(item => item.origin === origin && browserPersonalData.getPassword({ id: item.id }).password === payload.oldPassword);
-      if (matches.length === 1) { previous = matches[0]; username = previous.username; }
-    }
-    if (previous && browserPersonalData.getPassword({ id: previous.id }).password === payload.password) return false;
-    const { response } = await dialog.showMessageBox(entry.window, { type: "question", message: previous ? browserText("Update password?", "更新密码？") : browserText("Save password?", "保存密码？"),
-      detail: [new URL(origin).hostname, username].filter(Boolean).join("\n"), buttons: [browserText("Not now", "暂不"), previous ? browserText("Update", "更新") : browserText("Save", "保存")], defaultId: 0, cancelId: 0, noLink: true });
+    const repository = browserPersonalData;
+    const prompt = repository.preparePasswordSave(payload);
+    if (!prompt) return false;
+    const { response } = await dialog.showMessageBox(entry.window, { type: "question", message: prompt.id ? browserText("Update password?", "更新密码？") : browserText("Save password?", "保存密码？"),
+      detail: [new URL(origin).hostname, prompt.username].filter(Boolean).join("\n"), buttons: [browserText("Not now", "暂不"), prompt.id ? browserText("Update", "更新") : browserText("Save", "保存")], defaultId: 0, cancelId: 0, noLink: true });
     // A form normally navigates while this confirmation is open. Keep the
     // captured origin, and require the same still-presented conversation view.
-    if (response !== 1 || entry.view.webContents.isDestroyed() || entry.window.isDestroyed() || !entry.presented || views.get(entry.key) !== entry) return false;
-    browserPersonalData.savePassword({ ...(previous ? { id: previous.id } : {}), origin, username, password: payload.password });
-    return true;
+    if (response !== 1 || !ownsView() || views.get(entry.key) !== entry || browserPersonalData !== repository) return false;
+    return repository.confirmPasswordSave(prompt, payload.password);
   } catch (error) {
+    if (!ownsView() || views.get(entry.key) !== entry) return false;
     let message = (error instanceof Error ? error.message : String(error)).replaceAll(payload.password, "[redacted]");
     if (payload.oldPassword) message = message.replaceAll(payload.oldPassword, "[redacted]");
     emit(entry, "error", { error: message });
     return false;
-  } finally { entry.passwordSavePending = false; }
+  } finally {
+    if (entry.passwordSaveOwner === ownsView) entry.passwordSaveOwner = null;
+  }
 }
 
 function handleLinkClick(event, payload) {
