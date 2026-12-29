@@ -1,16 +1,13 @@
-import { _electron as electron, expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures/full-task-session";
 import { createWriteStream } from "node:fs";
 import { cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
-import { createServer } from "node:net";
-import { createRequire } from "node:module";
 import { createHash, randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import path from "node:path";
 import { frontendFile, pythonExecutable } from "./fixtures/electron";
-import { pathToFileURL } from "node:url";
 
-const root = path.resolve(import.meta.dirname, "../../..");
 const out = process.env.MINICODE_FULL_TASK_OUT!;
 const apiKey = process.env.MINICODE_REAL_E2E_API_KEY!;
 const model = process.env.MINICODE_REAL_E2E_MODEL!;
@@ -49,21 +46,13 @@ if __name__=='__main__':
     raise SystemExit(0 if result.wasSuccessful() else 1)
 `;
 
-async function freePort() {
-  const server = createServer();
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as any).port;
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  return port;
-}
-
 test.describe("manual real-provider full-task projection", () => {
   test.skip(!out || !apiKey || !model || !process.env.MINICODE_REAL_E2E_BASE_URL || !process.env.MINICODE_REAL_E2E_WIRE_API,
     "Set MINICODE_FULL_TASK_OUT and the configured MINICODE_REAL_E2E_API_KEY, BASE_URL, MODEL, and WIRE_API inputs to run this manual real-provider test.");
 
-test("real task projects delegation, file work, navigation and renderer recovery", async () => {
+test("real task projects delegation, file work, navigation and renderer recovery", async ({ task }) => {
   test.setTimeout(timeout + 90_000);
-  const state = path.join(out, "state"), configDir = path.join(out, "config"), workspace = path.join(out, "workspace");
+  const state = task.profile, configDir = path.join(out, "config"), workspace = path.join(out, "workspace");
   await mkdir(path.join(state, "data"), { recursive: true });
   await mkdir(configDir, { recursive: true });
   await mkdir(path.join(workspace, "data"), { recursive: true });
@@ -98,18 +87,11 @@ test("real task projects delegation, file work, navigation and renderer recovery
     `After successful verification, answer with both exact CHILD markers, the actual files changed and test result, and final marker ${finalMarker}.`,
   ].join("\n");
   await writeFile(path.join(out, "prompt.md"), prompt);
-  const shim = path.join(out, "background-entry.cjs");
-  await writeFile(shim, `const {app,BrowserWindow}=require('electron');\napp.commandLine.appendSwitch('disable-renderer-backgrounding');\nBrowserWindow.prototype.show=function(){this.showInactive()};\nBrowserWindow.prototype.focus=function(){};\nrequire(${JSON.stringify(path.join(root, "desktop", "main.js"))});\n`);
-  const backendPort = await freePort();
-  const { ELECTRON_RUN_AS_NODE: _, ...env } = process.env;
-  const app = await electron.launch({ executablePath: createRequire(path.join(root, "desktop", "package.json"))("electron") as string,
-    args: [shim], cwd: path.join(root, "desktop"), env: { ...env,
-      MINICODE_FRONTEND_URL: pathToFileURL(frozenFrontendFile).href,
-      MINICODE_USER_DATA_DIR: state, MINICODE_CONFIG_DIR: configDir, MINICODE_BACKEND_PORT: String(backendPort),
+  const app = await task.launch({ out, file: frozenFrontendFile, provider: {
       CUSTOM_API_KEY: apiKey, CUSTOM_BASE_URL: process.env.MINICODE_REAL_E2E_BASE_URL!, CUSTOM_MODEL: model,
       CUSTOM_WIRE_API: process.env.MINICODE_REAL_E2E_WIRE_API!, CUSTOM_REASONING_EFFORT: process.env.MINICODE_REAL_E2E_REASONING_EFFORT ?? "",
-      LLM_PROVIDER: "custom", OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "", CUSTOM_SMALL_FAST_MODEL: "",
-      CUSTOM_RESPONSES_REASONING_SUMMARY: "off", CUSTOM_MAX_TOKENS: "8192", PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8",
+      LLM_PROVIDER: "custom", CUSTOM_SMALL_FAST_MODEL: "",
+      CUSTOM_RESPONSES_REASONING_SUMMARY: "off", CUSTOM_MAX_TOKENS: "8192",
     } });
   const frames: any[] = [], milestones: any[] = [], pageErrors: string[] = [];
   const wire = createWriteStream(path.join(out, "wire.jsonl"));
@@ -252,9 +234,9 @@ test("real task projects delegation, file work, navigation and renderer recovery
     if (page && !page.isClosed()) {
       await snapshot("last-observed");
     }
-    await writeFile(path.join(out,"result.json"), JSON.stringify({passed, model, mainId, sideId, facts, finalMarker, milestones, pageErrors, elapsedSeconds:(Date.now()-started)/1000, isolation:{state,configDir,workspace}, eventCount:frames.length},null,2));
+    await writeFile(path.join(out,"result.json"), JSON.stringify({passed, model, mainId, sideId, facts, finalMarker, milestones, pageErrors, elapsedSeconds:(Date.now()-started)/1000, isolation:{state:path.join(out,"state"),configDir,workspace}, eventCount:frames.length},null,2));
     await new Promise<void>(resolve=>wire.end(resolve));
-    await app.close();
+    await task.close();
   }
 });
 });

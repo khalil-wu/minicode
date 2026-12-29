@@ -1,18 +1,15 @@
-import { _electron as electron, expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./fixtures/full-task-session";
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { createServer } from "node:net";
 import path from "node:path";
 import { frontendFile } from "./fixtures/electron";
-import { pathToFileURL } from "node:url";
 
-const root = path.resolve(import.meta.dirname, "../../..");
 const out = process.env.MINICODE_FULL_TASK_OUT!;
 
 test.describe("manual retained real-task recovery", () => {
   test.skip(!out, "Set MINICODE_FULL_TASK_OUT to a retained completed full-task profile to run this manual recovery test.");
 
-test("restores the retained completed real task in an inactive QA window without another provider turn", async () => {
+test("restores the retained completed real task in an inactive QA window without another provider turn", async ({ task }) => {
   test.setTimeout(180_000);
   const original = JSON.parse(await readFile(path.join(out, "result.json"), "utf8"));
   const sideBefore = JSON.parse(await readFile(path.join(out, "02-side-while-main-runs.json"), "utf8"));
@@ -21,17 +18,7 @@ test("restores the retained completed real task in an inactive QA window without
   const sourceFrontendFile = frontendFile();
   const frozenFrontendFile = path.join(recovery, "frontend-dist", path.basename(sourceFrontendFile));
   await cp(path.dirname(sourceFrontendFile), path.join(recovery, "frontend-dist"), { recursive: true });
-  const shim = path.join(recovery, "inactive-entry.cjs");
-  await writeFile(shim, `const {app,BrowserWindow}=require('electron');\napp.commandLine.appendSwitch('disable-renderer-backgrounding');\nBrowserWindow.prototype.show=function(){this.showInactive()};\nBrowserWindow.prototype.focus=function(){};\nrequire(${JSON.stringify(path.join(root,"desktop","main.js"))});\n`);
-  const portServer = createServer();
-  await new Promise<void>(resolve => portServer.listen(0, "127.0.0.1", resolve));
-  const backendPort = (portServer.address() as any).port;
-  await new Promise<void>(resolve => portServer.close(() => resolve()));
-  const { ELECTRON_RUN_AS_NODE: _, ...env } = process.env;
-  const app = await electron.launch({ executablePath: createRequire(path.join(root,"desktop","package.json"))("electron") as string,
-    args:[shim],cwd:path.join(root,"desktop"),env:{...env,MINICODE_FRONTEND_URL:pathToFileURL(frozenFrontendFile).href,
-      MINICODE_USER_DATA_DIR:path.join(out,"state"),MINICODE_CONFIG_DIR:path.join(out,"config"),MINICODE_BACKEND_PORT:String(backendPort),
-      CUSTOM_API_KEY:"",OPENAI_API_KEY:"",ANTHROPIC_API_KEY:"",PYTHONUTF8:"1",PYTHONIOENCODING:"utf-8"} });
+  const app = await task.launch({ out, file: frozenFrontendFile, restore: true });
   const receipt: any = {originalSpecPassed:original.passed,kind:"retained_completed_profile_visible_recovery",providerTurnsStarted:0,gates:[],pageErrors:[],outgoingCommandTypes:[]};
   const started = Date.now();
   const check = (name:string,passed:boolean,detail:any={}) => {receipt.gates.push({name,passed,...detail});console.log(JSON.stringify({name,passed,...detail}));};
@@ -57,7 +44,7 @@ test("restores the retained completed real task in an inactive QA window without
     };
     await expect.poll(()=>page.evaluate(()=>Boolean((window as any).__zustandStore?.getState().isConnected)),{timeout:90_000}).toBe(true);
     const native=await app.evaluate(({app,BrowserWindow})=>{const w=BrowserWindow.getAllWindows()[0];return {userData:app.getPath("userData"),sessionData:app.getPath("sessionData"),visible:w.isVisible(),focused:w.isFocused()};});
-    check("isolated_window_visible_inactive",native.userData===path.join(out,"state")&&native.visible&&!native.focused,{native});
+    check("isolated_window_visible_inactive",native.userData===task.profile&&native.userData!==path.join(out,"state")&&native.visible&&!native.focused,{native});
     await page.evaluate(id=>(window as any).__zustandStore.getState().requestConversationSwitch(id),original.mainId);
     await expect.poll(()=>page.evaluate(id=>{const s=(window as any).__zustandStore.getState();return s.conversationId===id&&!s.pendingConversationSwitchId;},original.mainId)).toBe(true);
     const final=await snapshot("00-restored-final");
@@ -101,7 +88,7 @@ test("restores the retained completed real task in an inactive QA window without
   } finally {
     receipt.elapsedSeconds=(Date.now()-started)/1000;
     await writeFile(path.join(recovery,"result.json"),JSON.stringify(receipt,null,2));
-    await app.close();
+    await task.close();
     await writeFile(path.join(recovery,"closed.json"),JSON.stringify({closed:true,at:new Date().toISOString(),elapsedSeconds:(Date.now()-started)/1000}));
   }
 });
