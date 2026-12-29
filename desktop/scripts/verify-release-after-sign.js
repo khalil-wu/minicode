@@ -17,8 +17,11 @@ module.exports = async function verifyReleaseAfterSign(context) {
     ? path.join(context.appOutDir, context.packager.appInfo.productFilename + ".app", "Contents", "Resources")
     : path.join(context.appOutDir, "resources");
   resolveAppServerRuntime({ isPackaged: true, resourcesPath, target });
+  const host = require("./prepare-code-mode-runtime").verifyCodeModeRuntime(
+    path.join(resourcesPath, "backend/agent/code_mode_resources", target), target);
   if (platform === "darwin") {
     const bundle = path.join(resourcesPath, "native-app-server-runtime", target, "CodexCLI.app");
     execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle]);
+    execFileSync("/usr/bin/codesign", ["--verify", "--strict", host]);
   }
 };

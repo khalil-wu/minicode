@@ -112,4 +112,4 @@ if (require.main === module) {
     : prepareAppServerRuntime({ target: option("--target") || hostTarget(), sourceBinary: option("--source-binary") });
   console.log(JSON.stringify(result));
 }
-module.exports = { hostTarget, validateRuntime, prepareAppServerRuntime, resolveAppServerRuntime };
+module.exports = { hostTarget, validateRuntime, prepareAppServerRuntime, resolveAppServerRuntime, sha256 };

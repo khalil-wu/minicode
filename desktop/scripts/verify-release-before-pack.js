@@ -152,6 +152,10 @@ module.exports = async context => {
   const appServerArch = typeof context.arch === "string" ? context.arch : AppServerArch[context.arch];
   const appServerTarget = hostTarget(context.electronPlatformName, appServerArch);
   validateRuntime(path.resolve(__dirname, "../native-app-server-runtime", appServerTarget), appServerTarget);
+  const hostSource = context.packager.platformSpecificBuildOptions.extraResources
+    .find(resource => resource.to === "backend/agent/code_mode_resources/" + appServerTarget);
+  if (!hostSource) throw new Error("Missing Code Mode host for " + appServerTarget);
+  require("./prepare-code-mode-runtime").verifyCodeModeRuntime(path.resolve(__dirname, "..", hostSource.from), appServerTarget);
   if (context.electronPlatformName === "darwin") {
     const { Arch } = require("builder-util");
     const targetArch = resolveMacTargetArch(context.arch, Arch);

@@ -244,4 +244,5 @@ def test_unsigned_windows_workflow_is_manual_and_never_publishes_releases() -> N
         assert scripts[target].startswith("npm run prepare:windows && ")
     assert "npm run build:frontend:release" in scripts["prepare:windows"]
     assert "npm run runtime:app-server:win" in scripts["prepare:windows"]
+    assert "npm run runtime:code-mode:win" in scripts["prepare:windows"]
     assert "npm run test:source-access-inputs:native" in scripts["runtime:app-server:win"]

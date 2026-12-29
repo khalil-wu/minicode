@@ -39,7 +39,8 @@
     "runtime:windows-sandbox": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-windows-sandbox-runtime.ps1",
     "native:check": "chcp 65001 > nul && set ELECTRON_RUN_AS_NODE=1&& electron scripts/verify-pty-runtime.js && python scripts/verify-network-runtime.py",
     "runtime:app-server:win": "node scripts/prepare-windows-app-server.js && npm run test:source-access-inputs:native",
-    "prepare:windows": "npm run version:check && npm run runtime:app-server:win && npm run language:prepare && npm run github:prepare && npm run runtime:windows-sandbox && npm run runtime:execpolicy && npm run runtime:network && npm run runtime:prepare && npm run build:frontend:release && npm run native:check",
+    "runtime:code-mode:win": "node scripts/prepare-code-mode-runtime.js",
+    "prepare:windows": "npm run version:check && npm run runtime:app-server:win && npm run runtime:code-mode:win && npm run language:prepare && npm run github:prepare && npm run runtime:windows-sandbox && npm run runtime:execpolicy && npm run runtime:network && npm run runtime:prepare && npm run build:frontend:release && npm run native:check",
     "pack:dir": "npm run prepare:windows && chcp 65001 > nul && set ELECTRON_RUN_AS_NODE=&& electron-builder --dir --config release-build.config.cjs --publish never",
     "dist:win": "npm run prepare:windows && chcp 65001 > nul && set ELECTRON_RUN_AS_NODE=&& electron-builder --win nsis --config release-build.config.cjs --publish never",
     "dist:win:unsigned": "npm run prepare:windows && chcp 65001 > nul && set ELECTRON_RUN_AS_NODE=&& electron-builder --win nsis --config unsigned-build.config.cjs --publish never",
@@ -309,6 +310,9 @@
           "!**/.env",
           "!**/.env.*",
           "!**/nul",
+          "!agent/code_mode_resources/**",
+          "!network/resources/**",
+          "!permissions/resources/execpolicy/**",
           "!tests/**",
           "!evals/**",
           "!data/**",
@@ -346,11 +350,29 @@
       }
     ],
     "mac": {
-      "signIgnore": "/Contents/Resources/native-app-server-runtime/aarch64-apple-darwin/CodexCLI\\.app(?:/|$)",
+      "signIgnore": [
+        "/Contents/Resources/native-app-server-runtime/aarch64-apple-darwin/CodexCLI\\.app(?:/|$)",
+        "/Contents/Resources/backend/agent/code_mode_resources/aarch64-apple-darwin/codex-code-mode-host$"
+      ],
       "extendInfo": { "NSMicrophoneUsageDescription": "Allows MiniCode to record your voice for dictation." },
       "extraResources": [
         { "from": "appshot-runtime/appshot-macos", "to": "appshots/appshot-macos" },
         { "from": "dictation-runtime/dictation-macos", "to": "dictation/dictation-macos" },
+        {
+          "from": "../backend/agent/code_mode_resources/aarch64-apple-darwin",
+          "to": "backend/agent/code_mode_resources/aarch64-apple-darwin",
+          "filter": ["codex-code-mode-host", "codex-package.json", "runtime.json", "LICENSE.openai-codex", "NOTICE.openai-codex"]
+        },
+        {
+          "from": "../backend/network/resources/aarch64-apple-darwin",
+          "to": "backend/network/resources/aarch64-apple-darwin",
+          "filter": ["minicode-network", "runtime.json", "source-manifest.json", "LICENSE.openai-codex", "NOTICE.openai-codex", "THIRD_PARTY_NOTICES.txt"]
+        },
+        {
+          "from": "../backend/permissions/resources/execpolicy/aarch64-apple-darwin",
+          "to": "backend/permissions/resources/execpolicy/aarch64-apple-darwin",
+          "filter": ["minicode-execpolicy", "runtime.json", "source-manifest.json", "LICENSE.openai-codex", "NOTICE.openai-codex", "THIRD_PARTY_NOTICES.txt"]
+        },
         {
           "from": "native-app-server-runtime",
           "to": "native-app-server-runtime",
@@ -373,6 +395,21 @@
       ],
       "icon": "build/icon.ico",
       "extraResources": [
+        {
+          "from": ".tmp/code-mode-x86_64-pc-windows-msvc",
+          "to": "backend/agent/code_mode_resources/x86_64-pc-windows-msvc",
+          "filter": ["codex-code-mode-host.exe", "codex-package.json", "runtime.json", "LICENSE.openai-codex", "NOTICE.openai-codex"]
+        },
+        {
+          "from": "../backend/network/resources/x86_64-pc-windows-msvc",
+          "to": "backend/network/resources/x86_64-pc-windows-msvc",
+          "filter": ["minicode-network.exe", "runtime.json", "source-manifest.json", "LICENSE.openai-codex", "NOTICE.openai-codex", "THIRD_PARTY_NOTICES.txt"]
+        },
+        {
+          "from": "../backend/permissions/resources/execpolicy/x86_64-pc-windows-msvc",
+          "to": "backend/permissions/resources/execpolicy/x86_64-pc-windows-msvc",
+          "filter": ["minicode-execpolicy.exe", "runtime.json", "source-manifest.json", "LICENSE.openai-codex", "NOTICE.openai-codex", "THIRD_PARTY_NOTICES.txt"]
+        },
         {
           "from": "scripts/dictation-keyboard.ps1",
           "to": "dictation/dictation-keyboard.ps1"
