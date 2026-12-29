@@ -1136,6 +1136,24 @@ describe("SidebarLeft session status", () => {
     expect(within(nav).getByRole("button", { name: "项目", exact: true })).toBeTruthy();
   });
 
+  it("uses the navigation artwork and keeps the calendar outline when Scheduled becomes current", () => {
+    render(<SidebarLeft />);
+    const nav = within(screen.getByRole("navigation", { name: "工作区导航" }));
+    const row = (name: string) => nav.getByRole("button", { name });
+    const artwork = (name: string) => row(name).querySelector("svg")?.dataset.sourceIcon;
+    expect(artwork("插件")).toBe("sidebar-plugins");
+    expect(artwork("项目")).toBe("sidebar-projects");
+    expect(artwork("定时任务")).toBe("calendar-checkmark-light-16");
+    fireEvent.click(row("定时任务"));
+    expect(row("定时任务").getAttribute("aria-current")).toBe("page");
+    expect(artwork("定时任务")).toBe("calendar-checkmark-light-16");
+    fireEvent.click(row("项目"));
+    expect(row("项目").getAttribute("aria-current")).toBe("page");
+    expect(artwork("项目")).toBe("sidebar-projects");
+    fireEvent.click(row("新聊天"));
+    expect(row("新聊天").getAttribute("aria-current")).toBe("page");
+  });
+
   it("keeps narrow stored widths as a full session sidebar", () => {
     useAppStore.setState({
       appMode: "cowork",
@@ -1730,15 +1748,18 @@ describe("SidebarLeft session status", () => {
     expect(screen.getByRole("textbox", { name: "Search installed plugins" }).getAttribute("placeholder")).toBe("Search installed plugins");
   });
 
-  it("shows automations unread dot and clears it via the Mark all as read context menu", async () => {
+  it.each([
+    ["zh-CN", "定时任务", "全部标记为已读"],
+    ["en-US", "Scheduled", "Mark all as read"],
+  ] as const)("shows automations unread dot and clears it via the Mark all as read context menu in %s", async (locale, label, action) => {
     setAutomationsUnreadCount(2);
-    render(<SidebarLeft />);
-    const automationsBtn = screen.getByRole("button", { name: "定时任务" });
+    render(<LanguageProvider locale={locale}><SidebarLeft /></LanguageProvider>);
+    const automationsBtn = screen.getByRole("button", { name: label });
     expect(automationsBtn.getAttribute("data-unread")).toBe("true");
     expect(automationsBtn.querySelector(".mc-sidebar-unread-dot")).toBeTruthy();
     fireEvent.contextMenu(automationsBtn);
-    const menu = await screen.findByRole("menu", { name: "定时任务" });
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "全部标为已读" }));
+    const menu = await screen.findByRole("menu", { name: label });
+    fireEvent.click(within(menu).getByRole("menuitem", { name: action }));
     await waitFor(() => {
       expect(automationsBtn.querySelector(".mc-sidebar-unread-dot")).toBeNull();
       expect(automationsBtn.hasAttribute("data-unread")).toBe(false);

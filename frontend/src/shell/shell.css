@@ -248,14 +248,20 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
   border-inline-start: 0;
   box-sizing: border-box;
 }
+/* BwGo.eh → IYiP.E → DK0r.C / EYq1.m. The dot uses a centered 20px slot. */
 .mc-sidebar-unread-dot {
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  margin-inline-start: auto;
-  border-radius: 999px;
-  background: var(--accent-primary, #3566F0);
+  display: grid;
+  place-items: center;
+  flex: 0 0 20px;
+  height: 20px;
   pointer-events: none;
+}
+.mc-sidebar-unread-dot::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-primary);
 }
 .mc-titlebar-menus { display: flex; align-items: center; gap: 2px; padding-inline: 4px 8px; -webkit-app-region: no-drag; }
 .mc-titlebar-menus > button { flex: 0 0 auto; white-space: nowrap; padding: 4px 10px; border: 1px solid transparent; border-radius: 10px; color: var(--text-muted); font-size: var(--text-sm); font-weight: var(--fw-regular); line-height: 1; }
@@ -1656,8 +1662,7 @@ html[data-theme="dark"] [aria-label="Agent is waiting for input"] section {
 
 .mc-sidebar-right-tab-frame,
 .mc-sidebar-right [role="tab"].mc-sidebar-right-tab,
-.mc-sidebar-right-action,
-.mc-sidebar-action {
+.mc-sidebar-right-action {
   transition:
     background-color var(--transition-fast),
     border-color var(--transition-fast),
