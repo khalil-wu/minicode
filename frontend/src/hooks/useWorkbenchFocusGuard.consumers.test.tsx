@@ -433,6 +433,32 @@ describe("useWorkbenchFocusGuard consumer overlays", () => {
     expect(chat.contains(document.activeElement)).toBe(false);
   });
 
+  it("branches in the existing worktree directly and cancels a backdrop click without a target", () => {
+    const result = vi.fn();
+    const { unmount } = render(
+      <LanguageProvider locale="en-US">
+        <ForkFromTurnDialog isWorktree isGitRepo onResult={result} />
+      </LanguageProvider>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Branch chat from here" });
+    fireEvent.click(dialog);
+    expect(result).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: /Use this worktree.*Both chats work on the same files/ }));
+    expect(result).toHaveBeenCalledExactlyOnceWith("same");
+    unmount();
+    result.mockClear();
+    render(
+      <LanguageProvider locale="en-US">
+        <ForkFromTurnDialog isWorktree={false} isGitRepo={false} onResult={result} />
+      </LanguageProvider>,
+    );
+    const localOnly = screen.getByRole("dialog", { name: "Branch chat from here" });
+    expect(within(localOnly).getAllByRole("button")).toHaveLength(1);
+    expect(within(localOnly).getByRole("button", { name: /Use this workspace/ })).toBeTruthy();
+    fireEvent.click(localOnly.parentElement!);
+    expect(result).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
   it("guards ForkFromTurnDialog on unmount after chat -> workbench flip", () => {
     const { root, chat, textarea } = mountChatFixture();
     const writes = spyInertWrites(chat);
@@ -440,7 +466,7 @@ describe("useWorkbenchFocusGuard consumer overlays", () => {
 
     const view = render(
       <LanguageProvider locale="en-US">
-        <ForkFromTurnDialog isWorktree={false} isGitRepo={true} currentBranch="main" onResult={() => {}} />
+        <ForkFromTurnDialog isWorktree={false} isGitRepo={true} onResult={() => {}} />
       </LanguageProvider>,
     );
     chat.dataset.inputSurface = "workbench";

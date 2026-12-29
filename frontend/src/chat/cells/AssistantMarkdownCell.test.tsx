@@ -368,7 +368,7 @@ describe("AssistantMarkdownCell image generation", () => {
     expect(screen.queryByRole("button", { name: "复制回复" })).toBeNull();
     expect(screen.queryByRole("button", { name: "引用回复" })).toBeNull();
     expect(screen.queryByRole("button", { name: "重新生成" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "从此处分支" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "在新聊天中创建分支" })).toBeNull();
   });
 
   it("keeps the mask active after provider completion until the image artifact arrives", () => {
@@ -825,7 +825,7 @@ describe("AssistantMarkdownCell run cancellation", () => {
       />,
     );
 
-    fireEvent.click(replyAction("从此处分支"));
+    fireEvent.click(replyAction("在新聊天中创建分支"));
 
     expect(sendMock).toHaveBeenCalledWith({
       type: "context.fork",
@@ -960,7 +960,7 @@ describe("AssistantMarkdownCell fork workspace owner", () => {
         workspaceRoot="C:/proj"
       />,
     );
-    fireEvent.click(replyAction("从此处分支"));
+    fireEvent.click(replyAction("在新聊天中创建分支"));
 
     expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({ type: "context.fork", conversation_id: "conv-fork", workspace_root: "C:/proj" }));
   });
@@ -1104,7 +1104,7 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
         />,
       );
       fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
-      expect(screen.getByRole("menuitem", { name: "从此处分支" }), mode).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "在新聊天中创建分支" }).textContent, mode).toContain("分支到新聊天");
       expect(screen.queryByRole("menuitem", { name: "引用回复" }), mode).toBeNull();
       expect(screen.queryByRole("menuitem", { name: "重新生成" }), mode).toBeNull();
       const badge = view.container.querySelector<HTMLButtonElement>(".mc-codex-annotation-badge");
@@ -1158,10 +1158,12 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
         />,
       );
 
-      fireEvent.click(replyAction("从此处分支"));
-      const dialog = await screen.findByRole("dialog", { name: "从此处分支聊天" });
-      expect(within(dialog).getByRole("radio", { name: /创建新的隔离 Worktree/ })).toBeTruthy();
-      fireEvent.click(within(dialog).getByRole("button", { name: "在新 Worktree 中分支" }));
+      fireEvent.click(replyAction("在新聊天中创建分支"));
+      const dialog = await screen.findByRole("dialog", { name: "从此处创建聊天分支" });
+      expect(within(dialog).getAllByRole("button")).toHaveLength(2);
+      expect(within(dialog).getByRole("button", { name: /使用此工作空间.*两个聊天共用同一组文件/ })).toBeTruthy();
+      expect(within(dialog).getByRole("button", { name: /创建新工作树.*新聊天将拥有独立的工作目录/ })).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: /创建新工作树/ }));
 
       await waitFor(() => expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({
         type: "context.fork",
@@ -1175,15 +1177,15 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
 
       // W10FW3-08: When context.fork returns branch_created: false OR superseded: true, MUST NOT handoff
       transport.nextAwaitData = { conversation_id: "conv-git-fork", branch_conversation_id: "branch-sup", branch_created: true, superseded: true };
-      fireEvent.click(replyAction("从此处分支"));
-      fireEvent.click(within(await screen.findByRole("dialog", { name: "从此处分支聊天" })).getByRole("button", { name: "在新 Worktree 中分支" }));
+      fireEvent.click(replyAction("在新聊天中创建分支"));
+      fireEvent.click(within(await screen.findByRole("dialog", { name: "从此处创建聊天分支" })).getByRole("button", { name: /创建新工作树/ }));
       await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(2));
       expect(handoffSpy).not.toHaveBeenCalled();
 
       // W10FW3-08: Only when branch_created === true && !superseded && distinct branch_conversation_id -> handoff NEW branch
       transport.nextAwaitData = { conversation_id: "conv-git-fork", branch_conversation_id: "branch-new-1", branch_created: true };
-      fireEvent.click(replyAction("从此处分支"));
-      fireEvent.click(within(await screen.findByRole("dialog", { name: "从此处分支聊天" })).getByRole("button", { name: "在新 Worktree 中分支" }));
+      fireEvent.click(replyAction("在新聊天中创建分支"));
+      fireEvent.click(within(await screen.findByRole("dialog", { name: "从此处创建聊天分支" })).getByRole("button", { name: /创建新工作树/ }));
       await waitFor(() => expect(handoffSpy).toHaveBeenCalledWith("branch-new-1", expect.any(String), "worktree"));
     } finally {
       handoffSpy.mockRestore();

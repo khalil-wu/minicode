@@ -1,0 +1,73 @@
+/* R9U2.l compact shell, xqfF.R gap-4 and jprb.f compact rows. */
+.mc-dialog-panel.mc-service-dialog-panel.mc-fork-turn-dialog {
+  gap: 16px;
+  border-radius: 20px;
+  corner-shape: round;
+  background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
+  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-lg);
+  overflow-y: auto;
+  outline: none;
+}
+
+.mc-fork-turn-dialog h2 {
+  margin: 0;
+  font-size: var(--text-heading-sm);
+  font-weight: var(--fw-semibold);
+  letter-spacing: normal;
+  line-height: 28px;
+}
+
+.mc-fork-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mc-fork-turn-dialog .mc-fork-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  outline: none;
+}
+
+:root:not([data-minicode-window-type="electron"]) .mc-fork-option:hover {
+  background: var(--codex-background-secondary-ghost-hover);
+}
+
+.mc-fork-turn-dialog .mc-fork-option:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+
+.mc-fork-option-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  min-height: 20px;
+}
+
+.mc-fork-option-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--text-sm);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.mc-fork-option-detail {
+  color: var(--codex-text-foreground-tertiary);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}
