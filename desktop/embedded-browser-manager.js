@@ -1694,7 +1694,7 @@ function setPermissionPromptMode(webContentsId, mode) {
 function respondGuestPermission(request, senderWebContentsId) {
   const requestId = typeof request?.requestId === "string" ? request.requestId.trim() : "";
   const decision = request?.decision;
-  if (!requestId || !["allow-once", "allow", "block"].includes(decision)) {
+  if (!requestId || !["allow-once", "allow", "block", "dismiss"].includes(decision)) {
     return { ok: false, handled: false };
   }
   const pending = pendingGuestPermissionPrompts.get(requestId);
@@ -1702,7 +1702,7 @@ function respondGuestPermission(request, senderWebContentsId) {
     return { ok: false, handled: false };
   }
   pendingGuestPermissionPrompts.delete(requestId);
-  const response = decision === "allow" ? 2 : decision === "allow-once" ? 1 : 0;
+  const response = decision === "dismiss" ? -1 : decision === "allow" ? 2 : decision === "allow-once" ? 1 : 0;
   pending.resolve({ response });
   return { ok: true, handled: true };
 }
@@ -1722,7 +1722,10 @@ function requestGuestPermission(contents, permission, callback, details) {
 // page retires its presentation, while the original Chromium callback waits.
 function canPresentGuestPermission(entry) {
   const guest = entry.view?.webContents;
-  return entry.presented && !entry.pendingTeardown && !entry.awaitingHandoff
+  // WebContentsView yields its pixels to the active permission popover.
+  // This exception ends with that exact prompt, even on the same page.
+  const coveredByPrompt = entry.permissionPrompt?.promptId && entry.permissionPrompt.promptId === entry.permissionOcclusionId;
+  return (entry.presented || coveredByPrompt) && !entry.pendingTeardown && !entry.awaitingHandoff
     && views.get(entry.key) === entry && activeViewIds.get(entry.windowInstanceId) === entry.id
     && guest && !guest.isDestroyed() && entriesByWebContentsId.get(guest.id) === entry
     && getWindowByInstanceId(entry.windowInstanceId) === entry.window
@@ -1733,6 +1736,7 @@ function closeInlinePermission(entry, request) {
   const requestId = request.promptId;
   if (!requestId) return;
   request.promptId = null;
+  entry.permissionOcclusionId = null;
   pendingGuestPermissionPrompts.delete(requestId);
   if (!entry.window.isDestroyed() && !entry.window.webContents.isDestroyed?.()) {
     emit(entry, "permission-resolved", { requestId });
@@ -1810,12 +1814,12 @@ async function presentGuestPermission(entry) {
         emit(entry, "permission-requested", {
           requestId,
           origin,
+          embeddingOrigin: normalizeOrigin(view.webContents.getURL()) || origin,
           permission: categories[0],
           categories,
           description,
         });
       })).response;
-      closeInlinePermission(entry, request);
     } else {
       ({ response } = await dialog.showMessageBox(entry.window, { type: "question", message: browserText(`Allow ${new URL(origin).hostname} to access ${description}?`, `允许 ${new URL(origin).hostname} 访问${description}吗？`),
         buttons: [browserText("Block", "阻止"), browserText("Allow this time", "本次允许"), browserText("Allow", "允许")], defaultId: 0, cancelId: 0, noLink: true,
@@ -1823,7 +1827,7 @@ async function presentGuestPermission(entry) {
     }
     if (!isCurrent()) return;
     const setting = categories.map(category => effectiveSiteSetting(origin, category));
-    if (setting.includes("block")) { entry.permissionRequests.delete(request); request.callback(false); return; }
+    if (response === -1 || setting.includes("block")) { entry.permissionRequests.delete(request); request.callback(false); return; }
     if (response === 1) {
       const granted = entry.documentGrants.get(origin) ?? new Set();
       for (const category of categories) granted.add(category);
@@ -3878,7 +3882,7 @@ function syncViewPresentation(entry) {
     }
     void presentGuestPermission(entry);
   } else {
-    pauseGuestPermission(entry);
+    if (!canPresentGuestPermission(entry)) pauseGuestPermission(entry);
     if (entry.occlusionCapture && !entry.occlusionCapture.settled) {
       settleOcclusionCapture(entry, entry.occlusionCapture, null, occlusionCaptureUnavailableError(), { flushDeferredHide: true });
     }
@@ -5041,6 +5045,10 @@ function validateViewportPayload(payload) {
 
 function applyBoundsAndViewport(entry, payload, bounds, zoomFactor) {
   entry.lastRequestedBounds = { payload, bounds, zoomFactor };
+  const promptId = payload.permissionPromptId;
+  entry.permissionOcclusionId = bounds.width === 0 && bounds.height === 0 && promptId
+    && promptId === entry.permissionPrompt?.promptId && pendingGuestPermissionPrompts.get(promptId)?.entry === entry
+    ? promptId : null;
   if (entry.aiViewport?.locked) {
     const hiding = bounds.width <= 0 || bounds.height <= 0;
     if (hiding) {
