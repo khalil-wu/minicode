@@ -59,11 +59,7 @@ for (const decision of ["block", "allow-once"] as const) {
       await expect(guest.locator("body")).toHaveAttribute("data-result", "pending");
       if (decision === "block") await receiver.screenshot({ path: info.outputPath("permission-after-transfer.png") });
       if (decision === "allow-once") {
-        const restored = await receiver.evaluate(({ url, viewId, conversationId }) =>
-          (window as any).__MINICODE_RUNTIME__.desktop.windowControls.restoreDetachedTarget({
-            url, viewId, conversationId, closeWindow: true,
-          }), { url, viewId: transfer.viewId, conversationId: prompt.conversationId });
-        expect(restored.transferred).toBe(true);
+        await receiver.getByRole("button", { name: "移回侧栏", exact: true }).click();
         await expect.poll(() => receiver.isClosed(), { timeout: 15_000 }).toBe(true);
         await expect(first).toContainText(origin);
         const currentRequestId = await page.evaluate(() => (window as any).__observedPermission.requestId);
