@@ -232,7 +232,7 @@ async def wait_for_coordination(context, *, timeout_seconds: float, agent_ids=()
         await asyncio.gather(*waiters, return_exceptions=True)
 
 
-async def _begin_v1_item(context, receivers, *, previous=None):
+async def _begin_collaboration_item(context, receivers, *, previous=None):
     # A streaming call is not an admitted agent operation. Notify the desktop
     # only after argument validation and resolution in the current task tree.
     if not getattr(getattr(context, "run_context", None), "app_server_message_phases", False):
@@ -318,6 +318,7 @@ class SpawnAgentTool(CollaborationTool):
         agent_id = result.runtime_metadata["subagent_id"]
         control = AgentControlPlane(context, source_v2=True)
         output = {"task_name": control.public_tree_path(agent_id)}
+        await control.emit_activity("started", agent_id, public_path=output["task_name"])
         policy = context.metadata.get(ACTIVE_TOOLSET_POLICY_METADATA_KEY)
         options = policy.coordination_options if policy is not None else None
         if options is not None and not options["hide_spawn_agent_metadata"]:
@@ -436,6 +437,7 @@ class WaitAgentTool(CollaborationTool):
         if requested > options["max_wait_timeout_ms"]:
             return self._error_result(f"timeout_ms must be at most {options['max_wait_timeout_ms']}")
         timeout = max(requested, options["min_wait_timeout_ms"])
+        await _begin_collaboration_item(context, [])
         outcome = await wait_for_coordination(context, timeout_seconds=timeout / 1000)
         message = "Wait timed out." if outcome is None else "Wait interrupted by new input." if outcome["kind"] == "steer" else "Wait completed."
         if requested < timeout:
@@ -472,6 +474,7 @@ class InterruptAgentTool(CollaborationTool):
             return self._error_result("An agent cannot interrupt itself; return the result to its parent")
         previous_status = source_agent_status(target.record, control)
         outcome = control.interrupt(target, reason="interrupted")
+        await control.emit_activity("interrupted", target.subagent_id)
         payload = {"previous_status": previous_status}
         body = json.dumps(payload)
         return ToolResult(content=body, native_tool_output=body, result_kind="subagent",
@@ -566,7 +569,7 @@ class CloseAgentTool(CollaborationTool):
         if target.subagent_id == control.actor_id:
             return self._error_result("An agent cannot close itself")
         previous_status = source_agent_status(target.record, control)
-        await _begin_v1_item(context, [target.subagent_id])
+        await _begin_collaboration_item(context, [target.subagent_id])
         subtree_ids = self._collect_subtree_ids(control, target.subagent_id)
         closed_ids: list[str] = []
         runtime = control.runtime
@@ -662,7 +665,7 @@ class ResumeAgentTool(CollaborationTool):
         conv_id = str((sub.resume_config or {}).get("conversation_id") or "").strip()
         if control.conversation_id and conv_id and conv_id != control.conversation_id:
             return self._error_result(f"Agent does not belong to this conversation: {raw_id}")
-        await _begin_v1_item(context, [raw_id])
+        await _begin_collaboration_item(context, [raw_id])
         # Re-open the closed agent in runtime registry so subsequent send_input / followup_task reuse its context.
         if runtime.get_subagent(raw_id) is None and hasattr(runtime, "_subagents"):
             runtime._subagents[raw_id] = sub
@@ -909,7 +912,7 @@ class SendInputTool(CollaborationTool):
             previous = source_agent_status(snap, control) if snap else None
             if _awaiting_resumed_input(control, recipient_id):
                 previous = "pending_init"
-            await _begin_v1_item(context, [recipient_id], previous=previous)
+            await _begin_collaboration_item(context, [recipient_id], previous=previous)
         interrupted = False
         if bool(args.get("interrupt", False)):
             if resolved_target is not None:
@@ -1102,7 +1105,7 @@ class WaitAgentV1Tool(CollaborationTool):
             return self._error_result(f"timeout_ms must be at most {options['max_wait_timeout_ms']}")
         timeout = max(requested, options["min_wait_timeout_ms"])
 
-        await _begin_v1_item(context, visible_ids)
+        await _begin_collaboration_item(context, visible_ids)
         # An unresolved id is already a terminal not_found response. Never use
         # it for a snapshot lookup outside the caller's authorized tree.
         outcome = None

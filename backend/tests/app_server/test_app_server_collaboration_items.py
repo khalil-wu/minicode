@@ -8,9 +8,19 @@ import pytest
 from backend.agent import runtime as agents
 from backend.app_server.turn_bridge import build_v2_tool_item
 from backend.tests.app_server.test_app_server_dynamic_rpc import _provider_tool_item
-from backend.tests.app_server.test_app_server_message_phase import _desktop_socket, _responses, _write_phase_settings
-from backend.tests.app_server.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
-from backend.tests.support.guardian_http_fixture import http_endpoint, send_sse
+from backend.tests.app_server.test_app_server_message_phase import (
+    _desktop_socket,
+    _responses,
+    _write_phase_settings,
+)
+from backend.tests.app_server.test_app_server_prompt_and_shell_lifecycle import (
+    _isolate_settings_env,
+)
+from backend.tests.support.guardian_http_fixture import (
+    http_endpoint,
+    send_json,
+    send_sse,
+)
 
 
 @pytest.mark.asyncio
@@ -169,3 +179,132 @@ def test_v1_untrusted_arguments_do_not_create_a_child_or_publish_state():
     assert item["agentsStates"] == {} and item["receiverThreadIds"] == []
     for name, expected in [("mcp__server__spawn_agent", "mcpToolCall"), ("custom__spawn_agent", "dynamicToolCall")]:
         assert build_v2_tool_item("call", name, args)["type"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["success", "child_error", "unsupported_effort"])
+async def test_v2_lifecycle_uses_activities_and_an_unaddressed_wait_call(tmp_path, monkeypatch, case):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    monkeypatch.setattr(agents, "_DEFAULT_RUNTIME", None)
+    receipts = {}
+    actions = {
+        "": ("spawn", "spawn_agent", {"message": "Answer amber.", "task_name": "colors", "fork_turns": "none"}),
+        "call_spawn": ("wait", "wait_agent", {"timeout_ms": 10000}),
+        "call_wait": ("ls", "list_agents", {}),
+        "call_ls": ("follow", "followup_task", {"target": "colors", "message": "Answer orange."}),
+        "call_follow": ("wait2", "wait_agent", {"timeout_ms": 10000}),
+        "call_wait2": ("send", "send_message", {"target": "colors", "message": "Extra message."}),
+        "call_send": ("stop", "interrupt_agent", {"target": "colors"}),
+        "call_stop": ("duplicate", "spawn_agent", {"task_name": "colors", "message": "same name."}),
+        "call_duplicate": ("missing", "send_message", {"target": "not_a_member", "message": "No recipient."}),
+    }
+
+    unsupported = case == "unsupported_effort"
+    if unsupported:
+        actions[""][2]["reasoning_effort"] = "low"
+        actions["call_spawn"][2]["timeout_ms"] = 100
+        actions["call_follow"][2]["timeout_ms"] = 100
+        actions["call_stop"] = actions.pop("call_duplicate")
+
+    async def respond(request, _, writer):
+        outputs = [i for i in request.body["input"] if i.get("type") == "function_call_output"]
+        previous = outputs[-1]["call_id"] if outputs else ""
+        parent = any(item.get("role") == "user" and "Delegate one task." in json.dumps(item)
+                     for item in request.body["input"])
+        if parent and previous:
+            receipts[previous] = outputs[-1]["output"]
+        if not parent and case == "child_error":
+            await send_json(writer, {"error": {"message": "Fixture error", "type": "invalid_request_error"}}, status=400)
+            return
+        if parent and previous in actions:
+            call, name, args = actions[previous]
+            frames = _provider_tool_item(request.index, {
+                "type": "function_call", "namespace": "collaboration", "name": name,
+                "id": call, "call_id": f"call_{call}", "status": "completed", "arguments": json.dumps(args),
+            })
+        else:
+            reply = "fixture parent complete" if parent else "amber"
+            frames = _responses([(f"reply-{request.index}", "final_answer", reply)])
+        await send_sse(writer, frames)
+
+    try:
+        async with http_endpoint(respond) as endpoint:
+            _write_phase_settings(settings, workspace, endpoint)
+            config = json.loads(settings.read_text())
+            config["features"]["multi_agent_v2"] = {"enabled": True, "min_wait_timeout_ms": 100}
+            config["agent"]["max_iterations"] = 12
+            settings.write_text(json.dumps(config))
+            async with _desktop_socket(workspace, store) as (rpc, receive, events):
+                tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                                 sandbox="read-only", approvalPolicy="never"))["thread"]["id"]
+                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Delegate one task."}])
+                while (event := await receive()).get("method") != "turn/completed":
+                    pass
+                assert event["params"]["turn"]["status"] == "completed"
+                read = await rpc("thread/read", threadId=tid, includeTurns=True)
+                starts, completed = [], []
+                for e in events:
+                    if e.get("method") not in ("item/started", "item/completed"):
+                        continue
+                    item = e["params"]["item"]
+                    if item["type"] not in {"userMessage", "agentMessage"}:
+                        (starts if e["method"] == "item/started" else completed).append(item)
+                history = [i for i in read["thread"]["turns"][-1]["items"]
+                           if i["type"] not in {"userMessage", "agentMessage"}]
+                assert json.loads(receipts["call_wait"])["timed_out"] is unsupported
+                assert json.loads(receipts["call_wait2"])["timed_out"] is unsupported
+                assert receipts["call_missing"]
+                listed = json.loads(receipts["call_ls"])["agents"]
+                assert {entry["agent_name"] for entry in listed} == ({"/root"} if unsupported else {"/root", "/root/colors"})
+                if unsupported:
+                    assert "not supported" in receipts["call_spawn"]
+                    assert all(receipts[k] for k in ("call_follow", "call_send", "call_stop"))
+                    expected = ["wait", "wait"]
+                    expected_calls = ["call_wait", "call_wait2"]
+                    child_id = None
+                else:
+                    assert json.loads(receipts["call_spawn"])["task_name"] == "/root/colors"
+                    assert receipts["call_follow"] == receipts["call_send"] == ""
+                    assert receipts["call_duplicate"]
+                    expected = ["started", "completed", "wait", "interacted", "completed", "wait", "interacted", "interrupted"]
+                    if case == "child_error":
+                        expected = [kind for kind in expected if kind != "completed"]
+                    expected_calls = ["call_spawn", "call_wait", "call_follow", "call_wait2", "call_send", "call_stop"]
+                    child_id = completed[0]["agentThreadId"]
+                    assert child_id and child_id != tid
+                assert [i.get("kind") or i.get("tool") for i in completed] == expected
+                assert completed == history
+                assert len({item["id"] for item in completed}) == len(completed)
+                by_id = {i["id"]: i for i in starts}
+                assert len(by_id) == len(starts) == len(completed)
+                assert [i["id"] for i in completed if i.get("kind") != "completed"] == expected_calls
+                for item in completed:
+                    start = by_id[item["id"]]
+                    assert start["completedAtMs"] is None
+                    assert start["startedAtMs"] == item["startedAtMs"] <= item["completedAtMs"]
+                    if item.get("tool") == "wait":
+                        assert start == {**item, "status": "inProgress", "completedAtMs": None}
+                        assert item["status"] == "completed"
+                        assert item["type"] == "collabAgentToolCall" and item["senderThreadId"] == tid
+                        assert item["receiverThreadIds"] == [] and item["agentsStates"] == {}
+                        assert item["model"] is None and item["prompt"] is None and item["reasoningEffort"] is None
+                    else:
+                        assert item["type"] == "subAgentActivity" and item["agentThreadId"] == child_id
+                        assert item["startedAtMs"] == item["completedAtMs"]
+                        assert item["agentPath"] == "/root/colors"
+                        assert item["model"] == ("gpt-5.4" if item["kind"] == "started" else None)
+                        assert item["reasoningEffort"] is None
+                        assert start == {**item, "completedAtMs": None}
+                        if item["kind"] == "completed":
+                            assert item["id"].startswith("subagent-completed-")
+                    assert "Answer" not in json.dumps(item) and "Extra message" not in json.dumps(item)
+        if runtime := agents.default_runtime_if_initialized():
+            await runtime.aclose(release_lease=True)
+        async with _desktop_socket(workspace, store) as (rpc, _, _events):
+            cold = await rpc("thread/read", threadId=tid, includeTurns=True)
+            assert cold["thread"]["turns"][-1]["items"] == read["thread"]["turns"][-1]["items"]
+    finally:
+        if runtime := agents.default_runtime_if_initialized():
+            await runtime.aclose(release_lease=True)

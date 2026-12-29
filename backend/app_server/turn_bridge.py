@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from backend.llm.model_runtime import ModelRuntime
 
 from backend.agent.message import MESSAGE_PHASES
-from backend.tools.toolsets import SOURCE_V1_COORDINATION_TOOLS
+from backend.tools.toolsets import SOURCE_V1_COORDINATION_TOOLS, SOURCE_V2_COORDINATION_TOOLS
 from backend.agent.provider_protocol import update_responses_client_metadata
 from backend.llm.responses_metadata import responses_review_metadata, routes_approval_policy_to_guardian
 from backend.mcp.codex_json_schema import ToolInputSchemaError, parse_tool_input_schema
@@ -4736,11 +4736,16 @@ async def run_thread_turn(
             return
         if eid in completed_extra_items:
             return
+        instant_activity = eid not in started_extra_items and v2_item.get("type") == "subAgentActivity"
         if eid not in started_extra_items:
             started_extra_items.add(eid)
             await _emit_item_started(v2_item, safe=safe)
         completed_extra_items.add(eid)
         completed = _prepare_item_completed(v2_item)
+        if instant_activity:
+            # One activity event describes a point in time, even if notifying
+            # the client of its opening phase took another event-loop turn.
+            completed["completedAtMs"] = completed["startedAtMs"]
         _record_turn_extra_item(completed)
         await _emit_item_completed(completed, safe=safe, prepared_timing=True)
 
@@ -6503,12 +6508,33 @@ async def run_thread_turn(
                 "environmentId": clean_env,
             })
 
-        async def _start_v1_item(
+        # Only successful, resolved calls in this turn own a completion. A
+        # child can finish while its parent's tool is still returning.
+        v2_tasks: dict[str, tuple[str, str]] = {}
+        early_v2_completions: set[tuple[str, str]] = set()
+
+        def _v2_call(name: str) -> bool:
+            return name in SOURCE_V2_COORDINATION_TOOLS and run_context.multi_agent_version == "v2"
+
+        async def _complete_v2_task(call_id: str, child_id: str) -> None:
+            admitted = v2_tasks.get(call_id)
+            if admitted and admitted[0] == child_id:
+                del v2_tasks[call_id]
+                await _emit_structured_extra_item(build_v2_subagent_activity_item(
+                    f"subagent-completed-{new_uuid7()}", "completed", child_id, admitted[1],
+                ), safe=True)
+            elif active_tool_items.get(call_id, {}).get("name") in {"spawn_agent", "followup_task"}:
+                early_v2_completions.add((call_id, child_id))
+
+        async def _start_collaboration_item(
             call_id: str, receivers: list[str], *, previous: Any = None, child: Mapping[str, Any] | None = None,
         ) -> None:
             entry = active_tool_items.get(call_id)
-            if (not entry or entry.get("hidden") or entry.get("name") not in SOURCE_V1_COORDINATION_TOOLS
-                    or entry.get("collaboration") is not None):
+            if not entry or entry.get("hidden") or entry.get("collaboration") is not None:
+                return
+            if entry["name"] not in SOURCE_V1_COORDINATION_TOOLS and not (
+                entry["name"] == "wait_agent" and _v2_call(entry["name"])
+            ):
                 return
             name, args = entry["name"], entry["args"]
             metadata: dict[str, Any] = {"senderThreadId": thread_id, "recipientIds": receivers}
@@ -6558,7 +6584,7 @@ async def run_thread_turn(
             if norm_type == "collabAgentToolCall":
                 targets = raw_item.get("receiverThreadIds")
                 if phase_event == "item.started" and isinstance(targets, list):
-                    await _start_v1_item(msg_id, targets, previous=event_data.get("previous_status"))
+                    await _start_collaboration_item(msg_id, targets, previous=event_data.get("previous_status"))
                 return
             if norm_type == "sleep":
                 await _emit_structured_extra_item({
@@ -7120,22 +7146,34 @@ async def run_thread_turn(
             if event_type == "subagent.start":
                 call_id = event_data.get("parent_tool_call_id")
                 if active_tool_items.get(call_id, {}).get("name") == "multi_agent_v1__spawn_agent":
-                    await _start_v1_item(call_id, [], child=event_data)
+                    await _start_collaboration_item(call_id, [], child=event_data)
+                return
+            if event_type == "subagent.done" and run_context.multi_agent_version == "v2":
+                if event_data.get("status") == "completed":
+                    await _complete_v2_task(str(event_data.get("parent_tool_call_id") or ""),
+                                            str(event_data.get("subagent_id") or ""))
                 return
             if event_type in {"subagent_activity", "subagent.activity"}:
                 sa_id = str(event_data.get("id") or event_data.get("event_id") or f"subagent_act_{uuid.uuid4().hex[:10]}")
+                entry = active_tool_items.get(sa_id)
+                if entry and entry.get("hidden"):
+                    return
+                child_id = str(event_data.get("agentThreadId") or event_data.get("agent_thread_id") or "")
+                path = str(event_data.get("agentPath") or event_data.get("agent_path") or "")
                 await _emit_structured_extra_item(
                     build_v2_subagent_activity_item(
-                        sa_id,
-                        str(event_data.get("kind") or "started"),
-                        str(event_data.get("agentThreadId") or event_data.get("agent_thread_id") or ""),
-                        str(event_data.get("agentPath") or event_data.get("agent_path") or ""),
+                        sa_id, str(event_data.get("kind") or "started"), child_id, path,
                         model=event_data.get("model"),
                         reasoning_effort=event_data.get("reasoningEffort") or event_data.get("reasoning_effort"),
                     ),
                     phase_event="item.completed",
                     safe=True,
                 )
+                if entry and entry["name"] in {"spawn_agent", "followup_task"} and _v2_call(entry["name"]):
+                    v2_tasks[sa_id] = (child_id, path)
+                    if (sa_id, child_id) in early_v2_completions:
+                        early_v2_completions.remove((sa_id, child_id))
+                        await _complete_v2_task(sa_id, child_id)
                 return
             if event_type in {"entered_review_mode", "exited_review_mode"}:
                 await _handle_runtime_item_event(
@@ -7539,7 +7577,7 @@ async def run_thread_turn(
                     # Streamed changes have their own item/fileChange/patchUpdated channel.
                     if tname == "apply_patch" and data.get("status") == "pending":
                         continue
-                    if tname in SOURCE_V1_COORDINATION_TOOLS:
+                    if tname in SOURCE_V1_COORDINATION_TOOLS or _v2_call(tname):
                         continue
                     native_web_begin = tname.lower() not in {"web__run", "web.run"} or (
                         data.get("status") != "pending" and call_id not in item_started_at_ms)
@@ -7709,6 +7747,10 @@ async def run_thread_turn(
                     public_process_id = service.command_execution_process_id(command_id, thread_id=thread_id) if command_id else None
                     tool_visibility, tool_private_only, tool_hidden = _resolve_tool_result_visibility(prior, data)
                     v2_item_type = map_tool_name_to_v2_item_type(tname)
+                    if _v2_call(tname) and not prior.get("collaboration"):
+                        # V2 actions resolve to subAgentActivity, except wait.
+                        # list_agents and rejected calls produce no visible item.
+                        continue
                     if tname in SOURCE_V1_COORDINATION_TOOLS and not prior.get("collaboration"):
                         # Validation and lookup failures do not create a child activity.
                         if is_error or tool_hidden:
@@ -7912,7 +7954,11 @@ async def run_thread_turn(
                     if data.get("external_context") is True or data.get("externalContext") is True:
                         call_record["external_context"] = True
                     prepared_tool_completion = None
-                    if tname in SOURCE_V1_COORDINATION_TOOLS and not tool_hidden:
+                    if (tname in SOURCE_V1_COORDINATION_TOOLS or prior.get("collaboration")) and not tool_hidden:
+                        if _v2_call(tname) and call_id in item_started_at_ms:
+                            # A v2 wait is committed after the activity that woke
+                            # it. Preserve the live start time at its history slot.
+                            item_started_at_ms[call_id] = item_started_at_ms.pop(call_id)
                         metadata = prior.get("collaboration") or {"senderThreadId": thread_id}
                         if call_id not in item_started_at_ms:
                             await _emit_item_started(build_v2_tool_item(
@@ -8741,7 +8787,7 @@ async def run_thread_turn(
                         and not pending_entry.get("dynamic_item_started")
                     ):
                         continue
-                    if pending_name in SOURCE_V1_COORDINATION_TOOLS and not pending_entry.get("collaboration"):
+                    if (pending_name in SOURCE_V1_COORDINATION_TOOLS or _v2_call(pending_name)) and not pending_entry.get("collaboration"):
                         continue
                     interrupted_record: dict[str, Any] = {
                         "id": pending_call_id,
@@ -8771,7 +8817,7 @@ async def run_thread_turn(
                     if pending_private_only:
                         interrupted_record["private_model_only"] = True
                     prepared_pending_item = None
-                    if pending_name in SOURCE_V1_COORDINATION_TOOLS and not pending_hidden:
+                    if pending_entry.get("collaboration") and not pending_hidden:
                         metadata = pending_entry["collaboration"]
                         interrupted_record.update(metadata)
                         prepared_pending_item = _prepare_item_completed(build_v2_tool_item(

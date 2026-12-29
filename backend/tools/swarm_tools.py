@@ -437,6 +437,7 @@ class SendMessageTool(_AgentCoordinationTool):
             if start_error:
                 return self._error_result(f"Recipient {recipient} could not be resumed: {start_error}")
             if start_error is not None:
+                await control.emit_activity("interacted", recipient)
                 return ToolResult(
                     content="" if control.source_v2 else (f"Agent {recipient} was stopped ({recipient_record.status}); "
                         "resumed it in the background with the message and preserved transcript."),
@@ -447,6 +448,8 @@ class SendMessageTool(_AgentCoordinationTool):
                         "message_id": record.message_id},
                 )
 
+        if recipient not in {"parent", "*"}:
+            await control.emit_activity("interacted", recipient)
         if recipient == "parent":
             delivery = "parent"
         elif recipient == "*":
