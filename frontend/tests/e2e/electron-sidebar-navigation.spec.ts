@@ -55,3 +55,67 @@ test("Scheduled and the plugin catalog open on the first click after Projects", 
   await expect(composer).toHaveText(text);
   await page.screenshot({ path: info.outputPath("draft.png") });
 });
+
+test("Pinned waits for the live sort preference after SQLite restores the chat", async ({ desktop }) => {
+  const { page } = desktop;
+  await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+  const row = page.locator("[data-session-row][data-active=true]").first();
+  await row.hover();
+  const id = await row.getAttribute("data-session-thread-id");
+  expect(id).toBeTruthy();
+  await row.locator(".session-row-pin button").click();
+  const heading = page.getByRole("region", { name: "置顶" }).getByRole("heading", { name: "置顶" });
+  const sort = page.getByRole("button", { name: "置顶选项" });
+  const newPinned = page.getByRole("button", { name: "New chat in Pinned" });
+  const selected = (label: string) => page.getByRole("menuitemradio", { name: label });
+  await heading.hover();
+  await expect(newPinned).toBeVisible();
+  await sort.press("ArrowUp");
+  await expect(selected("手动排序")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(sort).toBeFocused();
+  await sort.click();
+  await selected("最近更新").click();
+  await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().pinnedConversationSortMode)).toBe("updated_at");
+  await expect.poll(() => page.evaluate(async threadId => {
+    const rows = await (window as any).__MINICODE_RUNTIME__.desktop.threadCatalog.list({ limit: 200 });
+    return rows.some((item: { threadId: string; pinned: boolean }) => item.threadId === threadId && item.pinned);
+  }, id)).toBe(true);
+
+  // Delay only delivery. Release the original server frames in order once the
+  // catalog is visible so both startup states are deterministic on fast hosts.
+  let waiting = true;
+  const queued: Array<() => void> = [];
+  await page.routeWebSocket(url => url.pathname === "/ws" && ["127.0.0.1", "localhost"].includes(url.hostname), socket => {
+    const server = socket.connectToServer();
+    server.onMessage(frame => {
+      if (waiting) queued.push(() => socket.send(frame));
+      else socket.send(frame);
+    });
+  });
+  try {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.locator(`[data-pinned-sortable-id="${id}"]`)).toBeVisible();
+    await heading.hover();
+    await expect(sort).toHaveCount(0);
+    await expect(newPinned).toHaveCount(0);
+    await expect.poll(() => queued.length).toBeGreaterThan(0);
+  } finally {
+    waiting = false;
+    for (const send of queued) send();
+  }
+  await heading.hover();
+  await expect(newPinned).toBeVisible();
+  await sort.click();
+  await expect(selected("最近更新")).toHaveAttribute("aria-checked", "true");
+  await expect(selected("手动排序")).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Escape");
+  await expect(sort).toBeFocused();
+  const restored = await desktop.restart();
+  const restoredSort = restored.getByRole("button", { name: "置顶选项" });
+  await restored.getByRole("heading", { name: "置顶" }).hover();
+  await restoredSort.click();
+  await expect(restored.getByRole("menuitemradio", { name: "最近更新" })).toHaveAttribute("aria-checked", "true");
+  await restored.keyboard.press("Escape");
+  await expect(restoredSort).toBeFocused();
+});
