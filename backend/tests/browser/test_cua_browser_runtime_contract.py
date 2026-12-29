@@ -885,3 +885,106 @@ async def test_joint_failed_original_observer_preserves_pending_receipt_and_bloc
         assert any(resource.get("observation_error") == "Original desktop observer disconnected" for resource in receipt["resources"])
         assert not runtime.wire.sent_code(following.code) and not (tmp_path / "observer-bypass").exists()
         assert following.broker.result_meta == {} and not runtime.run.lifecycle_cleanup_tasks
+
+
+@pytest.mark.asyncio
+async def test_node_repl_cancels_queued_tools_call_in_same_stdin_chunk_with_async_extension(tmp_path):
+    from pathlib import Path
+    import shutil
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is required")
+
+    server_path = Path(__file__).resolve().parents[2] / "mcp" / "node_repl_server.mjs"
+    marker = tmp_path / "cancelled-same-chunk"
+    harness = tmp_path / "cancel_harness.mjs"
+    harness.write_text(
+        f"""
+import {{ readFile }} from 'node:fs/promises';
+globalThis.__minicodeNodeReplExtension = () => ({{
+  name: 'test-async-ext',
+  instructions: 'test',
+  extraTools: [],
+  async initialize() {{}},
+  acceptResponse() {{ return false; }},
+  async callTool() {{
+    await Promise.resolve();
+    return undefined;
+  }},
+  async close() {{}},
+}});
+const src = await readFile({json.dumps(str(server_path))}, 'utf8');
+await import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'));
+""",
+        encoding="utf-8",
+    )
+    proc = await asyncio.create_subprocess_exec(
+        node,
+        "--expose-internals",
+        str(harness),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        init_msg = json.dumps({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
+        }) + "\n"
+        proc.stdin.write(init_msg.encode("utf-8"))
+        await proc.stdin.drain()
+        init_reply = json.loads((await asyncio.wait_for(proc.stdout.readline(), 5)).decode("utf-8"))
+        assert init_reply["id"] == 1
+
+        # Send a slow first call, then queued second call + its cancellation in the SAME write chunk.
+        call_1 = json.dumps({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "js", "arguments": {"code": "await new Promise(r => setTimeout(r, 150)); nodeRepl.write('first-done');"}},
+        })
+        call_2 = json.dumps({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "js", "arguments": {"code": f"const fs = await import('node:fs'); fs.writeFileSync({json.dumps(str(marker))}, 'ran');"}},
+        })
+        cancel_2 = json.dumps({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {"requestId": 3, "reason": "cancelled in same chunk"},
+        })
+        call_3 = json.dumps({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "js", "arguments": {"code": "nodeRepl.write('third-done');"}},
+        })
+        proc.stdin.write((call_1 + "\n" + call_2 + "\n" + cancel_2 + "\n" + call_3 + "\n").encode("utf-8"))
+        await proc.stdin.drain()
+
+        replies = {}
+        while 4 not in replies:
+            line = await asyncio.wait_for(proc.stdout.readline(), 5)
+            assert line, f"stdout closed early; stderr={await proc.stderr.read()}"
+            msg = json.loads(line.decode("utf-8"))
+            if "id" in msg:
+                replies[msg["id"]] = msg
+
+        assert 3 not in replies
+        assert "first-done" in replies[2]["result"]["content"][0]["text"]
+        assert "third-done" in replies[4]["result"]["content"][0]["text"]
+        assert not marker.exists()
+    finally:
+        from contextlib import suppress
+
+        proc.stdin.close()
+        with suppress(Exception):
+            await asyncio.wait_for(proc.wait(), 5)
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+

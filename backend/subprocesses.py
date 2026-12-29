@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+from collections.abc import Mapping
 from contextlib import suppress
 from typing import Any, Callable
 
@@ -185,6 +186,193 @@ async def _spawn_with_exit_callback(
     return asyncio.subprocess.Process(transport, protocol, loop)
 
 
+class _WritePipeProtocol(asyncio.streams.FlowControlMixin):
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        super().__init__(loop=loop)
+        self._closed = loop.create_future()
+        self._transport: asyncio.BaseTransport | None = None
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self._transport = transport
+
+    def connection_lost(self, exc: BaseException | None) -> None:
+        if not self._closed.done():
+            if exc is None:
+                self._closed.set_result(None)
+            else:
+                self._closed.set_exception(exc)
+        super().connection_lost(exc)
+
+    def _get_close_waiter(self, stream: Any) -> asyncio.Future[None]:
+        return self._closed
+
+
+class _PosixPipeTransportProxy:
+    def __init__(self, inner: Any, pipes: dict[int, asyncio.BaseTransport]) -> None:
+        self._inner = inner
+        self._pipes = pipes
+
+    def get_pipe_transport(self, fd: int) -> Any:
+        if fd in self._pipes:
+            return self._pipes[fd]
+        return self._inner.get_pipe_transport(fd)
+
+    def close(self) -> Any:
+        for pipe in self._pipes.values():
+            with suppress(Exception):
+                pipe.close()
+        return self._inner.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def _uses_uvloop_socketpair_pipes(
+    loop: asyncio.AbstractEventLoop,
+    kwargs: Mapping[str, Any],
+) -> bool:
+    return (
+        sys.platform.startswith("linux")
+        and type(loop).__module__.startswith("uvloop")
+        and any(kwargs.get(stream) == asyncio.subprocess.PIPE for stream in ("stdin", "stdout", "stderr"))
+    )
+
+
+async def _spawn_with_posix_pipes(
+    *args: str,
+    shell: bool,
+    on_exit: Callable[[], None] | None = None,
+    **kwargs: Any,
+) -> asyncio.subprocess.Process:
+    """Spawn a subprocess with real POSIX pipe() FIFOs instead of uvloop socketpairs.
+
+    uvloop/libuv implements subprocess PIPE stdio via socketpair(AF_UNIX, SOCK_STREAM).
+    Inside Linux Bubblewrap seccomp restricted mode, getsockname/getsockopt return EPERM,
+    causing Node.js libuv uv_guess_handle(0) to return UV_UNKNOWN_HANDLE and treat stdin
+    as an already-ended dummy stream. Real os.pipe() descriptors are S_IFIFO and never
+    touch socket syscalls.
+    """
+    loop = asyncio.get_running_loop()
+    limit = kwargs.pop("limit", 64 * 1024)
+    stdin = kwargs.pop("stdin", None)
+    stdout = kwargs.pop("stdout", None)
+    stderr = kwargs.pop("stderr", None)
+    child_fds: list[int] = []
+    parent_stdin_w: int | None = None
+    parent_stdout_r: int | None = None
+    parent_stderr_r: int | None = None
+    spawn_kwargs = dict(kwargs)
+    try:
+        if stdin == asyncio.subprocess.PIPE:
+            r_fd, w_fd = os.pipe()
+            child_fds.append(r_fd)
+            parent_stdin_w = w_fd
+            spawn_kwargs["stdin"] = r_fd
+        else:
+            spawn_kwargs["stdin"] = stdin
+
+        stdout_w_fd: int | None = None
+        if stdout == asyncio.subprocess.PIPE:
+            r_fd, w_fd = os.pipe()
+            child_fds.append(w_fd)
+            stdout_w_fd = w_fd
+            parent_stdout_r = r_fd
+            spawn_kwargs["stdout"] = w_fd
+        else:
+            spawn_kwargs["stdout"] = stdout
+
+        if stderr == asyncio.subprocess.PIPE:
+            r_fd, w_fd = os.pipe()
+            child_fds.append(w_fd)
+            parent_stderr_r = r_fd
+            spawn_kwargs["stderr"] = w_fd
+        elif stderr == asyncio.subprocess.STDOUT and stdout_w_fd is not None:
+            spawn_kwargs["stderr"] = stdout_w_fd
+        else:
+            spawn_kwargs["stderr"] = stderr
+
+        protocol = (
+            _ExitCallbackProtocol(on_exit, limit=limit, loop=loop)
+            if on_exit is not None
+            else asyncio.subprocess.SubprocessStreamProtocol(limit=limit, loop=loop)
+        )
+        spawn = loop.subprocess_shell if shell else loop.subprocess_exec
+        transport, _ = await spawn(lambda: protocol, *args, **spawn_kwargs)
+    except BaseException:
+        for fd in child_fds:
+            with suppress(OSError):
+                os.close(fd)
+        for fd in (parent_stdin_w, parent_stdout_r, parent_stderr_r):
+            if fd is not None:
+                with suppress(OSError):
+                    os.close(fd)
+        raise
+
+    for fd in child_fds:
+        with suppress(OSError):
+            os.close(fd)
+
+    pipes: dict[int, asyncio.BaseTransport] = {}
+    stdin_writer: asyncio.StreamWriter | None = None
+    stdout_reader: asyncio.StreamReader | None = None
+    stderr_reader: asyncio.StreamReader | None = None
+    unowned_files: list[Any] = []
+    try:
+        if parent_stdin_w is not None:
+            w_file = os.fdopen(parent_stdin_w, "wb", buffering=0)
+            parent_stdin_w = None
+            unowned_files.append(w_file)
+            w_proto = _WritePipeProtocol(loop)
+            w_transport, _ = await loop.connect_write_pipe(lambda: w_proto, w_file)
+            unowned_files.remove(w_file)
+            pipes[0] = w_transport
+            stdin_writer = asyncio.StreamWriter(w_transport, w_proto, None, loop)
+        if parent_stdout_r is not None:
+            r_file = os.fdopen(parent_stdout_r, "rb", buffering=0)
+            parent_stdout_r = None
+            unowned_files.append(r_file)
+            stdout_reader = asyncio.StreamReader(limit=limit, loop=loop)
+            r_proto = asyncio.StreamReaderProtocol(stdout_reader, loop=loop)
+            r_transport, _ = await loop.connect_read_pipe(lambda: r_proto, r_file)
+            unowned_files.remove(r_file)
+            pipes[1] = r_transport
+        if parent_stderr_r is not None:
+            r_file = os.fdopen(parent_stderr_r, "rb", buffering=0)
+            parent_stderr_r = None
+            unowned_files.append(r_file)
+            stderr_reader = asyncio.StreamReader(limit=limit, loop=loop)
+            r_proto = asyncio.StreamReaderProtocol(stderr_reader, loop=loop)
+            r_transport, _ = await loop.connect_read_pipe(lambda: r_proto, r_file)
+            unowned_files.remove(r_file)
+            pipes[2] = r_transport
+    except BaseException:
+        for file_obj in unowned_files:
+            with suppress(OSError):
+                file_obj.close()
+        for pipe in pipes.values():
+            with suppress(Exception):
+                pipe.close()
+        for fd in (parent_stdin_w, parent_stdout_r, parent_stderr_r):
+            if fd is not None:
+                with suppress(OSError):
+                    os.close(fd)
+        with suppress(Exception):
+            transport.kill()
+        with suppress(Exception):
+            transport.close()
+        raise
+
+    proxy = _PosixPipeTransportProxy(transport, pipes)
+    proc = asyncio.subprocess.Process(proxy, protocol, loop)
+    if stdin_writer is not None:
+        proc.stdin = stdin_writer
+    if stdout_reader is not None:
+        proc.stdout = stdout_reader
+    if stderr_reader is not None:
+        proc.stderr = stderr_reader
+    return proc
+
+
 async def spawn_exec(
     *args: str, on_exit: Callable[[], None] | None = None, **kwargs: Any,
 ) -> asyncio.subprocess.Process:
@@ -192,6 +380,8 @@ async def spawn_exec(
     if "creationflags" in kwargs and "creationflags" in group_options:
         group_options["creationflags"] |= kwargs["creationflags"]
     kwargs.update(group_options)
+    if _uses_uvloop_socketpair_pipes(asyncio.get_running_loop(), kwargs):
+        return await _spawn_with_posix_pipes(*args, shell=False, on_exit=on_exit, **kwargs)
     if on_exit is not None:
         return await _spawn_with_exit_callback(*args, shell=False, on_exit=on_exit, **kwargs)
     return await asyncio.create_subprocess_exec(*args, **kwargs)
@@ -204,6 +394,8 @@ async def spawn_shell(
     if "creationflags" in kwargs and "creationflags" in group_options:
         group_options["creationflags"] |= kwargs["creationflags"]
     kwargs.update(group_options)
+    if _uses_uvloop_socketpair_pipes(asyncio.get_running_loop(), kwargs):
+        return await _spawn_with_posix_pipes(command, shell=True, on_exit=on_exit, **kwargs)
     if on_exit is not None:
         return await _spawn_with_exit_callback(command, shell=True, on_exit=on_exit, **kwargs)
     return await asyncio.create_subprocess_shell(command, **kwargs)
