@@ -19,7 +19,9 @@ git rev-list --left-right --count HEAD...desktop-updates
 
 ## 新文件放在哪里
 
-前端源码统一放在 [frontend/src/](frontend/src/)。目录按功能命名，例如 `chat/` 和 `composer/`。工具模块使用小写连字符，例如 `chat/send-chat-message.ts`。React Hook 以导出的 `use` 函数命名，例如 `useDiffPalette.ts`。React 组件与配套样式、测试共用文件名，例如 `BrowserPanel.tsx`、`BrowserPanel.css` 和 `BrowserPanel.test.tsx`。测试场景用小写连字符标明，例如 `modal-routing-and-layering.spec.ts`。
+前端源码统一放在 [frontend/src/](frontend/src/)。按功能组织目录。例如，[文件查看器](frontend/src/panels/file-viewer/) 的组件、样式和测试放在一起，编辑器和查看器共用的 [CSV、TSV 解析器](frontend/src/lib/delimited-table.ts) 放在 `lib/`。工具模块使用小写连字符，例如 `chat/send-chat-message.ts`。React Hook 以导出的 `use` 函数命名，例如 `useDiffPalette.ts`。React 组件与配套样式、测试共用文件名，例如 `BrowserPanel.tsx`、`BrowserPanel.css` 和 `BrowserPanel.test.tsx`。测试场景用小写连字符标明，例如 `modal-routing-and-layering.spec.ts`。
+
+前端源码、前端测试和桌面测试的目录用小写字母和连字符，如 `file-viewer/`。Python 测试和项目脚本的目录用小写字母和下划线，如 `app_server/`。样本、资源和第三方代码保留原有内部目录名。
 
 新增测试时，先在对应套件里找同一功能的用例。回归测试也按被测功能归档。涉及多个模块时，按主要验证的行为选择目录，例如中断后恢复对话记录的测试放在 `backend/tests/app_server/`。测试数据放在 `fixtures/`，共用的辅助代码放在 `support/`。只供单个测试使用的辅助函数可以留在该测试文件里。
 
@@ -62,7 +64,7 @@ git diff --cached
 python scripts/check_repository.py
 ```
 
-快速检查会报告带版本后缀的前端源码目录、项目脚本和测试文件的命名问题，以及 Python 测试重名。桌面端和 Playwright 场景名使用小写连字符，例如 `site-permissions.test.js` 和 `browser-history.spec.ts`。
+快速检查会报告带版本后缀的前端源码目录、未按约定命名的目录或文件、位置不对的桌面测试样本，以及 Python 测试重名。桌面端和 Playwright 场景名使用小写连字符，例如 `site-permissions.test.js` 和 `browser-history.spec.ts`。
 
 检查脚本从 Git 索引读取文件与子模块声明，结合工作树的 `.gitignore` 查找误跟踪的路径。它还会比对 VS Code 子模块和桌面构建清单中的仓库地址、提交号。检查不下载工作台，不修改暂存区。修改忽略规则时，核对已暂存内容和当前文件是否一致。
 

@@ -11,6 +11,12 @@ from collections.abc import Iterable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+PYTHON_TESTS = ("tests/", "backend/tests/")
+TEST_ROOTS = (*PYTHON_TESTS, "desktop/tests/", "frontend/tests/")
+FOLDER_RULES = (
+    ((*PYTHON_TESTS, "scripts/"), "snake_case", re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*")),
+    (("frontend/src/", "frontend/tests/", "desktop/tests/"), "kebab-case", re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")),
+)
 
 
 def git(*args: str) -> bytes:
@@ -23,13 +29,24 @@ def layout_errors(paths: Iterable[str]) -> list[str]:
     for path in paths:
         if re.match(r"frontend/src[._-]?v\d+/", path, re.IGNORECASE):
             errors.append(f"Keep frontend source under frontend/src/: {path!r}")
-        name = path.rsplit("/", 1)[-1]
-        if "/fixtures/" in path and path.startswith(("tests/", "backend/tests/", "desktop/tests/", "frontend/tests/")):
+        if path.startswith(("desktop/fixtures/", "desktop/test-fixtures/")):
+            errors.append(f"Keep desktop test data under desktop/tests/fixtures/: {path!r}")
+        for roots, style, pattern in FOLDER_RULES:
+            if not path.startswith(roots):
+                continue
+            for folder in path.split("/")[:-1]:
+                if folder in {"fixtures", "vendor", "assets"}:
+                    break  # Preserve upstream and sample paths verbatim.
+                if not pattern.fullmatch(folder):
+                    errors.append(f"Use {style} for folder {folder!r} in {path!r}")
+                    break
+        if "/fixtures/" in path and path.startswith(TEST_ROOTS):
             continue
+        name = path.rsplit("/", 1)[-1]
         if path.startswith("scripts/") and name.endswith(".py"):
             if not re.fullmatch(r"[a-z_][a-z0-9_]*\.py", name):
                 errors.append(f"Use snake_case for Python scripts: {path!r}")
-        if path.startswith(("tests/", "backend/tests/")) and name.endswith(".py"):
+        if path.startswith(PYTHON_TESTS) and name.endswith(".py"):
             if not name.startswith(("test_", "test-")) and not name.endswith("_test.py"):
                 continue
             if not re.fullmatch(r"test_[a-z0-9_]+\.py", name):
