@@ -858,6 +858,7 @@
   "settings.browserUse.passwordManager.description": "添加、删除和编辑已保存的密码",
   "settings.browserUse.profileImport.history": "浏览记录",
   "settings.browserUse.profileImport.open": "导入…",
+  "settings.browserUse.profileImport.profilesError": "无法加载浏览器配置文件。请关闭并重新打开此对话框，然后重试",
   "settings.browserUse.showFullUrl.label": "显示完整 URL",
   "settings.browserUse.showFullUrl.saveError": "无法保存完整 URL 显示设置",
   "settings.browserUse.sitePermissions.addDialog.invalidOrigin": "请输入有效的来源，例如 https://example.com 或 https://*.example.com",

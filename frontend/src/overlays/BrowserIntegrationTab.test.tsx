@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { LanguageProvider } from "../i18n";
 import { BrowserIntegrationTab } from "./BrowserIntegrationTab";
+import { BrowserProfileImportDialog } from "./BrowserProfileImportDialog";
 import { BrowserPageActions } from "../panels/BrowserPageActions";
 import { useBrowserPageZoom } from "../panels/browser-zoom";
 import * as toast from "./ToastContainer";
@@ -56,11 +57,56 @@ afterEach(cleanup);
 
 const importableProfile = { source: "chrome", appName: "Google Chrome", profileName: "Personal", profileDirectoryName: "Default", profilePath: "C:/Chrome/Default", rootPath: "C:/Chrome", hasHistory: true };
 
+async function openImportDialog() {
+  const trigger = screen.getByRole("button", { name: "导入…" });
+  await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
+  fireEvent.click(trigger);
+}
+
+it("does not enumerate profiles while checking policy or after an unavailable policy", async () => {
+  let reject!: (reason: Error) => void;
+  isImportAllowed.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+  const view = render(<BrowserIntegrationTab />);
+  const trigger = screen.getByRole("button", { name: "导入…" });
+  expect(trigger).toHaveProperty("disabled", true);
+  await act(async () => reject(new Error("policy unavailable")));
+  expect(trigger).toHaveProperty("disabled", true);
+  view.unmount();
+  isImportAllowed.mockRejectedValueOnce(new Error("policy unavailable"));
+  const close = vi.fn();
+  render(<BrowserProfileImportDialog onClose={close} />);
+  expect((await screen.findByRole("alert")).textContent).toContain("管理员策略");
+  expect(importProfiles).not.toHaveBeenCalled();
+  expect(importBrowserProfile).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("rechecks policy before submitting an existing import dialog", async () => {
+  importProfiles.mockResolvedValue([importableProfile]);
+  render(<BrowserProfileImportDialog onClose={vi.fn()} />);
+  await screen.findByRole("switch", { name: "浏览记录" });
+  isImportAllowed.mockResolvedValueOnce(false);
+  fireEvent.click(screen.getByRole("button", { name: "导入", exact: true }));
+  expect((await screen.findByRole("alert")).textContent).toContain("管理员策略");
+  expect(importBrowserProfile).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "导入", exact: true })).toHaveProperty("disabled", true);
+});
+
+it("shows the source error without disclosing native profile paths when enumeration fails", async () => {
+  importProfiles.mockRejectedValueOnce(new Error("EACCES private-profile"));
+  render(<BrowserProfileImportDialog onClose={vi.fn()} />);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe("无法加载浏览器配置文件。请关闭并重新打开此对话框，然后重试");
+  expect(alert.textContent).not.toContain("private-profile");
+  expect(importBrowserProfile).not.toHaveBeenCalled();
+});
+
 it("discovers profiles only when opening the observed import dialog and imports only the selected history", async () => {
   importProfiles.mockResolvedValue([importableProfile]);
   render(<BrowserIntegrationTab />);
   expect(importProfiles).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "导入…" }));
+  await openImportDialog();
   await screen.findByRole("dialog", { name: "从浏览器导入" });
   const historyToggle = await screen.findByRole("switch", { name: "浏览记录" });
   expect(screen.getByText("导入前，请完全关闭 Google Chrome")).toBeTruthy();
@@ -77,7 +123,7 @@ it("discovers profiles only when opening the observed import dialog and imports 
 
 it("does not invent an importable profile and retains real import errors", async () => {
   const view = render(<BrowserIntegrationTab />);
-  fireEvent.click(screen.getByRole("button", { name: "导入…" }));
+  await openImportDialog();
   await screen.findByText("未找到可导入的浏览器个人资料");
   expect(screen.getByRole("button", { name: "导入", exact: true })).toHaveProperty("disabled", true);
   fireEvent.click(screen.getByRole("button", { name: "取消", exact: true }));
@@ -85,7 +131,7 @@ it("does not invent an importable profile and retains real import errors", async
   importProfiles.mockResolvedValue([importableProfile]);
   importBrowserProfile.mockRejectedValueOnce(new Error("Chrome history snapshot is busy"));
   render(<BrowserIntegrationTab />);
-  fireEvent.click(screen.getByRole("button", { name: "导入…" }));
+  await openImportDialog();
   await screen.findByRole("switch", { name: "浏览记录" });
   fireEvent.click(screen.getByRole("button", { name: "导入", exact: true }));
   expect((await screen.findByRole("alert")).textContent).toContain("Chrome history snapshot is busy");
@@ -595,7 +641,7 @@ it("W10SELF-10: supports bookmark import toggle and enforces managed isImportAll
   const toastSpy = vi.spyOn(toast, "pushToast");
   try {
     render(<BrowserIntegrationTab />);
-    fireEvent.click(screen.getByRole("button", { name: "导入…" }));
+    await openImportDialog();
     const bookmarksToggle = await screen.findByRole("switch", { name: "书签" });
     expect(bookmarksToggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(bookmarksToggle);
