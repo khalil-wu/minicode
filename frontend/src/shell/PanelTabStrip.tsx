@@ -104,6 +104,30 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
   // scrolling, closing, or preserving the pointer's close-button position.
   const closing = !history.opening && tabs.length < completedCount;
   const allowsScrolling = measurement.available === null || minimumTotal > measurement.available || lock !== null || closing;
+  // Codex 49173 lVuL → FGgR → L9Cy → wW1x.M (509236.6d399853fc.js).
+  // Only consume a vertical wheel step if it actually moves the tab strip.
+  useLayoutEffect(() => {
+    if (!allowsScrolling || dragging) return;
+    const scroller = track.current!;
+    const scrollTabs = (event: WheelEvent) => {
+      const mode = event.deltaMode;
+      if (!event.cancelable || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+        || event.deltaX !== 0 || event.deltaY === 0) return;
+      const max = scroller.scrollWidth - scroller.clientWidth;
+      if (max <= 0) return;
+      const style = getComputedStyle(scroller);
+      if (style.overflowX === "clip") return;
+      const direction = style.direction === "rtl" ? -1 : 1;
+      let distance = event.deltaY;
+      if (mode === WheelEvent.DOM_DELTA_LINE) distance *= parseFloat(style.lineHeight) || parseFloat(style.fontSize);
+      else if (mode === WheelEvent.DOM_DELTA_PAGE) distance *= scroller.clientWidth;
+      const previous = scroller.scrollLeft;
+      scroller.scrollLeft = direction * Math.min(max, Math.max(0, direction * previous + distance));
+      if (scroller.scrollLeft !== previous) event.preventDefault();
+    };
+    scroller.addEventListener("wheel", scrollTabs, { passive: false });
+    return () => scroller.removeEventListener("wheel", scrollTabs);
+  }, [allowsScrolling, dragging]);
   const transition = closing ? exit : enter;
   const activeKey = tabs.find(tab => tab.active)?.key;
   const reveal = () => {
