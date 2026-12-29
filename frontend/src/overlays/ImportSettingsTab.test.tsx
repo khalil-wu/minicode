@@ -765,7 +765,7 @@ it("navigates to real targets from successful import history items and renders n
   fireEvent.click(within(historyRegion).getByRole("button", { name: "打开钩子设置" }));
   expect(useAppStore.getState().settingsTab).toBe("hooks");
 
-  fireEvent.click(within(historyRegion).getByRole("button", { name: "打开 r30.md" }));
+  fireEvent.click(within(historyRegion).getByRole("button", { name: "打开r30.md" }));
   await waitFor(() => expect(openTarget).toHaveBeenCalledWith({
     kind: "import-item", importId: "hist-1", itemId: "cmd-ok", workspaceRoot: "C:/project",
   }));

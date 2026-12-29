@@ -1384,7 +1384,7 @@ describe("desktop remote connection controls", () => {
     const pathInput = within(detailsDialog).getByLabelText("远程项目路径校验");
     fireEvent.change(pathInput, { target: { value: "/home/dev/repo" } });
     fireEvent.click(within(detailsDialog).getByRole("button", { name: "校验路径" }));
-    expect(await within(detailsDialog).findByRole("alert")).toHaveProperty("textContent", "请先连接到此远程主机，再选择远程项目路径。");
+    expect(await within(detailsDialog).findByRole("alert")).toHaveProperty("textContent", "连接到 SSH 主机以完成此项目的添加");
     fireEvent.click(within(detailsDialog).getByRole("button", { name: "校验路径" }));
     await waitFor(() => expect(detailsDialog.querySelector('[data-path-validation="valid"]')?.textContent).toContain("/home/dev/repo"));
     fireEvent.click(within(detailsDialog).getByRole("button", { name: "关闭" }));
