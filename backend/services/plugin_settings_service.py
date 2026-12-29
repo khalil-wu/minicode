@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from backend.async_cleanup import to_thread_cancel_safe
@@ -69,6 +69,9 @@ from backend.plugins.policy import (
     _plugin_policy_from_stack,
     normalize_plugin_name,
 )
+
+if TYPE_CHECKING:
+    from backend.plugins.app_connectors import AppToolPolicyEvaluator, ConnectorSnapshot
 
 ConfigChangeHook = Callable[..., Awaitable[Any]]
 logger = logging.getLogger(__name__)
@@ -444,7 +447,9 @@ def get_plugin_settings(
         app_declarations = _manifest_app_declarations(manifest_path, loaded=loaded)
         capability_mcp_servers[manifest_path.expanduser().absolute()] = servers
         capability_apps[manifest_path.expanduser().absolute()] = app_declarations
-        counts = _manifest_component_counts(manifest_path, plugin_id=plugin_id, loaded=loaded, servers=servers)
+        counts = _manifest_component_counts(
+            manifest_path, plugin_id=plugin_id, loaded=loaded, servers=servers, apps=app_declarations,
+        )
         entry["mcp_server_count"] += counts["mcp_server_count"]
         entry["mcp_server_names"] = sorted({
             *entry.get("mcp_server_names", []),
@@ -1433,19 +1438,23 @@ def build_connector_snapshot(
     *,
     config_stack: Any | None = None,
     plugin_roots: Iterable[Path] | None = None,
-) -> Any:
+) -> ConnectorSnapshot:
     """Build immutable `ConnectorSnapshot` across enabled and disabled plugins."""
-    from backend.plugins.app_connectors import (
-        AppToolPolicyEvaluator,
-        ConnectorSnapshot,
-        PluginConnectorSource,
-    )
+    from backend.plugins.app_connectors import AppToolPolicyEvaluator
 
     if config_stack is None:
         from backend.config import load_config_layer_stack
 
         config_stack = load_config_layer_stack()
     snapshot = get_plugin_snapshot(plugin_roots, config_stack=config_stack)
+    return _connector_snapshot_from_plugins(snapshot, AppToolPolicyEvaluator(config_stack))
+
+
+def _connector_snapshot_from_plugins(
+    snapshot: Mapping[str, Any], evaluator: AppToolPolicyEvaluator,
+) -> ConnectorSnapshot:
+    from backend.plugins.app_connectors import ConnectorSnapshot, PluginConnectorSource
+
     plugins = snapshot.get("plugins", ())
     sources: list[PluginConnectorSource] = []
     disabled_plugin_ids: list[str] = []
@@ -1474,7 +1483,6 @@ def build_connector_snapshot(
         if not plugins_enabled or not bool(plugin.get("enabled")):
             disabled_plugin_ids.append(pid)
 
-    evaluator = AppToolPolicyEvaluator(config_stack)
     all_connector_ids = {cid for source in sources for cid in source.connector_ids}
     canonical_disabled = {cid for cid in all_connector_ids if not evaluator.app_enabled(cid)}
     return ConnectorSnapshot.from_plugin_sources(
@@ -1527,8 +1535,9 @@ def list_apps_runtime_snapshot(
 
         config_stack = load_config_layer_stack(cwd=workspace_root)
     snapshot = get_plugin_snapshot(config_stack=config_stack)
-    connector_snapshot = build_connector_snapshot(config_stack=config_stack)
     evaluator = AppToolPolicyEvaluator(config_stack)
+    # A plugin can change on disk between scans. Project IDs and metadata from one inventory.
+    connector_snapshot = _connector_snapshot_from_plugins(snapshot, evaluator)
     route_available, _ = resolve_codex_apps_gateway(config_stack)
 
     codex_apps_tools: list[Any] = []
