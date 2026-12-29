@@ -43,6 +43,7 @@ function passwordOrigin(value) {
 
 function createBrowserPersonalData({ filePath, safeStorage }) {
   let data;
+  let passwordRevision = 0;
   const removedPasswords = [];
   // An OS availability query can itself request access to the login keychain.
   // Rendering a capability must not attempt to open a personal-data store.
@@ -81,6 +82,7 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
   function commit(next) {
     const encrypted = safeStorage.encryptString(JSON.stringify(next)).toString("base64");
     atomicWriteTextSync(filePath, JSON.stringify({ version: 1, encrypted }));
+    if (next.passwords !== data.passwords || next.passwordAutofillEnabled !== data.passwordAutofillEnabled) passwordRevision++;
     data = next;
   }
   // The caller owns one synchronous authorization. Never carry a snapshot
@@ -90,13 +92,7 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     if (!item) throw new Error("The saved password no longer exists.");
     return item;
   }
-  function listPasswords(options) {
-    // On a fresh profile, a page submission can offer Save without asking for
-    // keychain access. Only the user's Save calls savePassword and load().
-    if (options?.forSavePrompt && !mayContain("passwords")) {
-      return { available: storageSupported && !storageUnavailable, passwordAutofillEnabled: data?.passwordAutofillEnabled ?? true,
-        contactAutofillEnabled: data?.contactAutofillEnabled ?? true, items: [] };
-    }
+  function listPasswords() {
     const current = load({ optional: true });
     if (!current) return { available: false, passwordAutofillEnabled: false, contactAutofillEnabled: false, items: [] };
     return { available: true, passwordAutofillEnabled: current.passwordAutofillEnabled, contactAutofillEnabled: current.contactAutofillEnabled,
@@ -106,9 +102,38 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     const item = passwordById(load(), id);
     return { ...item, note: typeof item.note === "string" ? item.note : "" };
   }
+  // Keep the lookup synchronous and local. Never return the stored password
+  // or retain an authorized snapshot while the user considers the prompt.
+  function preparePasswordSave({ origin, username, password, oldPassword }) {
+    username = username.trim();
+    if (!mayContain("passwords")) {
+      // A first submission may be cancelled without opening the keychain.
+      if (!storageSupported || storageUnavailable || data?.passwordAutofillEnabled === false) return null;
+      return { origin, username, revision: passwordRevision };
+    }
+    const current = load({ optional: true });
+    if (!current?.passwordAutofillEnabled) return null;
+    let previous = current.passwords.find(item => item.origin === origin && item.username === username);
+    if (!previous && !username && oldPassword) {
+      const matches = current.passwords.filter(item => item.origin === origin && item.password === oldPassword);
+      if (matches.length === 1) previous = matches[0];
+    }
+    if (previous?.password === password) return null;
+    return { origin, username: previous?.username ?? username, ...(previous ? { id: previous.id } : {}), revision: passwordRevision };
+  }
+  function confirmPasswordSave(prompt, password) {
+    // A second window can edit a record or revoke autofill before Save.
+    if (prompt.revision !== passwordRevision) return false;
+    const current = load();
+    if (!current.passwordAutofillEnabled) return false;
+    writePassword(current, { id: prompt.id, origin: prompt.origin, username: prompt.username, password });
+    return true;
+  }
   function savePassword(raw) {
     if (typeof raw.origin !== "string" || typeof raw.username !== "string" || typeof raw.password !== "string" || !raw.password) throw new Error("Enter a website and password.");
-    const current = load();
+    writePassword(load(), raw);
+  }
+  function writePassword(current, raw) {
     const existing = raw.id ? passwordById(current, raw.id) : null;
     const note = normalizePasswordNote(raw.note, typeof existing?.note === "string" ? existing.note : "");
     const origin = existing ? existing.origin : passwordOrigin(raw.origin);
@@ -235,7 +260,7 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     return { ...contact };
   }
   return { listPasswords, getPassword, savePassword, removePassword, undoRemovePassword, listContacts, saveContact, removeContact, canClearContacts, clearContacts, setAutofillSettings,
-    autofillChoices, passwordForFill, contactForFill };
+    preparePasswordSave, confirmPasswordSave, autofillChoices, passwordForFill, contactForFill };
 }
 
 module.exports = { createBrowserPersonalData, passwordOrigin, contactSummaryLabel, CONTACT_FIELDS, PASSWORD_NOTE_MAX_LENGTH };
