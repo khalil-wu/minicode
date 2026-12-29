@@ -208,15 +208,18 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     commit(next);
     return { available: true, passwordAutofillEnabled: next.passwordAutofillEnabled, contactAutofillEnabled: next.contactAutofillEnabled };
   }
-  function passwordsForOrigin(origin) {
-    if (!mayContain("passwords")) return [];
-    const current = load({ optional: true });
-    return current?.passwordAutofillEnabled ? current.passwords.filter(item => item.origin === origin).map(({ id, username }) => ({ id, username })) : [];
-  }
-  function contactChoices() {
-    if (!mayContain("contacts")) return [];
-    const current = load({ optional: true });
-    return current?.contactAutofillEnabled ? current.contacts.map(contact => ({ id: contact.id, label: contactSummaryLabel(contact) })) : [];
+  function autofillChoices(origin, { password, contact }) {
+    // A login email can match both kinds. Authorize the menu once and return
+    // only labels and IDs. Resolving a selection always calls load() again.
+    const hasCandidates = data === undefined ? (password || contact) && hasStore()
+      : (password && data.passwords.length > 0) || (contact && data.contacts.length > 0);
+    const current = hasCandidates ? load({ optional: true }) : null;
+    return {
+      passwords: password && current?.passwordAutofillEnabled
+        ? current.passwords.filter(item => item.origin === origin).map(({ id, username }) => ({ id, username })) : [],
+      contacts: contact && current?.contactAutofillEnabled
+        ? current.contacts.map(item => ({ id: item.id, label: contactSummaryLabel(item) })) : [],
+    };
   }
   function passwordForFill(id, origin) {
     const current = load();
@@ -232,7 +235,7 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     return { ...contact };
   }
   return { listPasswords, getPassword, savePassword, removePassword, undoRemovePassword, listContacts, saveContact, removeContact, canClearContacts, clearContacts, setAutofillSettings,
-    passwordsForOrigin, contactChoices, passwordForFill, contactForFill };
+    autofillChoices, passwordForFill, contactForFill };
 }
 
 module.exports = { createBrowserPersonalData, passwordOrigin, contactSummaryLabel, CONTACT_FIELDS, PASSWORD_NOTE_MAX_LENGTH };

@@ -42,7 +42,11 @@ function menuFixture(form = formFixture(), { chinese = false } = {}) {
     inspectElement(x, y) { inspected.push({ x, y }); },
     executeJavaScript() { assert.fail("autofill must never execute in the main WebContents instead of its captured frame"); } });
   let resolved = 0;
-  const repository = { listPasswords: () => ({ available: true }), passwordsForOrigin: () => [{ id: "saved", username: "test-user" }], contactChoices: () => [{ id: "contact", label: "Test Person" }],
+  const repository = { listPasswords: () => ({ available: true }),
+    autofillChoices(_origin, { password, contact }) {
+      return { passwords: password ? [{ id: "saved", username: "test-user" }] : [],
+        contacts: contact ? [{ id: "contact", label: "Test Person" }] : [] };
+    },
     passwordForFill(id, origin) { resolved++; assert.equal(id, "saved"); assert.equal(origin, "https://example.test"); return { username: "test-user", password: "test-secret" }; },
     contactForFill() { return { fullName: "Test Person", email: "test@example.test", addressLine1: "123 Test St" }; } };
   const entry = { navigationVersion: 0, view: { webContents: contents }, window: { isDestroyed: () => false } };
@@ -79,12 +83,33 @@ test("contact fill consumes recognized autocomplete fields without touching pass
   assert.equal(form.hidden.value, "");
 });
 
+test("a login email requests both menu sections together and checks access again on selection", async () => {
+  const h = menuFixture();
+  h.form.username.type = "email";
+  h.form.globals.document.activeElement = h.form.username;
+  const calls = [];
+  const choices = h.repository.autofillChoices;
+  h.repository.autofillChoices = (origin, fields) => {
+    calls.push({ origin, ...fields });
+    return choices(origin, fields);
+  };
+  const menu = await h.open();
+  assert.deepEqual(calls, [{ origin: "https://example.test", password: true, contact: true }]);
+  assert.deepEqual(menu.slice(0, 2).map(item => item.label), ["Passwords", "Contact info"]);
+  assert.equal(h.resolved(), 0);
+  h.repository.passwordForFill = () => { throw new Error("Secure storage unavailable"); };
+  await h.choose();
+  assert.equal(h.prompts[0].detail, "Secure storage unavailable");
+  assert.equal(h.form.username.value, "");
+  assert.equal(h.form.password.value, "");
+  assert.equal(Object.getOwnPropertyNames(h.form.globals).some(key => key.startsWith("__minicode_autofill_")), false);
+});
+
 test("opening an editable guest menu does not query the password inventory", async () => {
   const h = menuFixture();
   let inventoryCalls = 0;
   h.repository.listPasswords = () => { inventoryCalls++; return { available: true }; };
-  h.repository.passwordsForOrigin = () => [];
-  h.repository.contactChoices = () => [];
+  h.repository.autofillChoices = () => ({ passwords: [], contacts: [] });
   const menu = await h.open();
   assert.equal(inventoryCalls, 0);
   assert.equal(menu.some(item => item.label === "Passwords" || item.label === "Contact info"), false);

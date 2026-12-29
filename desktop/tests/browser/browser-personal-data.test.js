@@ -77,8 +77,8 @@ test("each operation requires one fresh authorization, including a fill selected
   const { id } = once(() => store.listPasswords()).items[0];
   once(() => store.savePassword({ id, origin, username: "fixture", password: "second" }));
   once(() => store.saveContact(contact));
-  const { id: contactId } = once(() => store.contactChoices())[0];
-  assert.equal(once(() => store.passwordsForOrigin(origin))[0].id, id);
+  const { id: contactId } = once(() => store.autofillChoices("https://example.test", { contact: true }).contacts)[0];
+  assert.equal(once(() => store.autofillChoices(origin, { password: true }).passwords)[0].id, id);
   const baseline = fs.readFileSync(filePath, "utf8");
   allowed = false;
   for (const operation of [
@@ -87,8 +87,8 @@ test("each operation requires one fresh authorization, including a fill selected
     () => store.setAutofillSettings({ contactAutofillEnabled: false }),
     () => store.savePassword({ id, origin, username: "fixture", password: "denied" }),
   ]) assert.throws(() => once(operation), /secure storage is unavailable/);
-  assert.deepEqual(once(() => store.passwordsForOrigin(origin)), []);
-  assert.deepEqual(once(() => store.contactChoices()), []);
+  assert.deepEqual(once(() => store.autofillChoices(origin, { password: true }).passwords), []);
+  assert.deepEqual(once(() => store.autofillChoices("https://example.test", { contact: true }).contacts), []);
   assert.equal(fs.readFileSync(filePath, "utf8"), baseline);
   allowed = true;
   assert.equal(once(() => store.passwordForFill(id, origin)).password, "second");
@@ -100,17 +100,56 @@ test("each operation requires one fresh authorization, including a fill selected
   assert.equal(once(() => store.undoRemovePassword({ token: undoToken })).id, id);
 });
 
+test("one secure snapshot serves both menu sections without authorizing a later fill", t => {
+  let allowed = true;
+  let probes = 0;
+  const { store, reopen } = fixture(t, { isEncryptionAvailable() { probes++; return allowed; } });
+  const origin = "https://example.test";
+  const both = { password: true, contact: true };
+  const empty = { passwords: [], contacts: [] };
+  assert.deepEqual(store.autofillChoices(origin, both), empty);
+  assert.equal(probes, 0);
+  store.savePassword({ origin, username: "local", password: "secret", note: "private" });
+  store.savePassword({ origin: "https://other.test", username: "other", password: "other-secret" });
+  probes = 0;
+  assert.deepEqual(store.autofillChoices(origin, { contact: true }), empty);
+  assert.equal(probes, 0);
+  store.saveContact(contact);
+  const restored = reopen();
+  probes = 0;
+  assert.deepEqual(restored.autofillChoices(origin, {}), empty);
+  assert.equal(probes, 0);
+  const menu = restored.autofillChoices(origin, both);
+  assert.equal(probes, 1);
+  const passwordId = menu.passwords[0].id;
+  const contactId = menu.contacts[0].id;
+  assert.deepEqual(menu, {
+    passwords: [{ id: passwordId, username: "local" }],
+    contacts: [{ id: contactId, label: contact.fullName }],
+  });
+  allowed = false;
+  assert.throws(() => restored.passwordForFill(passwordId, origin), /secure storage is unavailable/);
+  assert.throws(() => restored.contactForFill(contactId), /secure storage is unavailable/);
+  assert.deepEqual(restored.autofillChoices(origin, both), empty);
+  assert.equal(probes, 4);
+  allowed = true;
+  restored.setAutofillSettings({ contactAutofillEnabled: false });
+  assert.deepEqual(restored.autofillChoices(origin, both), { ...menu, contacts: [] });
+  restored.setAutofillSettings({ passwordAutofillEnabled: false, contactAutofillEnabled: true });
+  assert.deepEqual(restored.autofillChoices(origin, both), { ...menu, passwords: [] });
+});
+
 test("autofill choices and resolution consume the saved enable settings", t => {
   const { store, reopen } = fixture(t);
   store.savePassword({ origin: "https://example.test", username: "user", password: "secret" });
   store.saveContact(contact);
   const password = store.listPasswords().items[0];
   const savedContact = store.listContacts()[0];
-  assert.equal(store.passwordsForOrigin(password.origin).length, 1);
-  assert.equal(store.contactChoices()[0].label, contact.fullName);
+  assert.equal(store.autofillChoices(password.origin, { password: true }).passwords.length, 1);
+  assert.equal(store.autofillChoices("https://example.test", { contact: true }).contacts[0].label, contact.fullName);
   store.setAutofillSettings({ passwordAutofillEnabled: false, contactAutofillEnabled: false });
-  assert.deepEqual(reopen().passwordsForOrigin(password.origin), []);
-  assert.deepEqual(store.contactChoices(), []);
+  assert.deepEqual(reopen().autofillChoices(password.origin, { password: true }).passwords, []);
+  assert.deepEqual(store.autofillChoices("https://example.test", { contact: true }).contacts, []);
   assert.throws(() => store.passwordForFill(password.id, password.origin), /current website/);
   assert.throws(() => store.contactForFill(savedContact.id), /disabled/);
   store.setAutofillSettings({ contactAutofillEnabled: true });
@@ -149,8 +188,8 @@ test("empty contact cleanup and passive autofill queries skip every secure stora
   });
   assert.equal(store.clearContacts({ since: Date.now() - 3600000 }), true);
   assert.equal(store.clearContacts(), true);
-  assert.deepEqual(store.passwordsForOrigin("https://example.test"), []);
-  assert.deepEqual(store.contactChoices(), []);
+  assert.deepEqual(store.autofillChoices("https://example.test", { password: true }).passwords, []);
+  assert.deepEqual(store.autofillChoices("https://example.test", { contact: true }).contacts, []);
   assert.equal(store.canClearContacts(), true);
   assert.deepEqual(calls, []);
   assert.equal(fs.existsSync(filePath), false);
@@ -315,7 +354,7 @@ test("removed passwords can be undone in memory without disk tombstones or bypas
   assert.throws(() => store.undoRemovePassword({ token: dupReceipt.undoToken }), /already exists/);
 });
 
-test("contactChoices exposes non-empty recognizable labels for every single valid contact field", t => {
+test("contact choices expose non-empty recognizable labels for every single valid contact field", t => {
   const singleFields = [
     ["fullName", "Only Name"],
     ["organization", "Only Org"],
@@ -335,7 +374,7 @@ test("contactChoices exposes non-empty recognizable labels for every single vali
       city: "", region: "", postalCode: "", country: "", email: "", phone: "",
       [field]: value,
     });
-    const choices = reopen().contactChoices();
+    const choices = reopen().autofillChoices("https://example.test", { contact: true }).contacts;
     assert.equal(choices.length, 1);
     assert.equal(choices[0].label, value);
   }
