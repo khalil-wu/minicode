@@ -166,10 +166,10 @@ function applyBatchedToolOutputChunk(batch: ToolOutputStreamChunk) {
 export function createToolOutputStreamBuffer(
   onFlush: (batch: ToolOutputStreamChunk) => void = applyBatchedToolOutputChunk,
 ): ToolOutputStreamBuffer {
-  let pending: ToolOutputStreamChunk | null = null;
-  let pendingKey = "";
-  let activeStreamKey = "";
-  let projectedFirstChunk = false;
+  // Desktop 49173 nM / nL coalesce independent command items, then drain
+  // before lifecycle events. Preserve MiniCode's immediate first chunk,
+  // per-stream sequence checks and legacy implicit command ordering.
+  const streams = new Map<string, { key: string; seq?: number; pending?: ToolOutputStreamChunk }>();
   let rafId: number | null = null;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
   let generation = 0;
@@ -186,12 +186,15 @@ export function createToolOutputStreamBuffer(
     chunk.scope?.stepId ?? "",
   ]);
 
-  const flushNow = () => {
-    if (!pending) return;
-    const batch = pending;
-    pending = null;
-    pendingKey = "";
-    onFlush(batch);
+  const flushNow = (reset = false) => {
+    const batches: ToolOutputStreamChunk[] = [];
+    for (const [id, stream] of streams) {
+      if (stream.pending) batches.push(stream.pending);
+      if (reset || !stream.pending) streams.delete(id);
+      else stream.pending = undefined;
+    }
+    // Detach every batch before a store listener can enqueue more output.
+    for (const batch of batches) onFlush(batch);
   };
 
   const flush = () => {
@@ -204,7 +207,7 @@ export function createToolOutputStreamBuffer(
       clearTimeout(timeoutId);
       timeoutId = null;
     }
-    flushNow();
+    flushNow(true);
   };
 
   const scheduleFlush = () => {
@@ -232,39 +235,34 @@ export function createToolOutputStreamBuffer(
 
   return {
     push(chunk) {
-      const nextKey = chunkKey(chunk);
-      if (pending && pendingKey !== nextKey) {
-        flush();
-      }
-      if (pending && pendingKey === nextKey) {
-        if (chunk.seq !== undefined && pending.seq !== undefined && chunk.seq <= pending.seq) {
-          return;
-        }
-        pending.output = appendBoundedOutput(pending.output, chunk.output);
-        if (chunk.seq !== undefined) pending.seq = chunk.seq;
-        pending.rawEvent = chunk.rawEvent;
+      const id = chunk.explicitId ? JSON.stringify([chunk.conversationId, chunk.toolCallId]) : "";
+      const key = chunkKey(chunk);
+      const stream = streams.get(id);
+      if (!stream || stream.key !== key) {
+        // A missing command id can refer to a previously explicit tool. Keep
+        // those events serial, as well as scope or stdout/stderr transitions.
+        if (stream || (id ? streams.has("") : streams.size > 0)) flush();
+        streams.set(id, { key, seq: chunk.seq });
         scheduleFlush();
-        return;
-      }
-      if (activeStreamKey !== nextKey) {
-        activeStreamKey = nextKey;
-        projectedFirstChunk = false;
-      }
-      if (!projectedFirstChunk) {
-        projectedFirstChunk = true;
         onFlush(chunk);
         return;
       }
-      pending = { ...chunk };
-      pendingKey = nextKey;
+      if (chunk.seq !== undefined) {
+        if (stream.seq !== undefined && chunk.seq <= stream.seq) return;
+        stream.seq = chunk.seq;
+      }
+      const pending = stream.pending;
+      if (pending) {
+        pending.output = appendBoundedOutput(pending.output, chunk.output);
+        if (chunk.seq !== undefined) pending.seq = chunk.seq;
+        pending.rawEvent = chunk.rawEvent;
+      } else {
+        stream.pending = { ...chunk };
+      }
       scheduleFlush();
     },
     flush,
-    destroy() {
-      flush();
-      activeStreamKey = "";
-      projectedFirstChunk = false;
-    },
+    destroy: flush,
   };
 }
 

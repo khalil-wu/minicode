@@ -5,7 +5,7 @@ import type { ServerEvent } from "../protocol/events";
 import { useAppStore } from "../stores";
 import { entryMatchesInspectorFocus } from "../stores/inspector-slice";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
-import { handleChatStreamEvent, resetStreamResumePages } from "./chat-stream-events";
+import { createToolOutputStreamBuffer, handleChatStreamEvent, resetStreamResumePages } from "./chat-stream-events";
 import { projectMessagesToTurns } from "./chat-surface-state";
 import { pushToast } from "../overlays/ToastContainer";
 import { rejectClientCommandResult, sendClientCommand } from "../protocol/ws-outbox";
@@ -697,8 +697,7 @@ describe("handleChatStreamEvent typed lifecycle", () => {
     expect(useAppStore.getState().messages[0]?.blocks).toEqual([]);
   });
 
-  it("keeps background output and permission details with the owner of a reused tool id", async () => {
-    const { createToolOutputStreamBuffer } = await import("./chat-stream-events");
+  it("keeps background output and permission details with the owner of a reused tool id", () => {
     const toolOutputBuffer = createToolOutputStreamBuffer();
     const outputHandlers = { ...handlers, toolOutputBuffer };
     const foreground = { conversation_id: "conv-stream", message_id: "assistant-stream" };
@@ -2102,8 +2101,7 @@ describe("handleChatStreamEvent typed lifecycle", () => {
       .toContain("memories/release.md:3-9");
   });
 
-  it("PERF-02: batches same-frame tool output chunks without flushing text/thinking buffers and flushes before tool_result", async () => {
-    const { createToolOutputStreamBuffer } = await import("./chat-stream-events");
+  it("PERF-02: batches same-frame tool output chunks without flushing text/thinking buffers and flushes before tool_result", () => {
     const flushText = vi.fn();
     const flushThinking = vi.fn();
     const toolOutputBuffer = createToolOutputStreamBuffer();
@@ -2158,4 +2156,85 @@ describe("handleChatStreamEvent typed lifecycle", () => {
     }
   });
 
+});
+
+describe("tool output frame batching", () => {
+  const chunk = (conversationId: string, toolCallId: string, output: string, seq: number, stream = "stdout") => ({
+    kind: "tool_output_delta" as const, conversationId, toolCallId, explicitId: true, messageId: "reply",
+    scope: { turnId: "turn" }, output, seq, stream,
+    rawEvent: { type: "tool_output_delta" as const, id: toolCallId, output, stream },
+  });
+
+  it("retains the first chunk and batches interleaved tools by owner until the frame or a terminal flush", () => {
+    const writes: string[] = [];
+    const buffer = createToolOutputStreamBuffer(({ conversationId, toolCallId, output, seq }) => {
+      writes.push([conversationId, toolCallId, output, seq].join("/"));
+    });
+    try {
+      for (const seq of [1, 2, 3, 2, 4]) {
+        buffer.push(chunk("A", "cmd", "a" + seq, seq));
+        buffer.push(chunk("B", "cmd", "b" + seq, seq));
+        buffer.push(chunk("A", "other", "c" + seq, seq));
+      }
+      expect(writes).toEqual(["A/cmd/a1/1", "B/cmd/b1/1", "A/other/c1/1"]);
+      buffer.flush();
+      expect(writes.slice(3)).toEqual(["A/cmd/a2a3a4/4", "B/cmd/b2b3b4/4", "A/other/c2c3c4/4"]);
+      buffer.destroy();
+      expect(writes).toHaveLength(6);
+    } finally {
+      buffer.destroy();
+    }
+  });
+
+  it("keeps stdout, stderr, scope changes and implicit command output ordered", () => {
+    const writes: string[] = [];
+    const buffer = createToolOutputStreamBuffer(({ output }) => { writes.push(output); });
+    try {
+      buffer.push(chunk("A", "cmd", "1", 1));
+      buffer.push(chunk("A", "cmd", "2", 2));
+      buffer.push(chunk("A", "cmd", "3", 3, "stderr"));
+      buffer.push(chunk("A", "cmd", "4", 4, "stderr"));
+      buffer.push({ ...chunk("A", "cmd", "5", 5), scope: { turnId: "turn", stepId: "new-step" } });
+      buffer.push({ ...chunk("A", "cmd", "6", 6), scope: { turnId: "turn", stepId: "new-step" } });
+      for (const output of ["7", "8"]) buffer.push({
+        kind: "command_output_chunk", conversationId: "A", messageId: "reply", explicitId: false, toolCallId: "", output,
+        rawEvent: { type: "command_output_chunk", conversation_id: "A", message_id: "reply", stream: "stdout", content: output },
+      });
+      buffer.push(chunk("A", "cmd", "9", 9));
+      buffer.destroy();
+      expect(writes.join("")).toBe("123456789");
+    } finally {
+      buffer.destroy();
+    }
+  });
+
+  it("uses the 50 ms fallback and prevents an old frame from replaying after cancellation", () => {
+    vi.useFakeTimers();
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const writes: string[] = [];
+    const buffer = createToolOutputStreamBuffer(({ output }) => { writes.push(output); });
+    try {
+      buffer.push(chunk("A", "cmd", "1", 1));
+      buffer.push(chunk("A", "cmd", "2", 2));
+      vi.advanceTimersByTime(49);
+      expect(writes).toEqual(["1"]);
+      vi.advanceTimersByTime(1);
+      expect(writes).toEqual(["1", "2"]);
+      buffer.push(chunk("A", "cmd", "3", 3));
+      buffer.destroy();
+      buffer.push(chunk("A", "cmd", "4", 4));
+      buffer.push(chunk("A", "cmd", "5", 5));
+      for (const frame of frames.slice(0, -1)) frame(75);
+      expect(writes.join("")).toBe("1234");
+      frames.at(-1)!(80);
+      vi.advanceTimersByTime(50);
+      expect(writes.join("")).toBe("12345");
+    } finally {
+      buffer.destroy();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
 });
