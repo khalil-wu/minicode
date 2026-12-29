@@ -74,7 +74,7 @@ describe("PresentationEditor host reply ordering", () => {
           if (delayed === "applyOps") fireEvent.change(notes, { target: { value: "edited" } });
           else host.applyOps({ sessionId, ops: [{ type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "edited" }] });
         });
-        expect(armed).toBe(false);
+        await waitFor(() => expect(armed).toBe(false));
         await act(async () => {
           if (source === "save event") host.markSaved({ sessionId });
           else fireEvent.click(screen.getByRole("button", { name: /^保存$|^Save$/ }));

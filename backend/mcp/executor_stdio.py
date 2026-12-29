@@ -103,6 +103,7 @@ class _ProcessReader:
         self.stderr = _Lines(MAX_STDERR_LINE_BYTES)
         self.last_seq = 0
         self.closed = False
+        self._received_messages = 0
 
     def output(self, seq: int, stream: str, chunk: bytes) -> None:
         if seq <= self.last_seq:
@@ -176,12 +177,27 @@ class _ProcessReader:
                 except ValueError:
                     logger.debug("Ignoring non-JSON line from remote MCP server (%s)", self.program)
                     continue
+                self._received_messages += 1
                 yield SessionMessage(message)
                 continue
             if self.closed:
                 tail = self.stderr.take(partial=True)
                 if tail is not None:
                     logger.info("MCP server stderr (%s): %s", self.program, tail.decode("utf-8", errors="replace"))
+                if self._received_messages == 0:
+                    raw_output = [
+                        (chunk.seq, chunk.stream, chunk.chunk.decode("utf-8", errors="replace")[:500])
+                        for chunk in getattr(self.process, "output", ())
+                    ]
+                    logger.warning(
+                        "Remote MCP server closed before any JSON-RPC message (%s): exit_code=%r sandbox_backend=%r sandbox_denied=%r failure=%r output=%r",
+                        self.program,
+                        getattr(self.process, "exit_code", None),
+                        getattr(self.process, "sandbox_backend", None),
+                        getattr(self.process, "sandbox_denied", None),
+                        getattr(self.process, "failure", None),
+                        raw_output[-8:],
+                    )
                 return
             try:
                 event = await self.events.recv()

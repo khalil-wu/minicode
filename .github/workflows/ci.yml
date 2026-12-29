@@ -230,7 +230,7 @@ jobs:
   native-macos:
     needs: repository
     name: Build pinned Source runtimes (macOS arm64 + x64)
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 60
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
@@ -257,8 +257,10 @@ jobs:
             desktop/native-execpolicy/target
             .tmp/native-network-build-aarch64-apple-darwin/source/codex-rs/target
             .tmp/native-network-build-x86_64-apple-darwin/source/codex-rs/target
-          key: macos-15-network37103d7f-1.95.0-${{ hashFiles('desktop/native-execpolicy/**', 'desktop/native-network/**', 'desktop/scripts/prepare-*-runtime.py') }}
-          restore-keys: macos-15-network37103d7f-1.95.0-
+          key: macos-14-network37103d7f-1.95.0-${{ hashFiles('desktop/native-execpolicy/**', 'desktop/native-network/**', 'desktop/scripts/prepare-*-runtime.py') }}
+          restore-keys: |
+            macos-14-network37103d7f-1.95.0-
+            macos-15-network37103d7f-1.95.0-
       - name: Fetch locked execution policy dependencies
         working-directory: desktop/native-execpolicy
         run: '"$(rustup which --toolchain 1.95.0 cargo)" fetch --locked'

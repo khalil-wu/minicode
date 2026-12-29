@@ -234,6 +234,12 @@ def test_side_chat_delete_keeps_its_receipt_through_transport_recovery(tmp_path,
                 renamed = _receive_until_event(websocket, "command.result", client_command_id="parent-rename")
                 assert renamed["level"] == "success"
                 _wait_for_client_command_completion(queue, "parent-rename")
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    pending_records, pending_errors = queue.pending_client_results()
+                    if not pending_errors and all(r["client_command_id"] != "parent-rename" for r in pending_records):
+                        break
+                    time.sleep(0.01)
                 assert repository.get_conversation_summary(parent.id).title == "Parent remains editable"
                 assert manager.conversation_delete_fence(side.id) and not release.is_set()
                 assert not queue.is_client_command_completed(command_id)
