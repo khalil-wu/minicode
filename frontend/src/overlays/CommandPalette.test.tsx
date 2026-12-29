@@ -1452,7 +1452,7 @@ describe("CommandPalette pending user action guard", () => {
         };
       });
     const revealDiagnosticArchive = vi.fn(async (p: string) => ({ revealed: true, path: p }));
-    const openExternalMock = vi.fn(async () => true);
+    const openExternalMock = vi.fn(async (_url: string) => true);
     const prevRuntime = window.__MINICODE_RUNTIME__;
     window.__MINICODE_RUNTIME__ = {
       ...(prevRuntime ?? {}),
@@ -1487,8 +1487,25 @@ describe("CommandPalette pending user action guard", () => {
       fireEvent.click(screen.getByTestId("feedback-reveal-archive"));
       await waitFor(() => expect(revealDiagnosticArchive).toHaveBeenCalledWith("/tmp/diag/mc-diag-20261205-abcd.zip"));
 
+      const text = [
+        "Freeze when switching tab api_key=title-only-fixture",
+        "Authorization: Basic auth-only-fixture",
+        "Cookie: sid=cookie-only-fixture; secondary=another-only-fixture",
+        "https://local.invalid/path?access_token=url-only-fixture",
+        '{"secretAccessKey":"secret-only-fixture","sessionToken":"session-only-fixture"}',
+        "AWS_BEARER_TOKEN_BEDROCK=aws-only-fixture",
+        "-----BEGIN PRIVATE KEY-----\nprivate-only-fixture\n-----END PRIVATE KEY-----",
+        "status=409",
+      ].join("\n");
+      fireEvent.change(screen.getByTestId("feedback-summary-input"), { target: { value: text } });
       fireEvent.click(screen.getByTestId("feedback-open-github-issue"));
       expect(openExternalMock).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/github\.com\/minicode-ai\/minicode\/issues\/new\?/));
+      const issue = new URL(vi.mocked(openExternalMock).mock.calls[0]![0]);
+      expect(issue.searchParams.get("title")).toContain("Freeze when switching tab");
+      expect(issue.searchParams.get("body")).toContain("status=409");
+      expect(issue.searchParams.get("body")).toContain("mc-diag-20261205-abcd");
+      expect(issue.href.includes("only-fixture")).toBe(false);
+      expect((screen.getByTestId("feedback-summary-input") as HTMLTextAreaElement).value).toBe(text);
     } finally {
       window.__MINICODE_RUNTIME__ = prevRuntime;
     }
