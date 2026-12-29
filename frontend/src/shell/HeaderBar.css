@@ -43,31 +43,6 @@
 }
 .mc-header-new-chat:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--codex-ring-secondary); }
 
-.mc-header-shortcut-tip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.mc-header-shortcut-tip > span { min-width: 0; }
-.mc-header-shortcut-tip > kbd {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 18px;
-  padding: 0 6px;
-  margin-inline-end: -7px;
-  border: 0;
-  border-radius: var(--radius-lg);
-  corner-shape: var(--codex-corner-shape);
-  background: color-mix(in oklab, currentColor 25%, transparent);
-  color: inherit;
-  font: inherit;
-  white-space: nowrap;
-}
-.mc-header-shortcut-bracket { position: relative; inset-block-start: -.08em; }
-
 .mc-header-layout-controls > .mc-header-icon-button {
   --mc-icon-button-size: 26px;
   --mc-icon-size: 16px;
