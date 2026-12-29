@@ -674,9 +674,16 @@ async def _start_preview_config(
                     network=NetworkPermissions(enabled=True),
                 )
             )
+            # A captured turn uses its filtered snapshot instead of building a
+            # shell environment. Overlay only this preview's launch values
+            # (the private static-server token and port) on a fresh copy.
             policy = replace(
                 policy,
                 env_overrides={**policy.env_overrides, **env_overrides},
+                captured_env=(
+                    {**policy.captured_env, **env_overrides}
+                    if policy.captured_env is not None else None
+                ),
                 timeout=None,
             )
         sandbox_runner = SandboxRunner(policy)
