@@ -94,8 +94,16 @@ root/thumb, 24px track, 4px ticks, original .5px thumb border and 2px blur
 shadow. The original keyboard state adds a 2px ring with zero offset; the
 previous permanent 2px blue border and additional blue glow were not source
 styles. Existing 13px endpoint math and 32/28 hover spring consume the
-original dimensions. The default range accent is original chatgpt-blue-400
-(#3a83f7). Alternate original code-theme accent overrides remain open.
+original dimensions.
+
+Codex 26.1218.102019 (49173) default range color
+
+webview/assets/async/58c2146ac044.css at 13688 assigns var(--blue-400)
+to .Range-CJS9gM. webview/assets/c1686baad7bb.css at 54262 defines it
+as #0285ff. Both default color schemes use this CSS value. The existing
+Code theme binding to button.background remains independent.
+Range CSS SHA-256 7d4893c13290d761b03513e1ef696cb12af195af8cc854f0ffe08b288464b1dd
+Base CSS SHA-256 0a034f7bde494e421a7230b9dc4740dfa463b01d020e6ec926623a1f5752a728
 
 Source slider report 01 retained a fixture callback error for null previews;
 report 02 handles the original nullable preview contract, records four
