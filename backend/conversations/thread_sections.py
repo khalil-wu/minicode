@@ -320,29 +320,36 @@ class ThreadSectionStore:
                 raise
 
     def move_project(self, path, section_id, *, before_item_key=None):
-        project_store = RecentProjectStore()
-        previous_pinned: bool | None = None
-        if section_id is not None:
+        projects = RecentProjectStore()
+        identity = canonical_file_path_key(path)
+        pinned = is_builtin_pinned_section_id(section_id)
+        # Match create()'s lock order. Keep both locks through compensation so
+        # another window cannot publish an intervening pin or project edit.
+        with file_mutation_locks([self.path]), file_mutation_locks([projects._store_path]):
+            project = next((entry for entry in projects.list() if canonical_file_path_key(entry.path) == identity), None)
+            if project is None and section_id is not None:
+                raise ValueError("Project not found.")
+            previous = None
+
+            def update_pin():
+                nonlocal previous
+                if project is None or project.pinned == pinned:
+                    return
+                snapshot = projects._store_path.read_text(encoding="utf-8")
+                projects.update(path, {"pinned": pinned})
+                previous = snapshot
+
             try:
-                existing = project_store.get(path) if hasattr(project_store, "get") else None
-                if isinstance(existing, dict) and "pinned" in existing:
-                    previous_pinned = bool(existing["pinned"])
+                self.move(
+                    "project:" + identity,
+                    None if pinned else section_id,
+                    before_item_key=before_item_key,
+                    before_move=update_pin,
+                )
             except Exception:
-                previous_pinned = None
-        try:
-            self.move(
-                "project:" + canonical_file_path_key(path),
-                section_id,
-                before_item_key=before_item_key,
-                before_move=(lambda: project_store.update(path, {"pinned": False})) if section_id is not None else None,
-            )
-        except Exception:
-            if section_id is not None and previous_pinned is True:
-                try:
-                    project_store.update(path, {"pinned": True})
-                except Exception:
-                    pass
-            raise
+                if previous is not None:
+                    atomic_write_text(projects._store_path, previous, encoding="utf-8")
+                raise
 
     def remove_project(self, path):
         key = "project:" + canonical_file_path_key(path)
