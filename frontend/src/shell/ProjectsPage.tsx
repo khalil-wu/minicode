@@ -78,7 +78,7 @@ function SortColumnHeader({
 }
 
 export function ProjectsPage() {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const workspaces = useAppStore(state => state.recentWorkspaces);
   const projectsOpen = useAppStore(state => state.projectsOpen);
   const projectEditTarget = useAppStore(state => state.projectEditTarget);
@@ -93,7 +93,7 @@ export function ProjectsPage() {
   const [sortDirection, setSortDirection] = useState<SortDirection>("descending");
   const [expanded, setExpanded] = useState(() => new Set<string>());
   const [searchCollapsed, setSearchCollapsed] = useState(() => new Set<string>());
-  const [menu, setMenu] = useState<{ path: string; anchor: HTMLButtonElement } | null>(null);
+  const [menu, setMenu] = useState<{ path: string; anchor: HTMLButtonElement; method: "keyboard" | "pointer" } | null>(null);
   const [editor, setEditor] = useState<{ project?: RecentWorkspaceProjection } | null>(null);
   const pageRef = useRef<HTMLElement>(null);
   const exitToHome = useCallback(() => visitNavigationRoot("home"), []);
@@ -149,6 +149,10 @@ export function ProjectsPage() {
   }, [workspaces, conversations, normalizedQuery, sort, sortDirection, locale]);
 
   const close = () => leaveProjectsToHome();
+  const newChat = (project: RecentWorkspaceProjection) => {
+    useAppStore.getState().startConversationDraft({ bindWorkspace: true, workspaceRoot: projectExecutionRoot(project), appMode: "cowork" });
+    close();
+  };
   const menuProject = menu && projects.find(project => project.path === menu.path);
   const directionLabel = t(sortDirection === "ascending" ? "升序排列" : "降序排列");
 
@@ -225,9 +229,13 @@ export function ProjectsPage() {
                 {validUpdatedDate
                   ? <time dateTime={validUpdatedDate.toISOString()}>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(validUpdatedDate)}</time>
                   : <time aria-label={locale === "en-US" ? "Unknown updated time" : "未知更新时间"}>—</time>}
-                <button type="button" className="mc-project-icon" aria-label={t("项目操作")} aria-haspopup="menu" aria-expanded={menu?.path === project.path} onClick={event => setMenu({ path: project.path, anchor: event.currentTarget })}><MoreHorizontal size={17} /></button>
-                <button type="button" className="mc-project-icon" aria-label={t(project.pinned !== false ? "取消置顶项目" : "置顶项目")} aria-pressed={project.pinned !== false} onClick={() => { void saveProject({ path: project.path, pinned: project.pinned === false }).catch(reason => pushToast(String(reason), "error")); }}><Pin size={16} fill={project.pinned !== false ? "currentColor" : "none"} /></button>
-                <button type="button" className="mc-project-icon" aria-label={t("在项目中开始新聊天")} onClick={() => { useAppStore.getState().startConversationDraft({ bindWorkspace: true, workspaceRoot: projectExecutionRoot(project), appMode: "cowork" }); close(); }}><SquarePen size={17} /></button>
+                <button type="button" className="mc-project-icon" aria-label={formatMessage({ id: "projectsIndex.projectActions" })}
+                  aria-haspopup="menu" aria-expanded={menu?.path === project.path}
+                  onClick={event => setMenu(menu?.path === project.path ? null : {
+                    path: project.path, anchor: event.currentTarget, method: event.detail === 0 ? "keyboard" : "pointer",
+                  })}><MoreHorizontal size={17} /></button>
+                <button type="button" className="mc-project-icon" aria-label={t(project.pinned === true ? "取消置顶项目" : "置顶项目")} aria-pressed={project.pinned === true} onClick={() => { void saveProject({ path: project.path, pinned: !project.pinned }).catch(reason => pushToast(String(reason), "error")); }}><Pin size={16} fill={project.pinned === true ? "currentColor" : "none"} /></button>
+                <button type="button" className="mc-project-icon" aria-label={t("在项目中开始新聊天")} onClick={() => newChat(project)}><SquarePen size={17} /></button>
               </div>
               {isExpanded && (
                 <div
@@ -246,7 +254,10 @@ export function ProjectsPage() {
         })}
       </div>
     </div>
-    {menu && menuProject && <ProjectContextMenu path={menu.path} chats={menuProject.chats} position={{ x: menu.anchor.getBoundingClientRect().right, y: menu.anchor.getBoundingClientRect().bottom }} anchor={menu.anchor} onClose={() => setMenu(null)} onEdit={() => setEditor({ project: menuProject })} />}
+    {menu && menuProject && <ProjectContextMenu path={menu.path} chats={menuProject.chats}
+      position={{ x: menu.anchor.getBoundingClientRect().right, y: menu.anchor.getBoundingClientRect().bottom }}
+      anchor={menu.anchor} openMethod={menu.method} onClose={() => setMenu(null)}
+      onNewChat={() => newChat(menuProject)} onEdit={() => setEditor({ project: menuProject })} />}
     {editor && <ProjectDialog project={editor.project} onClose={() => setEditor(null)} onSaved={() => setEditor(null)} />}
   </main>;
 }

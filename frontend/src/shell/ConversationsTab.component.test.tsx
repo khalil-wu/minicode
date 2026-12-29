@@ -889,7 +889,7 @@ describe('ConversationsTab project navigation', () => {
     useAppStore.setState({ draft: 'Keep removed project draft' })
     const { unmount } = render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
     const folder = screen.getByRole('button', { name: 'Represented', exact: true })
-    const actions = screen.getByRole('button', { name: '项目操作：Represented' })
+    const actions = screen.getByRole('button', { name: 'Represented 的项目操作' })
     actions.focus()
     fireEvent.click(actions)
     expect(folder.getAttribute('aria-expanded')).toBe('true')

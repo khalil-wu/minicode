@@ -50,14 +50,14 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-it.each(["全部标记为已读", "归档聊天"])("%s uses its caller's project group while preserving the current reader", async label => {
+it.each(["全部标为已读", "归档聊天"])("%s uses its caller's project group while preserving the current reader", async label => {
   expect(useAppStore.getState().conversations.find(chat => chat.id === "legacy")!.projectId).toBeNull();
   expect(useAppStore.getState().conversations.find(chat => chat.id === "removed")!.projectId).toBe("");
   menu(); fireEvent.click(screen.getByRole("menuitem", { name: label, exact: true }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
   expect(mocks.send.mock.calls.map(([command]) => command.conversation_id)).toEqual(["owned", "legacy"]);
   expect(mocks.send.mock.calls.every(([command]) => command.type === (label === "归档聊天" ? "conversation.archive" : "conversation.read_state.set"))).toBe(true);
-  if (label === "全部标记为已读") {
+  if (label === "全部标为已读") {
     expect(mocks.send.mock.calls.map(([command]) => command)).toMatchObject([
       { has_unread_turn: false, expected_revision: "initial:owned" },
       { has_unread_turn: false, expected_revision: "initial:legacy" },
@@ -80,7 +80,7 @@ it("marks registered unread side chats under this project's eligible parent chat
   markSideChatUnread("side-unregistered");
 
   menu(["owned", "legacy", "moved", "archived", "reader"]);
-  fireEvent.click(screen.getByRole("menuitem", { name: "全部标记为已读", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "全部标为已读", exact: true }));
   await waitFor(() => expect(useSideChatMetaStore.getState().unreadIds["side-owned"]).toBeUndefined());
   expect(useSideChatMetaStore.getState().unreadIds).toMatchObject({
     "side-moved": true, "side-archived": true, "side-other-project": true, "side-unregistered": true,
@@ -96,7 +96,7 @@ it("shows and clears the project read action for an unread registered side chat 
   useAppStore.getState().ensureSideChat("side-only", { workspaceRoot: "C:/another-source", permissionMode: "confirm", parentConversationId: "owned" });
   markSideChatUnread("side-only");
   menu();
-  fireEvent.click(screen.getByRole("menuitem", { name: "全部标记为已读", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "全部标为已读", exact: true }));
   await waitFor(() => expect(useSideChatMetaStore.getState().unreadIds["side-only"]).toBeUndefined());
   expect(mocks.send).not.toHaveBeenCalled();
 });
@@ -118,7 +118,7 @@ it("loads every project page before marking unread parent and side chats read wi
   const loadAllChats = vi.fn(async () => [...useAppStore.getState().conversations, laterParent]);
 
   menu(["owned", "legacy"], loadAllChats);
-  fireEvent.click(await screen.findByRole("menuitem", { name: "全部标记为已读", exact: true }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "全部标为已读", exact: true }));
 
   await waitFor(() => expect(mocks.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     type: "conversation.read_state.set", conversation_id: "later-parent", has_unread_turn: false,
@@ -135,7 +135,7 @@ it("does not associate an unread side chat with a parent explicitly assigned to 
   useAppStore.getState().ensureSideChat("side-outside-project", { workspaceRoot: "C:/A", permissionMode: "confirm", parentConversationId: "owned" });
   markSideChatUnread("side-outside-project");
   menu();
-  expect(screen.queryByRole("menuitem", { name: "全部标记为已读", exact: true })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "全部标为已读", exact: true })).toBeNull();
 });
 
 it("does not surface a stale unread ID after its side-chat registration is absent", () => {
@@ -143,7 +143,7 @@ it("does not surface a stale unread ID after its side-chat registration is absen
     readState: { firstUnread: null, revision: `read:${chat.id}` } })) }));
   useSideChatMetaStore.setState({ unreadIds: { "side-stale-only": true } });
   menu();
-  expect(screen.queryByRole("menuitem", { name: "全部标记为已读", exact: true })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "全部标为已读", exact: true })).toBeNull();
 });
 
 it("does not expose a read action for a project cursor when its remaining chats are all read", async () => {
@@ -152,7 +152,7 @@ it("does not expose a read action for a project cursor when its remaining chats 
   const loadAllChats = vi.fn(async () => [read]);
   await act(async () => { menu([], loadAllChats); });
   expect(loadAllChats).toHaveBeenCalledOnce();
-  expect(screen.queryByRole("menuitem", { name: "全部标记为已读", exact: true })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "全部标为已读", exact: true })).toBeNull();
   expect(mocks.send).not.toHaveBeenCalled();
 });
 
@@ -161,7 +161,7 @@ it("keeps the unread targets unchanged when reading another page fails", async (
   useAppStore.getState().ensureSideChat("side", { workspaceRoot: "C:/A", permissionMode: "confirm", parentConversationId: "owned" });
   markSideChatUnread("side");
   menu(["owned"], async () => { throw new Error("page failed"); });
-  fireEvent.click(screen.getByRole("menuitem", { name: "全部标记为已读", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "全部标为已读", exact: true }));
   await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("page failed", "error"));
   expect(useSideChatMetaStore.getState().unreadIds.side).toBe(true);
   expect(mocks.send).not.toHaveBeenCalled();
@@ -178,7 +178,7 @@ it.each([false, true])("limits read updates to eight at a time and rechecks the 
     return { level: "error", message: "read failed" };
   });
   menu(chats.map(chat => chat.id));
-  fireEvent.click(screen.getByRole("menuitem", { name: "全部标记为已读", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "全部标为已读", exact: true }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(8));
   if (changed) useAppStore.setState({ conversationInventoryInstanceId: "b".repeat(32) });
   resolveFirst();
@@ -189,7 +189,7 @@ it.each([false, true])("limits read updates to eight at a time and rechecks the 
 it("persists the project pin action and consumes its actual API receipt without changing the current workspace", async () => {
   let finish!: (response: Response) => void;
   mocks.fetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
-  menu(); fireEvent.click(screen.getByRole("menuitem", { name: "取消固定", exact: true }));
+  menu(); fireEvent.click(screen.getByRole("menuitem", { name: "取消置顶项目", exact: true }));
   const [url, options] = mocks.fetch.mock.calls[0];
   expect(url.pathname).toBe("/api/projects");
   expect(options.method).toBe("PATCH");
@@ -219,8 +219,8 @@ it("exposes upstream menu shortcuts (P, E, O, A), aria-label, and platform-aware
   mocks.platform = "darwin";
   const view = menu();
   expect(screen.getByRole("menu", { name: "项目操作" })).toBeTruthy();
-  expect(screen.getByRole("menuitem", { name: "取消固定", exact: true }).textContent).toContain("P");
-  expect(screen.getByRole("menuitem", { name: "编辑", exact: true }).textContent).toContain("E");
+  expect(screen.getByRole("menuitem", { name: "取消置顶项目", exact: true }).textContent).toContain("P");
+  expect(screen.getByRole("menuitem", { name: "本地项目设置", exact: true }).textContent).toContain("E");
   expect(screen.getByRole("menuitem", { name: "在 Finder 中显示", exact: true }).textContent).toContain("O");
   expect(screen.getByRole("menuitem", { name: "归档聊天", exact: true }).textContent).toContain("A");
   view.unmount();

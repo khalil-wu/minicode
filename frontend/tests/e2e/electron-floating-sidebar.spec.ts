@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type ElectronApplication, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -254,8 +254,7 @@ test("More releases the floating sidebar after pointer, keyboard and context-men
   await expect(input).toHaveText(draft);
 });
 
-test("hovering the collapsed sidebar overlays the empty workspace and retains menus without pinning", async ({ desktop: { app, page, profile }, nativeMenu }, info) => {
-  test.setTimeout(90_000);
+const addSidebarProject = async (app: ElectronApplication, page: Page, profile: string) => {
   const owner = await app.browserWindow(page);
   try {
     // The 49173 reference uses a 1016 × 705 point window at 90% page zoom.
@@ -298,6 +297,127 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     expect((await registration).ok()).toBe(true);
     await expect(dialog).toBeHidden();
     await page.evaluate(root => (window as any).__zustandStore.getState().setWorkingDirectory(root), project);
+    return { addProject, project };
+  } finally {
+    await owner.dispose();
+  }
+};
+
+test("sidebar project menus retain shortcuts, section placement and project actions", async ({ desktop: { app, page, profile }, nativeMenu }, info) => {
+  test.setTimeout(90_000);
+  const owner = await app.browserWindow(page);
+  try {
+    const { project } = await addSidebarProject(app, page, profile);
+    const projectRow = page.locator(".mc-workspace-group-header").filter({ has: page.getByRole("button", { name: "MiniCode", exact: true }) });
+    const folder = projectRow.getByRole("button", { name: "MiniCode", exact: true });
+    const more = projectRow.getByRole("button", { name: "MiniCode 的项目操作", exact: true });
+    const menu = page.getByRole("menu", { name: "项目操作", exact: true });
+    const modal = page.getByRole("dialog");
+    const capture = async (name: string) => {
+      await settle(page);
+      const png = await owner.evaluate(async win => (await win.capturePage()).toPNG().toString("base64"));
+      await writeFile(info.outputPath(name + ".png"), Buffer.from(png, "base64"));
+    };
+    const open = async () => {
+      await projectRow.hover();
+      await more.click();
+      await expect(more).toHaveAttribute("aria-expanded", "true");
+      await expect(menu).toBeVisible();
+    };
+    const pinned = () => page.evaluate(path => (window as any).__zustandStore.getState().recentWorkspaces
+      .find((workspace: { path: string }) => workspace.path === path)?.pinned, project);
+    const ordinary = page.getByRole("region", { name: "项目", exact: true });
+    const pins = page.getByRole("region", { name: "置顶", exact: true });
+    const actions = ["置顶项目", "本地项目设置", "移至分区", "在 Finder 中显示", "归档聊天", "移除项目"];
+    await expect.poll(pinned).toBe(false);
+    await expect(ordinary.locator(".mc-workspace-group-header")).toBeVisible();
+    await open();
+    await expect(menu.getByRole("menuitem")).toHaveCount(actions.length);
+    for (const label of actions) await expect(menu.getByRole("menuitem", { name: label, exact: true })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "归档聊天" })).toBeDisabled();
+    await capture("project-sidebar");
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await more.focus();
+    await page.keyboard.press("Enter");
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("e");
+    await expect(modal.getByRole("textbox", { name: "项目名称" })).toHaveValue("MiniCode");
+    await modal.getByRole("button", { name: "取消" }).click();
+    await expect(modal).toBeHidden();
+    await more.focus();
+    await page.keyboard.press("Enter");
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("p");
+    await expect.poll(pinned).toBe(true);
+    await expect(pins.locator(".mc-workspace-group-header")).toBeVisible();
+    await expect(ordinary.locator(".mc-workspace-group-header")).toHaveCount(0);
+    await expect(menu).toBeHidden();
+
+    await folder.click({ button: "right" });
+    const secondary = await nativeMenu.waitForMenu();
+    expect(secondary.items.filter(item => item.type !== "separator").map(item => item.label)).toEqual(["取消置顶项目", ...actions.slice(1)]);
+    expect(secondary.items.filter(item => item.accelerator).map(item => item.accelerator)).toEqual(["P", "E", "O", "A"]);
+    expect(secondary.items.find(item => item.label === "归档聊天")?.enabled).toBe(false);
+    await nativeMenu.choose("取消置顶项目");
+    await expect.poll(pinned).toBe(false);
+    await expect(ordinary.locator(".mc-workspace-group-header")).toBeVisible();
+    await expect(pins).toHaveCount(0);
+    await open();
+    await menu.getByRole("menuitem", { name: "置顶项目", exact: true }).click();
+    await expect.poll(pinned).toBe(true);
+
+    await open();
+    await menu.getByRole("menuitem", { name: "移至分区" }).hover();
+    const create = page.getByRole("menuitem", { name: "新建分区…", exact: true });
+    await expect(create).toBeVisible();
+    await capture("project-section");
+    await create.click();
+    await modal.getByRole("textbox", { name: "分区名称" }).fill("Destination");
+    await modal.getByRole("button", { name: "取消" }).click();
+    await expect.poll(pinned).toBe(true);
+    await expect(modal).toBeHidden();
+
+    await folder.focus();
+    await page.keyboard.press("Shift+F10");
+    const keys = await nativeMenu.waitForMenu();
+    expect(keys.items.find(item => item.label === "移至分区")?.submenu?.map(item => item.label)).toEqual(["新建分区…"]);
+    await nativeMenu.choose(["移至分区", "新建分区…"]);
+    await modal.getByRole("textbox", { name: "分区名称" }).fill("Destination");
+    const creation = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/sections")
+      && response.request().method() === "POST");
+    await modal.getByRole("button", { name: "创建分区", exact: true }).click();
+    const response = await creation;
+    expect(response.ok()).toBe(true);
+    expect(response.request().postDataJSON()).toMatchObject({ item_keys: [`project:${project}`] });
+    await expect.poll(pinned).toBe(false);
+    const section = page.getByRole("region", { name: "Destination", exact: true });
+    await expect(section.locator(".mc-workspace-group-header")).toBeVisible();
+    await capture("project-moved");
+    await folder.click({ button: "right" });
+    const moved = await nativeMenu.waitForMenu();
+    expect(moved.items.find(item => item.label === "移至分区")?.submenu?.filter(item => item.type !== "separator")
+      .map(item => item.label)).toEqual(["✓ Destination", "从“Destination”中移除", "新建分区…"]);
+    const removal = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/sections/move")
+      && response.request().method() === "POST");
+    await nativeMenu.choose(["移至分区", "从“Destination”中移除"]);
+    const removed = await removal;
+    expect(removed.ok()).toBe(true);
+    expect(removed.request().postDataJSON()).toMatchObject({ kind: "project", id: project, section_id: null });
+    await expect(section.locator(".mc-workspace-group-header")).toHaveCount(0);
+    await expect(folder).toBeVisible();
+    await expect.poll(pinned).toBe(false);
+    await writeFile(info.outputPath("project-actions.json"), JSON.stringify({ secondary, keys, moved }));
+  } finally {
+    await owner.dispose();
+  }
+});
+
+test("hovering the collapsed sidebar overlays the empty workspace and retains menus without pinning", async ({ desktop: { app, page, profile }, nativeMenu }, info) => {
+  test.setTimeout(90_000);
+  const owner = await app.browserWindow(page);
+  try {
+    const { addProject } = await addSidebarProject(app, page, profile);
     const capture = async (name: string) => {
       await settle(page);
       const png = await owner.evaluate(async window => (await window.capturePage()).toPNG().toString("base64"));

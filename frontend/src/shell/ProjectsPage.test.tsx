@@ -72,13 +72,17 @@ it("persists project pin and marker changes and the sidebar consumes the named m
   await waitFor(() => expect(useAppStore.getState().recentWorkspaces[0].appearance).toEqual({ color: "black", marker: { kind: "icon", icon: "book" } }));
   page.unmount();
   const sidebar = render(<ConversationsTab conversationId="" onSetConfirmDialog={vi.fn()} />);
-  expect(screen.getByRole("button", { name: "My named project", exact: true })).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "置顶", exact: true })).getByRole("button", { name: "My named project", exact: true })).toBeTruthy();
   expect(sidebar.container.querySelector('svg[data-source-icon="book-light-16"], .lucide-book')).toBeTruthy();
   sidebar.unmount(); render(<><ProjectsPage /><ProjectDialogHost /></>);
   fireEvent.click(screen.getByRole("button", { name: "取消置顶项目" }));
   await waitFor(() => expect(useAppStore.getState().recentWorkspaces[0].pinned).toBe(false));
   cleanup(); render(<ConversationsTab conversationId="" onSetConfirmDialog={vi.fn()} />);
-  expect(screen.queryByRole("button", { name: "My named project", exact: true })).toBeNull();
+  expect(screen.queryByRole("region", { name: "置顶", exact: true })).toBeNull();
+  const ordinary = screen.getByRole("region", { name: "项目", exact: true });
+  expect(within(ordinary).getByRole("button", { name: "My named project", exact: true })).toBeTruthy();
+  expect(ordinary.querySelector('svg[data-source-icon="book-light-16"], .lucide-book')).toBeTruthy();
+  expect(screen.getAllByRole("region", { name: "工作区 My named project" })).toHaveLength(1);
 });
 
 it("keeps the modal and entered folders when persistence is rejected", async () => {
@@ -263,7 +267,7 @@ it("identifies the primary folder, lets keyboard/pointer users promote another s
 
   // Single-source project hides multi-source primary controls.
   fireEvent.click(screen.getByRole("button", { name: "项目操作" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "编辑项目" }));
   let dialog = await screen.findByRole("dialog", { name: "编辑项目" });
   expect(within(dialog).queryByText("主文件夹")).toBeNull();
   expect(within(dialog).queryByRole("button", { name: /设为主文件夹/ })).toBeNull();
@@ -278,7 +282,7 @@ it("identifies the primary folder, lets keyboard/pointer users promote another s
   });
 
   fireEvent.click(screen.getByRole("button", { name: "项目操作" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "编辑项目" }));
   dialog = await screen.findByRole("dialog", { name: "编辑项目" });
   expect(within(dialog).getByText("主文件夹")).toBeTruthy();
   expect(within(dialog).getByText(/AGENTS\.md、config\.toml 和技能文件/)).toBeTruthy();
@@ -293,7 +297,7 @@ it("identifies the primary folder, lets keyboard/pointer users promote another s
 
   // Reopen, promote C:/B to primary, and save.
   fireEvent.click(screen.getByRole("button", { name: "项目操作" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "编辑项目" }));
   dialog = await screen.findByRole("dialog", { name: "编辑项目" });
   fireEvent.click(within(dialog).getByRole("button", { name: "将 B 设为主文件夹" }));
   fireEvent.click(within(dialog).getByRole("button", { name: "保存", exact: true }));
@@ -323,7 +327,7 @@ it.each([
     nameLabel: "项目名称",
     addFolderLabel: "添加此电脑上的文件夹",
     actionsLabel: "项目操作",
-    editMenuLabel: "编辑",
+    editMenuLabel: "编辑项目",
     markerBtnPrefix: "更改 ",
     markerDialogLabel: "项目标记",
     markerSearchLabel: "搜索标记",
@@ -338,7 +342,7 @@ it.each([
     nameLabel: "Project name",
     addFolderLabel: "Add folder on this computer",
     actionsLabel: "Project actions",
-    editMenuLabel: "Edit",
+    editMenuLabel: "Project settings",
     markerBtnPrefix: "Change marker for ",
     markerDialogLabel: "Project marker",
     markerSearchLabel: "Search symbols",

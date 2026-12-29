@@ -2,13 +2,16 @@ import { useEffect, useState } from "react";
 import { ContextMenu } from "../components/ContextMenu";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
-import { showConfirm, showPrompt } from "../overlays/DialogService";
+import { showConfirm } from "../overlays/DialogService";
 import { setConversationArchived } from "../chat/archive-conversation";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { projectSourceFolders, saveProject } from "../lib/project-registry";
 import type { ConversationMeta, SideChatThread } from "../stores/types";
-import { useSidebarSections, type SidebarSection } from "../protocol/thread-metadata";
+import type { SidebarSection } from "../protocol/thread-metadata";
+import { SourceNavigationNewChat } from "../components/SourceNavigationButton";
+import { DesktopContextMenu, type SidebarMenuItem } from "../shell/SidebarNativeMenu";
+import { conversationMenuIcons as icons } from "../shell/ConversationMenuIcons";
 import { threadMenuIcon } from "../shell/sidebar-components";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { desktop, isDesktop } from "../desktop/runtime";
@@ -40,35 +43,29 @@ function unreadTargets(projectKey: string, chats: readonly ConversationMeta[],
   return { roots, sides, any: roots.length + sides.length > 0 };
 }
 
-export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor, onClose, onEdit }: {
+export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor, contextAnchor, openMethod, sections = [], onSectionChange, onClose, onEdit, onNewSection, onNewChat }: {
   path: string;
   chats: readonly ConversationMeta[];
   loadAllChats?: () => Promise<ConversationMeta[]>;
   position: { x: number; y: number };
   anchor?: HTMLElement;
+  contextAnchor?: HTMLElement;
+  openMethod?: "pointer" | "keyboard";
+  sections?: SidebarSection[];
+  onSectionChange?: (id: string | null) => void;
+  onNewSection?: () => void;
+  onNewChat?: () => void;
   onClose: () => void;
   onEdit?: () => void;
 }) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const state = useAppStore.getState();
-  const { sections, mutate } = useSidebarSections();
+  const projectKey = workspacePathComparisonKey(canonicalWorkspacePath(path));
   const currentSection = sections.find(section => section.item_keys.some(key => key.startsWith("project:")
-    && key.slice(8).replace(/\\/g, "/").toLowerCase() === path.replace(/\\/g, "/").toLowerCase()));
-  const move = async (sectionId: string | null) => {
-    try { await mutate("/sections/move", { kind: "project", id: path, section_id: sectionId }); }
-    catch (error) { pushToast(String(error), "error"); }
-  };
-  const createSection = async () => {
-    const name = await showPrompt({ title: t("新建分组"), message: t("按你的方式组织聊天和项目"), placeholder: t("分组名称"), allowEmpty: true, confirmLabel: t("创建分组") });
-    if (name === null) return;
-    try { const result = await mutate<{ section: SidebarSection }>("/sections", { name: name.trim() || t("新建分组"),
-      ...(currentSection ? { after_section_id: currentSection.id } : {}) }); await move(result.section.id); }
-    catch (error) { pushToast(String(error), "error"); }
-  };
+    && workspacePathComparisonKey(canonicalWorkspacePath(key.slice(8))) === projectKey));
   const project = state.recentWorkspaces.find(item => item.path === path)!;
   const sourceFolders = projectSourceFolders(project);
-  const projectKey = workspacePathComparisonKey(canonicalWorkspacePath(path));
   const cursor = useAppStore(store => store.conversationDirectory?.projectCursors[projectKey]);
   const sideChats = useAppStore(store => store.sideChats);
   const unreadIds = useSideChatMetaStore(store => store.unreadIds);
@@ -77,13 +74,13 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
   // when the loaded group cannot already establish that the action is available.
   const [remaining, setRemaining] = useState<{ key: string; cursor: string; items: ConversationMeta[] }>();
   useEffect(() => {
-    if (!cursor || !loadAllChats || hasLoadedTargets) return;
+    if (onNewChat || !cursor || !loadAllChats || hasLoadedTargets) return;
     let current = true;
     void loadAllChats().then(items => {
       if (current) setRemaining({ key: projectKey, cursor, items });
     }).catch(() => { /* No verified unread target. Opening the menu again retries. */ });
     return () => { current = false; };
-  }, [cursor, projectKey, loadAllChats, hasLoadedTargets]);
+  }, [onNewChat, cursor, projectKey, loadAllChats, hasLoadedTargets]);
   const loaded = remaining?.key === projectKey && remaining.cursor === cursor ? remaining.items : undefined;
   const hasTargets = hasLoadedTargets || Boolean(loaded && unreadTargets(projectKey, loaded, sideChats, unreadIds).any);
   const markRead = async () => {
@@ -197,28 +194,65 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
       }
     } catch (reason) { pushToast(String(reason), "error"); }
   };
-  // ChatGPT 26.1218.51550, 946952.edf0b1fbea.js (@818781 & @790040) and
-  // 509236.9d5822ab29.js vvS9 (@14278301).
-  const platform = desktop()?.platformInfo?.platform;
-  const revealLabel = t(platform === "darwin" ? "在 Finder 中显示"
-    : platform === "linux" ? "在文件管理器中打开" : "在资源管理器中打开");
-  return <ContextMenu className="mc-project-menu" ariaLabel={pick("项目操作", "Project actions")} align="start" style={{ minWidth: "min(160px, calc(100vw - 16px))" }} position={position} anchor={anchor} onClose={onClose} items={[
-    { id: project.pinned !== false ? "unpin-project" : "pin-project", label: t(project.pinned !== false ? "取消固定" : "固定"), icon: threadMenuIcon(project.pinned !== false ? "unpin" : "pin"), shortcut: "P",
-      onClick: () => { void saveProject({ path, pinned: project.pinned === false }).catch(reason => pushToast(String(reason), "error")); } },
-    { id: "edit-project", label: t("编辑"), icon: <MenuSourceIcon kind="settings" />, shortcut: "E", onClick: onEdit || (() => useAppStore.setState({ projectEditTarget: path })) },
-    { id: "project-actions-separator", label: "", separator: true },
-    { id: "move-to-section", label: t("分组"), icon: threadMenuIcon("section"), submenu: [
-      ...sections.map(section => ({ label: section.name, checked: section.id === currentSection?.id,
-        checkType: "checkbox" as const, onClick: () => { void move(section.id === currentSection?.id ? null : section.id); } })),
-      ...(sections.length ? [{ label: "", separator: true }] : []),
-      { label: t("新建分组…"), icon: threadMenuIcon("project-target"), onClick: () => { void createSection(); } },
-    ] },
-    ...(isDesktop() && sourceFolders.length === 1 ? [{ id: "reveal-project-folder", label: revealLabel, icon: threadMenuIcon("project-folder"), shortcut: "O",
-      onClick: () => { void desktop()!.openPreferredPath(sourceFolders[0], undefined, { targetId: "fileManager", workspaceRoot: sourceFolders[0] }).catch(reason => pushToast(String(reason), "error")); } }] : []),
-    { id: "project-chat-actions-separator", label: "", separator: true },
-    ...(hasTargets ? [{ id: "mark-project-threads-read", label: t("全部标记为已读"), icon: threadMenuIcon("mark-read-all"), onClick: () => { void markRead(); } }] : []),
-    { id: "archive-project-threads", label: t("归档聊天"), icon: threadMenuIcon("archive"), shortcut: "A", disabled: chats.length === 0, onClick: () => { void archive(); } },
-    { id: "project-remove-separator", label: "", separator: true },
-    { id: "remove-project", label: t("移除项目"), icon: threadMenuIcon("project-remove"), onClick: () => { void remove(); } },
-  ]} />;
+  // ChatGPT 26.1218.102019 (49173), 946952.RSO8 and 285293 projectsIndex.
+  // Only the sidebar has section actions, menu letters and the native secondary click.
+  const index = onNewChat != null;
+  const letter = (shortcut: string) => index ? {} : { shortcut, menuShortcut: shortcut };
+  const ariaLabel = formatMessage({ id: "projectsIndex.projectActions" });
+  const pinned = project.pinned === true;
+  const items: SidebarMenuItem[] = [];
+  if (onNewChat) items.push({
+    id: "new-chat", label: formatMessage({ id: "projectActions.newChat" }),
+    icon: <SourceNavigationNewChat size={16} />, onClick: onNewChat,
+  });
+  items.push(
+    { id: pinned ? "unpin-project" : "pin-project",
+      label: formatMessage({ id: pinned ? "chatgptProjectHome.unpinProject" : "chatgptProjectHome.pinProject" }),
+      icon: threadMenuIcon(pinned ? "unpin" : "pin"), ...letter("P"),
+      onClick: () => { void saveProject({ path, pinned: !pinned }).catch(reason => pushToast(String(reason), "error")); } },
+    { id: "edit-project", label: formatMessage({ id: index ? "projectsIndex.editProject" : "sidebarElectron.localProjectSettings" }),
+      icon: <MenuSourceIcon kind="settings" />, ...letter("E"), onClick: onEdit || (() => useAppStore.setState({ projectEditTarget: path })) },
+  );
+  if (!index) {
+    items.push(
+      { id: "project-actions-separator", label: "", separator: true },
+      { id: "move-to-custom-section", label: formatMessage({ id: "sidebarCustomSections.moveTo" }), icon: icons.section, submenu: [
+        ...sections.map(section => ({
+          id: `move-to-custom-section:${section.id}`, label: section.name, nativeIcon: icons.section, leadingCheckIcon: icons.checked,
+          checked: section.id === currentSection?.id, checkType: "checkbox" as const, closeOnSelect: true,
+          onClick: () => { onSectionChange?.(section.id === currentSection?.id ? null : section.id); },
+        })),
+        ...(currentSection ? [{ id: "remove-from-custom-section", icon: icons.removeSection,
+          label: formatMessage({ id: "sidebarElectron.customSection.removeFromSection" }, { section: currentSection.name }),
+          onClick: () => { onSectionChange?.(null); } }] : []),
+        ...(sections.length ? [{ id: "custom-section-separator", label: "", separator: true }] : []),
+        { id: "new-custom-section", label: formatMessage({ id: "sidebarCustomSections.newSection" }), icon: icons.newSection,
+          onClick: onNewSection },
+      ] },
+    );
+    if (isDesktop() && sourceFolders.length === 1) {
+      const platform = desktop()?.platformInfo?.platform;
+      items.push({
+        id: "reveal-project-folder", ...letter("O"), icon: threadMenuIcon("project-folder"),
+        label: formatMessage({ id: platform === "darwin" ? "sidebarElectron.openWorkspaceRootInFinder"
+          : platform === "linux" ? "sidebarElectron.openWorkspaceRootInFileManager" : "sidebarElectron.openWorkspaceRootInExplorer" }),
+        onClick: () => { void desktop()!.openPreferredPath(sourceFolders[0], undefined, {
+          targetId: "fileManager", workspaceRoot: sourceFolders[0],
+        }).catch(reason => pushToast(String(reason), "error")); },
+      });
+    }
+    items.push({ id: "project-chat-actions-separator", label: "", separator: true });
+    if (hasTargets) items.push({ id: "mark-project-threads-read", label: formatMessage({ id: "chatgptProjectActions.markRead" }),
+      icon: threadMenuIcon("mark-read-all"), onClick: () => { void markRead(); } });
+  }
+  items.push({ id: "archive-project-threads", label: formatMessage({ id: index ? "projectsIndex.archiveProjectThreads" : "sidebarElectron.archiveProjectThreads" }),
+    icon: threadMenuIcon("archive"), ...letter("A"), disabled: chats.length === 0 && !cursor, onClick: () => { void archive(); } });
+  if (!index) items.push({ id: "project-remove-separator", label: "", separator: true });
+  items.push({ id: "remove-project", label: formatMessage({ id: index ? "projectsIndex.removeProject.menuItem.local" : "sidebarElectron.removeProject.menuItem.local" }),
+    icon: icons.removeSection, onClick: () => { void remove(); } });
+  if (contextAnchor) return <DesktopContextMenu anchor={contextAnchor} position={position} ariaLabel={ariaLabel}
+    menuShortcuts items={items} onClose={onClose} />;
+  return <ContextMenu className="mc-project-menu" ariaLabel={ariaLabel} align={index ? "end" : "start"}
+    style={{ minWidth: `min(${index ? 160 : 180}px, calc(100vw - 16px))`, maxWidth: "min(320px, calc(100vw - 16px))" }} position={position} anchor={anchor}
+    compactDropdown={openMethod} itemFontSize="var(--text-xs)" onClose={onClose} items={items} />;
 }
