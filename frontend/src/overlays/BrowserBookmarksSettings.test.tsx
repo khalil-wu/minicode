@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BrowserBookmarksSettings } from "./BrowserBookmarksSettings";
+import { useBrowserBookmarkLibrary } from "../panels/useBrowserBookmarkLibrary";
 import { bookmarkMoveTarget } from "./BrowserBookmarkDrag";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import type { BrowserBookmarkLibrary } from "../desktop/runtime";
@@ -20,6 +21,72 @@ function library(): BrowserBookmarkLibrary {
 }
 beforeEach(() => { vi.clearAllMocks(); history.replaceState(null, "", "/"); bridge.get.mockResolvedValue(library()); bridge.action.mockResolvedValue({ ok: true }); Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: class { observe() {} unobserve() {} disconnect() {} } }); });
 afterEach(cleanup);
+it("coalesces repeated reads, drops superseded revisions and ignores a previous subscription after remount", async () => {
+  let finish!: (value: BrowserBookmarkLibrary | null) => void;
+  let refresh!: () => Promise<boolean>;
+  function Probe({ active }: { active: boolean }) {
+    const view = useBrowserBookmarkLibrary(active);
+    refresh = view.refresh;
+    return <span>{view.status}</span>;
+  }
+  bridge.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const view = render(<Probe active />);
+  const first = refresh();
+  expect(refresh()).toBe(first);
+  expect(bridge.get).toHaveBeenCalledTimes(1);
+  act(() => bridge.listener?.(library()));
+  finish(null);
+  expect(await first).toBe(true);
+  expect(screen.getByText("ready")).toBeTruthy();
+  bridge.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const second = refresh();
+  view.rerender(<Probe active={false} />);
+  expect(await refresh()).toBe(false);
+  bridge.get.mockResolvedValueOnce(null);
+  view.rerender(<Probe active />);
+  await screen.findByText("unavailable");
+  finish(library());
+  expect(await second).toBe(false);
+  expect(screen.getByText("unavailable")).toBeTruthy();
+});
+it("retries an unavailable library in place and accepts newer events while the retry is pending", async () => {
+  bridge.get.mockRejectedValueOnce(new Error("private path"));
+  render(<BrowserBookmarksSettings />);
+  const reload = await screen.findByRole("button", { name: "Reload bookmarks" });
+  expect(screen.queryByText(/private path/)).toBeNull();
+  bridge.get.mockRejectedValueOnce(new Error("private path"));
+  fireEvent.click(reload);
+  expect((await screen.findByRole("alert")).textContent).toBe("Bookmarks could not be loaded. Try again.");
+  let finish!: (value: BrowserBookmarkLibrary | null) => void;
+  bridge.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  fireEvent.click(reload);
+  expect((reload as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(reload);
+  expect(bridge.get).toHaveBeenCalledTimes(3);
+  act(() => bridge.listener?.(library()));
+  await act(async () => finish(null));
+  expect(screen.getByRole("link", { name: "Alpha" })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  act(() => bridge.listener?.(null));
+  fireEvent.click(screen.getByRole("button", { name: "Reload bookmarks" }));
+  expect(await screen.findByRole("link", { name: "Alpha" })).toBeTruthy();
+  expect(bridge.action).not.toHaveBeenCalled();
+});
+it("normalizes combining marks and both forms of Greek sigma in title and URL search", async () => {
+  const items = library();
+  const title = "Café Κόσμος";
+  items.bookmarks[0].title = title;
+  items.tree[0].children![0].children![0].title = title;
+  bridge.get.mockResolvedValueOnce(items);
+  render(<BrowserBookmarksSettings />);
+  await screen.findByRole("link", { name: title });
+  for (const value of ["  Cafe\u0301  ", "κόσμοσ", "EXAMPLE.TEST/ALPHA"]) {
+    fireEvent.change(screen.getByRole("textbox", { name: "Search bookmarks" }), { target: { value } });
+    expect(screen.getByRole("link", { name: title })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Beta" })).toBeNull();
+  }
+});
 it("uses source folder navigation, URL state, title/url-only search and existing back callback", async () => {
   const back = vi.fn(); render(<BrowserBookmarksSettings onBack={back} />);
   await screen.findByRole("link", { name: "Alpha" });

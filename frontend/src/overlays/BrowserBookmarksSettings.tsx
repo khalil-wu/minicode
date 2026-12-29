@@ -1,4 +1,4 @@
-// Port aligned to Codex Desktop 26.1218.51550, webview/assets/async/175306.92d5634262.js
+// Codex Desktop 26.1218.102019, webview/assets/async/764860.4f73ddce71.js pBBs.K
 // (bookmark-manager / bookmarks.empty; originally ported from 26.1201 gPzM/AWNZ/okCa/UtcH/Oo0n/FkTw).
 // RFUB/Nb8b are adapted to the existing authenticated desktop bridge.
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
@@ -32,10 +32,27 @@ function EmptyState({ title, description }: { title: string; description: ReactN
     <div className="bookmark-empty-copy"><div className="bookmark-empty-title">{title}</div><div>{description}</div></div>
   </div></div>;
 }
+
+// pBBs.K uses the same locale-aware comparison for titles, addresses and queries.
+function bookmarkSearchText(value: string) {
+  const lower = value.toLocaleLowerCase();
+  return /\P{ASCII}/u.test(lower) ? lower.normalize().replaceAll("ς", "σ") : lower;
+}
+
 export function BrowserBookmarksSettings({ active = true, onBack }: { active?: boolean; onBack?: () => void }) {
   const { locale } = useI18n();
   const text = (en: string, zh: string) => locale === "en-US" ? en : zh;
-  const { library, status } = useBrowserBookmarkLibrary(active);
+  const { library, status, refresh } = useBrowserBookmarkLibrary(active);
+  const [retrying, setRetrying] = useState(false);
+  const [retryFailed, setRetryFailed] = useState(false);
+  useEffect(() => { if (status === "ready") setRetryFailed(false); }, [status]);
+  const reload = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    setRetryFailed(false);
+    try { setRetryFailed(!await refresh()); }
+    finally { setRetrying(false); }
+  };
   const [params, setParams] = useState(() => new URLSearchParams(location.search));
   const [popover, setPopover] = useState<{ id: string; anchor: HTMLButtonElement } | null>(null);
   const [pending, setPending] = useState(false);
@@ -49,9 +66,10 @@ export function BrowserBookmarksSettings({ active = true, onBack }: { active?: b
   const folderId = params.has("folder") ? params.get("folder") || null : library?.defaultFolderId ?? null;
   const ancestors = bookmarkAncestors(nodes, folderId).filter(node => node.folderType !== "root");
   const folder = ancestors.at(-1);
-  const searching = query.trim() !== "";
+  const needle = bookmarkSearchText(query.trim());
+  const searching = needle !== "";
   const rows = !library ? [] : searching
-    ? library.bookmarks.filter(entry => entry.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) || entry.url.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).flatMap(entry => nodes.get(entry.id) ?? [])
+    ? library.bookmarks.filter(entry => bookmarkSearchText(entry.title).includes(needle) || bookmarkSearchText(entry.url).includes(needle)).flatMap(entry => nodes.get(entry.id) ?? [])
     : folderId == null ? library.tree.flatMap(node => node.folderType === "root" ? node.children ?? [] : [node]) : nodes.get(folderId)?.children ?? [];
   const restoreFocus = () => search.current?.focus();
   useEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [folderId, searching]);
@@ -99,7 +117,15 @@ export function BrowserBookmarksSettings({ active = true, onBack }: { active?: b
           {moveError && <p role="alert" className="bookmark-error">{text("Could not move bookmark — try again", "未能移动书签。请重试")}</p>}
         </div>
         {status === "loading" && <p role="status">{text("Loading bookmarks", "正在加载书签")}</p>}
-        {status === "unavailable" && <EmptyState title={text("Bookmarks unavailable", "书签不可用")} description={text("Reopen this page to try again", "重新打开此页面，然后重试")} />}
+        {status === "unavailable" && <div className="settings-card">
+          <EmptyState title={text("Bookmarks unavailable", "书签不可用")} description={
+            <button type="button" className="settings-action-button" disabled={retrying}
+              onClick={() => void reload()}>{text("Reload bookmarks", "重新加载书签")}</button>
+          } />
+          {retryFailed && <p role="alert" className="bookmark-error bookmark-retry-error">
+            {text("Bookmarks could not be loaded. Try again.", "未能加载书签。请重试。")}
+          </p>}
+        </div>}
         {library && <div className="bookmark-list settings-card">{folderId == null || folder || searching ? <>
           {folder && !folder.childrenEditable && <p className="bookmark-readonly">{text("This folder is read-only", "此文件夹为只读")}</p>}
           {rows.length === 0 && <EmptyState title={searching ? text("No matching bookmarks", "没有匹配的书签") : text("No bookmarks in this folder", "此文件夹中没有书签")} description={searching ? text("Try a different name or address", "试试其他名称或地址") : text("Use the star in the address bar to save a page", "点击地址栏中的星形图标即可保存页面")} />}

@@ -188,6 +188,41 @@ test("the bookmark bar switch accepts keyboard changes and preserves off across 
   expect(await mode(restored)).toBe("never");
 });
 
+test("bookmark settings retry an unavailable library through IPC and search the restored tree", async ({ desktop: { app, page } }) => {
+  const saved = await page.evaluate(() => (window as any).__MINICODE_RUNTIME__.desktop.browser.bookmarkAction({
+    type: "save", title: "Café Κόσμος", url: "https://guide.invalid/page",
+  }));
+  expect(saved.ok).toBe(true);
+  const settings = await openBrowserSettings(page);
+  // Keep the preload, IPC and main-process store. Temporarily fail only the
+  // in-memory projection, then retry the original projection of the same tree.
+  const restore = await app.evaluateHandle(() => {
+    const load = process.getBuiltinModule("node:module").createRequire(process.cwd() + "/main.js");
+    const bookmarks = load("./browser-bookmarks.js");
+    const get = bookmarks.getLibrary;
+    bookmarks.getLibrary = () => null;
+    return () => { bookmarks.getLibrary = get; };
+  });
+  const manager = page.getByTestId("browser-bookmarks-settings");
+  const reload = manager.getByRole("button", { name: "重新加载书签" });
+  try {
+    await settings.getByRole("button", { name: "管理书签" }).click();
+    await reload.click();
+    await expect(manager.getByRole("alert")).toHaveText("未能加载书签。请重试。");
+  } finally {
+    await restore.evaluate(reset => reset());
+    await restore.dispose();
+  }
+  await reload.click();
+  const link = manager.getByRole("link", { name: "Café Κόσμος" });
+  await expect(link).toHaveAttribute("href", "https://guide.invalid/page");
+  await manager.getByRole("textbox", { name: "搜索书签" }).fill("Cafe\u0301 κόσμοσ");
+  await expect(link).toBeVisible();
+  await expect(manager.getByRole("alert")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(settings.getByRole("button", { name: "管理书签" })).toBeVisible();
+});
+
 async function withUrlViewer(app: ElectronApplication, inspect: () => Promise<void>, installed = true) {
   const original = await app.evaluateHandle(() => globalThis.fetch);
   try {
