@@ -1,23 +1,34 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { ContextMenu } from "../components/ContextMenu";
+import { useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
-import { SidebarMoreIcon, SidebarScheduledIcon } from "./SidebarDestinationIcons";
+import { SlidersHorizontal } from "../lib/icons";
+import { SidebarMoreIcon } from "./SidebarDestinationIcons";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
 
 type MenuFocus = "first" | "last" | "preserve";
 
+export interface SidebarMoreMenuItem {
+  id: string;
+  label: string;
+  icon: ReactNode;
+  active?: boolean;
+  unread?: boolean;
+  onClick: () => void;
+  onContextMenu?: (anchor: HTMLButtonElement, x: number, y: number) => void;
+}
+
 // BwGo.eB → G6yb. Hovering previews the destinations without taking focus
 // from the editor. A click or keyboard gesture commits keyboard navigation.
+// Unpinned destinations are listed first, followed by the customize action
+// (Codex 26.1218.102019 sidebarCustomization.contextMenu.customize).
 export function SidebarMoreMenu({
-  label, scheduledLabel, active, unread, contextMenuOpen, onScheduled, onScheduledContextMenu,
+  label, items, customizeLabel, contextMenuOpen, onCustomize,
 }: {
   label: string;
-  scheduledLabel: string;
-  active: boolean;
-  unread: boolean;
+  items: SidebarMoreMenuItem[];
+  customizeLabel: string;
   contextMenuOpen: boolean;
-  onScheduled: () => void;
-  onScheduledContextMenu: (anchor: HTMLButtonElement, x: number, y: number) => void;
+  onCustomize: () => void;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
@@ -29,14 +40,38 @@ export function SidebarMoreMenu({
     clearTimer();
     setFocus(null);
   };
-  const showContextMenu = (x: number, y: number) => {
+  const showItemContextMenu = (item: SidebarMoreMenuItem | undefined, x: number, y: number) => {
     const anchor = trigger.current;
-    if (!anchor) return;
+    if (!anchor || !item?.onContextMenu) return;
     close();
     anchor.focus({ preventScroll: true });
-    onScheduledContextMenu(anchor, x, y);
+    item.onContextMenu(anchor, x, y);
   };
-  const badge = unread ? <span className="mc-sidebar-unread-dot" aria-hidden="true" /> : undefined;
+  const badge = (item: SidebarMoreMenuItem) =>
+    item.unread ? <span className="mc-sidebar-unread-dot" aria-hidden="true" /> : undefined;
+  const activeUnread = items.some((item) => item.unread);
+  const active = items.some((item) => item.active);
+  const menuItems: ContextMenuItem[] = [
+    ...items.map((item) => ({
+      label: item.label,
+      currentPage: item.active,
+      icon: item.icon,
+      rightIcon: badge(item),
+      onClick: item.onClick,
+      onContextMenu: item.onContextMenu
+        ? (event: ReactMouseEvent<HTMLButtonElement>) => {
+            event.preventDefault();
+            showItemContextMenu(item, event.clientX, event.clientY);
+          }
+        : undefined,
+    })),
+    { label: "", separator: true },
+    {
+      label: customizeLabel,
+      icon: <SlidersHorizontal size={15} aria-hidden="true" />,
+      onClick: onCustomize,
+    },
+  ];
 
   return <div
     className="mc-sidebar-more"
@@ -47,8 +82,10 @@ export function SidebarMoreMenu({
         || !(event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) return;
       event.preventDefault();
       event.stopPropagation();
+      const item = items.find((entry) => entry.label === target.textContent?.trim());
+      if (!item?.onContextMenu) return;
       const bounds = target.getBoundingClientRect();
-      showContextMenu(bounds.left, bounds.bottom);
+      showItemContextMenu(item, bounds.left, bounds.bottom);
     }}
     onPointerEnter={event => {
       clearTimer();
@@ -70,7 +107,7 @@ export function SidebarMoreMenu({
       aria-controls={focus ? id : undefined}
       aria-current={active ? "page" : undefined}
       data-active={active ? "true" : undefined}
-      data-unread={unread ? "true" : undefined}
+      data-unread={activeUnread ? "true" : undefined}
       onPointerDown={event => {
         clearTimer();
         if (event.button === 0 && !event.ctrlKey) event.preventDefault();
@@ -90,7 +127,7 @@ export function SidebarMoreMenu({
     >
       <span className="mc-sidebar-action-icon" aria-hidden="true"><SidebarMoreIcon /></span>
       <SidebarMarqueeText>{label}</SidebarMarqueeText>
-      {badge}
+      {activeUnread ? <span className="mc-sidebar-unread-dot" aria-hidden="true" /> : undefined}
     </button>
     {focus && trigger.current && <ContextMenu
       id={id}
@@ -104,17 +141,7 @@ export function SidebarMoreMenu({
       style={{ minWidth: 172, maxWidth: 240, margin: 1, padding: 6 }}
       initialFocus={focus}
       onClose={close}
-      items={[{
-        label: scheduledLabel,
-        currentPage: active,
-        icon: <SidebarScheduledIcon />,
-        rightIcon: badge,
-        onClick: onScheduled,
-        onContextMenu: event => {
-          event.preventDefault();
-          showContextMenu(event.clientX, event.clientY);
-        },
-      }]}
+      items={menuItems}
     />}
   </div>;
 }
