@@ -225,6 +225,7 @@ export function ThreadPullRequestBadge({
     : pr.isDraft ? GitPullRequestDraft : GitPullRequest;
   const baseLabel = pr.state === "MERGED" ? t("已合并 PR") : pr.state === "CLOSED" ? t("已关闭 PR")
     : pr.isDraft ? t("草稿 PR") : t("开放的 PR");
+  const noChecks = checkStatus === null && pr.state === "OPEN" && !pr.isDraft;
   const checkLabel = checkStatus === "conflicts"
     ? (isEn ? "Merge conflicts" : "存在合并冲突")
     : checkStatus === "failing"
@@ -233,7 +234,9 @@ export function ThreadPullRequestBadge({
         ? formatMessage({ id: "localConversation.pullRequest.actions.checksPending", defaultMessage: "Checks pending" })
         : checkStatus === "passing"
           ? formatMessage({ id: "localConversation.pullRequest.actions.checksSuccessful", defaultMessage: "Checks successful" })
-          : null;
+          : noChecks
+            ? formatMessage({ id: "localConversation.pullRequest.actions.noCiChecks", defaultMessage: "No CI checks" })
+            : null;
   const ariaLabel = checkLabel
     ? `${baseLabel} (${checkLabel}): ${pr.title}`
     : `${baseLabel}: ${pr.title}`;
@@ -242,7 +245,8 @@ export function ThreadPullRequestBadge({
       : pr.isDraft ? "var(--text-muted)"
         : checkStatus === "conflicts" || checkStatus === "failing" ? "var(--state-danger)"
           : checkStatus === "pending" ? "var(--state-warning)"
-            : "var(--state-success)";
+            : noChecks ? "var(--text-muted)"
+              : "var(--state-success)";
   return <Tip content={<span style={{ display: "inline-flex", flexDirection: "column", gap: 2 }}>
     <span>{pr.title || baseLabel}</span>
     {checkLabel && <span style={{ fontSize: "11px", color: badgeColor }}>{checkLabel}</span>}
