@@ -1358,7 +1358,7 @@ export function ComposerStatusBanners({
   onStopAudioRecording: (attach: boolean) => void;
   slowStartNotice: boolean;
 }) {
-  const { locale } = useI18n();
+  const { locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const width = wideMode ? "var(--chat-wide-axis-width)" : "var(--chat-composer-axis-width)";
   const activeSubagents = useMemo(
@@ -1393,19 +1393,26 @@ export function ComposerStatusBanners({
               type="button"
               onClick={onToggleSubagentsExpanded}
               aria-expanded={subagentsExpanded}
+              aria-label={formatMessage({
+                id: subagentsExpanded ? "composer.backgroundSubagents.collapse" : "composer.backgroundSubagents.expand",
+                defaultMessage: subagentsExpanded ? "Collapse background agent details" : "Expand background agent details",
+              })}
               style={{ display: "inline-flex", alignItems: "center", gap: 6, border: 0, background: "transparent", color: "var(--text-primary)", cursor: "pointer", padding: 0, fontSize: 12, fontWeight: 500 }}
             >
               {subagentsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               <Bot size={13} aria-hidden="true" />
               <span>
-                {isEn
-                  ? `${subagents.length} background agent${subagents.length > 1 ? "s" : ""}${activeSubagents.length > 0 ? ` (${activeSubagents.length} running)` : ""}`
-                  : `${subagents.length} 个后台智能体${activeSubagents.length > 0 ? `（${activeSubagents.length} 个运行中）` : ""}`}
+                {formatMessage({
+                  id: "composer.backgroundSubagents.summary",
+                  defaultMessage: "{count, plural, one {# background agent} other {# background agents}}",
+                }, { count: subagents.length })}
+                {subagentsExpanded ? ` ${formatMessage({ id: "composer.backgroundSubagents.invokeAgents", defaultMessage: "(@ to tag agents)" })}` : ""}
               </span>
             </button>
             {activeSubagents.length > 0 && (
               <button
                 type="button"
+                title={formatMessage({ id: "composer.backgroundSubagents.stopAllTooltip", defaultMessage: "Stop all subagents in this chat" })}
                 onClick={() => {
                   if (conversationId) {
                     for (const agent of activeSubagents) {
@@ -1417,7 +1424,7 @@ export function ComposerStatusBanners({
                 style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11, color: "var(--state-danger)" }}
               >
                 <Square size={10} aria-hidden="true" />
-                <span>{isEn ? "Stop all" : "全部停止"}</span>
+                <span>{formatMessage({ id: "composer.backgroundSubagents.stopAll", defaultMessage: "Stop all" })}</span>
               </button>
             )}
           </div>
@@ -1426,18 +1433,20 @@ export function ComposerStatusBanners({
               {subagents.map((agent) => {
                 const isClosed = ["done", "cancelled", "error"].includes(agent.status);
                 const statusText = agent.status === "running"
-                  ? (isEn ? "Running" : "运行中")
+                  ? formatMessage({ id: "composer.backgroundSubagents.row.activeLabel", defaultMessage: "is working" })
                   : agent.status === "pending" || agent.status === "blocked"
-                    ? (isEn ? "Waiting" : "等待中")
+                    ? formatMessage({ id: "composer.backgroundSubagents.row.waitingLabel", defaultMessage: "is awaiting instruction" })
                     : agent.status === "done"
-                      ? (isEn ? "Completed" : "已完成")
+                      ? formatMessage({ id: "composer.backgroundSubagents.row.doneLabel", defaultMessage: "is done" })
                       : agent.status === "cancelled"
                         ? (isEn ? "Stopped" : "已停止")
                         : (isEn ? "Failed" : "失败");
                 return (
                   <div
                     key={agent.id}
-                    title={[agent.model ? `Model: ${agent.model}` : "", agent.summary || ""].filter(Boolean).join(" · ") || agent.role}
+                    title={agent.model
+                      ? formatMessage({ id: "composer.backgroundSubagents.row.modelTooltip", defaultMessage: "Uses {model}" }, { model: agent.model })
+                      : (agent.summary || agent.role)}
                     style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
                   >
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
