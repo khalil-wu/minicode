@@ -25,6 +25,7 @@ import {
   type Tab,
 } from "./settings-shared";
 import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
+import { CodeReviewPreferences } from "./CodeReviewPreferences";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
 import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
@@ -1297,7 +1298,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
               {tab === "appearance" && <AppearanceTab active={settingsOpen && tab === activeTab} />}
               {tab === "notifications" && <NotificationsTab active={settingsOpen && tab === activeTab} />}
               {tab === "import" && <ImportSettingsTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "import" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
-              {tab === "codeReview" && <CodeNavigationTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "codeReview" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
+              {tab === "codeReview" && <><CodeReviewPreferences active={settingsOpen && tab === activeTab} /><CodeNavigationTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "codeReview" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} /></>}
               {tab === "fileTypeHandlers" && <FileTypeHandlersTab active={settingsOpen && tab === activeTab} />}
               {tab === "config" && <ConfigTab active={settingsOpen && tab === activeTab} />}
               {tab === "hooks" && <HooksTab active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} />}
