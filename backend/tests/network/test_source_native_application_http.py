@@ -99,13 +99,16 @@ class Endpoint(BaseHTTPRequestHandler):
             self.wfile.write(b"x")
             self.wfile.flush()
             self.server.body_started.set()
+            self.close_connection = True
             deadline = time.monotonic() + 20.0
+            exit_reason = "deadline"
             while not self.server.stop_idle.is_set() and time.monotonic() < deadline:
                 has_pending = isinstance(self.connection, ssl.SSLSocket) and self.connection.pending() > 0
                 if not has_pending:
                     try:
                         readable, _, _ = select.select([self.connection], [], [], 0.2)
-                    except (OSError, ValueError):
+                    except (OSError, ValueError) as exc:
+                        exit_reason = f"select_error:{exc}"
                         self.server.response_closed.set()
                         break
                     if not readable:
@@ -115,12 +118,18 @@ class Endpoint(BaseHTTPRequestHandler):
                     chunk = self.connection.recv(1)
                 except (TimeoutError, ssl.SSLWantReadError, ssl.SSLWantWriteError):
                     continue
-                except OSError:
+                except OSError as exc:
+                    exit_reason = f"recv_error:{exc}"
                     self.server.response_closed.set()
                     break
                 if chunk == b"":
+                    exit_reason = "eof"
                     self.server.response_closed.set()
                     break
+            else:
+                if self.server.stop_idle.is_set():
+                    exit_reason = "stop_idle"
+            self.server.idle_exit_reason = exit_reason
             return
         response = b"owned-response-error" if self.path.endswith("/error") else json.dumps({"ok": True}).encode()
         self.send_response(503 if self.path.endswith("/error") else 200)
@@ -144,10 +153,13 @@ def endpoint_factory(tls_material, tmp_path):
         server.received = []
         server.release_headers = threading.Event()
         server.stop_idle = threading.Event()
+        server.idle_exit_reason = None
         server.started, server.body_started, server.response_closed = (threading.Event() for _ in range(3))
         if tls:
             directory = tls_material["directory"]
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            if hasattr(context, "num_tickets"):
+                context.num_tickets = 0
             context.load_cert_chain(directory / "server.pem", directory / "server.key")
             if require_identity:
                 context.verify_mode = ssl.CERT_REQUIRED
