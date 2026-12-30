@@ -229,9 +229,15 @@ jobs:
 
   native-macos:
     needs: repository
-    name: Build pinned Source runtimes (macOS arm64 + x64)
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+    name: Build pinned Source runtimes (macOS ${{ matrix.target }})
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 105
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
     steps:
@@ -248,49 +254,44 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95.0"
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
+          targets: ${{ matrix.target }}
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             desktop/native-execpolicy/target
-            .tmp/native-network-build-aarch64-apple-darwin/source/codex-rs/target
-            .tmp/native-network-build-x86_64-apple-darwin/source/codex-rs/target
-          key: macos-15-intel-network37103d7f-1.95.0-${{ hashFiles('desktop/native-execpolicy/**', 'desktop/native-network/**', 'desktop/scripts/prepare-*-runtime.py') }}
+            .tmp/native-network-build-${{ matrix.target }}/source/codex-rs/target
+          key: macos-15-intel-${{ matrix.target }}-network37103d7f-1.95.0-${{ hashFiles('desktop/native-execpolicy/**', 'desktop/native-network/**', 'desktop/scripts/prepare-*-runtime.py') }}
           restore-keys: |
-            macos-15-intel-network37103d7f-1.95.0-
+            macos-15-intel-${{ matrix.target }}-network37103d7f-1.95.0-
       - name: Fetch locked execution policy dependencies
         working-directory: desktop/native-execpolicy
         run: '"$(rustup which --toolchain 1.95.0 cargo)" fetch --locked'
-      - name: Build macOS arm64 and x64 native runtimes
+      - name: Build macOS ${{ matrix.target }} native runtimes
         run: |
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            python3 desktop/scripts/prepare-execpolicy-runtime.py \
-              --cargo "$(rustup which --toolchain 1.95.0 cargo)" \
-              --target "$target" \
-              --output-directory "backend/permissions/resources/execpolicy/$target"
-            python3 desktop/scripts/prepare-network-runtime.py \
-              --cargo "$(rustup which --toolchain 1.95.0 cargo)" \
-              --source-checkout .tmp/codex-src \
-              --build-directory ".tmp/native-network-build-$target" \
-              --target "$target" \
-              --output-directory "backend/network/resources/$target"
-          done
+          python3 desktop/scripts/prepare-execpolicy-runtime.py \
+            --cargo "$(rustup which --toolchain 1.95.0 cargo)" \
+            --target "${{ matrix.target }}" \
+            --output-directory "backend/permissions/resources/execpolicy/${{ matrix.target }}"
+          python3 desktop/scripts/prepare-network-runtime.py \
+            --cargo "$(rustup which --toolchain 1.95.0 cargo)" \
+            --source-checkout .tmp/codex-src \
+            --build-directory ".tmp/native-network-build-${{ matrix.target }}" \
+            --target "${{ matrix.target }}" \
+            --output-directory "backend/network/resources/${{ matrix.target }}"
       - name: Verify macOS staged runtime manifests
         run: |
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            test -x "backend/permissions/resources/execpolicy/$target/minicode-execpolicy"
-            test -f "backend/permissions/resources/execpolicy/$target/runtime.json"
-            test -x "backend/network/resources/$target/minicode-network"
-            test -f "backend/network/resources/$target/runtime.json"
-          done
+          test -x "backend/permissions/resources/execpolicy/${{ matrix.target }}/minicode-execpolicy"
+          test -f "backend/permissions/resources/execpolicy/${{ matrix.target }}/runtime.json"
+          test -x "backend/network/resources/${{ matrix.target }}/minicode-network"
+          test -f "backend/network/resources/${{ matrix.target }}/runtime.json"
       - uses: actions/upload-artifact@v4
         with:
-          name: native-macos-runtimes
+          name: native-macos-runtimes-${{ matrix.target }}
           path: |
-            backend/permissions/resources/execpolicy/*-apple-darwin
-            backend/network/resources/*-apple-darwin
+            backend/permissions/resources/execpolicy/${{ matrix.target }}
+            backend/network/resources/${{ matrix.target }}
           if-no-files-found: error
 
   linux-wheel:
