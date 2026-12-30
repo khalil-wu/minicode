@@ -152,7 +152,7 @@ const formatSideChatQuotedMessage = (quote: ComposerQuote): string => {
 };
 
 const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideChatOwner }) => {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const ensureSideChat = useAppStore((s) => s.ensureSideChat);
   const setDraft = useAppStore((s) => s.setSideChatDraft);
@@ -975,9 +975,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         >
           <span>
             {expiredReason
-              || (isEn
-                ? "This side chat context has expired or its parent conversation changed."
-                : "当前侧边聊天上下文已过期或父会话已变更，建议新建侧边聊天以重新同步上下文。")}
+              || formatMessage({ id: "localConversation.sideChat.expired.description", defaultMessage: "This temporary side chat is no longer available; start a new side chat to continue" })}
           </span>
           <button
             type="button"
@@ -986,7 +984,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
             style={{ flexShrink: 0, padding: "4px 10px", fontSize: "12px" }}
             onClick={rebuildExpiredSideChat}
           >
-            {isEn ? "Start new side chat" : "新建侧边聊天"}
+            {formatMessage({ id: "localConversation.sideChat.expired.action", defaultMessage: "Start new side chat" })}
           </button>
         </div>
       )}
