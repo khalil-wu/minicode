@@ -198,7 +198,7 @@ export function ThreadPullRequestBadge({
   loading?: boolean;
   error?: string;
 }) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   if (!pr) {
     if (!fallbackUrl) return null;
@@ -228,11 +228,11 @@ export function ThreadPullRequestBadge({
   const checkLabel = checkStatus === "conflicts"
     ? (isEn ? "Merge conflicts" : "存在合并冲突")
     : checkStatus === "failing"
-      ? (isEn ? "Checks failing" : "检查未通过")
+      ? formatMessage({ id: "localConversation.pullRequest.actions.checksFailing", defaultMessage: "Checks failing" })
       : checkStatus === "pending"
-        ? (isEn ? "Checks pending" : "检查运行中")
+        ? formatMessage({ id: "localConversation.pullRequest.actions.checksPending", defaultMessage: "Checks pending" })
         : checkStatus === "passing"
-          ? (isEn ? "Checks passing" : "检查全部通过")
+          ? formatMessage({ id: "localConversation.pullRequest.actions.checksSuccessful", defaultMessage: "Checks successful" })
           : null;
   const ariaLabel = checkLabel
     ? `${baseLabel} (${checkLabel}): ${pr.title}`

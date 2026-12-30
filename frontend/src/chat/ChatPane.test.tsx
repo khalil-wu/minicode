@@ -714,13 +714,13 @@ describe("ChatPane search shortcuts", () => {
 
       expect(screen.queryByRole("textbox", { name: "composer" })).toBeNull();
       const banner = screen.getByTestId("archived-conversation-readonly-banner");
-      expect(banner.getAttribute("aria-label")).toBe("已归档的聊天");
+      expect(banner.getAttribute("aria-label")).toBe("当前聊天已归档");
       expect(banner.textContent).toContain("Archived architecture note");
-      expect(banner.textContent).toContain("取消归档");
+      expect(banner.textContent).toContain("取消归档并打开");
       expect(banner.textContent).toContain("删除");
       expect(container.querySelector<HTMLElement>(".chat-pane-composer-region")?.inert).toBe(false);
 
-      fireEvent.click(screen.getByRole("button", { name: "返回" }));
+      fireEvent.click(screen.getByRole("button", { name: "完成" }));
       expect(screen.queryByTestId("archived-conversation-readonly-banner")).toBeNull();
       expect(screen.getByRole("textbox", { name: "composer" })).toBeTruthy();
 
