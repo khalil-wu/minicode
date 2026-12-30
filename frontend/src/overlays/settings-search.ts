@@ -531,6 +531,22 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["推理摘要", "选择 MiniCode 总结其推理的方式", "reasoning summary"],
   ]),
   ...options("codeReview", [
+    ["代码审查服务提供商", "选择 GitHub 或 GitLab 作为代码审查提供商。", "code review provider github gitlab 服务提供商", {
+      titleId: "settings.codeReview.provider.label", enTitle: "Review provider", enDescription: "Choose GitHub or GitLab as the review provider",
+    }],
+    ["审查实例", "选择 {hostname} 或已连接的实例", "review instance github gitlab hostname 实例", {
+      enTitle: "Review instance", enDescription: "Choose {hostname} or a connected instance",
+    }],
+    ["审查链接的打开位置", "选择代码审查链接的打开位置。", "review links open browser settings provider 审查 链接 打开", {
+      titleId: "settings.codeReview.githubLinks.label", enTitle: "Open review links in", enDescription: "Choose where Code Review links open",
+    }],
+    ["将代码审查中的链接复制为", "选择复制代码审查链接的格式。", "copy links provider chatgpt 链接 复制", {
+      titleId: "settings.codeReview.copyLinkTarget.label", enTitle: "Copy links from Code Review as", enDescription: "Choose the format for copied Code Review links",
+    }],
+    ["审查说明", "适用于所有代码仓库，会添加到你在“代码审查”中发起的审查中", "review instructions 审查说明 指令", {
+      titleId: "settings.codeReview.localInstructions.title", descriptionId: "settings.codeReview.localInstructions.description",
+      enTitle: "Review instructions", enDescription: "Added to reviews you start in Code Review, across all repositories",
+    }],
     ["启用代码导航", "在编辑器中启用跳转到定义、查找引用、悬停提示与语言服务器诊断。", "code navigation review lsp language server definition references 代码导航 代码审查 语言 定义 引用"],
     ["项目", "管理已保存项目与支持语言的代码导航范围。", "code navigation projects workspace 项目 代码导航"],
     ["settings.codeNavigation.languages", "管理已保存项目与支持语言的代码导航范围。", "code navigation languages python yaml c cpp 语言 代码导航"],
