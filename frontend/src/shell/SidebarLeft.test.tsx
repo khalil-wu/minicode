@@ -27,6 +27,7 @@ vi.hoisted(() => {
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { SidebarLeft } from "./SidebarLeft";
+import { resetSidebarCustomization } from "./sidebar-customization";
 import { closeCodeReview, getCodeReviewRoute } from "../lib/code-review-navigation";
 import { HeaderBar } from "./HeaderBar";
 import { LanguageProvider } from "../i18n";
@@ -95,6 +96,8 @@ describe("SidebarLeft session status", () => {
     localStorage.removeItem("minicode.sidebar.showProjectChatsInRecents");
     localStorage.removeItem("minicode.layout.left-width");
     localStorage.removeItem("minicode.layout.left-expanded-width");
+    localStorage.removeItem("minicode.sidebar-customization.v1");
+    resetSidebarCustomization();
     vi.mocked(sendClientCommand).mockClear();
     vi.mocked(sendClientCommandAwaitResult).mockClear();
     vi.mocked(openWorkspaceFolder).mockClear();
@@ -1333,8 +1336,8 @@ describe("SidebarLeft session status", () => {
     fireEvent.keyDown(more, { key: "ArrowUp" });
     const menu = screen.getByRole("menu", { name: "更多" });
     expect(more.getAttribute("aria-controls")).toBe(menu.id);
-    expect(within(menu).getAllByRole("menuitem").map(row => row.textContent)).toEqual(["定时任务"]);
-    expect(document.activeElement).toBe(within(menu).getByRole("menuitem", { name: "定时任务" }));
+    expect(within(menu).getAllByRole("menuitem").map(row => row.textContent)).toEqual(["定时任务", "自定义边栏"]);
+    expect(document.activeElement).toBe(within(menu).getByRole("menuitem", { name: "自定义边栏" }));
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(document.activeElement).toBe(more);
     expect(menu.isConnected).toBe(false);
@@ -2139,4 +2142,86 @@ describe("SidebarLeft session status", () => {
     expect(footerRule).not.toContain("border-top: 0.5px");
     expect(uiPolishCss).not.toMatch(/\.mc-sidebar-footer\s*\{[^}]*padding:\s*6px 8px 8px\s*!important/);
   });
+  describe("Codex 26.1218.102019 sidebar customization", () => {
+    const openCustomization = () => {
+      fireEvent.click(screen.getByRole("button", { name: "更多" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "自定义边栏" }));
+      return screen.getByRole("dialog", { name: "自定义边栏" });
+    };
+
+    it("opens the customization panel from More and lists destinations as checkboxes", () => {
+      render(<SidebarLeft />);
+      const panel = openCustomization();
+      expect(within(panel).getByText("自定义侧边栏")).toBeTruthy();
+      const rows = within(panel).getAllByRole("checkbox");
+      expect(rows.map(row => row.getAttribute("aria-checked"))).toEqual(["true", "true", "true", "false"]);
+      expect(within(panel).getByRole("button", { name: "调整代码审查的顺序" })).toBeTruthy();
+      fireEvent.click(within(panel).getByRole("button", { name: "完成侧边栏自定义" }));
+      expect(screen.queryByRole("dialog", { name: "自定义边栏" })).toBeNull();
+    });
+
+    it("pins an unpinned destination into the sidebar, removes it from More, and persists the choice", () => {
+      render(<SidebarLeft />);
+      const panel = openCustomization();
+      fireEvent.click(within(panel).getByRole("checkbox", { name: "定时任务" }));
+      expect(within(panel).getByRole("checkbox", { name: "定时任务" }).getAttribute("aria-checked")).toBe("true");
+      const nav = screen.getByRole("navigation", { name: "工作区导航" });
+      expect(within(nav).getByRole("button", { name: "定时任务", exact: true })).toBeTruthy();
+      fireEvent.click(within(panel).getByRole("button", { name: "完成侧边栏自定义" }));
+      fireEvent.click(within(nav).getByRole("button", { name: "更多" }));
+      const menu = screen.getByRole("menu", { name: "更多" });
+      expect(within(menu).queryByRole("menuitem", { name: "定时任务" })).toBeNull();
+      expect(within(menu).getByRole("menuitem", { name: "自定义边栏" })).toBeTruthy();
+      expect(localStorage.getItem("minicode.sidebar-customization.v1")).toContain("automations");
+    });
+
+    it("unpins a pinned destination into the More menu", () => {
+      render(<SidebarLeft />);
+      const panel = openCustomization();
+      fireEvent.click(within(panel).getByRole("checkbox", { name: "插件" }));
+      expect(within(panel).getByRole("checkbox", { name: "插件" }).getAttribute("aria-checked")).toBe("false");
+      const nav = screen.getByRole("navigation", { name: "工作区导航" });
+      expect(within(nav).queryByRole("button", { name: "插件", exact: true })).toBeNull();
+      fireEvent.click(within(panel).getByRole("button", { name: "完成侧边栏自定义" }));
+      fireEvent.click(within(nav).getByRole("button", { name: "更多" }));
+      expect(within(screen.getByRole("menu", { name: "更多" })).getByRole("menuitem", { name: "插件" })).toBeTruthy();
+    });
+
+    it("resets customizations from the panel context menu", () => {
+      render(<SidebarLeft />);
+      const panel = openCustomization();
+      fireEvent.click(within(panel).getByRole("checkbox", { name: "插件" }));
+      fireEvent.contextMenu(panel);
+      fireEvent.click(screen.getByRole("menuitem", { name: "重置自定义设置" }));
+      expect(within(panel).getByRole("checkbox", { name: "插件" }).getAttribute("aria-checked")).toBe("true");
+      expect(within(panel).getByRole("checkbox", { name: "定时任务" }).getAttribute("aria-checked")).toBe("false");
+    });
+
+    it("reorders destinations with the drag handle and applies the new sidebar order", async () => {
+      useAppStore.setState({ isConnected: true });
+      render(<SidebarLeft />);
+      const panel = openCustomization();
+      const row = (id: string) => panel.querySelector<HTMLElement>(`[data-sidebar-customization-row="${id}"]`)!;
+      const rect = (top: number) => new DOMRect(20, top, 240, 28);
+      vi.spyOn(row("codeReview"), "getBoundingClientRect").mockReturnValue(rect(100));
+      vi.spyOn(row("plugins"), "getBoundingClientRect").mockReturnValue(rect(129));
+      vi.spyOn(row("projects"), "getBoundingClientRect").mockReturnValue(rect(158));
+      vi.spyOn(row("automations"), "getBoundingClientRect").mockReturnValue(rect(187));
+      const pointer = (type: string, clientX: number, clientY: number) => Object.assign(
+        new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY }), { isPrimary: true },
+      );
+      const handle = within(panel).getByRole("button", { name: "调整插件的顺序" });
+      fireEvent(handle, pointer("pointerdown", 250, 143));
+      fireEvent(document, pointer("pointermove", 250, 135));
+      fireEvent(document, pointer("pointermove", 250, 110));
+      fireEvent(document, pointer("pointerup", 250, 110));
+      await waitFor(() => {
+        const nav = screen.getByRole("navigation", { name: "工作区导航" });
+        const labels = within(nav).getAllByRole("button").map(button => button.textContent?.trim());
+        expect(labels.indexOf("插件")).toBeLessThan(labels.indexOf("代码审查"));
+      });
+      expect(localStorage.getItem("minicode.sidebar-customization.v1")).toContain('"plugins","codeReview"');
+    });
+  });
+
 });
