@@ -1389,6 +1389,7 @@
   "sidebarElectron.codeReviewRouteNavLink": "Code Review",
   "sidebarElectron.inboxRouteNavLink": "Scheduled",
   "sidebarElectron.skillsAppsRouteNavLink": "Plugins",
+  "sidebarElectron.productMode.trigger": "Switch mode, current mode: {mode}",
   "sidebarElectron.customSection.removeFromSection": "Remove from {section}",
   "sidebarElectron.customSections.create": "Create section",
   "sidebarElectron.customSections.dialogSubtitle": "Group chats and projects however you like",

@@ -70,6 +70,14 @@ it.each([
   expect(screen.getByRole("menu", { name: ariaLabel })).toBeTruthy();
 });
 
+it("opens the personalization settings tab from the profile menu", () => {
+  useAppStore.setState({ settingsOpen: false, settingsTab: "general" });
+  mount("zh-CN");
+  fireEvent.click(screen.getByRole("menuitem", { name: "个性化" }));
+  expect(useAppStore.getState().settingsOpen).toBe(true);
+  expect(useAppStore.getState().settingsTab).toBe("personalization");
+});
+
 it("shows Show Pet with its shortcut when closed and hides the shortcut when Hide Pet is shown", () => {
   const closedState: DesktopPetState = {
     petVisible: false,
@@ -81,9 +89,9 @@ it("shows Show Pet with its shortcut when closed and hides the shortcut when Hid
   mount("en-US", { pets, petState: closedState });
   const root = screen.getByRole("menu", { name: "Open profile menu" });
   const items = within(root).getAllByRole("menuitem");
-  expect(items.map(el => el.querySelector(".flex-fill.truncate")?.textContent)).toEqual(["Show Pet", "Settings", "Help"]);
+  expect(items.map(el => el.querySelector(".flex-fill.truncate")?.textContent)).toEqual(["Show Pet", "Personalization", "Settings", "Help"]);
   expect(items[0].textContent).toContain(formatShortcutForDisplay("Mod+Shift+P"));
-  expect(items[1].textContent).toContain(formatShortcutForDisplay(DEFAULT_SHORTCUT_BINDINGS.settings));
+  expect(items[2].textContent).toContain(formatShortcutForDisplay(DEFAULT_SHORTCUT_BINDINGS.settings));
   fireEvent.click(items[0]);
   expect(pets.update).toHaveBeenCalledExactlyOnceWith({ petVisible: true });
 
