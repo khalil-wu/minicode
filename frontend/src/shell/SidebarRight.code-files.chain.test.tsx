@@ -100,7 +100,7 @@ describe("SidebarRight Code Files component", () => {
     expect(screen.getByRole("tab", { name: "打开 新标签页" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "文件" }));
     await screen.findByText("compare.ts");
-    expect(screen.getByRole("tab", { name: "打开文件" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "文件" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "打开 文件" })).toBeNull();
   });
 
@@ -109,7 +109,7 @@ describe("SidebarRight Code Files component", () => {
     expect(screen.getByRole("tab", { name: "Open New tab" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Files" }));
     await screen.findByText("compare.ts");
-    expect(screen.getByRole("tab", { name: "Open file" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Files" })).toBeTruthy();
   });
 
   it.each(["A", "B"])("routes the Files tile to the existing %s Explorer without reading a second tree", async id => {
@@ -166,7 +166,7 @@ describe("SidebarRight Code Files component", () => {
     expect(state()).toMatchObject({ rightStackTab: `file:${tab.id}`, workspaceFileTabs: [
       { owner, path: "compare.ts", workspaceRoot: browserRoot, open: true, pane: "right" },
     ] });
-    fireEvent.click(screen.getByRole("tab", { name: "打开文件" }));
+    fireEvent.click(screen.getByRole("tab", { name: "文件" }));
     expect(await within(document.querySelector<HTMLElement>(".mc-files-panel")!).findByText("compare.ts")).toBeTruthy();
     expect(state()).toMatchObject({ ...active("A"), rightPanelOpen: true, rightStackTab: "files", quickOpenVisible: false,
       fileBrowserRoots: { ...roots, "conversation:A": browserRoot }, fileTreeRevealRequests: [], workspaceFileTabs: [{ id: tab.id, owner }] });
@@ -185,7 +185,7 @@ describe("SidebarRight Code Files component", () => {
     }));
     await act(async () => finish(outcome === "cancel" ? null : "/stale-A"));
     expect(screen.getByRole("tab", { name: "打开 新标签页" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.queryByRole("tab", { name: "打开文件" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "文件" })).toBeNull();
     expect(state()).toMatchObject({ ...active(id), rightStackTab: "newtab", rightPanelOpen: true,
       workspaceFileTabs: [], fileTreeRevealRequests: [], quickOpenVisible: false });
     expect(state().fileBrowserRoots).toEqual(roots);
@@ -201,7 +201,7 @@ describe("SidebarRight Code Files component", () => {
     render(<LanguageProvider locale="zh-CN" catalogEntry={chineseCatalog}><SidebarRight /></LanguageProvider>);
     await expectPreview(ownerA, "shared.ts");
     expect(screen.getByRole("tab", { name: "打开 Saved shared.ts" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.queryByRole("tab", { name: "打开文件" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "文件" })).toBeNull();
     expect(state()).toMatchObject({ ...active("A"), rightPanelOpen: true, rightStackTab: `file:${id}`, fileTreeRevealRequests: [],
       workspaceFileTabs: [{ id, owner: ownerA, pinned: true, open: true, pane: "right", path: "shared.ts" }] });
   });

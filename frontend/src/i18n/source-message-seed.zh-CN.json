@@ -6854,5 +6854,6 @@
   "settings.remoteControlConnections.availability.connecting": "正在连接",
   "settings.remoteControlConnections.availability.connectionFailed": "连接失败",
   "settings.teams.shared.automations.loading": "正在加载定时任务…",
-  "settings.teams.shared.automations.loadingMore": "正在加载定时任务…"
+  "settings.teams.shared.automations.loadingMore": "正在加载定时任务…",
+  "thread.sidePanel.openFile": "文件"
 }

@@ -544,7 +544,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     { id: "preview", label: tr("预览"), badge: previewSurfaceArtifact ? tr("开") : undefined, icon: <MonitorPlay {...sidebarIconProps} /> },
     { id: "browser", label: tr("浏览器"), icon: <Globe2 {...sidebarIconProps} /> },
     { id: "terminal", label: tr("终端"), icon: <TerminalSquare {...sidebarIconProps} /> },
-    { id: "files", label: tr("打开文件"), icon: <NewTabFilesIcon {...sidebarIconProps} /> },
+    { id: "files", label: formatMessage({ id: "thread.sidePanel.openFile", defaultMessage: "Files" }), icon: <NewTabFilesIcon {...sidebarIconProps} /> },
     ...(goalsEnabled ? [{ id: "goal" as const, label: tr("编辑目标"), icon: <Target {...sidebarIconProps} /> }] : []),
     { id: "sidechat", label: tr("侧边聊天"), icon: <NewTabSideChatIcon {...sidebarIconProps} /> },
     { id: "artifacts", label: tr("产物"), badge: activePreviewArtifact ? "1" : undefined, icon: <Layers {...sidebarIconProps} /> },
@@ -1744,7 +1744,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
                   data-sidechat-id={isSideChatNative ? nativeId : undefined}
                   onClick={onActivate}
                   title={displayLabel}
-                  aria-label={t.id === "files" ? tr("打开文件") : tr("打开{label}", { label: displayLabel })}
+                  aria-label={t.id === "files" ? formatMessage({ id: "thread.sidePanel.openFile", defaultMessage: "Files" }) : tr("打开{label}", { label: displayLabel })}
                   className="mc-sidebar-right-tab"
                 >
                   {isPinnedTab && <Pin size={11} aria-hidden="true" style={{ flexShrink: 0, opacity: 0.8 }} />}
