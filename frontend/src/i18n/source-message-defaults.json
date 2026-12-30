@@ -6892,5 +6892,6 @@
   "settings.remoteControlConnections.availability.connecting": "Connecting",
   "settings.remoteControlConnections.availability.connectionFailed": "Connection failed",
   "settings.teams.shared.automations.loading": "Loading scheduled tasks…",
-  "settings.teams.shared.automations.loadingMore": "Loading scheduled tasks…"
+  "settings.teams.shared.automations.loadingMore": "Loading scheduled tasks…",
+  "thread.sidePanel.openFile": "Files"
 }
