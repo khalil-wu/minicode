@@ -363,7 +363,7 @@ const AgentDetail = ({
   source?: SubagentState;
   planRequest?: PendingAskUser;
 }) => {
-  const { t, locale } = useI18n();
+  const { t, formatMessage, locale } = useI18n();
   const isEn = locale === "en-US";
   const [mountNowMs] = useState(() => Date.now());
   const [followUpDraft, setFollowUpDraft] = useState("");
@@ -442,7 +442,7 @@ const AgentDetail = ({
         <button
           type="button"
           className="subagents-back"
-          aria-label={t("返回子智能体列表")}
+          aria-label={formatMessage({ id: "localConversation.subagentsPanel.back", defaultMessage: "Back to subagents" })}
           onClick={onBack}
         >
           <PromptSourceIcon icon="arrow-left" />
@@ -665,7 +665,7 @@ const ownerCanMutate = (id: string, conversationId: string, workspaceRoot: strin
 };
 
 export const SubagentsTab = () => {
-  const { t, locale } = useI18n();
+  const { t, formatMessage, locale } = useI18n();
   const [visibleGroupLimits, setVisibleGroupLimits] = useState<Map<string, number>>(() => new Map());
   const focusedAgentId = useAppStore((state) => state.focusedSubagentId);
   const requestedAgent = useAppStore((state) => state.focusedSubagentRequest);
@@ -1155,7 +1155,9 @@ export const SubagentsTab = () => {
               aria-label={t("{label}，{count} 项", { label: group.label, count: items.length })}
             >
               <h2 className="subagents-group-heading">
-                <span className="subagents-group-title">{group.key === "active" ? t("已开启") : t("完成")} · {items.length}</span>
+                <span className="subagents-group-title">{group.key === "active"
+                  ? formatMessage({ id: "localConversation.subagentsPanel.active", defaultMessage: "Active · {count}" }, { count: items.length })
+                  : formatMessage({ id: "localConversation.subagentsPanel.done", defaultMessage: "Done · {count}" }, { count: items.length })}</span>
                 {group.key === "active" && (waitingCount > 0 || agentEditorEnabled) && (
                   <span className="subagents-group-heading-meta">
                     {waitingCount > 0 && <span className="subagents-group-waiting">{t("{count} 个等待中", { count: waitingCount })}</span>}
