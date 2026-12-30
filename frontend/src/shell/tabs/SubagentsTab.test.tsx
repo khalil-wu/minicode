@@ -239,7 +239,7 @@ describe("SubagentsTab", () => {
 
     const { container } = render(<SubagentsTab />);
 
-    expect(screen.getByText("运行中")).toBeTruthy();
+    expect(screen.getByText("处理中")).toBeTruthy();
     expect(container.querySelector('.subagents-glyph[data-status="running"]')).toBeTruthy();
   });
 

@@ -4,6 +4,7 @@ import { isProviderReasoningSummary } from "./provider-reasoning";
 import type { SubagentState } from "../stores/types";
 
 export type AgentDisplayStatus = "attention" | "running" | "waiting" | "completed";
+export type AgentLiveStatus = "working" | "usingTool" | "webSearch";
 export interface AgentLink {
   id: string;
   title: string;
@@ -27,6 +28,7 @@ export interface AgentView {
   summary: string;
   status: AgentDisplayStatus;
   statusLabel: string;
+  liveStatus?: AgentLiveStatus;
   relativeTimeLabel: string;
   startedAt?: number;
   identityKey: string;
@@ -88,6 +90,20 @@ const displayStatus = (agent: SubagentState): AgentDisplayStatus => {
     default:
       return "completed";
   }
+};
+
+
+const WEB_SEARCH_TOOL_NAMES = new Set([
+  "web__run", "web.run", "web_search", "websearch", "web_fetch", "webfetch", "open_page", "find_in_page",
+]);
+
+/** Codex 26.1218.102019 localConversation.subagentsPanel.working/usingTool/webSearch. */
+const liveStatusFor = (agent: SubagentState, status: AgentDisplayStatus): AgentLiveStatus | undefined => {
+  if (status !== "running") return undefined;
+  if (agent.cleanupPending || agent.needsInput || agent.awaitingPlanApproval || agent.isIdle) return undefined;
+  const tool = String(agent.currentTool || "").trim().toLowerCase();
+  if (!tool) return "working";
+  return WEB_SEARCH_TOOL_NAMES.has(tool) ? "webSearch" : "usingTool";
 };
 
 const statusLabel = (status: AgentDisplayStatus): string => {
@@ -310,6 +326,7 @@ export function projectAgentViews(
         summary: summaryFor(source),
         status,
         statusLabel: statusLabelFor(source, status),
+        liveStatus: liveStatusFor(source, status),
         relativeTimeLabel: agentRelativeTimeLabel(source, now),
         startedAt: source.startedAt,
         identityKey: source.agentPath || source.id,
