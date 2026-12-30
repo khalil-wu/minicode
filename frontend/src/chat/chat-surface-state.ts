@@ -40,7 +40,7 @@ import { shallow } from "zustand/shallow";
 import { getRecordOutputText, isAgentSpawnTool, isAgentWaitTool, knownFilePathsForCell, recordInputTarget, recordOutcomeMeta, taskResultAgentIds } from "./cells/activity-cell-helpers";
 import { readableToolLabel } from "./tool-display-name";
 import { purifyToolErrorText } from "./error-messages";
-import { translateApp } from "../i18n";
+import { formatSourceMessage, getAppLocale, translateApp } from "../i18n";
 import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
 import { canonicalArtifactKind, isExecutionResultArtifact, recordHasImageArtifact } from "../lib/artifact-projection";
 import { applyAuthoritativeTurnDiff } from "../lib/turn-diff";
@@ -1591,6 +1591,12 @@ const statusNotice = (message: ChatMessage): StatusNoticeCellState | ContextComp
     : message.id.startsWith("personality-changed-")
       ? "personality_changed"
       : undefined;
+  const noticeTooltip = noticeKind === "model_changed"
+    ? formatSourceMessage(getAppLocale(), {
+        id: "localConversation.modelChanged.warning.tooltip",
+        defaultMessage: "Switching models mid-chat may affect response quality and compact context",
+      })
+    : undefined;
   return {
   kind: "status_notice",
   id: `notice-${message.id}`,
@@ -1598,6 +1604,7 @@ const statusNotice = (message: ChatMessage): StatusNoticeCellState | ContextComp
   title: message.systemNoticeTitle || (message.failureMessage ? translateApp("运行失败") : translateApp("系统通知")),
   message: message.content || message.failureMessage || undefined,
   ...(noticeKind ? { noticeKind } : {}),
+  ...(noticeTooltip ? { tooltip: noticeTooltip } : {}),
   processing: message.systemNoticeProcessing,
   createdAt: message.timestamp,
   };

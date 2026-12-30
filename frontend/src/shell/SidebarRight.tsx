@@ -905,9 +905,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
                 ? (isEn
                   ? "This side chat has an active response or pending action. Closing it interrupts the run and permanently deletes this side chat. Collapse the right sidebar to keep it."
                   : "此侧边聊天仍有正在进行的回复或待处理确认。关闭标签页会立即中断并永久删除聊天记录；如需保留，可收起右侧栏。")
-                : (isEn
-                  ? "Closing this side chat tab permanently deletes its conversation history. Collapse the right sidebar to keep it."
-                  : "关闭此侧边聊天标签页将永久删除聊天记录。如需暂时隐藏并保留，可收起右侧栏。")}
+                : formatMessage({ id: "localConversation.sideChat.closeConfirmation.description", defaultMessage: "This side chat will be gone and can’t be recovered. Are you sure?" })}
           </p>
           {!hasActiveTurn && !unsentDraft && (
             <label style={{ display: "inline-flex", alignItems: "center", gap: 6, marginTop: 10, cursor: "pointer", fontSize: "var(--text-xs)" }}>
