@@ -111,15 +111,15 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
   assert.equal(await panel.getByRole("button", { name: "创建定时任务", exact: true }).evaluate(element => getComputedStyle(element).color),
     await panel.locator(".thread-automation-panel").evaluate(element => getComputedStyle(element).color));
   const draftAt = wire.length;
-  const target = panel.getByRole("button", { name: "定时任务目标", exact: true });
+  const target = panel.getByRole("button", { name: "定时任务的目标对话", exact: true });
   await target.click();
   const targets = page.getByRole("dialog", { name: "搜索聊天", exact: true });
   await targets.waitFor();
   await expect(targets.getByRole("button", { name: owner.title, exact: true })).toBeEnabled({ timeout: 30000 });
   assert.equal(await targets.getByRole("button", { name: owner.title, exact: true }).getAttribute("aria-pressed"), "true");
   await capture("thread-04-automation-targets", { owner: owner.id });
-  await targets.getByRole("button", { name: "每次新建聊天", exact: true }).click();
-  assert.equal(await target.getAttribute("title"), "每次新建聊天");
+  await targets.getByRole("button", { name: "每次运行时新建聊天", exact: true }).click();
+  assert.equal(await target.getAttribute("title"), "每次运行时新建聊天");
   const project = panel.getByRole("button", { name: /^定时任务项目，当前：/u });
   await project.click();
   const projects = page.getByRole("listbox", { name: "定时任务项目", exact: true });
@@ -158,7 +158,7 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
   await panel.getByRole("button", { name: /^重复计划，当前：/u }).click();
   const repeats = page.getByRole("listbox", { name: "重复计划", exact: true });
   await repeats.waitFor();
-  assert.deepEqual((await repeats.getByRole("option").allTextContents()).map(text => text.trim()), ["间隔", "每天", "工作日", "每周", "自定义"]);
+  assert.deepEqual((await repeats.getByRole("option").allTextContents()).map(text => text.trim()), ["运行频率", "每天", "工作日", "每周", "自定义"]);
   await repeats.getByRole("option", { name: "自定义", exact: true }).click();
   const gear = panel.getByRole("button", { name: "编辑计划规则", exact: true });
   await panel.getByRole("heading", { name: "频率", exact: true }).hover();
@@ -175,7 +175,7 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
   assert(Math.abs(gearGeometry.centerOffset) <= 1);
   await gear.click();
   const ruleDialog = page.getByRole("dialog", { name: "编辑计划规则", exact: true });
-  await ruleDialog.getByText("使用 RRULE 定义自定义计划", { exact: true }).waitFor();
+  await ruleDialog.getByText("使用 RRULE 定义自定义日程", { exact: true }).waitFor();
   await expect(ruleDialog.locator("label").filter({ hasText: /^RRULE$/ })).toBeVisible({ timeout: 30000 });
   assert.equal(await ruleDialog.getByRole("textbox", { name: "RRULE", exact: true }).evaluate(element => element.labels.length === 1 && element.labels[0].htmlFor === element.id), true);
   await ruleDialog.getByRole("textbox", { name: "RRULE", exact: true }).fill(schedule);
@@ -189,10 +189,10 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
   await panel.getByRole("button", { name: /^通知，当前：/u }).click();
   const notifications = page.getByRole("listbox", { name: "通知", exact: true });
   await notifications.waitFor();
-  assert.deepEqual((await notifications.getByRole("option").allTextContents()).map(text => text.trim()), ["重要更新", "仅失败运行"]);
+  assert.deepEqual((await notifications.getByRole("option").allTextContents()).map(text => text.trim()), ["重要更新", "仅限未成功运行"]);
   assert.equal(await notifications.getByRole("option", { name: "重要更新", exact: true }).getAttribute("aria-selected"), "true");
   await capture("thread-07-automation-notifications", { owner: owner.id });
-  await notifications.getByRole("option", { name: "仅失败运行", exact: true }).click();
+  await notifications.getByRole("option", { name: "仅限未成功运行", exact: true }).click();
   const draftGeometry = await geometry();
   await capture("thread-02-automation-draft", { owner: owner.id, workspace: owner.workspace, draftGeometry });
   const addedAt = wire.length;
@@ -215,11 +215,11 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
   await panel.waitFor({ state: "hidden" });
   assert.equal(await composer.innerText(), owner.draft);
   await actions.click();
-  await page.getByRole("menuitem", { name: "编辑定时任务…", exact: true }).click();
+  await page.getByRole("menuitem", { name: "编辑定时任务", exact: true }).click();
   await panel.waitFor();
   assert.equal(await panel.getByRole("textbox", { name: "任务名称", exact: true }).inputValue(), name);
   assert.equal(await panel.getByRole("textbox", { name: "提示词", exact: true }).inputValue(), prompt);
-  assert.equal(await panel.getByRole("button", { name: "通知，当前：仅失败运行", exact: true }).count(), 1);
+  assert.equal(await panel.getByRole("button", { name: "通知，当前：仅限未成功运行", exact: true }).count(), 1);
   await panel.getByRole("button", { name: "打开设置", exact: true }).waitFor();
   assert.deepEqual((await panel.locator(".thread-automation-footer").getByRole("button").allTextContents()).map(text => text.trim()), ["打开设置"]);
   const updatedAt = wire.length;
@@ -264,7 +264,7 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
   await operations.click();
   await operationMenu.getByRole("menuitem", { name: "删除", exact: true }).click();
   const deletion = page.getByRole("dialog", { name: `删除 ${name}？`, exact: true });
-  await deletion.getByText("这将永久删除定时任务并停止后续运行。", { exact: true }).waitFor();
+  await deletion.getByText("这将永久删除定时任务，并停止日后的运行", { exact: true }).waitFor();
   const deleteDialogGeometry = await dialogGeometry(deletion, 520);
   await capture("thread-09-automation-delete-confirmation", { owner: owner.id, taskId: task.id, deleteDialogGeometry });
   await deletion.getByRole("button", { name: "取消", exact: true }).click();
