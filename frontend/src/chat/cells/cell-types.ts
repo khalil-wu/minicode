@@ -57,6 +57,7 @@ export interface StatusNoticeCellState {
   tone: "info" | "warning" | "success" | "danger";
   title: string;
   message?: string;
+  tooltip?: string;
   noticeKind?: "model_changed" | "personality_changed";
   createdAt: number;
   processing?: boolean;

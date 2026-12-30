@@ -167,7 +167,7 @@ export function StatusNoticeCell({
       <div className="status-notice-static">
         <NoticeIcon size={14} strokeWidth={1.75} aria-hidden="true" className="status-notice-glyph" />
         <div className="status-notice-body">
-          <div className="status-notice-title">{cell.title}</div>
+          <div className="status-notice-title" title={cell.tooltip}>{cell.title}</div>
           {cell.message && (
             <div
               className="status-notice-message"
