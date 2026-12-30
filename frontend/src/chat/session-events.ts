@@ -1,6 +1,6 @@
 import { clearSideChatTabRequests, projectSideChatDirectory, releaseRemovedSideChatResources, resetSideChatDirectoryRevisions, setSideChatModelSelection } from "./open-side-chat";
 import { useAppStore } from "../stores";
-import { getAppLocale } from "../i18n";
+import { formatSourceMessage, getAppLocale } from "../i18n";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
 import { setProjectedServiceTier } from "../composer/service-tier-state";
 import { normalizeUserMessageFormat } from "./local-user-message-formats";
@@ -1434,15 +1434,21 @@ export const handleSessionEvent = (
       ) {
         const noticeId = uniqueMessageId("model-changed");
         const targetConversationId = s.conversationId;
-        const noticeTitle = getAppLocale() === "en-US"
-          ? `Model switched to ${model}`
-          : `模型已切换为 ${model}`;
+        const locale = getAppLocale();
+        const noticeTitle = formatSourceMessage(locale, {
+          id: "localConversation.modelChanged.warning.details",
+          defaultMessage: "Model change warning",
+        });
+        const noticeContent = formatSourceMessage(locale, {
+          id: "localConversation.modelChanged",
+          defaultMessage: "Model changed from {fromModel} to {toModel}.",
+        }, { fromModel: previousModel, toModel: model });
         useAppStore.setState((state) => updateMessagesForConversation(state, targetConversationId, (messages) => [
           ...messages,
           {
             id: noticeId,
             role: "system",
-            content: `${previousModel} → ${model}`,
+            content: noticeContent,
             systemNoticeTitle: noticeTitle,
             artifacts: [],
             timestamp: Date.now(),
