@@ -48,7 +48,7 @@ const renderSidebarShell = (props: { embedded?: boolean; onNavigate?: () => void
   <SidebarLeft {...props} />
 </>);
 const chooseMode = (name: "代码" | "聊天") => {
-  const trigger = screen.getByRole("button", { name: "切换工作模式" });
+  const trigger = screen.getByRole("button", { name: /切换模式，当前模式：/ });
   fireEvent.click(trigger);
   fireEvent.click(screen.getByRole("menuitem", { name: name === "代码" ? "Code" : "MiniCode", exact: true }));
   return trigger;
@@ -218,7 +218,7 @@ describe("SidebarLeft session status", () => {
       expect(container.querySelectorAll(".mc-sidebar-left")).toHaveLength(1);
     });
 
-    it.each(["切换工作模式", "打开个人资料菜单"])("retains %s across a portal and dismisses it on Escape", async label => {
+    it.each([/切换模式，当前模式：/, "打开个人资料菜单"])("retains %s across a portal and dismisses it on Escape", async label => {
       render(<SidebarLeft />);
       move(1);
       const aside = screen.getByTestId("app-shell-floating-left-panel");
@@ -845,7 +845,7 @@ describe("SidebarLeft session status", () => {
     expect(screen.getByRole("button", { name: "搜索" }).getAttribute("aria-haspopup")).toBe("dialog");
     expect(screen.getByRole("button", { name: "添加新项目" }).closest(".mc-sidebar-project-heading")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "切换项目" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
+    fireEvent.click(screen.getByRole("button", { name: /切换模式，当前模式：/ }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Code" }));
     expect(useAppStore.getState()).toMatchObject({ appMode: "code", conversationId: "conv-restored", draft: "unfinished brand draft" });
     expect(screen.queryByRole("tablist", { name: "工作模式" })).toBeNull();
@@ -855,7 +855,7 @@ describe("SidebarLeft session status", () => {
   it("moves the brand menu focus in the actual arrow direction without changing the draft", () => {
     useAppStore.setState({ draft: "Unsent keyboard navigation draft", appMode: "cowork" });
     render(<SidebarLeft />);
-    fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
+    fireEvent.click(screen.getByRole("button", { name: /切换模式，当前模式：/ }));
     const menu = screen.getByRole("menu", { name: "工作模式" });
     const chat = within(menu).getByRole("menuitem", { name: "MiniCode", exact: true });
     const code = within(menu).getByRole("menuitem", { name: "Code", exact: true });
@@ -876,12 +876,12 @@ describe("SidebarLeft session status", () => {
     expect(useAppStore.getState().draft).toBe("Unsent keyboard navigation draft");
     fireEvent.keyDown(menu, { key: "Escape" });
     expect(screen.queryByRole("menu", { name: "工作模式" })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "切换工作模式" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /切换模式，当前模式：/ }));
   });
 
   it("opens the mode surface on primary press and closes it on a repeat press without reopening on click", () => {
     render(<SidebarLeft />);
-    const trigger = screen.getByRole("button", { name: "切换工作模式" });
+    const trigger = screen.getByRole("button", { name: /切换模式，当前模式：/ });
     fireEvent.pointerDown(trigger, { button: 2 });
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: true });
     expect(screen.queryByRole("menu")).toBeNull();
@@ -907,7 +907,7 @@ describe("SidebarLeft session status", () => {
   it.each(["ArrowDown", "Enter", " "])("opens the first mode with %s and keeps keyboard focus inside the menu", key => {
     useAppStore.setState({ appMode: "code" });
     render(<SidebarLeft />);
-    const trigger = screen.getByRole("button", { name: "切换工作模式" });
+    const trigger = screen.getByRole("button", { name: /切换模式，当前模式：/ });
     fireEvent.keyDown(trigger, { key, isComposing: true });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(fireEvent.keyDown(trigger, { key })).toBe(false);
@@ -934,7 +934,7 @@ describe("SidebarLeft session status", () => {
 
   it("tracks mouse movement without resetting the focused mode on a sidebar rerender", () => {
     const { rerender } = render(<SidebarLeft />);
-    const trigger = screen.getByRole("button", { name: "切换工作模式" });
+    const trigger = screen.getByRole("button", { name: /切换模式，当前模式：/ });
     fireEvent.pointerDown(trigger, { button: 0 });
     const menu = screen.getByRole("menu", { name: "工作模式" });
     const code = within(menu).getByRole("menuitem", { name: "Code" });
@@ -953,7 +953,7 @@ describe("SidebarLeft session status", () => {
   it("selects the row under a drag release exactly once and keeps the destination focus", () => {
     const onNavigate = vi.fn(() => screen.getByRole("textbox", { name: "Destination" }).focus());
     render(<><SidebarLeft onNavigate={onNavigate} /><input aria-label="Destination" /></>);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "切换工作模式" }), { button: 0 });
+    fireEvent.pointerDown(screen.getByRole("button", { name: /切换模式，当前模式：/ }), { button: 0 });
     const chat = screen.getByRole("menuitem", { name: "MiniCode" });
     const code = screen.getByRole("menuitem", { name: "Code" });
     fireEvent.pointerDown(chat, { button: 0 });
@@ -1172,13 +1172,13 @@ describe("SidebarLeft session status", () => {
     expect(screen.queryByRole("tablist", { name: "工作模式" })).toBeNull();
     expect(container.querySelector(".mc-header-mode-switch")).toBeNull();
     expect(screen.queryByRole("navigation", { name: "应用导航" })).toBeNull();
-    expect(screen.getAllByRole("button", { name: "切换工作模式" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /切换模式，当前模式：/ })).toHaveLength(1);
     expect(container.querySelector(".mc-sidebar-left")!.querySelector('[role="tablist"]')).toBeNull();
     chooseMode("代码");
     expect(useAppStore.getState().appMode).toBe("code");
-    expect(screen.queryByRole("button", { name: "切换工作模式" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /切换模式，当前模式：/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
-    fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
+    fireEvent.click(screen.getByRole("button", { name: /切换模式，当前模式：/ }));
     expect(screen.getByRole("menuitem", { name: "Code", exact: true }).getAttribute("aria-current")).toBe("true");
     fireEvent.click(screen.getByRole("menuitem", { name: "MiniCode", exact: true }));
     expect(useAppStore.getState().appMode).toBe("cowork");
@@ -1191,7 +1191,7 @@ describe("SidebarLeft session status", () => {
       screen.getByRole("textbox", { name: "Mode destination" }).focus();
     });
     render(<><SidebarLeft onNavigate={onNavigate} /><input aria-label="Mode destination" /></>);
-    const trigger = screen.getByRole("button", { name: "切换工作模式" });
+    const trigger = screen.getByRole("button", { name: /切换模式，当前模式：/ });
     fireEvent.click(trigger);
     const option = screen.getByRole("menuitem", { name: label === "代码" ? "Code" : "MiniCode", exact: true });
     fireEvent.pointerDown(option, { pointerType: "mouse", button: 0 });
@@ -1204,7 +1204,7 @@ describe("SidebarLeft session status", () => {
 
   it.each(["Enter", " "])("restores the header sidebar toggle after keyboard Code entry with %s following a pointer gesture", (key) => {
     renderSidebarShell();
-    const trigger = screen.getByRole("button", { name: "切换工作模式" });
+    const trigger = screen.getByRole("button", { name: /切换模式，当前模式：/ });
     fireEvent.click(trigger);
     const option = screen.getByRole("menuitem", { name: "Code", exact: true });
     fireEvent.pointerDown(option, { pointerType: "mouse", button: 0 });
@@ -1221,7 +1221,7 @@ describe("SidebarLeft session status", () => {
 
   it("keeps IME keys inside the mode picker and restores focus only on explicit Escape", () => {
     render(<SidebarLeft />);
-    const trigger = screen.getByRole("button", { name: "切换工作模式" });
+    const trigger = screen.getByRole("button", { name: /切换模式，当前模式：/ });
     fireEvent.click(trigger);
     const current = document.activeElement!;
     const outside = vi.fn();
@@ -1285,13 +1285,13 @@ describe("SidebarLeft session status", () => {
   it.each(["mode", "profile"])("retires the %s portal when its sidebar closes without reopening it later", menu => {
     useAppStore.setState({ leftSidebarWidth: LEFT_SIDEBAR_DEFAULT_WIDTH });
     render(<SidebarLeft />);
-    fireEvent.click(screen.getByRole("button", { name: menu === "mode" ? "切换工作模式" : "打开个人资料菜单" }));
+    fireEvent.click(screen.getByRole("button", { name: menu === "mode" ? /切换模式，当前模式：/ : "打开个人资料菜单" }));
     expect(screen.getByRole("menu")).toBeTruthy();
     act(() => useAppStore.getState().setLeftSidebarWidth(0));
     expect(screen.queryByRole("menu")).toBeNull();
     act(() => useAppStore.getState().setLeftSidebarWidth(LEFT_SIDEBAR_DEFAULT_WIDTH));
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.getByRole("button", { name: menu === "mode" ? "切换工作模式" : "打开个人资料菜单" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("button", { name: menu === "mode" ? /切换模式，当前模式：/ : "打开个人资料菜单" }).getAttribute("aria-expanded")).toBe("false");
   });
 
   it("keeps settings in the persistent sidebar footer", () => {

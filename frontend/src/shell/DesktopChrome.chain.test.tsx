@@ -58,7 +58,7 @@ const header = (overrides = {}) => <HeaderBar
   onToggleLeftPanel={vi.fn()} onToggleRightPanel={vi.fn()} {...overrides}
 />;
 const chooseMode = (name: "代码" | "协作") => {
-  fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
+  fireEvent.click(screen.getByRole("button", { name: /切换模式，当前模式：/ }));
   fireEvent.click(screen.getByRole("menuitem", { name: name === "代码" ? "Code" : "MiniCode", exact: true }));
 };
 const previousExecCommand = Object.getOwnPropertyDescriptor(document, "execCommand");

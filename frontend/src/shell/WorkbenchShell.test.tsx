@@ -89,14 +89,14 @@ import { closeCodeReview, getCodeReviewRoute, openCodeReview } from "../lib/code
 const leftSidebar = () => document.querySelector<HTMLElement>(".mc-sidebar-left");
 const chooseMode = (name: "代码" | "协作") => {
   const menuName = name === "代码" ? "Code" : "MiniCode";
-  const modeToggle = screen.queryByRole("button", { name: "切换工作模式" });
+  const modeToggle = screen.queryByRole("button", { name: /切换模式，当前模式：|^切换工作模式$/ });
   if (modeToggle) {
     fireEvent.click(modeToggle);
     fireEvent.click(screen.getByRole("menuitem", { name: menuName, exact: true }));
     return;
   }
   fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
-  fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
+  fireEvent.click(screen.getByRole("button", { name: /切换模式，当前模式：|^切换工作模式$/ }));
   fireEvent.click(screen.getByRole("menuitem", { name: menuName, exact: true }));
 };
 
@@ -295,7 +295,7 @@ describe("WorkbenchShell narrow navigation", () => {
     act(() => useAppStore.setState({ settingsOpen: true }));
     expect(sidebar.isConnected).toBe(true);
     expect(screen.queryByRole("dialog", { name: "左侧栏" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "切换工作模式" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /切换模式，当前模式：/ })).toBeNull();
     act(() => useAppStore.setState({ settingsOpen: false }));
     expect(screen.getByRole("dialog", { name: "左侧栏" })).toBeTruthy();
     expect(leftSidebar()!).toBe(sidebar);

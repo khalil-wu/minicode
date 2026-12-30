@@ -258,7 +258,7 @@ export const SidebarLeft = ({
       <div className="mc-sidebar-left-inner" style={{ width: embedded ? "100%" : navigationWidth }}>
       <div className="mc-sidebar-heading">
       <span className="mc-sidebar-brand">{skillsMarketplaceOpen ? tr("sidebar.customize") : (
-        <SourceNavigationButton ref={modeTrigger} className="mc-sidebar-mode-toggle" aria-label={tr("切换工作模式")} {...modeTriggerProps}>
+        <SourceNavigationButton ref={modeTrigger} className="mc-sidebar-mode-toggle" aria-label={formatMessage({ id: "sidebarElectron.productMode.trigger", defaultMessage: "Switch mode, current mode: {mode}" }, { mode: appMode === "code" ? "Code" : "MiniCode" })} {...modeTriggerProps}>
           <span>{appMode === "code" ? "Code" : "MiniCode"}</span><AppearanceDisclosureDown size={14} />
         </SourceNavigationButton>
       )}</span>
