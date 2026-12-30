@@ -108,7 +108,19 @@ const relativeTimeText = (value: string, t: Translate): string => {
   return t(unit === "分钟" ? "{count}分钟前" : unit === "小时" ? "{count}小时前" : "{count}天前", { count: englishMatch[1] });
 };
 
-const statusText = (view: AgentView, t: Translate): string => t(agentUiText(view.statusLabel) as TranslationKey);
+type FormatMessage = ReturnType<typeof useI18n>["formatMessage"];
+const LIVE_STATUS_MESSAGE = {
+  working: { id: "localConversation.subagentsPanel.working", defaultMessage: "Working" },
+  usingTool: { id: "localConversation.subagentsPanel.usingTool", defaultMessage: "Using a tool" },
+  webSearch: { id: "localConversation.subagentsPanel.webSearch", defaultMessage: "Searching the web" },
+} as const;
+const statusText = (view: AgentView, t: Translate, formatMessage: FormatMessage): string => {
+  if (view.liveStatus) {
+    const message = LIVE_STATUS_MESSAGE[view.liveStatus];
+    return formatMessage({ id: message.id, defaultMessage: message.defaultMessage });
+  }
+  return t(agentUiText(view.statusLabel) as TranslationKey);
+};
 const reasoningLabels: Record<string, TranslationKey | "Max" | "Ultra"> = {
   none: "无", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max", ultra: "Ultra",
 };
@@ -161,14 +173,13 @@ const AgentRow = ({
   hasStopError?: boolean;
   onStop?: () => void;
 }) => {
-  const { t, locale } = useI18n();
+  const { t, formatMessage, locale } = useI18n();
   const isEn = locale === "en-US";
   const active = view.canStop;
   const now = useSharedSecondTick(active ? Boolean(view.startedAt) : Boolean(source.lastAssistantMessageAt ?? source.recencyAt));
   const publishedPreview = useMemo(() => agentRowPreview(source), [source]);
   const relativeTimeLabel = active ? "" : agentRelativeTimeLabel(source, now);
   const preview = publishedPreview ?? (active ? t("正在执行") : undefined);
-  const waiting = active && view.status !== "running";
   const elapsed = active ? agentElapsedText(view.startedAt, now) : "";
   const messageAt = source.lastAssistantMessageAt ?? source.recencyAt;
   const isRetryStop = Boolean(view.cleanupPending || hasStopError);
@@ -198,14 +209,14 @@ const AgentRow = ({
           <span className="subagents-row-heading">
             <span className="subagents-row-title">{view.title}</span>
             {active ? <span className="subagents-row-trailing">
-              {waiting && <span className="subagents-row-status">{statusText(view, t)}</span>}
+              <span className="subagents-row-status">{statusText(view, t, formatMessage)}</span>
               {elapsed && <span className="subagents-row-time">{elapsed}</span>}
             </span> : relativeTimeLabel && (
               <time className="subagents-row-time" dateTime={new Date(messageAt!).toISOString()}>{relativeTimeText(relativeTimeLabel, t)}</time>
             )}
           </span>
           {preview && <span className="subagents-row-preview">{preview}</span>}
-          {!waiting && <span className="sr-only">{statusText(view, t)}</span>}
+          {!active && <span className="sr-only">{statusText(view, t, formatMessage)}</span>}
         </span>
       </button>
       {active && onStop && (
@@ -484,7 +495,7 @@ const AgentDetail = ({
       <div ref={detailBodyRef} className="subagents-detail-body">
         <TranscriptSearchContext.Provider value={searchOpen}>
         <div className="subagents-context" aria-label={t("任务关系")}>
-          {view?.canStop && view.status !== "running" && <span role="status">{statusText(view, t)}</span>}
+          {view?.canStop && <span role="status">{statusText(view, t, formatMessage)}</span>}
           {view?.effectiveStatus === "blocked" && view.blockedDependencies.length > 0 && <div className="subagents-relation">
             <span>{t("正在等待")}</span>
             {view.blockedDependencies.map((agent) => <AgentRelationLink key={agent.id} agent={agent} onOpen={onOpenRelated} />)}
