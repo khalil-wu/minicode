@@ -12,39 +12,20 @@ import { conversationMenuIcons as icons } from "./ConversationMenuIcons";
 import type { ConversationMenuProps } from "./ConversationMenu";
 import { prepareNativeMenu, SidebarNativeMenu, type SidebarMenuItem } from "./SidebarNativeMenu";
 import { isSidebarDeletePending } from "./sidebar-thread-deletion";
+import { threadOrganizationItems } from "./thread-organization-items";
 import "./SidebarSectionMenu.css";
 
 export const ConversationMenuSurface = (props: ConversationMenuProps) => {
   const {
     anchor, position, nativeMenu, onNativeMenuFallback, focusFirst = true, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
-    selected, currentProject = "",
+    selected,
     onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onClose,
   } = props;
   // h95v.n keeps only selection-aware handlers. Never fall through to a
   // single-thread operation when a batch action is unavailable.
-  const { pinned, hasUnreadTurn, onPin, onReadState, onArchive, onDelete, projectOptions = [], onProjectChange } = selected ?? props;
-  const { sectionOptions = [], currentSection, onSectionChange, onNewSection } = selected ?? props;
+  const { pinned, hasUnreadTurn, onPin, onReadState, onArchive, onDelete } = selected ?? props;
   const { t: tr, formatMessage } = useI18n();
   const canOpenWindow = !selected && canOpenThreadWindow({ archived, conversationType, environment });
-  const otherProjects = selected ? projectOptions : projectOptions.filter((project) => project.id !== currentProject);
-  const canRemoveProject = selected ? selected.canRemoveProject : Boolean(currentProject);
-  const currentProjectName = currentProject
-    ? (projectOptions.find((project) => project.id === currentProject)?.name ?? currentProject)
-    : "";
-  const assignedSection = sectionOptions.find((section) => section.id === currentSection);
-  const projectItems = !onProjectChange ? [] : [
-    ...otherProjects.map((project) => ({
-      label: project.name,
-      onClick: () => onProjectChange(project.id),
-    })),
-    ...(canRemoveProject && otherProjects.length > 0 ? [{ label: "", separator: true }] : []),
-    ...(canRemoveProject ? [{
-      label: selected ? formatMessage({ id: "sidebar.threadProject.removeSelectionFromProjects" })
-        : formatMessage({ id: "sidebar.threadProject.removeFromProject" }, { projectName: currentProjectName }),
-      icon: icons.removeProject,
-      onClick: () => onProjectChange(""),
-    }] : []),
-  ];
   // 49173 Z14h.eS selects the chat presentation for sidebar rows. Z3nV.j
   // keeps pin, rename and copy together and groups the lifecycle actions last.
   // h95v.n filters selection-aware commands before adding its only separator.
@@ -82,33 +63,7 @@ export const ConversationMenuSurface = (props: ConversationMenuProps) => {
       menuShortcut: "U",
       onClick: onReadState,
     }] : []),
-    ...(projectItems.length > 0 ? [{
-      label: formatMessage({ id: "threadHeader.moveToProject" }),
-      icon: icons.project,
-      submenu: projectItems,
-    }] : []),
-    ...(onSectionChange && onNewSection ? [{
-      label: formatMessage({ id: "sidebarCustomSections.moveTo" }),
-      icon: icons.section,
-      submenu: [
-        ...sectionOptions.map((section) => ({
-          label: section.name,
-          nativeIcon: icons.section,
-          leadingCheckIcon: icons.checked,
-          checkType: "checkbox" as const,
-          checked: section.id === currentSection,
-          onClick: () => onSectionChange(section.id === currentSection ? null : section.id),
-        })),
-        ...(assignedSection || selected?.canRemoveFromSection ? [{
-          label: assignedSection ? formatMessage({ id: "sidebarElectron.customSection.removeFromSection" }, { section: assignedSection.name })
-            : formatMessage({ id: "sidebarCustomSections.removeFromSection" }),
-          icon: icons.removeSection,
-          onClick: () => onSectionChange(null),
-        }] : []),
-        ...(sectionOptions.length > 0 ? [{ label: "", separator: true }] : []),
-        { label: formatMessage({ id: "sidebarCustomSections.newSection" }), icon: icons.newSection, onClick: onNewSection },
-      ],
-    }] : []),
+    ...threadOrganizationItems(props, formatMessage),
   ]);
   if (!selected && !archived && onFork) {
     const label = formatMessage({ id: "threadHeader.fork" });

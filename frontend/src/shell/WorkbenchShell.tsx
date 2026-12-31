@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { X } from "../lib/icons";
 import type { RightStackTab } from "../stores/types";
 import { HeaderBar } from "./HeaderBar";
+import { ThreadOrganizationProvider } from "./ThreadOrganization";
 import { SidebarLeft } from "./SidebarLeft";
 import { SidebarRight } from "./SidebarRight";
 import { MainSlots } from "./MainSlots";
@@ -417,6 +418,7 @@ function MainWorkbench() {
   if (codeWorkbenchPage) return <CodeWorkspaceFrame />;
 
   return (
+    <ThreadOrganizationProvider>
     <OrdinaryVisualizationProvider active={!settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !automationsOpen && !codeReviewOpen}>
     <div
       className="mc-desktop-shell"
@@ -521,5 +523,6 @@ function MainWorkbench() {
       )}
     </div>
     </OrdinaryVisualizationProvider>
+    </ThreadOrganizationProvider>
   );
 }

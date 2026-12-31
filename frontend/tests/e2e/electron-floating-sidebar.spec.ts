@@ -402,7 +402,7 @@ localThreadTest("sidebar thread menus retain native grouping, shortcuts and sect
   test.setTimeout(90_000);
   const owner = await app.browserWindow(page);
   try {
-    await addSidebarProject(app, page, profile);
+    const { project } = await addSidebarProject(app, page, profile);
     expect(await page.evaluate(() => (window as any).__zustandStore.getState()
       .createConversation({ bindWorkspace: false, appMode: "cowork" }))).toBe(true);
     const row = page.locator("[data-session-row][data-active=true]");
@@ -533,6 +533,50 @@ localThreadTest("sidebar thread menus retain native grouping, shortcuts and sect
     await nativeMenu.choose(["移至分区", "从“Destination”中移除"]);
     await expect(section.locator("[data-session-thread-id]")).toHaveCount(0);
     await expect(row).toHaveAttribute("data-session-thread-id", id!);
+
+    // Z14h@10338485: header and row share the same assignment and undo actions.
+    const chooseTitleItem = async (group: string, label: string) => {
+      await title.click();
+      await titleMenu.getByRole("menuitem", { name: group, exact: true }).hover();
+      const groupMenu = page.getByRole("menu", { name: group, exact: true });
+      await groupMenu.getByText(label, { exact: true }).click();
+      await expect(titleMenu).toBeHidden();
+    };
+    const moveSection = async (label: string, assigned: boolean) => {
+      const moved = page.waitForResponse(response =>
+        new URL(response.url()).pathname.endsWith("/sections/move") && response.request().method() === "POST");
+      await chooseTitleItem("移至分区", label);
+      const receipt = await moved;
+      expect(receipt.ok()).toBe(true);
+      expect(receipt.request().postDataJSON()).toMatchObject({
+        kind: "thread", id, section_id: assigned ? expect.any(String) : null,
+      });
+      await expect(section.locator("[data-session-thread-id]")).toHaveCount(assigned ? 1 : 0);
+    };
+    await moveSection("Destination", true);
+    await moveSection("从“Destination”中移除", false);
+    await chooseTitleItem("移至分区", "新建分区…");
+    await expect(modal.getByRole("textbox", { name: "分区名称" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(modal).toBeHidden();
+
+    const assignment = () => page.evaluate(id => {
+      const state = (window as any).__zustandStore.getState();
+      const current = state.conversations.find((chat: { id: string }) => chat.id === id);
+      return [state.conversationId, current?.projectId ?? "", current?.workspaceRoot ?? ""];
+    }, id);
+    const initial = await assignment();
+    expect(initial.slice(0, 2)).toEqual([id, ""]);
+    await chooseTitleItem("移至项目", "MiniCode");
+    await expect(modal).toHaveAccessibleName("将对话移至项目？");
+    await modal.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(modal).toBeHidden();
+    expect(await assignment()).toEqual(initial);
+    await chooseTitleItem("移至项目", "MiniCode");
+    await modal.getByRole("button", { name: "移至项目", exact: true }).click();
+    await expect.poll(assignment).toEqual([id, project, initial[2]]);
+    await chooseTitleItem("移至项目", "从“MiniCode”中移除");
+    await expect.poll(assignment).toEqual(initial);
   } finally {
     await owner.dispose();
   }

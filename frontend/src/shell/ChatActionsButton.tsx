@@ -5,6 +5,8 @@ import { conversationMenuIcons } from "./ConversationMenuIcons";
 import { MenuControlSourceIcon } from "../lib/menu-control-source-icons";
 import { Tip } from "../components/Tooltip";
 import { ContextMenu } from "../components/ContextMenu";
+import { useThreadOrganization } from "./ThreadOrganization";
+import { threadOrganizationItems } from "./thread-organization-items";
 import "./SidebarSectionMenu.css";
 import { useAppStore } from "../stores";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
@@ -45,6 +47,7 @@ function ThreadTitleLabel({ title, menuOpen }: { title: string; menuOpen: boolea
 /** Header actions capture the selected conversation, just like sidebar actions. */
 export function ChatActionsButton({ title, projectName, projectIcon }: { title?: string; projectName?: string; projectIcon?: ReactNode }) {
   const menuId = useId();
+  const organization = useThreadOrganization();
   const { t: tr, formatMessage } = useI18n();
   const conversationId = useAppStore((state) => state.conversationId);
   const conversation = useAppStore((state) => state.conversations.find((item) => item.id === state.conversationId));
@@ -204,6 +207,14 @@ export function ChatActionsButton({ title, projectName, projectIcon }: { title?:
     { id: "copy-workdir", label: tr("复制工作目录"), icon: sourceIcon("copy"), ...shortcut("copyWorkingDirectory"), disabled: !owner.workspaceRoot, onClick: () => void runThreadAction("copyWorkingDirectory", owner) },
   ] };
   const primary = title === undefined ? [...rename, ...pin] : [...pin, ...rename, copy];
+  // 49173 Z14h (509236@10338485): the single-thread organization group
+  // keeps the current project's name and uses the same guarded writes as the sidebar.
+  const placement = title !== undefined && !owner.archived ? organization?.captureOrganization([owner.id]) : null;
+  const organizationActions = placement ? threadOrganizationItems({
+    ...placement.actions,
+    currentProject: placement.actions.canRemoveProject ? placement.currentProject : "",
+    projectOptions: organization?.projectOptions,
+  }, formatMessage) : [];
   // Z14h (509236@10335192) includes the read toggle on chat titles.
   // Keep the revision of the item the user saw, as the sidebar row does.
   const readActions = title !== undefined && conversation && !owner.archived && canUpdateThreadReadState(conversation) ? [{
@@ -224,7 +235,8 @@ export function ChatActionsButton({ title, projectName, projectIcon }: { title?:
       ...primary,
       ...(!owner.archived ? [
         { id: "sep-primary", label: "", separator: true },
-        ...(readActions.length ? [...readActions, { id: "sep-read", label: "", separator: true }] : []),
+        ...readActions, ...organizationActions,
+        ...(readActions.length || organizationActions.length ? [{ id: "sep-read", label: "", separator: true }] : []),
         { id: "side-chat", label: formatMessage({ id: "threadHeader.openSideChat" }), icon: sourceIcon("new-chat"), ...shortcut("openSideChat"), onClick: () => void runThreadAction("openSideChat", owner) },
         ...(owner.messages.length ? [{ id: "fork", label: appMode === "cowork" ? tr("继续") : tr("分叉"), icon: sourceIcon("fork"), submenu: [
           { id: "fork-same", label: appMode === "cowork" ? (owner.isWorktree ? tr("在同一工作树中继续") : tr("在新聊天中继续")) : (owner.isWorktree ? tr("在同一工作树中创建聊天分支") : tr("创建聊天分支")),
