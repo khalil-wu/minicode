@@ -171,6 +171,8 @@ vi.mock("../desktop/runtime", async importOriginal => ({
   setDesktopPreferences: vi.fn(async () => null),
   pickDirectory: vi.fn(async () => null),
   pickWorkspaceDirectory: vi.fn(async () => null),
+  pickProjectSourceFolders: vi.fn(async () => []),
+  clearProjectSourceFolders: vi.fn(),
 }));
 
 describe("SettingsCenter reasoning effort visibility", () => {
@@ -5878,10 +5880,14 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     try {
       // Codex SelectWorkspacePage replaced the old multi-step welcome/import flow;
       // the full continue/skip transitions are covered by OnboardingRoutes.test.tsx.
-      render(<OnboardingRoutes initialStep="select-workspace" onComplete={vi.fn()} />);
+      const { clearProjectSourceFolders } = await import("../desktop/runtime");
+      vi.mocked(clearProjectSourceFolders).mockClear();
+      const view = render(<OnboardingRoutes initialStep="select-workspace" onComplete={vi.fn()} />);
       expect(await screen.findByRole("heading", { name: "选择项目" })).toBeTruthy();
       expect(screen.getByTestId("onboarding-empty")).toBeTruthy();
       expect(screen.getByTestId("onboarding-add-project")).toBeTruthy();
+      view.unmount();
+      expect(clearProjectSourceFolders).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllGlobals();
     }
