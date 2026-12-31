@@ -55,6 +55,9 @@ const claim = vi.fn(async () => claimedRequest as VSCodeWorkspaceFolderRequest |
 beforeEach(async () => {
   await waitComposerDraftRecovery();
   vi.clearAllMocks();
+  vi.stubGlobal("fetch", vi.fn(async input => Response.json({
+    path: new URL(input).searchParams.get("path"), trustLevel: null, trusted: false,
+  })));
   listener = undefined;
   claimedRequest = request;
   claim.mockReset().mockImplementation(async () => claimedRequest);
@@ -377,7 +380,7 @@ describe("source workbench navigation through the production Frame and trust dia
     // untrusted folder. The secondary action always cancels.
     const restricted = decision === "restricted";
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({
-      trustLevel: restricted ? "untrusted" : null, trusted: false,
+      path: "/untrusted-target", trustLevel: restricted ? "untrusted" : null, trusted: false,
     })));
     await navigateToTrustDialog();
     if (restricted) {

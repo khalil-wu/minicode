@@ -4,7 +4,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { workspaceDisplayName } from "../lib/workspace-display";
 import { desktop } from "../desktop/runtime";
-import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
+import { readSourceState } from "./folder-trust-state";
 import type { RecentWorkspaceProjection } from "../stores/types";
 import { showFolderTrustDialog } from "./FolderTrustDialog";
 
@@ -33,20 +33,6 @@ export function useConfirmRemoveProject() {
       },
     });
   };
-}
-
-type TrustState = { path: string; trustLevel: "trusted" | "untrusted" | null; trusted: boolean };
-
-async function readSourceState(folder: string): Promise<TrustState> {
-  const url = new URL("/api/workspace/trust-state", apiBase());
-  url.searchParams.set("path", folder);
-  const response = await fetchWithTimeout(url, { headers: authHeaders() });
-  if (!response.ok) throw new Error(response.statusText);
-  const state = await response.json() as TrustState;
-  if (!state.path || typeof state.trusted !== "boolean" || ![null, "trusted", "untrusted"].includes(state.trustLevel)) {
-    throw new Error(formatSourceMessage(getAppLocale(), { id: "projectSetup.cloudFolders.readError" }));
-  }
-  return state;
 }
 
 // Desktop 49173 eOH.confirm waits for both groups before writing any grant.

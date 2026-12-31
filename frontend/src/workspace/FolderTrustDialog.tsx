@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { X } from "../lib/icons";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { AppLanguageBridge, useI18n, translateApp } from "../i18n";
-import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
+import { readSourceState } from "./folder-trust-state";
 import "./FolderTrustDialog.css";
 
 export type FolderTrustDecision = "trust" | "restricted" | "cancel";
@@ -20,55 +19,6 @@ export interface FolderTrustDialogOptions {
   reason?: string;
 }
 
-// Codex 932800 ProjectFolderConsentDialog copy. The app name is adapted to
-// MiniCode; all titles/descriptions/actions mirror the Codex message ids and
-// plural branches.
-function consentCopy(locale: string, count: number, untrusted: boolean) {
-  const isEn = locale === "en-US";
-  const one = count === 1;
-  if (untrusted) {
-    return {
-      title: isEn
-        ? (one ? "This folder is marked untrusted" : "These folders are marked untrusted")
-        : "以下文件夹已标记为不受信任",
-      description: isEn
-        ? (one
-          ? "This folder is marked untrusted in config.toml. MiniCode will keep it restricted and will not run project code automatically."
-          : "These folders are marked untrusted in config.toml. MiniCode will keep them restricted and will not run project code automatically.")
-        : (one
-          ? "此文件夹已在 config.toml 中被标记为不受信任。MiniCode 会继续对其施加限制，不会自动运行项目代码。"
-          : "文件夹已在 config.toml 中被标记为不受信任。MiniCode 会继续对其施加限制，不会自动运行项目代码。"),
-      confirm: isEn ? "Open restricted" : "以受限模式打开",
-    };
-  }
-  return {
-    title: isEn
-      ? (one ? "Trust this folder?" : "Trust these folders?")
-      : (one ? "信任此文件夹吗？" : "信任这些文件夹吗？"),
-    description: isEn
-      ? (one
-        ? "MiniCode can read, edit, and execute files here. Folder settings can also run code automatically, even without a model request. Continue only if you trust these files."
-        : "MiniCode can read, edit, and run files in these folders. Folder settings can also run code automatically, even without a model request. Continue only if you trust every folder listed.")
-      : (one
-        ? "MiniCode 可以读取、编辑和运行此处的文件。即使模型未发出请求，文件夹设置也可能触发代码自动运行。请仅在你信任这些文件时继续。"
-        : "MiniCode 可以读取、编辑和运行这些文件夹中的文件。即使模型未发出请求，文件夹设置也可能触发代码自动运行。请仅在你信任列出的每个文件夹时继续。"),
-    confirm: isEn ? (one ? "Trust folder" : "Trust folders") : "信任文件夹",
-  };
-}
-
-async function readExplicitlyUntrusted(folderPath: string): Promise<boolean> {
-  try {
-    const url = new URL("/api/workspace/trust-state", apiBase());
-    url.searchParams.set("path", folderPath);
-    const response = await fetchWithTimeout(url, { headers: authHeaders() });
-    if (!response.ok) return false;
-    const payload = await response.json() as { trustLevel?: string | null };
-    return payload.trustLevel === "untrusted";
-  } catch {
-    return false;
-  }
-}
-
 export function FolderTrustDialog({
   folderPath,
   folders,
@@ -77,26 +27,37 @@ export function FolderTrustDialog({
   reason,
   onDecision,
 }: FolderTrustDialogOptions & { onDecision: (decision: FolderTrustDecision) => void }) {
-  const { locale, formatMessage } = useI18n();
+  const { formatMessage } = useI18n();
   const focusRef = useFocusTrap(true);
   useWorkbenchFocusGuard(true);
-  const paths = (folders && folders.length > 0 ? folders : folderPath ? [folderPath] : []).filter(Boolean);
+  const paths = (folders?.length ? folders : folderPath ? [folderPath] : []).filter(Boolean);
   const key = JSON.stringify(paths);
-  const [resolved, setResolved] = useState<{ key: string; untrusted: boolean }>();
-  const checking = explicitlyUntrusted === undefined && paths.length > 0 && resolved?.key !== key;
-  const untrusted = explicitlyUntrusted ?? (resolved?.key === key && resolved.untrusted);
+  const [resolved, setResolved] = useState<{ key: string; status: "trust" | "restricted" | "failed" }>();
+  const status = explicitlyUntrusted !== undefined
+    ? (explicitlyUntrusted ? "restricted" : "trust")
+    : resolved?.key === key ? resolved.status : undefined;
+  const untrusted = status === "restricted";
+  const canConfirm = paths.length > 0 && (status === "trust" || untrusted);
 
   useEffect(() => {
+    setResolved(undefined);
     if (explicitlyUntrusted !== undefined || !paths.length) return;
-    let active = true;
-    // Never offer a trust grant while a selected folder may still resolve to restricted.
-    void Promise.all(paths.map(readExplicitlyUntrusted)).then(results => {
-      if (active) setResolved({ key, untrusted: results.some(Boolean) });
+    const request = new AbortController();
+    // A failed config lookup must never turn a restricted folder into a trust offer.
+    void Promise.all(paths.map(path => readSourceState(path, request.signal))).then(states => {
+      if (!request.signal.aborted) setResolved({ key, status: states.some(s => s.trustLevel === "untrusted") ? "restricted" : "trust" });
+    }, () => {
+      if (!request.signal.aborted) setResolved({ key, status: "failed" });
     });
-    return () => { active = false; };
+    return () => request.abort();
   }, [explicitlyUntrusted, key]);
 
-  const copy = consentCopy(locale, paths.length, untrusted);
+  // Codex 49173, 932800 YbrV. ICU chooses the locale's plural category for each message.
+  const count = paths.length;
+  const title = formatMessage({ id: untrusted ? "projectSetup.consent.untrustedTitle" : "projectSetup.consent.title" }, { count });
+  const description = formatMessage({ id: untrusted ? "projectSetup.consent.untrustedDescription" : "projectSetup.consent.description" }, { count });
+  const confirm = formatMessage({ id: untrusted ? "projectSetup.consent.openRestricted" : "projectSetup.consent.confirm" }, { count });
+  const warning = status === "failed" ? formatMessage({ id: "onboarding.workspace.consentError" }) : reason;
   const showList = untrusted ? paths.length > 1 || Boolean(hostName) : true;
 
   return (
@@ -118,23 +79,15 @@ export function FolderTrustDialog({
         className="mc-folder-trust-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label={copy.title}
+        aria-label={title}
         tabIndex={-1}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!checking) onDecision(untrusted ? "restricted" : "trust");
+          if (canConfirm) onDecision(untrusted ? "restricted" : "trust");
         }}
       >
         <header className="mc-folder-trust-header">
-          <h2>{copy.title}</h2>
-          <button
-            type="button"
-            className="mc-folder-trust-close"
-            aria-label={formatMessage({ id: "codex.dialog.closeButton", defaultMessage: "Close dialog" })}
-            onClick={() => onDecision("cancel")}
-          >
-            <X size={20} aria-hidden="true" />
-          </button>
+          <h2>{title}</h2>
         </header>
 
         <div className="mc-folder-trust-body">
@@ -146,8 +99,8 @@ export function FolderTrustDialog({
               ))}
             </ul>
           )}
-          <p className="mc-folder-trust-copy">{copy.description}</p>
-          {reason && <p role="alert" className="mc-folder-trust-reason">{reason}</p>}
+          <p className="mc-folder-trust-copy">{description}</p>
+          {warning && <p role="alert" className="mc-folder-trust-reason">{warning}</p>}
         </div>
 
         <footer className="mc-folder-trust-footer">
@@ -156,9 +109,9 @@ export function FolderTrustDialog({
             className="mc-folder-trust-btn"
             data-primary="true"
             data-testid="folder-consent-confirm"
-            disabled={checking}
+            disabled={!canConfirm}
           >
-            <span>{copy.confirm}</span>
+            <span>{confirm}</span>
           </button>
           <button
             type="button"
@@ -169,6 +122,17 @@ export function FolderTrustDialog({
             {formatMessage({ id: "projectSetup.consent.cancel", defaultMessage: "Cancel" })}
           </button>
         </footer>
+        <button
+          type="button"
+          className="mc-folder-trust-close"
+          aria-label={formatMessage({ id: "codex.dialog.closeButton", defaultMessage: "Close dialog" })}
+          onClick={() => onDecision("cancel")}
+        >
+          {/* Desktop 49173, 226176.2d3c9fe3ee.js, feature dialog close glyph. */}
+          <svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 20 20">
+            <path d="M13.70313 5.35938c0.25-0.25 0.67187-0.25 0.9375 0 0.25 0.26562 0.25 0.6875 0 0.9375l-3.70313 3.70312 3.70313 3.70313c0.25 0.25 0.25 0.67187 0 0.9375-0.26563 0.25-0.6875 0.25-0.9375 0l-3.70313-3.70313-3.70312 3.70313c-0.25 0.25-0.67188 0.25-0.9375 0-0.25-0.26563-0.25-0.6875 0-0.9375l3.70312-3.70313-3.70312-3.70312c-0.25-0.25-0.25-0.67188 0-0.9375 0.26562-0.25 0.6875-0.25 0.9375 0l3.70312 3.70312 3.70313-3.70312z" fill="currentColor" />
+          </svg>
+        </button>
       </form>
     </div>
   );

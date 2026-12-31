@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sendChatMessage, resetPendingUserMessagesForTests } from "../chat/send-chat-message";
 import { sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { useAppStore } from "../stores";
@@ -53,6 +53,8 @@ vi.mock("../protocol/ws-outbox", () => ({
 }));
 
 describe("openWorkspaceFolder", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
   beforeEach(() => {
     sent.length = 0;
     resetPendingUserMessagesForTests();
@@ -223,10 +225,13 @@ describe("openWorkspaceFolder", () => {
         data: { conversation_id: "conv-project", workspace_root: "C:/untrusted-local" },
       } as never);
 
+    vi.stubGlobal("fetch", vi.fn(async input => Response.json({
+      path: new URL(input).searchParams.get("path"), trustLevel: null, trusted: false,
+    })));
     const openPromise = openWorkspaceFolder();
     const trustBtn = await vi.waitFor(() => {
       const btn = document.querySelector(".mc-folder-trust-btn[data-primary='true']") as HTMLButtonElement | null;
-      if (!btn) throw new Error("waiting for trust dialog");
+      if (!btn || btn.disabled) throw new Error("waiting for trust dialog");
       return btn;
     });
     trustBtn.click();
@@ -259,6 +264,22 @@ describe("openWorkspaceFolder", () => {
     expect(useAppStore.getState().permissionMode).toBe("plan");
   });
 
+  it("never forwards consent or retries activation when the trust state cannot be read", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+    vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({ command: "workspace.set", level: "error",
+      message: "Workspace is not trusted", data: { error_code: "workspace_untrusted" } } as never);
+    const pending = activateWorkspaceFolder("C:/unreachable", "code");
+    await vi.waitFor(() => expect(document.querySelector(".mc-folder-trust-reason")).toBeTruthy());
+    const form = document.querySelector<HTMLFormElement>(".mc-folder-trust-dialog")!;
+    expect(form.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled).toBe(true);
+    form.requestSubmit();
+    form.querySelector<HTMLButtonElement>(".mc-folder-trust-close")!.click();
+    expect(await pending).toBeNull();
+    expect(runtimeMocks.trustWorkspace).not.toHaveBeenCalled();
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledOnce();
+    expect(document.querySelector(".mc-folder-trust-dialog")).toBeNull();
+  });
+
   it("does not trust or retry when the workspace.set result arrives after the source owner is revoked", async () => {
     let resolveResult!: (value: unknown) => void;
     let current = true;
@@ -277,12 +298,15 @@ describe("openWorkspaceFolder", () => {
     let current = true;
     vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({ command: "workspace.set", level: "error",
       message: "Workspace is not trusted", data: { error_code: "workspace_untrusted" } } as never);
+    vi.stubGlobal("fetch", vi.fn(async input => Response.json({
+      path: new URL(input).searchParams.get("path"), trustLevel: null, trusted: false,
+    })));
     const pending = activateWorkspaceFolder("C:/dialog-owner", "code", undefined, false, () => current);
     // The folder trust UI is rendered by the real dialog service, so wait for
     // the trust action surface before revoking the source owner.
     const trustBtn = await vi.waitFor(() => {
       const btn = document.querySelector(".mc-folder-trust-btn[data-primary='true']") as HTMLButtonElement | null;
-      if (!btn) throw new Error("waiting for trust dialog");
+      if (!btn || btn.disabled) throw new Error("waiting for trust dialog");
       return btn;
     });
     current = false; trustBtn.click();
