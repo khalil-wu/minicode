@@ -349,36 +349,74 @@ def _responses_function_call_input_item(tc: ToolCallEvent) -> dict[str, Any]:
     }
 
 
-# Codex 37103d7f core/src/context_manager/normalize.rs:19–168. Prompt-only
+# Codex 60f8337 core/src/context_manager/normalize.rs:19–188. Prompt-only
 # output IDs use the source item ID, not the tool invocation's call_id.
 _SYNTHETIC_OUTPUT_ID_NAMESPACE = UUID("90d38d3e-6a5b-4d52-bfe2-2f1e634bfac4")
+_OUTPUT_FOR_CALL = {
+    "function_call": "function_call_output",
+    "local_shell_call": "function_call_output",
+    "custom_tool_call": "custom_tool_call_output",
+    "tool_search_call": "tool_search_output",
+}
+
+
+def _missing_tool_output(call: dict[str, Any]) -> dict[str, Any]:
+    kind = _OUTPUT_FOR_CALL[call["type"]]
+    output = {"type": kind, "call_id": call["call_id"]}
+    if kind == "tool_search_output":
+        prefix = "tso"
+        output.update(status="completed", execution="client", tools=[])
+    else:
+        prefix = "ctco" if kind == "custom_tool_call_output" else "fco"
+        output["output"] = "aborted"
+    if source_id := call.get("id"):
+        suffix = uuid5(_SYNTHETIC_OUTPUT_ID_NAMESPACE, f"{prefix}:{source_id}")
+        output["id"] = f"{prefix}_{suffix}"
+    return output
+
+
+def normalize_compacted_tool_pairs(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pair retained calls across the complete prompt without editing the saved window."""
+    # A result can be in the live suffix, or in a different checkpoint. As in
+    # ContextManager::normalize_history, collect both indexes before inserting
+    # anything. Shell item IDs never substitute for a missing call_id.
+    calls, outputs = set(), set()
+    for item in items:
+        call_id = item.get("call_id")
+        if not isinstance(call_id, str):
+            continue
+        kind = item.get("type")
+        if kind in _OUTPUT_FOR_CALL:
+            calls.add((_OUTPUT_FOR_CALL[kind], call_id))
+        elif kind in _OUTPUT_FOR_CALL.values():
+            outputs.add((kind, call_id))
+    if calls == outputs:
+        return items
+
+    missing, orphans = calls - outputs, outputs - calls
+    normalized = []
+    for item in items:
+        call_id = item.get("call_id")
+        kind = item.get("type")
+        if not isinstance(call_id, str):
+            normalized.append(item)
+            continue
+        if (kind, call_id) in orphans and not (kind == "tool_search_output" and item.get("execution") == "server"):
+            continue
+        normalized.append(item)
+        if (_OUTPUT_FOR_CALL.get(kind), call_id) in missing:
+            normalized.append(_missing_tool_output(item))
+    return normalized
 
 
 def insert_missing_tool_output(items: list[dict[str, Any]], call_id: str, *, search: bool, custom: bool = False) -> bool:
     """Replace a history repair marker on the wire, next to its source call."""
+    expected = "tool_search_output" if search else "custom_tool_call_output" if custom else "function_call_output"
     for index in range(len(items) - 1, -1, -1):
         call = items[index]
-        if call.get("call_id") != call_id:
+        if call.get("call_id") != call_id or _OUTPUT_FOR_CALL.get(call.get("type")) != expected:
             continue
-        kind = call.get("type")
-        if (kind == "tool_search_call") != search:
-            continue
-        if kind == "tool_search_call":
-            prefix = "tso"
-            output = {"type": "tool_search_output", "call_id": call_id,
-                      "status": "completed", "execution": "client", "tools": []}
-        elif kind in {"function_call", "custom_tool_call", "local_shell_call"}:
-            if custom != (kind == "custom_tool_call"):
-                continue
-            prefix = "ctco" if custom else "fco"
-            output = {"type": "custom_tool_call_output" if custom else "function_call_output",
-                      "call_id": call_id, "output": "aborted"}
-        else:
-            continue
-        if source_id := call.get("id"):
-            suffix = uuid5(_SYNTHETIC_OUTPUT_ID_NAMESPACE, f"{prefix}:{source_id}")
-            output["id"] = f"{prefix}_{suffix}"
-        items.insert(index + 1, output)
+        items.insert(index + 1, _missing_tool_output(call))
         return True
     return False
 

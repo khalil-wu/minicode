@@ -105,6 +105,57 @@ def test_native_window_survives_repository_journal_checkpoint_and_next_wire_requ
     asyncio.run(scenario())
 
 
+@pytest.mark.asyncio
+async def test_native_checkpoint_normalizes_tool_pairs_only_in_the_next_request(tmp_path):
+    # Codex 60f8337 context_manager/normalize.rs: a call ID is scoped to
+    # function (including shell), custom or search, never to the entire batch.
+    endpoint = Endpoint()
+    function = {"type": "function_call", "call_id": "shared", "name": "inspect", "arguments": "{}"}
+    custom = {"type": "custom_tool_call", "id": "ctc_2", "call_id": "shared", "name": "apply_patch", "input": "patch"}
+    search = {"type": "tool_search_call", "id": "tsc_3", "call_id": "shared", "execution": "client", "arguments": {}}
+    actual = {"type": "function_call_output", "call_id": "shared", "output": "done"}
+    shell = {"type": "local_shell_call", "status": "incomplete", "action": {"type": "exec", "command": ["pwd"]}}
+    legacy_shell = {**shell, "id": "lsh_legacy", "call_id": None}
+    shell_call = {**shell, "call_id": "shell"}
+    standalone = {"type": "function_call_output", "name": "context", "output": "still valid"}
+    server = {"type": "tool_search_output", "status": "completed", "execution": "server", "call_id": "host", "tools": []}
+    checkpoint = {"type": "compaction", "id": "cmp_kept", "encrypted_content": "opaque"}
+    endpoint.output = [
+        function, custom, search, actual, legacy_shell, shell_call,
+        {"type": "custom_tool_call_output", "call_id": "shell", "output": "wrong variant"},
+        {"type": "function_call_output", "call_id": "lsh_legacy", "output": "item ID is not a call ID"},
+        {**server, "call_id": "lost", "execution": "client"},
+        standalone, server, checkpoint,
+    ]
+    expected = [
+        function, custom,
+        {"type": "custom_tool_call_output", "id": "ctco_8d1690d6-ba73-55d8-bf57-8655de999df5",
+         "call_id": "shared", "output": "aborted"},
+        search,
+        {"type": "tool_search_output", "id": "tso_ee3d0693-5559-52d3-b0a2-e77eac42fe12",
+         "call_id": "shared", "status": "completed", "execution": "client", "tools": []},
+        actual, legacy_shell, shell_call,
+        {"type": "function_call_output", "call_id": "shell", "output": "aborted"},
+        standalone, server, checkpoint,
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(endpoint)) as client:
+        adapter = OpenAIAdapter(settings(supports_custom_tools=True), http_client=client)
+        builder = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        builder.append_user("Check the previous results.")
+        await builder.compact()
+        restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        restored.load_snapshot(json.loads(json.dumps(builder.export_snapshot())))
+        for context in (builder, restored):
+            state = AgentState(user_message="Continue")
+            await context.start_turn("Continue", state)
+            events = [event async for event in adapter.stream_chat(await context.build(state))]
+            assert events[-1].type == StreamEventType.DONE
+            sent = endpoint.requests[-1][1]["input"]
+            assert sent[sent.index(function):sent.index(checkpoint) + 1] == expected
+            assert native_compaction_windows(context._history[0])[0]["output"] == endpoint.output
+    assert [url.rsplit("/", 1)[-1] for url, _, _ in endpoint.requests] == ["compact", "responses", "responses"]
+
+
 def test_native_retry_pins_model_endpoint_headers_and_accounts_once(monkeypatch):
     monkeypatch.setattr("backend.llm.base._SIDE_QUERY_BASE_DELAY_SECONDS", 0)
     async def scenario():

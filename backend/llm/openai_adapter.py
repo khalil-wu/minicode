@@ -49,6 +49,7 @@ from backend.llm.responses_input import (
     admitted_response_items,
     insert_missing_tool_output,
     message_response_item,
+    normalize_compacted_tool_pairs,
     pop_content_token_count,
     prepare_content_item_kinds,
     prepare_third_party_response_items,
@@ -6795,6 +6796,7 @@ class OpenAIAdapter(LLMAdapter):
         pending_function_ids: set[tuple[str, bool]] = set()
         untyped_search_results: set[str] = set()
         deferred_tool_notes: list[dict[str, Any]] = []
+        has_native_window = False
 
         def track_tool_item(item: dict[str, Any]) -> None:
             if call_id := item.get("call_id"):
@@ -6813,6 +6815,7 @@ class OpenAIAdapter(LLMAdapter):
         for msg in messages:
             windows = native_compaction_windows(msg)
             if windows:
+                has_native_window = True
                 if deferred_tool_notes:
                     result.extend(deferred_tool_notes)
                     deferred_tool_notes.clear()
@@ -6991,6 +6994,8 @@ class OpenAIAdapter(LLMAdapter):
                 insert_missing_tool_output(result, call_id, search=True)
         from backend.llm.audio_preparation import prepare_response_items
 
+        if has_native_window:
+            result = normalize_compacted_tool_pairs(result)
         result = strip_audio_when_unsupported(result, input_modalities=input_modalities)
         result = prepare_response_items(result)
         return prepare_content_item_kinds(result, enabled=self._content_item_kinds_enabled)
