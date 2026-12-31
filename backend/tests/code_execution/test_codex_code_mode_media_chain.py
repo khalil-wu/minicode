@@ -19,6 +19,7 @@ from backend.llm.openai_adapter import OpenAIAdapter, _openai_chat_messages, _re
 from backend.llm.provider_contracts import ModelDefinition
 from backend.mcp.result_projection import mcp_output_visible_bytes
 from backend.tests.code_execution.test_code_execution import ScriptModel, run_model
+from backend.tests.code_execution.test_source_code_mode_chain import definition
 from backend.tests.harness.test_harness_native_tool_protocol import ResponsesEndpoint, completed
 from backend.tools.code_execution import ToolExecTool, ToolWaitTool
 
@@ -125,6 +126,25 @@ def test_source_exec_and_wait_use_their_actual_token_budget_fields():
     assert "max_output_tokens" in execute and "max_chars" not in execute
     assert "max_tokens" in wait and "max_chars" not in wait
     assert execute["max_output_tokens"]["minimum"] == wait["max_tokens"]["minimum"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["", "\n", "\r\n"])
+async def test_native_truncation_counts_progress_updates_as_one_line_on_the_responses_wire(tmp_path, ending):
+    progress = "BEGIN\r10%\r80%\r100%\u2028detail\u2029more\r\n" + "汉" * 200 + "\nEND" + ending
+    model = ScriptModel(f"text({json.dumps(progress)});", max_output_tokens=80, exec_name="exec", wait_name="wait")
+    model._settings = LLMSettings(api_key="source")
+    state, _, _, _, _ = await run_model(tmp_path, model, model_info=definition(), canonical_registry=True)
+    assert state.terminal_status == "completed", model.reports
+    message = next(item for item in model.inputs[1] if item.role == "tool" and item.name == "exec")
+    header, body = _responses_function_call_output_item(message)["output"]
+    assert header["text"].startswith("Script completed\n")
+    tokens = (len(progress.encode("utf-8")) + 3) // 4
+    assert body["text"].startswith(
+        f"Warning: truncated output (original token count: {tokens})\nTotal output lines: 3\n\nBEGIN\r10%")
+    assert body["text"].endswith("END" + ending)
+    record = next(item for item in state.tool_calls if item.tool_name == "exec")
+    assert record.result_payload["code_mode_raw_output"] == [{"type": "input_text", "text": progress}]
 
 
 def test_selected_raw_body_is_private_and_cold_replay_keeps_only_admitted_native_body(tmp_path):

@@ -98,7 +98,9 @@ def code_mode_model_output(items: list[dict[str, Any]], *, status: str, wall_tim
         size = len(combined.encode("utf-8"))
         if size > max_tokens * 4:
             original_tokens = (size + 3) // 4
-            lines = len(combined.splitlines())
+            # utils/output-truncation/src/lib.rs uses str::lines(): bare CR
+            # in terminal progress output and Unicode separators stay in-line.
+            lines = combined.count("\n") + int(not combined.endswith("\n"))
             items = [{"type": "input_text", "text":
                 f"Warning: truncated output (original token count: {original_tokens})\nTotal output lines: {lines}\n\n"
                 + _truncate_text(combined, "tokens", max_tokens)}]
