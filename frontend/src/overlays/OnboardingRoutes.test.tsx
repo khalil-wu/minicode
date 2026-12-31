@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   activate: vi.fn(),
   pickDirectory: vi.fn(),
+  fallbackPicker: vi.fn(),
   trustWorkspace: vi.fn(),
   trustDialog: vi.fn(),
   toast: vi.fn(),
@@ -21,7 +22,7 @@ vi.mock("../desktop/runtime", async load => ({
   ...await load<typeof import("../desktop/runtime")>(),
   isDesktop: () => true,
   pickWorkspaceDirectory: mocks.pickDirectory,
-  pickDirectory: vi.fn(),
+  pickDirectory: mocks.fallbackPicker,
   trustWorkspace: mocks.trustWorkspace,
 }));
 vi.mock("../workspace/open-workspace-folder", () => ({ activateWorkspaceFolder: mocks.activate }));
@@ -122,7 +123,11 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
 
   it("shows the empty state and creates a new project on Skip with Codex error copy on failure", async () => {
     const onComplete = renderOnboarding();
-    expect(await screen.findByTestId("onboarding-empty")).toHaveProperty("textContent", "添加项目以继续。");
+    const empty = await screen.findByTestId("onboarding-empty");
+    expect(empty.querySelector("svg[viewBox='0 0 20 20']")).toBeTruthy();
+    expect(screen.queryByText("添加项目以继续。")).toBeNull();
+    expect(screen.queryByTestId("onboarding-continue")).toBeNull();
+    expect(screen.getByRole("main").contains(empty)).toBe(true);
     fireEvent.click(screen.getByTestId("onboarding-add-project"));
     expect(screen.getByRole("menuitem", { name: "新建空白项目" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "使用现有文件夹" })).toBeTruthy();
@@ -139,6 +144,42 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     const post = mocks.fetch.mock.calls.find(([, init]) => init?.method === "POST");
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({ name: "New project", source_folders: [], appearance: null });
     expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes on Escape and outside pointer, and never opens a second picker on cancel", async () => {
+    const complete = renderOnboarding();
+    await screen.findByTestId("onboarding-empty");
+    const trigger = screen.getByTestId("onboarding-add-project");
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const first = await screen.findByRole("menuitem", { name: "新建空白项目" });
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByTestId("onboarding-use-existing-folder"));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(trigger);
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByTestId("onboarding-use-existing-folder"));
+    await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
+    expect(mocks.pickDirectory).toHaveBeenCalledOnce();
+    expect(mocks.fallbackPicker).not.toHaveBeenCalled();
+    expect(mocks.trustDialog).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it("retries activation without creating a duplicate project", async () => {
+    mocks.activate.mockResolvedValueOnce(null);
+    const complete = renderOnboarding();
+    await screen.findByTestId("onboarding-empty");
+    fireEvent.click(screen.getByTestId("onboarding-skip"));
+    await screen.findByTestId("onboarding-skip-error");
+    fireEvent.click(screen.getByTestId("onboarding-skip"));
+    await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+    expect(mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    expect(mocks.activate).toHaveBeenCalledTimes(2);
   });
 
   it("starts from scratch from the Add project menu like Codex skipOnboarding", async () => {
@@ -158,7 +199,7 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     fireEvent.click(screen.getByTestId("onboarding-use-existing-folder"));
     await waitFor(() => expect(mocks.activate).toHaveBeenCalledWith("/picked/folder", "cowork"));
     expect(mocks.trustDialog).toHaveBeenCalledWith({ folderPath: "/picked/folder" });
-    expect(mocks.trustWorkspace).toHaveBeenCalledWith("/picked/folder", { consent: true });
+    expect(mocks.trustWorkspace).toHaveBeenCalledExactlyOnceWith("/picked/folder", { consent: true });
     const post = mocks.fetch.mock.calls.find(([, init]) => init?.method === "POST");
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({
       name: "folder",

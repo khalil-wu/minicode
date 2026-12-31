@@ -272,6 +272,21 @@ const AppContent = () => {
     liveArtifactsOpen, agentEditorOpen && agentEditorEnabled, projectEditTarget,
   ].join(":");
 
+  // SelectWorkspacePage owns the viewport. Avoid rendering a second,
+  // interactive composer underneath it, including while loading its chunk.
+  if (standaloneRoute?.kind === "onboarding" && !standaloneSpotlight) {
+    return (
+      <>
+        <ChunkErrorBoundary resetKey={`onboarding:${standaloneRoute.step}`}>
+          <Suspense fallback={<RouteLoading label={isEn ? "Loading onboarding" : "正在加载启动引导"} />}>
+            <OnboardingRoutes initialStep={standaloneRoute.step} onComplete={completeOnboarding} />
+          </Suspense>
+        </ChunkErrorBoundary>
+        <ToastContainer placement="top" />
+      </>
+    );
+  }
+
   if (standaloneSpotlight) {
     return (
       <>
@@ -384,13 +399,6 @@ const AppContent = () => {
         <ChunkErrorBoundary resetKey="global-dictation">
           <Suspense fallback={<RouteLoading label={isEn ? "Loading global dictation" : "正在加载全局听写"} />}>
             <GlobalDictationPage onClose={closeStandaloneRoute} />
-          </Suspense>
-        </ChunkErrorBoundary>
-      )}
-      {standaloneRoute?.kind === "onboarding" && (
-        <ChunkErrorBoundary resetKey={`onboarding:${standaloneRoute.step}`}>
-          <Suspense fallback={<RouteLoading label={isEn ? "Loading onboarding" : "正在加载启动引导"} />}>
-            <OnboardingRoutes initialStep={standaloneRoute.step} onComplete={completeOnboarding} />
           </Suspense>
         </ChunkErrorBoundary>
       )}

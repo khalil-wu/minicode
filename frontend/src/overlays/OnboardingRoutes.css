@@ -1,0 +1,251 @@
+/* Codex desktop 49173, SelectWorkspacePage and fNyK. */
+.onboarding-route-page {
+  --onboarding-ink: #fff;
+  --onboarding-solid: #ededed;
+  --onboarding-hover: #dfdfdf;
+  --onboarding-bg: #000;
+  --onboarding-description: color-mix(in oklab, var(--onboarding-ink) 50%, transparent);
+  --onboarding-line: color-mix(in oklab, var(--onboarding-ink) 8%, transparent);
+  position: fixed;
+  inset: 0;
+  background: var(--onboarding-bg);
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 24px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+[data-theme="light"] .onboarding-route-page {
+  --onboarding-ink: var(--text-primary);
+  --onboarding-solid: var(--text-primary);
+  --onboarding-hover: #303030;
+  --onboarding-bg: #f9f9f9;
+}
+
+.onboarding-toolbar {
+  height: 36px;
+  -webkit-app-region: drag;
+}
+
+.onboarding-viewport {
+  position: absolute;
+  inset: 36px 0 0;
+  display: flex;
+  overflow: auto;
+  padding: 8px 24px 32px;
+}
+
+[data-platform="windows"] .onboarding-toolbar { display: none; }
+[data-platform="windows"] .onboarding-viewport { top: 0; padding-top: 32px; }
+
+.onboarding-content,
+.onboarding-content header,
+.onboarding-controls,
+.onboarding-actions,
+.onboarding-skip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  width: 100%;
+}
+
+.onboarding-content {
+  margin: auto;
+  max-width: 330px;
+  text-align: center;
+}
+
+.onboarding-content h1 {
+  margin: 0;
+  font-size: 24px;
+  line-height: 36px;
+  font-weight: 600;
+}
+
+.onboarding-content header p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--onboarding-description);
+}
+
+.onboarding-controls { gap: 16px; }
+.onboarding-actions { gap: 12px; }
+.onboarding-skip { gap: 8px; }
+.onboarding-content [role="alert"] { color: var(--state-danger); font-size: 12px; line-height: 17px; }
+.onboarding-project-actions {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 16px;
+  align-items: center;
+  width: 100%;
+}
+
+.onboarding-add-menu { position: relative; min-width: 0; }
+
+.onboarding-content button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  padding: 8px 20px;
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--onboarding-description);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+}
+
+.onboarding-content .onboarding-outline {
+  border-color: var(--onboarding-line);
+  color: var(--text-primary);
+}
+
+.onboarding-content button:enabled:hover,
+.onboarding-add-dropdown button:focus-visible {
+  color: var(--text-primary);
+  background: color-mix(in oklab, var(--onboarding-ink) 5%, transparent);
+}
+
+.onboarding-content button.onboarding-primary {
+  color: var(--surface-base);
+  border-color: var(--onboarding-line);
+  background: var(--onboarding-solid);
+}
+
+.onboarding-content button.onboarding-primary:enabled:hover {
+  color: var(--surface-base);
+  background: var(--onboarding-hover);
+}
+
+.onboarding-content .onboarding-first-project {
+  padding: 10px 8px;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.onboarding-content button:disabled { opacity: .4; }
+
+.onboarding-add-dropdown {
+  position: absolute;
+  inset-inline-start: 1px;
+  top: calc(100% + 5px);
+  z-index: 1;
+  width: min(220px, calc(100vw - 48px));
+  padding: 4px;
+  border-radius: 16px;
+  background: color-mix(in oklab, var(--surface-base) 90%, transparent);
+  backdrop-filter: blur(8px);
+  outline: none;
+  box-shadow: 0 0 0 .5px var(--onboarding-line), 0 8px 16px -4px rgb(0 0 0 / 12%);
+}
+
+.onboarding-add-dropdown button {
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: calc(12px * 20 / 14);
+  font-weight: 400;
+  color: var(--text-primary);
+  border: 0;
+  border-radius: 12px;
+}
+
+.onboarding-add-dropdown svg { opacity: .75; }
+.onboarding-add-dropdown button:is(:hover, :focus) svg { opacity: 1; }
+
+.onboarding-loading,
+.onboarding-project-list {
+  width: 100%;
+  display: flex;
+  border: 1px solid var(--onboarding-line);
+  border-radius: 16px;
+}
+
+.onboarding-loading {
+  padding: 24px 20px;
+  gap: 8px;
+  justify-content: center;
+  align-items: center;
+  font-size: 12px;
+  color: var(--onboarding-description);
+}
+
+.onboarding-project-list {
+  flex-direction: column;
+  padding: 16px 20px;
+  height: 240px;
+  overflow-y: auto;
+}
+
+.onboarding-project-list[aria-busy="true"] { opacity: .5; }
+.onboarding-project-list label {
+  display: flex;
+  align-items: flex-start;
+  min-height: 24px;
+  gap: 8px;
+  text-align: start;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.onboarding-project-list label span,
+.onboarding-project-list small {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.onboarding-project-list small {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+
+.onboarding-project-list input[type="checkbox"] {
+  appearance: none;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  margin: .3rem 0 0;
+  box-shadow: 0 1px 2px -1px rgb(0 0 0 / 8%);
+  background: transparent;
+  border: 1px solid color-mix(in oklab, var(--onboarding-ink) 12%, transparent);
+}
+
+.onboarding-project-list input[type="checkbox"]:is(:checked, :indeterminate) {
+  background: var(--onboarding-solid);
+}
+
+.onboarding-project-list input:checked::after,
+.onboarding-project-list input:indeterminate::after {
+  content: "";
+  display: block;
+  margin: 2px auto;
+  width: 6px;
+  height: 10px;
+  border: solid var(--surface-base);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+.onboarding-project-list input:indeterminate::after {
+  width: 10px;
+  height: 0;
+  margin-top: 7px;
+  transform: none;
+}
