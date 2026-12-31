@@ -2607,48 +2607,91 @@ class ConversationRepository:
             recent, projects = thread_orders(conversations, state)
             return {"sidebar_order": {**state, "recent_thread_ids": recent, "project_thread_orders": projects}}
 
-    def set_sidebar_sort_mode(self, mode: str, project_seeds: dict[str, list[str]]) -> None:
-        from backend.conversations.sidebar_order import normalize_sidebar_order, project_key, thread_orders
+    def _seed_project_thread_orders(self, state: dict[str, Any], project_seeds: dict[str, list[str]]) -> dict[str, Any]:
+        from backend.conversations.sidebar_order import project_key, thread_orders
 
+        summaries = self._list_conversations_unlocked()
+        by_id = {item.id: item for item in summaries if item.conversation_type == "main"}
+        orders = dict(state["project_thread_orders"])
+        recent, projects = thread_orders(summaries, state)
+        for raw_project, identifiers in project_seeds.items():
+            key = project_key(raw_project)
+            members = set(projects.get(key, [])) if key else {
+                item.id for item in by_id.values()
+                if not (item.project_id if item.project_id is not None else item.worktree_path or item.workspace_root)
+            }
+            if len(set(identifiers)) != len(identifiers) or any(
+                identifier not in by_id or identifier not in members for identifier in identifiers
+            ):
+                raise ValueError("The project chats changed before manual sorting was selected")
+            # Source qoo -> Joo/sAr seeds visible projects once and
+            # restores an existing manual order on later mode changes.
+            if key not in orders:
+                orders[key] = identifiers
+        return {**state, "recent_thread_ids": recent, "project_thread_orders": orders}
+
+    def set_sidebar_sort_mode(self, mode: str, project_seeds: dict[str, list[str]]) -> None:
+        """Legacy single-mode setter: sets chat and project sorting together."""
+        from backend.conversations.sidebar_order import SORT_MODES, normalize_sidebar_order
+
+        if mode not in SORT_MODES:
+            raise ValueError("Sidebar sort mode must be manual or updated_at")
+        with self._store_lock():
+            raw = self._read_sidebar_order(normalize=False)
+            state = normalize_sidebar_order(raw)
+            # A retired legacy sort_mode is rewritten by the next explicit choice.
+            if raw.get("sort_mode") in SORT_MODES and state["chat_sort_mode"] == mode and state["project_sort_mode"] == mode:
+                return
+            if mode == "manual":
+                state = self._seed_project_thread_orders(state, project_seeds)
+            self._write_sidebar_order({**state, "sort_mode": mode, "chat_sort_mode": mode, "project_sort_mode": mode})
+
+    def set_sidebar_chat_sort_mode(self, mode: str) -> None:
+        """Chat sorting (Recents / chat lists) independent from project sorting."""
         if mode not in {"manual", "updated_at"}:
             raise ValueError("Sidebar sort mode must be manual or updated_at")
         with self._store_lock():
-            state = self._read_sidebar_order(normalize=False)
-            if state.get("sort_mode") == mode:
+            state = self._read_sidebar_order()
+            if state["chat_sort_mode"] == mode:
                 return
-            state = normalize_sidebar_order(state)
-            summaries = self._list_conversations_unlocked()
-            by_id = {item.id: item for item in summaries if item.conversation_type == "main"}
-            orders = dict(state["project_thread_orders"])
+            self._write_sidebar_order({**state, "sort_mode": mode, "chat_sort_mode": mode})
+
+    def set_sidebar_project_sort_mode(self, mode: str, project_seeds: dict[str, list[str]]) -> None:
+        """Project sorting (projects and chats inside projects) independent from Recents."""
+        if mode not in {"manual", "updated_at"}:
+            raise ValueError("Sidebar sort mode must be manual or updated_at")
+        with self._store_lock():
+            state = self._read_sidebar_order()
+            if state["project_sort_mode"] == mode:
+                return
             if mode == "manual":
-                recent, projects = thread_orders(summaries, state)
-                for raw_project, identifiers in project_seeds.items():
-                    key = project_key(raw_project)
-                    members = set(projects.get(key, [])) if key else {
-                        item.id for item in by_id.values()
-                        if not (item.project_id if item.project_id is not None else item.worktree_path or item.workspace_root)
-                    }
-                    if len(set(identifiers)) != len(identifiers) or any(
-                        identifier not in by_id or identifier not in members for identifier in identifiers
-                    ):
-                        raise ValueError("The project chats changed before manual sorting was selected")
-                    # Source qoo -> Joo/sAr seeds visible projects once and
-                    # restores an existing manual order on later mode changes.
-                    if key not in orders:
-                        orders[key] = identifiers
-                state = {**state, "recent_thread_ids": recent, "project_thread_orders": orders}
-            self._write_sidebar_order({**state, "sort_mode": mode})
+                state = self._seed_project_thread_orders(state, project_seeds)
+            self._write_sidebar_order({**state, "project_sort_mode": mode})
+
+    def set_section_sort_mode(self, section_id: str, mode: str) -> None:
+        """Per-custom-section sorting, mirroring 509236 bQS8's per-section preference."""
+        if mode not in {"manual", "updated_at"}:
+            raise ValueError("Sidebar sort mode must be manual or updated_at")
+        key = section_id.strip()
+        if not key:
+            raise ValueError("section_id is required")
+        with self._store_lock():
+            state = self._read_sidebar_order()
+            if state["section_sort_modes"].get(key, "manual") == mode:
+                return
+            self._write_sidebar_order({**state, "section_sort_modes": {**state["section_sort_modes"], key: mode}})
 
     def reorder_sidebar_threads(self, project_id: str | None, moved_id: str, before_id: str | None, visible_ids: list[str]) -> None:
         from backend.conversations.sidebar_order import project_key, replace_visible_slots, thread_orders
 
         with self._store_lock():
             state = self._read_sidebar_order()
-            if state["sort_mode"] != "manual":
+            key = project_key(project_id) if project_id is not None else None
+            mode = state["project_sort_mode"] if key is not None else state["chat_sort_mode"]
+            if mode != "manual":
                 raise ValueError("Select manual sidebar sorting before reordering chats")
             summaries = self._list_conversations_unlocked()
             recent, projects = thread_orders(summaries, state)
-            key = project_key(project_id) if project_id is not None else None
             project_members = set(projects.get(key, []))
             eligible = {item.id for item in summaries if item.conversation_type == "main" and not item.archived and not item.pinned
                         and (key is None or item.id in project_members)}
@@ -2691,20 +2734,26 @@ class ConversationRepository:
         # sort/reorder paths do.
         with self._store_lock():
             state = self._read_sidebar_order()
-            if state["sort_mode"] != "manual":
+            manual_project = state["project_sort_mode"] == "manual"
+            manual_recent = recent and state["chat_sort_mode"] == "manual"
+            if not manual_project and not manual_recent:
                 return
             membership = project_membership()
             key = membership(record.project_id, record.worktree_path or record.workspace_root)
             # Changing folders within one named project keeps the same slot.
             if previous_root is not None and membership(None, previous_root) == key:
                 return
-            if key:
+            changed = False
+            if key and manual_project:
                 identifiers = state["project_thread_orders"].get(key, [])
                 state = {**state, "project_thread_orders": {**state["project_thread_orders"],
                     key: [record.id, *[identifier for identifier in identifiers if identifier != record.id]]}}
-            if recent:
+                changed = True
+            if manual_recent:
                 state = {**state, "recent_thread_ids": [record.id, *[identifier for identifier in state["recent_thread_ids"] if identifier != record.id]]}
-            self._write_sidebar_order(state, advance_inventory=False)
+                changed = True
+            if changed:
+                self._write_sidebar_order(state, advance_inventory=False)
 
     def set_conversation_read_state(self, conversation_id: str, has_unread_turn: bool,
                                     *, expected_revision: str) -> ConversationSummary | None:

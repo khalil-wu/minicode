@@ -274,16 +274,30 @@ async def handle_sort_mode(session, data: dict[str, Any]) -> bool:
     command = "sidebar.sort.set"
     try:
         mode = _require_non_empty_str(data, "mode")
-        if data.get("scope") == "pinned":
+        scope = data.get("scope")
+        if scope == "pinned":
             if "project_thread_seeds" in data:
                 raise ValueError("Pinned sorting does not accept project_thread_seeds")
             await to_thread_cancel_safe(session.conversation_repo.set_pinned_sort_mode, mode)
-        else:
-            if "scope" in data:
-                raise ValueError("Unknown sidebar sort scope")
+        elif scope == "projects":
+            if "project_thread_seeds" not in data:
+                raise ValueError("project_thread_seeds is required")
+            await to_thread_cancel_safe(session.conversation_repo.set_sidebar_project_sort_mode, mode, data["project_thread_seeds"])
+        elif scope == "chats":
+            if "project_thread_seeds" in data:
+                raise ValueError("Chat sorting does not accept project_thread_seeds")
+            await to_thread_cancel_safe(session.conversation_repo.set_sidebar_chat_sort_mode, mode)
+        elif scope == "section":
+            if "project_thread_seeds" in data:
+                raise ValueError("Section sorting does not accept project_thread_seeds")
+            section_id = _require_non_empty_str(data, "section_id")
+            await to_thread_cancel_safe(session.conversation_repo.set_section_sort_mode, section_id, mode)
+        elif scope is None:
             if "project_thread_seeds" not in data:
                 raise ValueError("project_thread_seeds is required")
             await to_thread_cancel_safe(session.conversation_repo.set_sidebar_sort_mode, mode, data["project_thread_seeds"])
+        else:
+            raise ValueError("Unknown sidebar sort scope")
     except ValueError as error:
         await emit_command_error(session, command, error)
         return True

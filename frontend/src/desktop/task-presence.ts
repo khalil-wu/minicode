@@ -52,7 +52,8 @@ export function buildTaskPresenceSnapshot(state: AppStore): DesktopTaskPresence 
       : (pins.get(left.id) ?? pins.size) - (pins.get(right.id) ?? pins.size)
         || (left.pinnedAt ?? "").localeCompare(right.pinnedAt ?? ""));
   const unpinned = conversations.filter(conversation => !conversation.pinned).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-  const recent = state.sidebarOrder?.sort_mode === "manual"
+  const chatSortMode = state.sidebarOrder?.chat_sort_mode ?? state.sidebarOrder?.sort_mode;
+  const recent = chatSortMode === "manual" && state.sidebarOrder
     ? orderSidebarItems(unpinned, state.sidebarOrder.recent_thread_ids, conversation => conversation.id) : unpinned;
   const ordered = [...pinned, ...recent];
   const thread = (conversation: AppStore["conversations"][number]) => {

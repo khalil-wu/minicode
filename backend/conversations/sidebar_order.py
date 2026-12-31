@@ -8,17 +8,38 @@ from typing import Any
 from backend.atomic_io import canonical_file_path_key
 
 
+SORT_MODES = frozenset({"manual", "updated_at"})
+RETIRED_SORT_MODES = frozenset({None, "created_at", "priority"})
+
+
 def empty_sidebar_order() -> dict[str, Any]:
-    return {"revision": 0, "sort_mode": "updated_at", "project_order": [],
+    return {"revision": 0, "sort_mode": "updated_at",
+            "chat_sort_mode": "updated_at", "project_sort_mode": "updated_at",
+            "section_sort_modes": {}, "project_order": [],
             "project_thread_orders": {}, "recent_thread_ids": []}
+
+
+def _normalized_mode(value: Any, fallback: str) -> str:
+    return value if value in SORT_MODES else fallback
 
 
 def normalize_sidebar_order(saved: dict[str, Any]) -> dict[str, Any]:
     # Native pSzu.$6 retires these legacy modes on read. MiniCode's manual
     # occurrence schema already has valid saved slots; keep them and revision.
-    if saved.get("sort_mode") in {None, "created_at", "priority"}:
-        return {**saved, "sort_mode": "updated_at"}
-    return saved
+    # Older files stored one sort_mode for chats and projects; it seeds both
+    # new preferences until an explicit per-scope choice is written.
+    legacy = saved.get("sort_mode")
+    legacy_mode = legacy if legacy in SORT_MODES else "updated_at"
+    chat = _normalized_mode(saved.get("chat_sort_mode"), legacy_mode) if "chat_sort_mode" in saved else legacy_mode
+    project = _normalized_mode(saved.get("project_sort_mode"), legacy_mode) if "project_sort_mode" in saved else legacy_mode
+    sections: dict[str, str] = {}
+    raw_sections = saved.get("section_sort_modes")
+    if isinstance(raw_sections, dict):
+        for key, mode in raw_sections.items():
+            if isinstance(key, str) and key and mode in SORT_MODES:
+                sections[key] = mode
+    return {**saved, "sort_mode": chat, "chat_sort_mode": chat,
+            "project_sort_mode": project, "section_sort_modes": sections}
 
 
 def project_key(project_id: str) -> str:

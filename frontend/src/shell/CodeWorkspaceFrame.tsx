@@ -11,7 +11,7 @@ import { PanelVisibilityContext } from "./panel-visibility";
 import { SafeBoundary } from "./ChunkErrorBoundary";
 import { ChatErrorFallback } from "../components/ChatErrorFallback";
 import { useSpotlightStore } from "../overlays/spotlight-store";
-import { selectWorkbenchAppMode } from "./SidebarLeft";
+import { selectWorkbenchAppMode } from "./workbench-mode-switch";
 import { useI18n } from "../i18n";
 import { CodeSourceThemeContext, codeSourceThemeStyle } from "./code-source-theme";
 import { constrainCodeChatWidth, layoutNativeSourceSplit } from "./source-workbench-geometry";

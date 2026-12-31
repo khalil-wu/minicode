@@ -320,9 +320,15 @@ export interface ConversationRecordPayload extends ConversationSummaryPayload {
   context_snapshot?: Record<string, unknown>;
 }
 
+export type SidebarSortMode = "manual" | "updated_at";
+
 export interface SidebarOrderPayload {
   revision: number;
-  sort_mode: "manual" | "updated_at";
+  /** Legacy mirrored chat sort mode; new servers also emit chat_sort_mode. */
+  sort_mode: SidebarSortMode;
+  chat_sort_mode?: SidebarSortMode;
+  project_sort_mode?: SidebarSortMode;
+  section_sort_modes?: Record<string, SidebarSortMode>;
   project_order: string[];
   project_thread_orders: Record<string, string[]>;
   recent_thread_ids: string[];
@@ -713,8 +719,11 @@ export type SidebarSortSetCommand = {
   type: "sidebar.sort.set";
   mode: "manual" | "updated_at";
 } & (
-  | { scope: "pinned"; project_thread_seeds?: never }
-  | { scope?: never; project_thread_seeds: Record<string, string[]> }
+  | { scope: "pinned"; project_thread_seeds?: never; section_id?: never }
+  | { scope: "projects"; project_thread_seeds: Record<string, string[]>; section_id?: never }
+  | { scope: "chats"; project_thread_seeds?: never; section_id?: never }
+  | { scope: "section"; section_id: string; project_thread_seeds?: never }
+  | { scope?: never; project_thread_seeds: Record<string, string[]>; section_id?: never }
 );
 
 export interface SidebarProjectReorderCommand {

@@ -8,6 +8,7 @@ import { openSettings } from "../lib/settings-navigation";
 import { openAutomations } from "../lib/automations-navigation";
 import { requestPullRequestCreate, requestPullRequestSelection } from "../lib/changes-panel";
 import { openWorkspaceGitView } from "../shell/code-sidebar-store";
+import { selectWorkbenchAppMode } from "../shell/workbench-mode-switch";
 import { canUpdateThreadReadState, setThreadReadState } from "../chat/thread-read-state";
 import { hasNativeLocalThreadReadState } from "../desktop/native-thread-read-state";
 import { createElement, type ChangeEvent } from "react";
@@ -358,9 +359,9 @@ export function runExtendedShortcutAction(
     });
     return true;
   }
-  if (action === "switchToMode1") { s.setAppMode("cowork"); return true; }
-  if (action === "switchToMode2") { s.setAppMode("code"); return true; }
-  if (action === "switchToMode3") { s.setAppMode("chat"); return true; }
+  if (action === "switchToMode1") { selectWorkbenchAppMode("cowork"); return true; }
+  if (action === "switchToMode2") { selectWorkbenchAppMode("code"); return true; }
+  if (action === "switchToMode3") { selectWorkbenchAppMode("chat"); return true; }
   const envMatch = action.match(/^environmentAction([1-9])$/);
   if (envMatch) {
     const slot = Number(envMatch[1]);

@@ -319,7 +319,9 @@ def test_source_legacy_modes_page_by_last_update_without_overwriting_saved_occur
     repo, records = directory_case
     repo.set_sidebar_sort_mode("manual", {})
     saved = repo._read_sidebar_order()
-    repo._sidebar_order_path.write_text(json.dumps({**saved, "sort_mode": legacy_mode}), encoding="utf-8")
+    legacy_saved = {key: value for key, value in saved.items()
+                    if key not in ("chat_sort_mode", "project_sort_mode", "section_sort_modes")}
+    repo._sidebar_order_path.write_text(json.dumps({**legacy_saved, "sort_mode": legacy_mode}), encoding="utf-8")
     original = repo._sidebar_order_path.read_bytes()
     repo.rename_conversation(records[0].id, "Oldest creation with newest activity")
     cold = ConversationRepository(repo.storage_root)

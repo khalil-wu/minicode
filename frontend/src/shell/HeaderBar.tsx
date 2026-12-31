@@ -36,7 +36,7 @@ import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useArchivedPreviewStore } from "../chat/archived-preview-store";
 import { useWorkbenchStatusStore } from "./workbench-status-store";
 import { isCodeWorkbenchPage, useCodeWorkbenchPage } from "./workbench-page";
-import { selectWorkbenchAppMode } from "./SidebarLeft";
+import { selectWorkbenchAppMode } from "./workbench-mode-switch";
 import { SidebarModeMenu, useSidebarModeMenu } from "./SidebarModeMenu";
 import {
   SourceNavigationButton, SourceNavigationChevronLeft, SourceNavigationChevronRight, SourceNavigationNewChat, SourceNavigationSidebar,

@@ -43,6 +43,8 @@ import { SidebarThreadDragPreview } from "./SidebarDragOverlay";
 import { SidebarThreadSelection, useSidebarThreadSelection } from "./sidebar-thread-drag";
 import { SourceNavigationAddProject } from "../components/SourceNavigationButton";
 import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
+import { SidebarProjectHoverCard } from "./SidebarSecondaryOverlays";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { SidebarSortMenu, type SidebarOrganizeMode, type SidebarSortContext, type SidebarSortMode } from "./SidebarSortMenu";
 import { orderSidebarItems } from "./sidebar-order";
 import {
@@ -54,7 +56,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { safeJsonParse } from "../lib/safe-parse";
 import { ProjectContextMenu } from "../workspace/ProjectContextMenu";
 import { projectSectionPlacement, restoreProjectPlacement } from "../lib/project-pin";
-import { projectExecutionRoot, projectOwnsWorkspace, selectedWorkspaceProject } from "../lib/project-registry";
+import { projectExecutionRoot, projectOwnsConversation, projectOwnsWorkspace, projectWorkspaceRoots, selectedWorkspaceProject } from "../lib/project-registry";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { fromMarkdown, markdownNodeText } from "../lib/markdown";
 import { setConversationArchived } from "../chat/archive-conversation";
@@ -162,6 +164,35 @@ function readShowProjectChatsInRecents(): boolean {
   catch { return true; }
 }
 
+// 509236 O9OD.j / C / P: local Recents display preferences.
+const SHOW_SCHEDULED_RUNS_STORAGE_KEY = "sidebar-show-scheduled-runs";
+const RECENTS_VISIBLE_SECTIONS_STORAGE_KEY = "sidebar-visible-recents-sections";
+interface RecentsVisibleSections {
+  pinned: boolean;
+  projects: boolean;
+  hiddenSections: string[];
+}
+function readShowScheduledRuns(): boolean {
+  try { return localStorage.getItem(SHOW_SCHEDULED_RUNS_STORAGE_KEY) !== "false"; }
+  catch { return true; }
+}
+function readRecentsVisibleSections(): RecentsVisibleSections {
+  try {
+    const parsed = safeJsonParse<unknown>(localStorage.getItem(RECENTS_VISIBLE_SECTIONS_STORAGE_KEY) || "", {});
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const raw = parsed as { pinned?: unknown; projects?: unknown; hiddenSections?: unknown };
+      return {
+        pinned: raw.pinned !== false,
+        projects: raw.projects !== false,
+        hiddenSections: Array.isArray(raw.hiddenSections)
+          ? raw.hiddenSections.filter((id): id is string => typeof id === "string")
+          : [],
+      };
+    }
+  } catch { /* Keep defaults when storage is unavailable. */ }
+  return { pinned: true, projects: true, hiddenSections: [] };
+}
+
 interface RemoteHostAppearance {
   label?: string;
   color?: string;
@@ -196,6 +227,10 @@ function resolveConversationHostKey(conversation: ConversationMeta): { hostKey: 
   return { hostKey: "local", defaultLabel: "Local", isRemote: false };
 }
 
+const PROJECT_HOVER_OPEN_DELAY_MS = 350;
+const PROJECT_HOVER_CLOSE_DELAY_MS = 150;
+const PROJECT_HOVER_CARD_WIDTH = 320;
+const PROJECT_HOVER_CARD_MARGIN = 8;
 const CONVERSATION_UI_STATE_KEY = "minicode.sidebar.conversations.state";
 const CONVERSATION_UI_PERSIST_DELAY_MS = 140;
 
@@ -515,8 +550,19 @@ export const ConversationsTab = memo(function ConversationsTab({
   // SQLite preview rows have no sort preference until the first inventory arrives.
   const awaitingInventory = useAppStore(s => !s.conversationInventoryInstanceId && s.conversationInventoryRevision === 0);
   const sidebarOrder = useAppStore((s) => s.sidebarOrder);
-  const [pendingSortMode, setPendingSortMode] = useState<{ mode: SidebarSortMode } | null>(null);
-  const sidebarSortMode: SidebarSortMode = pendingSortMode?.mode ?? sidebarOrder?.sort_mode ?? "updated_at";
+  const [pendingSortMode, setPendingSortMode] = useState<{ scope: "projects" | "chats"; mode: SidebarSortMode } | null>(null);
+  const [pendingSectionSort, setPendingSectionSort] = useState<{ sectionId: string; mode: SidebarSortMode } | null>(null);
+  // 509236 flat-project-sidebar-preferences-v1 keeps chatSortMode and
+  // projectSortMode independently; older snapshots only carry sort_mode.
+  const legacySidebarSortMode: SidebarSortMode = sidebarOrder?.sort_mode ?? "updated_at";
+  const chatSortMode: SidebarSortMode = pendingSortMode?.scope === "chats" ? pendingSortMode.mode
+    : sidebarOrder?.chat_sort_mode ?? legacySidebarSortMode;
+  const projectSortMode: SidebarSortMode = pendingSortMode?.scope === "projects" ? pendingSortMode.mode
+    : sidebarOrder?.project_sort_mode ?? legacySidebarSortMode;
+  const sectionSortModeFor = useCallback((sectionId: string): SidebarSortMode => (
+    pendingSectionSort?.sectionId === sectionId ? pendingSectionSort.mode
+      : sidebarOrder?.section_sort_modes?.[sectionId] ?? "manual"
+  ), [pendingSectionSort, sidebarOrder?.section_sort_modes]);
   const [organizeMode, setOrganizeMode] = useState<SidebarOrganizeMode>(() => {
     try {
       const saved = localStorage.getItem("minicode.sidebar.organizeMode");
@@ -537,6 +583,28 @@ export const ConversationsTab = memo(function ConversationsTab({
     setShowProjectChats(next);
     try { localStorage.setItem(SHOW_PROJECT_CHATS_STORAGE_KEY, String(next)); }
     catch { /* Keep the in-memory preference if storage is unavailable. */ }
+  };
+  const [showScheduledRuns, setShowScheduledRuns] = useState(readShowScheduledRuns);
+  const toggleScheduledRuns = () => {
+    const next = !showScheduledRuns;
+    setShowScheduledRuns(next);
+    try { localStorage.setItem(SHOW_SCHEDULED_RUNS_STORAGE_KEY, String(next)); }
+    catch { /* Keep the in-memory preference if storage is unavailable. */ }
+  };
+  const [recentsVisibleSections, setRecentsVisibleSections] = useState(readRecentsVisibleSections);
+  const persistRecentsVisibleSections = (next: RecentsVisibleSections) => {
+    setRecentsVisibleSections(next);
+    try { localStorage.setItem(RECENTS_VISIBLE_SECTIONS_STORAGE_KEY, JSON.stringify(next)); }
+    catch { /* Keep the in-memory preference if storage is unavailable. */ }
+  };
+  const toggleRecentsSection = (key: "pinned" | "projects") => {
+    persistRecentsVisibleSections({ ...recentsVisibleSections, [key]: !recentsVisibleSections[key] });
+  };
+  const toggleCustomSectionVisible = (sectionId: string) => {
+    const hidden = new Set(recentsVisibleSections.hiddenSections);
+    if (hidden.has(sectionId)) hidden.delete(sectionId);
+    else hidden.add(sectionId);
+    persistRecentsVisibleSections({ ...recentsVisibleSections, hiddenSections: [...hidden] });
   };
   const [remoteHostAppearances, setRemoteHostAppearances] = useState<Record<string, RemoteHostAppearance>>(readRemoteHostAppearances);
   const [editingRemoteHost, setEditingRemoteHost] = useState<{ hostKey: string; label: string; color: string } | null>(null);
@@ -563,6 +631,10 @@ export const ConversationsTab = memo(function ConversationsTab({
     } catch { /* Storage can be unavailable in hardened renderer contexts. */ }
   }, []);
   const recentWorkspaces = useAppStore((s) => s.recentWorkspaces);
+  const recentWorkspacesStatus = useAppStore((s) => s.recentWorkspacesStatus);
+  const recentWorkspacesError = useAppStore((s) => s.recentWorkspacesError);
+  const connectionPhase = useAppStore((s) => s.connectionPhase);
+  const connectionError = useAppStore((s) => s.connectionError);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const isConnected = useAppStore((s) => s.isConnected);
   const isStreaming = useAppStore((s) => s.isStreaming);
@@ -598,6 +670,16 @@ export const ConversationsTab = memo(function ConversationsTab({
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [selectedRow, setSelectedRow] = useState<{ conversationId: string; rowId: string } | null>(null);
   const [workspaceMenu, setWorkspaceMenu] = useState<{ path: string; x: number; y: number; anchor?: HTMLElement; contextAnchor?: HTMLElement; method?: "keyboard" | "pointer"; focusLast?: boolean } | null>(null);
+  const [projectHoverCard, setProjectHoverCard] = useState<{ projectKey: string; left: number; top: number } | null>(null);
+  const [projectCardRenaming, setProjectCardRenaming] = useState(false);
+  const [projectCardRenameValue, setProjectCardRenameValue] = useState("");
+  const projectHoverCardRef = useRef<HTMLDivElement | null>(null);
+  const projectHoverAnchorRef = useRef<HTMLElement | null>(null);
+  const projectHoverOpenTimerRef = useRef<number | null>(null);
+  const projectHoverCloseTimerRef = useRef<number | null>(null);
+  const projectHoverPointerInsideRef = useRef(false);
+  const projectCardRenamingRef = useRef(false);
+  projectCardRenamingRef.current = projectCardRenaming;
   const { sections: rawSections, mutate: mutateSections } = useSidebarSections();
   const sections = useMemo<SidebarSection[]>(
     () => (Array.isArray(rawSections) ? rawSections : [])
@@ -1009,11 +1091,11 @@ export const ConversationsTab = memo(function ConversationsTab({
     orderSidebarItems(Array.from(allProjectGroups.entries(), ([projectKey, group]) => ({
       projectKey,
       group,
-      conversations: sidebarSortMode === "manual"
+      conversations: projectSortMode === "manual"
         ? orderSidebarItems(orderConversationTree(group.items), sidebarOrder?.project_thread_orders[projectKey] ?? [], item => item.id)
         : orderConversationTree([...group.items].sort(compareConversationsBySortMode)),
     })), sidebarOrder?.project_order ?? [], item => item.projectKey)
-  ), [allProjectGroups, sidebarOrder, sidebarSortMode, compareConversationsBySortMode]);
+  ), [allProjectGroups, sidebarOrder, projectSortMode, compareConversationsBySortMode]);
   const { orderedProjectGroups, pinnedProjectGroups } = useMemo(() => {
     const ordinary: typeof allOrderedProjectGroups = [];
     const pinned: typeof allOrderedProjectGroups = [];
@@ -1046,21 +1128,22 @@ export const ConversationsTab = memo(function ConversationsTab({
     [recentWorkspaces],
   );
   const projectDisplayedThreadIds = useMemo(() => {
-    if (organizeMode !== "project" || showProjectChats) return new Set<string>();
+    if (organizeMode !== "project" || showProjectChats || !recentsVisibleSections.projects) return new Set<string>();
     const ids = new Set<string>();
     for (const group of allProjectGroups.values()) {
       for (const item of group.items) ids.add(item.id);
     }
     return ids;
-  }, [organizeMode, showProjectChats, allProjectGroups]);
+  }, [organizeMode, showProjectChats, recentsVisibleSections.projects, allProjectGroups]);
   const recentCandidates = useMemo(() => filtered
-      .filter(conversation => !conversation.pinned && !sectionByThread.has(conversation.id) && !projectDisplayedThreadIds.has(conversation.id))
+      .filter(conversation => !conversation.pinned && !sectionByThread.has(conversation.id) && !projectDisplayedThreadIds.has(conversation.id)
+        && (showScheduledRuns || conversation.threadSource !== "automation"))
       .sort(compareConversationsBySortMode),
-    [filtered, sectionByThread, projectDisplayedThreadIds, compareConversationsBySortMode]);
-  const recentConversations = useMemo(() => (sidebarSortMode === "manual"
+    [filtered, sectionByThread, projectDisplayedThreadIds, compareConversationsBySortMode, showScheduledRuns]);
+  const recentConversations = useMemo(() => (chatSortMode === "manual"
     ? orderSidebarItems(recentCandidates, sidebarOrder?.recent_thread_ids ?? [], item => item.id) : recentCandidates)
     .slice(0, recentLimit).map((conversation) => ({ ...conversation, treeDepth: 0 })),
-    [recentCandidates, recentLimit, sidebarOrder, sidebarSortMode]);
+    [recentCandidates, recentLimit, sidebarOrder, chatSortMode]);
   // Pe47.tt takes six local days off the start of the activation day, including across DST changes.
   const activityWeekStart = useMemo(() => {
     if (!activityView) return null;
@@ -1711,6 +1794,16 @@ export const ConversationsTab = memo(function ConversationsTab({
     setCollapsedGroups(next);
     scheduleConversationUiStatePersist(next, listRef.current?.scrollTop ?? 0);
   }, [scheduleConversationUiStatePersist]);
+  const setGroupsCollapsed = useCallback((keys: readonly string[], collapsed: boolean) => {
+    const next = new Set(collapsedGroupsRef.current);
+    for (const key of keys) {
+      if (collapsed) next.add(key);
+      else next.delete(key);
+    }
+    collapsedGroupsRef.current = next;
+    setCollapsedGroups(next);
+    scheduleConversationUiStatePersist(next, listRef.current?.scrollTop ?? 0);
+  }, [scheduleConversationUiStatePersist]);
   const toggleProjectExpansion = useCallback((key: string) => {
     setExpandedProjects((current) => {
       const next = new Set(current);
@@ -1760,9 +1853,147 @@ export const ConversationsTab = memo(function ConversationsTab({
     }}><SourceNavigationAddProject aria-hidden="true" /></button>;
   // BwGo.tA keeps the two project actions in the navigation row when projects
   // aren't grouped below it. Keep a single owner for grouping and creation.
+  // 946952 cS project hover card wiring: delayed open, hover-out grace,
+  // keep open while interacting or renaming, close on Escape/scroll/resize.
+  const clearProjectHoverTimers = () => {
+    if (projectHoverOpenTimerRef.current !== null) {
+      window.clearTimeout(projectHoverOpenTimerRef.current);
+      projectHoverOpenTimerRef.current = null;
+    }
+    if (projectHoverCloseTimerRef.current !== null) {
+      window.clearTimeout(projectHoverCloseTimerRef.current);
+      projectHoverCloseTimerRef.current = null;
+    }
+  };
+  const closeProjectHoverCard = () => {
+    clearProjectHoverTimers();
+    projectHoverPointerInsideRef.current = false;
+    projectCardRenamingRef.current = false;
+    setProjectHoverCard(null);
+    setProjectCardRenaming(false);
+  };
+  const computeProjectHoverPosition = (anchor: HTMLElement, measuredWidth?: number, measuredHeight?: number, requireVisible = false) => {
+    const rect = anchor.getBoundingClientRect();
+    const viewportWidth = window.innerWidth || 1280;
+    const viewportHeight = window.innerHeight || 800;
+    if (requireVisible && (rect.bottom <= 0 || rect.top >= viewportHeight || rect.right <= 0 || rect.left >= viewportWidth)) return null;
+    const cardWidth = measuredWidth && measuredWidth > 0
+      ? Math.min(measuredWidth, Math.max(200, viewportWidth - PROJECT_HOVER_CARD_MARGIN * 2))
+      : Math.min(PROJECT_HOVER_CARD_WIDTH, Math.max(200, viewportWidth - PROJECT_HOVER_CARD_MARGIN * 2));
+    const cardHeight = measuredHeight && measuredHeight > 0 ? measuredHeight : 200;
+    const preferRight = rect.right + PROJECT_HOVER_CARD_MARGIN;
+    const rawLeft = preferRight + cardWidth <= viewportWidth - PROJECT_HOVER_CARD_MARGIN
+      ? preferRight
+      : rect.left - cardWidth - PROJECT_HOVER_CARD_MARGIN;
+    const left = Math.max(PROJECT_HOVER_CARD_MARGIN, Math.min(rawLeft, viewportWidth - cardWidth - PROJECT_HOVER_CARD_MARGIN));
+    const top = Math.max(PROJECT_HOVER_CARD_MARGIN, Math.min(rect.top - 4, viewportHeight - cardHeight - PROJECT_HOVER_CARD_MARGIN));
+    return { left, top };
+  };
+  const scheduleProjectHoverOpen = (projectKey: string, anchor: HTMLElement) => {
+    if (workspaceMenu || menuFor || projectCardRenamingRef.current) return;
+    projectHoverPointerInsideRef.current = true;
+    projectHoverAnchorRef.current = anchor;
+    if (projectHoverCloseTimerRef.current !== null) {
+      window.clearTimeout(projectHoverCloseTimerRef.current);
+      projectHoverCloseTimerRef.current = null;
+    }
+    if (projectHoverCard?.projectKey === projectKey) return;
+    if (projectHoverOpenTimerRef.current !== null) window.clearTimeout(projectHoverOpenTimerRef.current);
+    projectHoverOpenTimerRef.current = window.setTimeout(() => {
+      projectHoverOpenTimerRef.current = null;
+      if (!projectHoverPointerInsideRef.current) return;
+      const node = projectHoverAnchorRef.current;
+      if (!node || !node.isConnected) return;
+      const position = computeProjectHoverPosition(node);
+      if (position) setProjectHoverCard({ projectKey, ...position });
+    }, PROJECT_HOVER_OPEN_DELAY_MS);
+  };
+  const scheduleProjectHoverClose = () => {
+    projectHoverPointerInsideRef.current = false;
+    if (projectHoverOpenTimerRef.current !== null) {
+      window.clearTimeout(projectHoverOpenTimerRef.current);
+      projectHoverOpenTimerRef.current = null;
+    }
+    if (projectCardRenamingRef.current) return;
+    if (projectHoverCloseTimerRef.current !== null) window.clearTimeout(projectHoverCloseTimerRef.current);
+    projectHoverCloseTimerRef.current = window.setTimeout(() => {
+      projectHoverCloseTimerRef.current = null;
+      if (!projectCardRenamingRef.current && !projectHoverPointerInsideRef.current) {
+        setProjectHoverCard(null);
+      }
+    }, PROJECT_HOVER_CLOSE_DELAY_MS);
+  };
+  const keepProjectHoverOpen = () => {
+    projectHoverPointerInsideRef.current = true;
+    if (projectHoverCloseTimerRef.current !== null) {
+      window.clearTimeout(projectHoverCloseTimerRef.current);
+      projectHoverCloseTimerRef.current = null;
+    }
+  };
+  useEffect(() => () => clearProjectHoverTimers(), []);
+  useEffect(() => {
+    if (workspaceMenu || menuFor) closeProjectHoverCard();
+  }, [workspaceMenu, menuFor]);
+  useLayoutEffect(() => {
+    if (!projectHoverCard) return;
+    const anchor = projectHoverAnchorRef.current;
+    const card = projectHoverCardRef.current;
+    if (!anchor || !card) return;
+    const rect = card.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) return;
+    const clamped = computeProjectHoverPosition(anchor, rect.width, rect.height);
+    if (!clamped) return;
+    setProjectHoverCard(current => current && Math.abs(current.left - clamped.left) < 0.5 && Math.abs(current.top - clamped.top) < 0.5
+      ? current : { ...current!, ...clamped });
+  }, [projectHoverCard]);
+  useEffect(() => {
+    if (!projectHoverCard) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event) || projectCardRenamingRef.current) return;
+      closeProjectHoverCard();
+    };
+    const onViewportChange = (event: Event) => {
+      if (event.type === "scroll" && event.target instanceof Node && projectHoverCardRef.current?.contains(event.target)) return;
+      if (!projectCardRenamingRef.current) {
+        closeProjectHoverCard();
+        return;
+      }
+      const anchor = projectHoverAnchorRef.current;
+      if (!anchor) {
+        closeProjectHoverCard();
+        return;
+      }
+      const rect = projectHoverCardRef.current?.getBoundingClientRect();
+      const next = computeProjectHoverPosition(anchor, rect?.width, rect?.height, true);
+      if (!next) {
+        closeProjectHoverCard();
+        return;
+      }
+      setProjectHoverCard(current => current && Math.abs(current.left - next.left) < 0.5 && Math.abs(current.top - next.top) < 0.5
+        ? current : { ...current!, ...next });
+    };
+    document.addEventListener("keydown", onEscape);
+    window.addEventListener("scroll", onViewportChange, true);
+    window.addEventListener("resize", onViewportChange);
+    return () => {
+      document.removeEventListener("keydown", onEscape);
+      window.removeEventListener("scroll", onViewportChange, true);
+      window.removeEventListener("resize", onViewportChange);
+    };
+  }, [projectHoverCard !== null]);
+
+  const projectGroupKeys = [...pinnedProjectGroups, ...orderedProjectGroups].map(project => project.projectKey);
+  const projectCollapseAction = projectGroupKeys.length === 0 ? null : {
+    expanded: projectGroupKeys.some(key => !collapsedGroups.has(key)),
+    label: projectGroupKeys.some(key => !collapsedGroups.has(key))
+      ? formatMessage({ id: "sidebar.projects.collapseAll", defaultMessage: "Collapse all projects" })
+      : formatMessage({ id: "sidebar.projects.expandAll", defaultMessage: "Expand all projects" }),
+    onClick: () => setGroupsCollapsed(projectGroupKeys, projectGroupKeys.some(key => !collapsedGroups.has(key))),
+  };
   const renderProjectOptions = (organizeOnly = false) => <SidebarSortMenu section="projects"
-    triggerRef={projectOptionsTrigger} organizeOnly={organizeOnly} mode={sidebarSortMode}
-    onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} />;
+    triggerRef={projectOptionsTrigger} organizeOnly={organizeOnly} mode={projectSortMode}
+    collapseAction={projectCollapseAction}
+    onSelect={mode => { void selectSortMode("projects", mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} />;
   const copyConversationLink = useCallback((id: string) => {
     void copyText(`minicode://conversation?conversation_id=${encodeURIComponent(id)}`, tr("复制深度链接"));
   }, [tr]);
@@ -1909,7 +2140,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     <SessionRow
       key={`${scene}:${conversation.id}`}
       rowId={`${scene}:${conversation.id}`}
-      recentRow={scene === "recent" && sidebarSortMode === "updated_at"
+      recentRow={scene === "recent" && chatSortMode === "updated_at"
         && (conversation.environment ?? "local") === "local" && !pullRequestStatuses[conversation.id]?.pr}
       conversation={conversationsById.get(conversation.id) ?? conversation}
       sessionStatus={conversation.rowSessionStatus}
@@ -1964,7 +2195,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     copyConversationMarkdown,
     commitRename,
     conversationsById,
-    sidebarSortMode,
+    chatSortMode,
     copyConversationPath,
     handleRenameValueChange,
     handleSwitch,
@@ -1981,14 +2212,34 @@ export const ConversationsTab = memo(function ConversationsTab({
     moveToSection, createSectionForThread, isConnected, dotUnreadConversationIds, dictationRowBadgeKey,
   ]);
 
-  const selectSortMode = async (mode: SidebarSortMode) => {
-    const pending = { mode };
+  // 946952 project list state: an error row with Retry replaces the empty
+  // placeholder, and loading exposes aria-busy instead of "No projects".
+  const projectsListLoading = recentWorkspacesStatus === "loading"
+    || (!isConnected && recentWorkspacesStatus === "idle" && (connectionPhase === "connecting" || connectionPhase === "reconnecting"));
+  const projectsListError = recentWorkspacesStatus === "error"
+    || (!isConnected && Boolean(connectionError) && recentWorkspaces.length === 0);
+  const retryProjectsList = () => {
+    if (projectsListLoading) return;
+    useAppStore.getState().setRecentWorkspacesStatus("loading");
+    wsOutbox.sendClientCommand({ type: "workspace.recent" }, { silent: true });
+  };
+  const selectSortMode = async (scope: "projects" | "chats", mode: SidebarSortMode) => {
+    const pending = { scope, mode };
     setPendingSortMode(pending);
     try {
-      await runMenuCommand({ type: "sidebar.sort.set", mode,
-        project_thread_seeds: Object.fromEntries([...pinnedProjectGroups, ...orderedProjectGroups].slice(0, 5).map(({ group, conversations: items }) =>
-          [group.path, items.slice(0, 5).map(item => item.id)])) });
+      await runMenuCommand(scope === "projects"
+        ? { type: "sidebar.sort.set", scope: "projects", mode,
+            project_thread_seeds: Object.fromEntries([...pinnedProjectGroups, ...orderedProjectGroups].slice(0, 5).map(({ group, conversations: items }) =>
+              [group.path, items.slice(0, 5).map(item => item.id)])) }
+        : { type: "sidebar.sort.set", scope: "chats", mode });
     } finally { setPendingSortMode(current => current === pending ? null : current); }
+  };
+  const selectSectionSortMode = async (sectionId: string, mode: SidebarSortMode) => {
+    const pending = { sectionId, mode };
+    setPendingSectionSort(pending);
+    try {
+      await runMenuCommand({ type: "sidebar.sort.set", scope: "section", section_id: sectionId, mode });
+    } finally { setPendingSectionSort(current => current === pending ? null : current); }
   };
   const renderActivityTask = (conversation: TreeConversation, group: string, binding?: SidebarDragBinding) => {
     const row = renderSessionRow(conversation, `activity-${group}`);
@@ -2023,7 +2274,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     return <SidebarSortableList identifiers={items.map(item => item.id)} scope={scope}
       virtualize retainedIds={menuFor ? [menuFor.slice(menuFor.indexOf(":") + 1)] : []}
       ariaLabel={ariaLabel}
-      reorderDisabled={sidebarSortMode !== "manual" || pendingSortMode !== null} renamingId={renaming}
+      reorderDisabled={(scope === "project" ? projectSortMode : chatSortMode) !== "manual" || pendingSortMode !== null} renamingId={renaming}
       renderRow={(identifier, binding) => cloneElement(renderSessionRow(byId.get(identifier)!, scope), binding)}
       renderOverlay={identifier => <SidebarThreadDragPreview title={byId.get(identifier)!.title} />}
       onDragStart={() => setMenuFor(null)} onReorder={async (movedId, beforeId, visibleIds) => Boolean(await runMenuCommand({
@@ -2038,6 +2289,10 @@ export const ConversationsTab = memo(function ConversationsTab({
   const projectExpanded = (projectKey: string, _group: WorkspaceConversationGroup) => !collapsedGroups.has(projectKey);
   const renderWorkspaceHeader = (projectKey: string, group: WorkspaceConversationGroup, binding?: SidebarDragBinding, overlay = false) => (
     <div className="mc-workspace-group-header" data-active={projectKey === activeProjectKey ? "true" : undefined}
+      onPointerEnter={overlay ? undefined : event => scheduleProjectHoverOpen(projectKey, event.currentTarget)}
+      onPointerLeave={overlay ? undefined : scheduleProjectHoverClose}
+      onMouseEnter={overlay ? undefined : event => scheduleProjectHoverOpen(projectKey, event.currentTarget)}
+      onMouseLeave={overlay ? undefined : scheduleProjectHoverClose}
       onContextMenu={overlay ? undefined : event => {
         event.preventDefault();
         const contextAnchor = event.currentTarget.querySelector<HTMLElement>(".mc-workspace-group-toggle") ?? event.currentTarget;
@@ -2220,7 +2475,54 @@ export const ConversationsTab = memo(function ConversationsTab({
     }
     return [...grouped.values()].sort((a, b) => Number(a.isRemote) - Number(b.isRemote) || a.label.localeCompare(b.label));
   }, [organizeMode, filtered, remoteHostAppearances, remoteConnections, locale, isConnected]);
+  const connectionGroupKeys = connectionGroups.map(group => `host:${group.hostKey}`);
+  const connectionCollapseAction = connectionGroupKeys.length === 0 ? null : {
+    expanded: connectionGroupKeys.some(key => !collapsedGroups.has(key)),
+    label: connectionGroupKeys.some(key => !collapsedGroups.has(key))
+      ? formatMessage({ id: "sidebar.connections.collapseAll", defaultMessage: "Collapse all connections" })
+      : formatMessage({ id: "sidebar.connections.expandAll", defaultMessage: "Expand all connections" }),
+    onClick: () => setGroupsCollapsed(connectionGroupKeys, connectionGroupKeys.some(key => !collapsedGroups.has(key))),
+  };
+  const visibleSections = useMemo(
+    () => sections.filter(section => !recentsVisibleSections.hiddenSections.includes(section.id)),
+    [sections, recentsVisibleSections.hiddenSections],
+  );
   const isEn = locale === "en-US";
+  // 509236 bQS8 sorts a custom section's chats by recency when its own
+  // sidebar-custom-section-sort preference is updated_at (default manual).
+  const sectionVisibleItemKeys = (section: SidebarSection) => {
+    const keys = (Array.isArray(section.item_keys) ? section.item_keys : []).filter(key => key.startsWith("thread:")
+      ? filtered.some(item => item.id === key.slice(7))
+      : organizeMode !== "list" && [...allProjectGroups.values()].some(group => workspaceGroupIdentity(group.path) === workspaceGroupIdentity(key.slice(8))));
+    if (sectionSortModeFor(section.id) !== "updated_at") return keys;
+    const recencyOf = (key: string): number | undefined => {
+      if (key.startsWith("thread:")) {
+        const item = filtered.find(conversation => conversation.id === key.slice(7));
+        const value = item ? Date.parse(item.updatedAt || "") : Number.NaN;
+        return Number.isFinite(value) ? value : undefined;
+      }
+      if (key.startsWith("project:")) {
+        const identity = workspaceGroupIdentity(key.slice(8));
+        let latest: number | undefined;
+        for (const item of filtered) {
+          if (workspaceGroupIdentity(conversationWorkspacePath(item)) !== identity) continue;
+          const value = Date.parse(item.updatedAt || "");
+          if (Number.isFinite(value) && (latest === undefined || value > latest)) latest = value;
+        }
+        return latest;
+      }
+      return undefined;
+    };
+    const recency = new Map(keys.map(key => [key, recencyOf(key)]));
+    return [...keys].sort((left, right) => {
+      const a = recency.get(left);
+      const b = recency.get(right);
+      if (a === undefined && b === undefined) return 0;
+      if (a === undefined) return 1;
+      if (b === undefined) return -1;
+      return b - a;
+    });
+  };
 
   return (
     <>
@@ -2312,7 +2614,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         style={sessionListWrapStyle}
         onScroll={handleConversationListScroll}
       >
-        {!activityView && <SidebarSections sections={sections} collapsed={collapsedGroups} onToggle={toggleGroup}
+        {!activityView && <SidebarSections sections={visibleSections} collapsed={collapsedGroups} onToggle={toggleGroup}
           onNew={beforeSectionId => { void editSection({ beforeSectionId }); }} onEdit={section => { void editSection({ section }); }}
           onRemove={id => { void removeSection(id); }}
           onRead={section => { void sectionThreads(section).then(threads => {
@@ -2337,9 +2639,9 @@ export const ConversationsTab = memo(function ConversationsTab({
           onNewChat={section => {
             startConversationDraft({ bindWorkspace: false, appMode: "cowork", sidebarSectionId: section.id });
           }}
-          visibleItemKeys={section => (Array.isArray(section.item_keys) ? section.item_keys : []).filter(key => key.startsWith("thread:")
-            ? filtered.some(item => item.id === key.slice(7))
-            : organizeMode !== "list" && [...allProjectGroups.values()].some(group => workspaceGroupIdentity(group.path) === workspaceGroupIdentity(key.slice(8))))}
+          sectionSortMode={sectionSortModeFor}
+          onSortChange={(section, mode) => { void selectSectionSortMode(section.id, mode); }}
+          visibleItemKeys={sectionVisibleItemKeys}
           renderItem={(section, key, binding) => {
             if (key.startsWith("thread:")) {
               const item = filtered.find(conversation => conversation.id === key.slice(7));
@@ -2355,7 +2657,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           }} onReorder={async (section, moved, before, visible) => (await sectionAction("/sections/reorder", {
             section_id: section?.id ?? null, moved_id: moved, before_id: before, visible_ids: visible,
           })) !== undefined} onMoveAcrossSections={moveItemAcrossSections} />}
-        {!activityView && (pinnedConversations.length > 0 || pinnedProjectGroups.length > 0 || hasPinnedFiles) && <SidebarSectionFrame heading="Pinned"
+        {!activityView && recentsVisibleSections.pinned && (pinnedConversations.length > 0 || pinnedProjectGroups.length > 0 || hasPinnedFiles) && <SidebarSectionFrame heading="Pinned"
           label={formatMessage({ id: "sidebarElectron.pinnedThreads" })} className="mc-sidebar-pinned"
           collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")}
           onContextMenu={event => pinnedMenu.current?.(event)}
@@ -2367,14 +2669,27 @@ export const ConversationsTab = memo(function ConversationsTab({
           {renderPinnedRows(pinnedConversations)}
           {pinnedProjectGroups.length > 0 && renderProjectList(pinnedProjectGroups, formatMessage({ id: "sidebarElectron.pinnedThreads" }))}
         </SidebarSectionFrame>}
-        {!activityView && organizeMode === "project" && <SidebarSectionFrame heading="Projects"
+        {!activityView && organizeMode === "project" && recentsVisibleSections.projects && <SidebarSectionFrame heading="Projects"
           label={formatMessage({ id: "sidebarElectron.projectsNavLink" })} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
             {renderProjectOptions()}
             {addProjectButton}
           </>}>
+        {projectsListError && (
+          <div role="status" aria-busy={projectsListLoading} className="mc-sidebar-projects-status" data-testid="sidebar-projects-error">
+            <span>{formatMessage({ id: "sidebarElectron.projectsError", defaultMessage: "Can’t load projects" })}</span>
+            <button type="button" className="btn-ghost mc-sidebar-projects-retry" disabled={projectsListLoading}
+              data-testid="sidebar-projects-retry" onClick={retryProjectsList}>
+              {formatMessage({ id: "sidebarElectron.projectsRetry", defaultMessage: "Retry" })}
+            </button>
+          </div>
+        )}
         {orderedProjectGroups.length === 0
-          ? <div role="list" aria-label={tr("项目顺序")}><div role="listitem" style={sidebarEmptyRowStyle}>{tr("暂无项目")}</div></div>
+          ? projectsListError ? null : projectsListLoading
+            ? <div role="status" aria-busy="true" className="mc-sidebar-projects-status" data-testid="sidebar-projects-loading">
+                <LoaderCircle size={12} aria-hidden="true" />{tr("正在加载项目…")}
+              </div>
+            : <div role="list" aria-label={tr("项目顺序")}><div role="listitem" style={sidebarEmptyRowStyle}>{tr("暂无项目")}</div></div>
           : renderProjectList(orderedProjectGroups, tr("项目顺序"))}
         </SidebarSectionFrame>}
 
@@ -2382,7 +2697,8 @@ export const ConversationsTab = memo(function ConversationsTab({
         {!activityView && organizeMode === "connection" && <SidebarSectionFrame heading="Connections"
           label={formatMessage({ id: "sidebarElectron.connectionsNavLink" })} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
-            <SidebarSortMenu section="connections" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }}
+            <SidebarSortMenu section="connections" mode={chatSortMode} onSelect={mode => { void selectSortMode("chats", mode); }}
+              collapseAction={connectionCollapseAction}
               organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} />
             {!projectActionsHost && addProjectButton}
           </>}>
@@ -2520,9 +2836,12 @@ export const ConversationsTab = memo(function ConversationsTab({
           className="mc-sidebar-recents"
           collapsed={recentsCollapsed} onToggle={() => toggleGroup("builtin:recents")}
           actions={<>
-            <SidebarSortMenu section="chats" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode}
+            <SidebarSortMenu section="chats" mode={chatSortMode} onSelect={mode => { void selectSortMode("chats", mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode}
               showProjectChats={showProjectChats} onToggleProjectChats={toggleProjectChats}
               showArchivedChats={showArchivedChats} onToggleArchivedChats={() => setShowArchivedChats(current => !current)}
+              showScheduledRuns={showScheduledRuns} onToggleScheduledRuns={toggleScheduledRuns}
+              visibleSections={recentsVisibleSections} customSections={sections.map(section => ({ id: section.id, name: section.name }))}
+              onToggleSection={toggleRecentsSection} onToggleCustomSection={toggleCustomSectionVisible}
               onNewSection={() => { void editSection(); }} />
             {!projectActionsHost && organizeMode === "list" && addProjectButton}
             {projectlessChatButton()}
@@ -2544,6 +2863,58 @@ export const ConversationsTab = memo(function ConversationsTab({
         sections={sections}
         onSectionChange={sectionId => { void sectionAction("/sections/move", { kind: "project", id: workspaceMenu.path, section_id: sectionId }); }}
         onNewSection={() => { void editSection({ projectPath: workspaceMenu.path }); }} />}
+      {projectHoverCard && (() => {
+        const projectHoverKey = projectHoverCard.projectKey;
+        const hoverGroup = allProjectGroups.get(projectHoverKey);
+        if (!hoverGroup) return null;
+        const hoverProject = recentWorkspaces.find(item => workspaceGroupIdentity(item.path) === projectHoverKey);
+        const hoverConversations = projectConversations.filter(conversation => (
+          (hoverProject && projectOwnsConversation(hoverProject, conversation))
+          || projectMemberships.get(conversation.id) === projectHoverKey
+        ));
+        const hoverActiveCount = hoverConversations.filter(conversation => isConversationRunning({
+          conversationId: conversation.id,
+          activeConversationId: conversationId,
+          activeIsStreaming: isStreaming,
+          conversationStreaming,
+        })).length;
+        const hoverUnreadCount = hoverConversations.filter(conversation => conversation.hasUnreadTurn).length;
+        const hoverWaitingCount = hoverConversations.filter(conversation => conversation.sessionStatus === "waiting").length;
+        const hoverPrimaryFolder = hoverProject ? projectExecutionRoot(hoverProject) : hoverGroup.path;
+        const hoverSourceFolders = hoverProject ? projectWorkspaceRoots(hoverProject) : [hoverGroup.path];
+        return <SidebarProjectHoverCard
+          cardRef={projectHoverCardRef}
+          left={projectHoverCard.left}
+          top={projectHoverCard.top}
+          label={hoverGroup.label}
+          path={hoverGroup.path}
+          totalCount={hoverConversations.length}
+          activeCount={hoverActiveCount}
+          unreadCount={hoverUnreadCount}
+          waitingCount={hoverWaitingCount}
+          primaryFolder={hoverPrimaryFolder}
+          sourceFolders={hoverSourceFolders}
+          canRename={Boolean(hoverProject?.named)}
+          pinned={pinnedProjectKeys.has(projectHoverKey)}
+          renaming={projectCardRenaming}
+          renameValue={projectCardRenameValue}
+          onRenameValueChange={setProjectCardRenameValue}
+          onStartRename={() => {
+            keepProjectHoverOpen();
+            setProjectCardRenameValue(hoverGroup.label);
+            projectCardRenamingRef.current = true;
+            setProjectCardRenaming(true);
+          }}
+          onCancelRename={() => {
+            setProjectCardRenameValue(hoverGroup.label);
+            projectCardRenamingRef.current = false;
+            setProjectCardRenaming(false);
+          }}
+          onKeepOpen={keepProjectHoverOpen}
+          onScheduleClose={scheduleProjectHoverClose}
+          onClose={closeProjectHoverCard}
+        />;
+      })()}
       {editingRemoteHost && (
         <Suspense fallback={null}>
           <SidebarRemoteHostEditorModal

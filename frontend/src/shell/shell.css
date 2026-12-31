@@ -1959,6 +1959,21 @@ html[data-reduced-motion="true"] .session-status-spinner {
   font-size: calc(14px * var(--app-text-scale));
   line-height: 1.5;
 }
+.mc-sidebar-projects-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 16px 4px var(--sidebar-row-padding-x, 12px);
+  color: var(--text-tertiary);
+  font-size: calc(13px * var(--app-text-scale));
+  line-height: 1.5;
+}
+.mc-sidebar-projects-status .mc-sidebar-projects-retry {
+  padding: 2px 8px;
+  font-size: calc(12px * var(--app-text-scale));
+}
 .mc-workspace-group-body-inner .mc-sidebar-more-project-sessions {
   justify-self: start;
   height: 24px;

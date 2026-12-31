@@ -728,7 +728,8 @@ class ConversationDirectory:
             query["_sidebar_legacy_roots"] = tuple(normalized_project_key(root)
                 for project in RecentProjectStore().list() if normalized_project_key(project.path) == project_key and project.named
                 for root in project.workspace_roots)
-        if order["sort_mode"] == "manual":
+        sort_mode = order["project_sort_mode"] if project_key is not None else order["chat_sort_mode"]
+        if sort_mode == "manual":
             query.update(sort_key="sidebar_position", _sidebar_order_ids=(order["recent_thread_ids"]
                 if project_key is None else order["project_thread_orders"].get(project_key, [])))
         return self.page(query)

@@ -129,10 +129,10 @@ it("applies the source icon, highlight and ring styles only to the custom sectio
     expect(darkDropdownShadow).toContain("inset var(--section-menu-ring)");
     document.documentElement.removeAttribute("data-theme");
     const icons = menu.querySelectorAll(".mc-menu-leading-icon");
-    expect(icons).toHaveLength(5);
+    expect(icons).toHaveLength(6);
     for (const icon of icons) expect(getComputedStyle(icon).opacity).toBe("1");
     const labels = menu.querySelectorAll(".mc-menu-content > .truncate");
-    expect(labels).toHaveLength(5);
+    expect(labels).toHaveLength(6);
     for (const label of labels) expect(getComputedStyle(label).flexGrow).toBe("0");
     fireEvent.keyDown(menu, { key: "Escape" });
 
@@ -173,7 +173,7 @@ it("matches the source custom section menu, repeated-click dismissal, ArrowDown 
   expect(screen.getByRole("menu")).toBe(menu);
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
   expect(within(menu).getAllByRole("menuitem").map(item => item.textContent)).toEqual([
-    "重命名", "全部标为已读", "归档聊天", "新建分区", "移除分区",
+    "重命名", "排序方式", "全部标为已读", "归档聊天", "新建分区", "移除分区",
   ]);
   expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(2);
   expect(menu.querySelectorAll('[data-source-icon^="section-"]')).toHaveLength(5);
@@ -305,13 +305,17 @@ it("routes only context invocations through the desktop menu and dispatches its 
   expect(screen.queryByRole("menu")).toBeNull();
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
   expect(showContextMenu).toHaveBeenCalledWith([
-    { id: "edit-section", label: "重命名", enabled: true },
+    { id: "edit-section", label: "重命名", enabled: true, type: undefined },
+    { id: "sort-section-chats", label: "排序方式", enabled: true, type: "submenu", submenu: [
+      { id: "sort-section-updated_at", label: "最近更新", enabled: true, type: "radio", checked: false },
+      { id: "sort-section-manual", label: "手动排序", enabled: true, type: "radio", checked: true },
+    ] },
     { id: "section-chat-actions-separator", type: "separator", label: "", enabled: true },
-    { id: "mark-section-chats-read", label: "全部标为已读", enabled: true },
-    { id: "archive-section-chats", label: "归档聊天", enabled: true },
+    { id: "mark-section-chats-read", label: "全部标为已读", enabled: true, type: undefined },
+    { id: "archive-section-chats", label: "归档聊天", enabled: true, type: undefined },
     { id: "remove-section-separator", type: "separator", label: "", enabled: true },
-    { id: "new-section", label: "新建分区", enabled: true },
-    { id: "remove-section", label: "移除分区", enabled: true },
+    { id: "new-section", label: "新建分区", enabled: true, type: undefined },
+    { id: "remove-section", label: "移除分区", enabled: true, type: undefined },
   ], { x: 218, y: 143 });
   await act(async () => finish(null));
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
@@ -436,7 +440,7 @@ it("opens the same custom section menu on title right-click and dispatches its s
   expect(menu.dataset.side).toBe("right");
   expect(menu.style.translate).toBe("");
   expect(menu.style.width).toBe("180px");
-  expect(within(menu).getAllByRole("menuitem")).toHaveLength(5);
+  expect(within(menu).getAllByRole("menuitem")).toHaveLength(6);
   fireEvent.click(within(menu).getByRole("menuitem", { name: "重命名" }));
   expect(await screen.findByRole("dialog", { name: "重命名分区" })).toBeTruthy();
   expect(screen.queryByRole("menu")).toBeNull();
@@ -463,10 +467,16 @@ it("lets the title context menu focus unavailable section actions without invoki
   const options = within(group).getByRole("button", { name: "Source section 的选项" });
   fireEvent.contextMenu(title, { button: 2, clientX: 37, clientY: 140 });
   const menu = screen.getByRole("menu");
-  const [rename, read, archive, create] = within(menu).getAllByRole("menuitem");
+  const rename = within(menu).getByRole("menuitem", { name: "重命名" });
+  const sortBy = within(menu).getByRole("menuitem", { name: "排序方式" });
+  const read = within(menu).getByRole("menuitem", { name: "全部标为已读" });
+  const archive = within(menu).getByRole("menuitem", { name: "归档聊天" });
+  const create = within(menu).getByRole("menuitem", { name: "新建分区" });
   fireEvent.keyDown(menu, { key: "Home" });
   expect(document.activeElement).toBe(rename);
   fireEvent.keyDown(rename, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(sortBy);
+  fireEvent.keyDown(sortBy, { key: "ArrowDown" });
   expect(document.activeElement).toBe(read);
   for (const item of [read, archive]) {
     expect(item.getAttribute("aria-disabled")).toBe("true");
@@ -495,6 +505,8 @@ it("lets the title context menu focus unavailable section actions without invoki
     const dropdown = screen.getByRole("menu");
     fireEvent.keyDown(dropdown, { key: "Home" });
     fireEvent.keyDown(dropdown, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(within(dropdown).getByRole("menuitem", { name: "排序方式" }));
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
     expect(document.activeElement).toBe(within(dropdown).getByRole("menuitem", { name: "新建分区" }));
     fireEvent.keyDown(dropdown, { key: "Escape" });
   }
