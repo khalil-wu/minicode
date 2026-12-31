@@ -17,6 +17,38 @@ export interface SidebarMoreMenuItem {
   onContextMenu?: (anchor: HTMLButtonElement, x: number, y: number) => void;
 }
 
+// 49173 G6yb → AgAV. More opens horizontally. A movement toward the
+// opposite edge renews the close delay, in either direction across the gap.
+type Point = { x: number; y: number };
+const cross = (a: Point, b: Point, c: Point) =>
+  (a.x - c.x) * (b.y - c.y) - (b.x - c.x) * (a.y - c.y);
+const empty = (rect: DOMRect) => rect.width <= 0 || rect.height <= 0;
+
+function trackHoverGap(
+  source: HTMLElement, destination: HTMLElement, side: "left" | "right", start: Point,
+  enter: () => void, deferClose: () => void, close: () => void,
+) {
+  if (empty(destination.getBoundingClientRect()) || empty(source.getBoundingClientRect())) return;
+  const doc = destination.ownerDocument;
+  const onMove = (event: PointerEvent) => {
+    const path = event.composedPath();
+    if (path.includes(destination) || path.includes(source)) return enter();
+    const rect = destination.getBoundingClientRect();
+    if (empty(rect) || empty(source.getBoundingClientRect())) return close();
+    const x = side === "right" ? rect.left : rect.right;
+    const top = { x, y: rect.top - 8 };
+    const bottom = { x, y: rect.bottom + 8 };
+    const point = { x: event.clientX, y: event.clientY };
+    const a = cross(point, start, top);
+    const b = cross(point, top, bottom);
+    const c = cross(point, bottom, start);
+    if ((a < 0 || b < 0 || c < 0) && (a > 0 || b > 0 || c > 0)) return close();
+    deferClose();
+  };
+  doc.addEventListener("pointermove", onMove, true);
+  return () => doc.removeEventListener("pointermove", onMove, true);
+}
+
 // BwGo.eB → G6yb. Hovering previews the destinations without taking focus
 // from the editor. A click or keyboard gesture commits keyboard navigation.
 // Unpinned destinations are listed first, followed by the customize action
@@ -34,11 +66,25 @@ export function SidebarMoreMenu({
   const id = useId();
   const [focus, setFocus] = useState<MenuFocus | null>(null);
   const timer = useRef<number>();
-  const clearTimer = () => window.clearTimeout(timer.current);
-  useEffect(() => clearTimer, []);
+  const stopTracking = useRef<() => void>();
+  const preview = useRef(false);
+  const clearHover = () => {
+    window.clearTimeout(timer.current);
+    stopTracking.current?.();
+    stopTracking.current = undefined;
+  };
+  useEffect(() => clearHover, []);
+  const endPreview = () => {
+    clearHover();
+    preview.current = false;
+  };
   const close = () => {
-    clearTimer();
+    endPreview();
     setFocus(null);
+  };
+  const deferClose = () => {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(close, 100);
   };
   const showItemContextMenu = (item: SidebarMoreMenuItem | undefined, x: number, y: number) => {
     const anchor = trigger.current;
@@ -75,7 +121,11 @@ export function SidebarMoreMenu({
 
   return <div
     className="mc-sidebar-more"
+    onPointerDownCapture={event => {
+      if (event.target instanceof Node && !trigger.current?.contains(event.target)) endPreview();
+    }}
     onKeyDownCapture={event => {
+      endPreview();
       const target = event.target;
       if (!(target instanceof HTMLButtonElement) || target.getAttribute("role") !== "menuitem"
         || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || isImeComposingEvent(event)
@@ -88,14 +138,31 @@ export function SidebarMoreMenu({
       showItemContextMenu(item, bounds.left, bounds.bottom);
     }}
     onPointerEnter={event => {
-      clearTimer();
+      clearHover();
       if (event.pointerType === "mouse" && !event.buttons && !focus && !contextMenuOpen) {
-        timer.current = window.setTimeout(() => setFocus("preserve"), 200);
+        timer.current = window.setTimeout(() => {
+          preview.current = true;
+          setFocus("preserve");
+        }, 200);
       }
     }}
-    onPointerLeave={() => {
-      clearTimer();
-      if (focus === "preserve") timer.current = window.setTimeout(close, 100);
+    onPointerLeave={event => {
+      if (event.pointerType !== "mouse" || event.defaultPrevented) return;
+      clearHover();
+      if (!focus || !preview.current) return;
+      const anchor = trigger.current;
+      const menu = anchor?.ownerDocument.getElementById(id);
+      const side = menu?.dataset.side;
+      if (anchor && menu && (side === "right" || side === "left")) {
+        // The wrapper has display:contents and the menu is portalled.
+        const fromMenu = event.target instanceof Node && menu.contains(event.target);
+        const opposite = side === "right" ? "left" : "right";
+        stopTracking.current = trackHoverGap(
+          fromMenu ? menu : anchor, fromMenu ? anchor : menu, fromMenu ? opposite : side,
+          { x: event.clientX, y: event.clientY }, clearHover, deferClose, close,
+        );
+      }
+      deferClose();
     }}
   >
     <button
@@ -109,19 +176,19 @@ export function SidebarMoreMenu({
       data-active={active ? "true" : undefined}
       data-unread={activeUnread ? "true" : undefined}
       onPointerDown={event => {
-        clearTimer();
+        clearHover();
         if (event.button === 0 && !event.ctrlKey) event.preventDefault();
       }}
       onClick={event => {
-        clearTimer();
         if (event.button !== 0 || event.ctrlKey) return;
-        setFocus(!focus || focus === "preserve" ? "first" : null);
+        const open = !focus || preview.current;
+        endPreview();
+        setFocus(open ? "first" : null);
       }}
       onKeyDown={event => {
         if (event.defaultPrevented || isImeComposingEvent(event)) return;
         if (!["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) return;
         event.preventDefault();
-        clearTimer();
         setFocus(event.key === "ArrowUp" ? "last" : "first");
       }}
     >

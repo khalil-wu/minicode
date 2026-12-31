@@ -236,6 +236,78 @@ describe("SidebarLeft session status", () => {
       expect(useAppStore.getState().leftSidebarWidth).toBe(0);
     });
 
+    const hoverMore = () => {
+      const pointer = (target: Element, type: string, clientX: number, clientY = 121) => {
+        const event = new MouseEvent(type, { bubbles: true, clientX, clientY });
+        fireEvent(target, Object.assign(event, { pointerType: "mouse" }));
+      };
+      render(<SidebarLeft />);
+      move(1);
+      const panel = screen.getByTestId("app-shell-floating-left-panel");
+      const trigger = within(panel).getByRole("button", { name: "更多" });
+      vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 105, 244, 32));
+      pointer(trigger, "pointerover", 251);
+      act(() => vi.advanceTimersByTime(200));
+      const menu = screen.getByRole("menu", { name: "更多" });
+      vi.spyOn(menu, "getBoundingClientRect").mockReturnValue(new DOMRect(257, 100, 172, 78));
+      const row = within(menu).getByRole("menuitem", { name: "定时任务" });
+      return { panel, trigger, menu, row, pointer };
+    };
+
+    it("keeps More open for a slow crossing in either direction, then closes immediately off course", () => {
+      const { panel, trigger, menu, row, pointer } = hoverMore();
+      pointer(trigger, "pointerout", 253);
+      act(() => vi.advanceTimersByTime(70));
+      pointer(document.body, "pointermove", 254);
+      act(() => vi.advanceTimersByTime(70));
+      pointer(document.body, "pointermove", 256);
+      act(() => vi.advanceTimersByTime(70));
+      pointer(row, "pointermove", 270);
+      move(270);
+      act(() => vi.advanceTimersByTime(100));
+      expect(menu.isConnected).toBe(true);
+      expect(panel.inert).toBe(false);
+
+      pointer(row, "pointerout", 256);
+      act(() => vi.advanceTimersByTime(70));
+      pointer(document.body, "pointermove", 254);
+      act(() => vi.advanceTimersByTime(70));
+      pointer(trigger, "pointermove", 250);
+      move(250);
+      act(() => vi.advanceTimersByTime(100));
+      expect(menu.isConnected).toBe(true);
+      pointer(trigger, "pointerout", 253);
+      pointer(document.body, "pointermove", 254, 40);
+      expect(menu.isConnected).toBe(false);
+    });
+
+    it("closes More after exactly 100ms idle in the gap and cancels tracking on re-entry", () => {
+      const { trigger, menu, pointer } = hoverMore();
+      pointer(trigger, "pointerout", 253);
+      pointer(document.body, "pointermove", 254);
+      pointer(trigger, "pointermove", 251);
+      pointer(document.body, "pointermove", 254, 40);
+      act(() => vi.advanceTimersByTime(100));
+      expect(menu.isConnected).toBe(true);
+      pointer(trigger, "pointerout", 253);
+      act(() => vi.advanceTimersByTime(70));
+      pointer(document.body, "pointermove", 255);
+      act(() => vi.advanceTimersByTime(99));
+      expect(menu.isConnected).toBe(true);
+      act(() => vi.advanceTimersByTime(1));
+      expect(menu.isConnected).toBe(false);
+    });
+
+    it.each(["keyboard", "pointer"])("keeps More open after %s interaction inside the preview", interaction => {
+      const { row, menu, pointer } = hoverMore();
+      if (interaction === "keyboard") fireEvent.keyDown(row, { key: "ArrowDown" });
+      else pointer(row, "pointerdown", 270);
+      pointer(row, "pointerout", 256);
+      pointer(document.body, "pointermove", 254, 40);
+      act(() => vi.advanceTimersByTime(100));
+      expect(menu.isConnected).toBe(true);
+    });
+
     it("hands the floating panel from More to the Scheduled context menu across the sidebar edge", async () => {
       render(<SidebarLeft />);
       move(1);

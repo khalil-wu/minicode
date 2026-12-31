@@ -175,7 +175,7 @@ test("floating sidebar follows fullscreen state, focus, drag limits and nested h
   }
 });
 
-test("More releases the floating sidebar after pointer, keyboard and context-menu handoffs", async ({ desktop: { page }, nativeMenu }) => {
+test("More releases the floating sidebar after pointer, keyboard and context-menu handoffs", async ({ desktop: { app, page }, nativeMenu }) => {
   test.setTimeout(65_000);
   const input = page.getByRole("textbox", { name: "消息输入", exact: true });
   const sidebar = page.locator(".mc-sidebar-left");
@@ -222,9 +222,14 @@ test("More releases the floating sidebar after pointer, keyboard and context-men
     const y = trigger.y + trigger.height / 2;
     // Travel through the space separating the trigger from the portal in both directions.
     for (let pass = 0; pass < 3; pass++) {
-      await page.mouse.move(trigger.x + trigger.width - 1, y);
-      await page.mouse.move(trigger.x + trigger.width + 2, y);
-      await page.mouse.move(item.x + 12, y);
+      // Dispatch one uninterrupted native pointer path. A Playwright round
+      // trip at the gap can consume the full 100 ms stationary close delay.
+      await app.evaluate(({ BrowserWindow }, points) => {
+        const window = BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === points.url);
+        if (!window) throw new Error("Missing sidebar owner");
+        for (const x of points.x) window.webContents.sendInputEvent({ type: "mouseMove", x: Math.round(x), y: Math.round(points.y) });
+      }, { url: page.url(), x: [trigger.x + trigger.width - 1, trigger.x + trigger.width + 2, item.x + 12], y });
+      await expect.poll(() => row.evaluate(node => node.matches(":hover"))).toBe(true);
       await expect(menu).toBeVisible();
       await expect(floating).toBeVisible();
     }
