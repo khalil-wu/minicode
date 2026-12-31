@@ -120,3 +120,28 @@
   .automation-advanced-trigger svg, .automation-new-chat-toggle > span, .scheduled-welcome-card, .scheduled-sidebar-create, .scheduled-task-select { transition: none; }
   .scheduled-task-skeleton-dot, .scheduled-task-skeleton-bar { animation: none; }
 }
+
+/* Codex scheduled.directory header, status tabs, view switch and calendar/recurrence views. */
+.scheduled-sidebar-heading { flex-direction: column; align-items: flex-start; gap: 2px; }
+.scheduled-directory-subtitle { margin: 0; color: var(--text-tertiary); font-size: var(--mc-font-secondary); line-height: 18px; }
+.scheduled-directory-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; max-width: 46.125rem; margin: 0 auto 10px; }
+.scheduled-status-tabs { display: inline-flex; align-items: center; gap: 2px; min-width: 0; flex-wrap: wrap; }
+.scheduled-status-tab { padding: 5px 10px; border: 0; border-radius: 9999px; background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--mc-font-secondary); cursor: pointer; transition: background-color var(--transition-fast), color var(--transition-fast); }
+.scheduled-status-tab:hover { background: var(--surface-hover); color: var(--text-primary); }
+.scheduled-status-tab[data-active="true"] { background: var(--surface-active, var(--surface-hover)); color: var(--text-primary); font-weight: 500; }
+.scheduled-view-switch { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.scheduled-view-switch .mc-icon-button[data-active="true"] { color: var(--text-primary); background: var(--surface-hover); }
+.scheduled-calendar { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 46.125rem; margin: 0 auto; }
+.scheduled-calendar-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px; }
+.scheduled-calendar-title { color: var(--text-secondary); font-size: var(--mc-font-secondary); font-weight: 500; }
+.scheduled-calendar-nav { display: inline-flex; align-items: center; gap: 4px; }
+.scheduled-calendar-today { padding: 4px 10px; border: 0; border-radius: 9999px; background: var(--surface-hover); color: var(--text-primary); font: inherit; font-size: var(--mc-font-secondary); cursor: pointer; }
+.scheduled-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.scheduled-calendar-day { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 112px; padding: 8px 6px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--surface-base); }
+.scheduled-calendar-day[data-today="true"] { border-color: var(--border-strong); background: var(--surface-hover); }
+.scheduled-calendar-day-head { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; color: var(--text-tertiary); font-size: 11px; }
+.scheduled-calendar-task { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; min-width: 0; padding: 4px 6px; border: 0; border-radius: 6px; background: var(--surface-hover); color: var(--text-primary); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.scheduled-calendar-task:hover { opacity: .85; }
+.scheduled-calendar-task-time { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.scheduled-calendar-task-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.scheduled-recurrence { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 46.125rem; margin: 0 auto; }

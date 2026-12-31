@@ -506,3 +506,62 @@ def test_scheduler_mutation_commit_boundaries_and_trailing_registry_failure(tmp_
     assert scheduler.toggle_task(created_a.id, False, workspace_root=str(root_a)) is True
     assert json.loads(_registry_file().read_text(encoding="utf-8"))["workspace_roots"] == [str(root_a)]
 
+
+
+def test_task_configuration_persists_auto_archive_for_successful_runs(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(scheduler_module, "SCHEDULE_FILE", tmp_path / "global.json")
+    root = tmp_path / "project"
+    root.mkdir()
+    scheduler = TaskScheduler()
+    added = add_scheduled_task(scheduler, {
+        "name": "Archive runs", "prompt": "Daily check", "schedule": "0 9 * * *",
+        "permission_mode": "auto", "kind": "cron", "conversation_id": "", "auto_archive": True,
+    }, workspace_root=str(root))
+    assert added.task["auto_archive"] is True
+    updated = update_scheduled_task(scheduler, {
+        "task_id": added.task["id"], "name": "Archive runs", "prompt": "Daily check", "schedule": "0 9 * * *",
+        "permission_mode": "auto", "kind": "cron", "conversation_id": "", "auto_archive": False,
+    }, workspace_root=str(root))
+    assert updated.task["auto_archive"] is False
+    preserved = update_scheduled_task(scheduler, {
+        "task_id": added.task["id"], "name": "Archive runs", "prompt": "Daily check", "schedule": "0 9 * * *",
+        "permission_mode": "auto", "conversation_id": "",
+    }, workspace_root=str(root))
+    assert preserved.task["auto_archive"] is False
+    with pytest.raises(SchedulerServiceError, match="auto_archive"):
+        add_scheduled_task(scheduler, {
+            "name": "Bad archive", "prompt": "Daily check", "schedule": "0 9 * * *",
+            "permission_mode": "auto", "auto_archive": "yes",
+        }, workspace_root=str(root))
+
+
+def test_scheduled_runs_carry_the_persisted_chat_archive_and_read_state(tmp_path, monkeypatch) -> None:
+    import asyncio
+    from backend.conversations.repository import ConversationRepository
+    from backend.services.scheduler_service import list_scheduled_tasks
+
+    monkeypatch.setattr(scheduler_module, "SCHEDULE_FILE", tmp_path / "global.json")
+    root = tmp_path / "project"
+    root.mkdir()
+    repository = ConversationRepository()
+    conversation = repository.create_conversation(workspace_root=str(root), model_selection={"model": "archive-test"})
+
+    async def scenario() -> None:
+        async def on_fire(task, run):
+            return {"status": "completed", "conversation_id": conversation.id, "summary": "Run finished"}
+
+        scheduler = TaskScheduler(on_fire=on_fire)
+        task = scheduler.add_task("Daily", "Inspect", "0 9 * * *", workspace_root=str(root))
+        run = scheduler.run_now(task.id)
+        await scheduler._run_tasks[run.id]
+        snapshot = list_scheduled_tasks(scheduler, workspace_root=str(root))
+        row = next(item for item in snapshot.runs if item["id"] == run.id)
+        assert row["conversation_archived"] is False
+        assert isinstance(row["conversation_unread"], bool)
+        assert isinstance(row["conversation_read_state"], dict)
+        repository.set_archived(conversation.id, True)
+        refreshed = list_scheduled_tasks(scheduler, workspace_root=str(root))
+        archived_row = next(item for item in refreshed.runs if item["id"] == run.id)
+        assert archived_row["conversation_archived"] is True
+
+    asyncio.run(scenario())

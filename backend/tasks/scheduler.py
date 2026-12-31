@@ -97,6 +97,7 @@ class ScheduledTask:
     conversation_id: str = ""
     kind: str = "cron"
     notification_policy: str | None = None
+    auto_archive: bool = False
     enabled: bool = True
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     last_run_at: str | None = None
@@ -791,6 +792,7 @@ class TaskScheduler:
         auto_expire: bool = False,
         kind: str | None = None,
         notification_policy: str | None = None,
+        auto_archive: bool = False,
         execution_workspace_root: str | None = None,
         projectless_base: str | None = None,
         provider: str | None = None,
@@ -821,6 +823,7 @@ class TaskScheduler:
             conversation_id=conversation_id,
             kind=kind or ("heartbeat" if conversation_id else "cron"),
             notification_policy=notification_policy,
+            auto_archive=bool(auto_archive),
             timezone=str(timezone or "").strip(),
             isolation="workspace" if isolation == "workspace" else "worktree",
             recurring=bool(recurring),
@@ -842,6 +845,7 @@ class TaskScheduler:
         timezone: str, isolation: str, conversation_id: str,
         permission_mode: str, workspace_root: str | None = None,
         kind: str | None = None, notification_policy: str | None | object = ...,
+        auto_archive: bool | object = ...,
         execution_workspace_root: str | None | object = ...,
         projectless_base: str | None | object = ...,
         provider: str | None | object = ..., model: str | None | object = ..., reasoning_effort: str | None | object = ...,
@@ -868,6 +872,8 @@ class TaskScheduler:
         }
         if notification_policy is not ...:
             updates["notification_policy"] = notification_policy
+        if auto_archive is not ...:
+            updates["auto_archive"] = bool(auto_archive)
         for key, value in (("execution_workspace_root", execution_workspace_root), ("projectless_base", projectless_base), ("provider", provider), ("model", model), ("reasoning_effort", reasoning_effort)):
             if value is not ...:
                 updates[key] = value
@@ -1566,6 +1572,28 @@ class TaskScheduler:
             self._save(workspace_root=task.workspace_root)
         except OSError:
             logger.error("Failed to persist terminal state for scheduled run %s", run.id, exc_info=True)
+        # Codex automations.configuration.autoArchive: archive the chat a
+        # successful new-chat run produced. Shared-chat heartbeats are never
+        # archived because that chat is the task's own destination.
+        if (task.auto_archive and task.kind == "cron" and run.status == "completed"
+                and run.conversation_id and run.conversation_id != task.conversation_id):
+            self._schedule_auto_archive(run.conversation_id)
+
+    def _schedule_auto_archive(self, conversation_id: str) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if loop.is_running():
+            loop.create_task(self._auto_archive_conversation(conversation_id))
+
+    async def _auto_archive_conversation(self, conversation_id: str) -> None:
+        try:
+            await asyncio.to_thread(_archive_run_conversation, conversation_id)
+        except Exception:
+            logger.warning("Failed to auto-archive scheduled run chat %s", conversation_id, exc_info=True)
+            return
+        self._notify_changed()
 
     async def _invoke_callback(self, task: ScheduledTask, run: ScheduledTaskRun) -> dict[str, Any] | None:
         callback = self._on_fire
@@ -1578,6 +1606,12 @@ class TaskScheduler:
         else:
             result = callback(task, run) if len(parameters) >= 2 else callback(task)
         return await result
+
+
+def _archive_run_conversation(conversation_id: str) -> None:
+    from backend.conversations.repository import ConversationRepository
+
+    ConversationRepository().set_archived(conversation_id, True)
 
 
 def scheduler_for_archive(repository: ConversationRepository) -> TaskScheduler | None:

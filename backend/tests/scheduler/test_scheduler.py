@@ -608,3 +608,37 @@ def test_failed_tick_does_not_end_the_scheduler_loop(monkeypatch, tmp_path) -> N
     scheduler._running = True
     asyncio.run(asyncio.wait_for(scheduler._run_loop(), timeout=5))
     assert ticks == [0, 1]
+
+
+def test_successful_cron_run_with_auto_archive_archives_only_its_chat(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(scheduler_module, "SCHEDULE_FILE", tmp_path / "scheduled_tasks.json")
+    project = tmp_path / "project"
+    project.mkdir()
+    from backend.conversations.repository import ConversationRepository
+
+    repository = ConversationRepository()
+    archived_chat = repository.create_conversation(workspace_root=str(project), model_selection={"model": "archive-test"})
+    kept_chat = repository.create_conversation(workspace_root=str(project), model_selection={"model": "archive-test"})
+
+    async def scenario() -> None:
+        async def on_fire(task, run):
+            if task.name == "Archive failed":
+                return {"status": "failed", "conversation_id": kept_chat.id, "error": "nope"}
+            return {"status": "completed", "conversation_id": archived_chat.id, "summary": "done"}
+
+        scheduler = TaskScheduler(on_fire=on_fire)
+        archiving = scheduler.add_task("Archive completed", "Inspect", "0 9 * * *", workspace_root=str(project), auto_archive=True)
+        failing = scheduler.add_task("Archive failed", "Inspect", "0 9 * * *", workspace_root=str(project), auto_archive=True)
+        first = scheduler.run_now(archiving.id)
+        await scheduler._run_tasks[first.id]
+        deadline = asyncio.get_running_loop().time() + 2
+        while not repository.get_conversation_summary(archived_chat.id).archived:
+            assert asyncio.get_running_loop().time() < deadline
+            await asyncio.sleep(0.01)
+        second = scheduler.run_now(failing.id)
+        await scheduler._run_tasks[second.id]
+        await asyncio.sleep(0.05)
+        assert repository.get_conversation_summary(archived_chat.id).archived is True
+        assert repository.get_conversation_summary(kept_chat.id).archived is False
+
+    asyncio.run(scenario())

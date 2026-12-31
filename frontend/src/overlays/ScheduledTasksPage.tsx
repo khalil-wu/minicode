@@ -1,22 +1,23 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, ArrowLeft, MoreHorizontal, Plus, Search, Sparkles, X } from "../lib/icons";
+import { AlertTriangle, ArrowLeft, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, Layers, List, MoreHorizontal, Plus, Search, Sparkles, X } from "../lib/icons";
 import { useI18n, type Translate } from "../i18n";
 import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { setThreadReadState } from "../chat/thread-read-state";
+import { setConversationArchived } from "../chat/archive-conversation";
 import {
   closeAutomations, consumeAutomationDeepLinkIntent, removeThreadAutomationEditor, saveThreadAutomationEditor, subscribeSchedulerChanges, useAutomationDeepLinkIntent, useAutomationsPageState, useAutomationSettingsIntent, useThreadAutomationEditors,
   type ThreadAutomationEditor, type ThreadAutomationOwner,
 } from "../lib/automations-navigation";
-import { formatScheduledTimestamp, readAutomationSchedule, readCustomSchedule } from "../lib/automation-schedule";
+import { AUTOMATION_WEEKDAYS, formatScheduledTimestamp, readAutomationSchedule, readCustomSchedule } from "../lib/automation-schedule";
 import { workspaceDisplayName } from "../lib/workspace-display";
 import { ContextMenu } from "../components/ContextMenu";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
-import { readAutomationAutoArchive, ThreadAutomationPanel, type AutomationTemplateSeed } from "./ThreadAutomationPanel";
+import { ThreadAutomationPanel, type AutomationTemplateSeed } from "./ThreadAutomationPanel";
 import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
 import { copyText } from "../lib/clipboard";
@@ -35,74 +36,104 @@ type InstalledPluginSummary = {
   enabled: boolean;
 };
 
-const RUN_INBOX_STORAGE_KEY = "minicode.automation.runInboxState";
+type DirectoryView = "list" | "calendar" | "recurrence";
+const WEEKDAY_CODES = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"] as const;
+const RECURRENCE_GROUPS = ["daily", "weekdays", "weekly", "monthly", "other"] as const;
+type RecurrenceGroup = typeof RECURRENCE_GROUPS[number];
+const STATUS_OPTION_MESSAGE = "{status, select, active {Active} paused {Paused} finished {Completed} other {All}}";
 
-type RunInboxState = {
-  readIds: string[];
-  unreadIds: string[];
-  archivedIds: string[];
-};
+/** Codex scheduled.directory status tabs use automations.scheduled.table.statusOption. */
+const statusLabels = (formatMessage: (descriptor: { id: string; defaultMessage?: string }, values?: Record<string, string | number>) => string) => ({
+  all: formatMessage({ id: "automations.scheduled.table.statusOption", defaultMessage: STATUS_OPTION_MESSAGE }, { status: "other" }),
+  active: formatMessage({ id: "automations.scheduled.table.statusOption", defaultMessage: STATUS_OPTION_MESSAGE }, { status: "active" }),
+  paused: formatMessage({ id: "automations.scheduled.table.statusOption", defaultMessage: STATUS_OPTION_MESSAGE }, { status: "paused" }),
+  completed: formatMessage({ id: "automations.scheduled.table.statusOption", defaultMessage: STATUS_OPTION_MESSAGE }, { status: "finished" }),
+});
 
-const readRunInboxState = (): RunInboxState => {
-  try {
-    const raw = window.localStorage.getItem(RUN_INBOX_STORAGE_KEY);
-    if (!raw) return { readIds: [], unreadIds: [], archivedIds: [] };
-    const parsed = JSON.parse(raw) as Partial<RunInboxState>;
-    return {
-      readIds: Array.isArray(parsed.readIds) ? parsed.readIds : [],
-      unreadIds: Array.isArray(parsed.unreadIds) ? parsed.unreadIds : [],
-      archivedIds: Array.isArray(parsed.archivedIds) ? parsed.archivedIds : [],
-    };
-  } catch {
-    return { readIds: [], unreadIds: [], archivedIds: [] };
-  }
-};
-
-const writeRunInboxState = (state: RunInboxState): void => {
-  try {
-    window.localStorage.setItem(RUN_INBOX_STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Ignore storage errors.
-  }
-};
-
-const getRunDateBucket = (timestamp: string, locale: string): { key: string; label: string } => {
-  const isEn = locale === "en-US";
+const getRunDateBucket = (
+  timestamp: string,
+  locale: string,
+  formatMessage: (descriptor: { id: string; defaultMessage?: string }, values?: Record<string, string | number>) => string,
+): { key: string; label: string } => {
+  const monthLabel = (parsed: Date) => {
+    try {
+      return parsed.toLocaleDateString(locale, locale === "en-US" ? { year: "numeric", month: "short" } : { year: "numeric", month: "long" });
+    } catch {
+      return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}`;
+    }
+  };
+  const groupLabel = (group: "today" | "yesterday" | "lastWeek" | "other", month = "") =>
+    formatMessage({
+      id: "automations.runs.dateGroup",
+      defaultMessage: "{group, select, today {Today} yesterday {Yesterday} lastWeek {Last 7 days} other {{month}}}",
+    }, { group, month });
   const parsed = new Date(timestamp);
-  if (Number.isNaN(parsed.getTime())) {
-    return { key: "other", label: isEn ? "Earlier" : "更早" };
-  }
+  if (Number.isNaN(parsed.getTime())) return { key: "other", label: groupLabel("other", "") };
   const now = new Date();
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startOfTarget = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()).getTime();
   const diffDays = Math.floor((startOfToday - startOfTarget) / 86_400_000);
-  if (diffDays <= 0) return { key: "today", label: isEn ? "Today" : "今天" };
-  if (diffDays === 1) return { key: "yesterday", label: isEn ? "Yesterday" : "昨天" };
-  if (diffDays < 7) return { key: "last7days", label: isEn ? "Last 7 days" : "近 7 天" };
+  if (diffDays <= 0) return { key: "today", label: groupLabel("today") };
+  if (diffDays === 1) return { key: "yesterday", label: groupLabel("yesterday") };
+  if (diffDays < 7) return { key: "lastWeek", label: groupLabel("lastWeek") };
   const ymKey = `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}`;
-  const label = isEn
-    ? parsed.toLocaleDateString("en-US", { year: "numeric", month: "short" })
-    : `${parsed.getFullYear()}年${parsed.getMonth() + 1}月`;
-  return { key: ymKey, label };
+  return { key: `other-${ymKey}`, label: groupLabel("other", monthLabel(parsed)) };
 };
 
-function ScheduledFilterSourceIcon() {
-  // Upstream filter-light-16 from ChatGPT.app webview.asar 953835.37b8cf3858.js (module x6VS)
-  return (
-    <svg
-      width={16}
-      height={16}
-      viewBox="0 0 16 16"
-      fill="currentColor"
-      aria-hidden="true"
-      data-sidebar-source-icon="filter"
-    >
-      <path d="M10 11.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-4c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h4z" />
-      <path d="M12 7.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-8c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h8z" />
-      <path d="M14 3.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-12c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h12z" />
-    </svg>
-  );
-}
+/** Codex automations.runs.status: only the four semantic run states are shown. */
+const runStatusValue = (run: ScheduledTaskRunEntry): "in_progress" | "failed" | "no_update" | "other" => {
+  if (run.status === "pending" || run.status === "running") return "in_progress";
+  if (run.status === "failed" || run.status === "cancelled") return "failed";
+  if (run.status === "completed" && !run.result_summary) return "no_update";
+  return "other";
+};
+
+const runStatusLabel = (
+  run: ScheduledTaskRunEntry,
+  formatMessage: (descriptor: { id: string; defaultMessage?: string }, values?: Record<string, string | number>) => string,
+) => formatMessage({
+  id: "automations.runs.status",
+  defaultMessage: "{status, select, in_progress {Running now} failed {Run failed} no_update {No update from this run} other {Run completed}}",
+}, { status: runStatusValue(run) });
+
+const sameCalendarDay = (left: Date, right: Date) =>
+  left.getFullYear() === right.getFullYear() && left.getMonth() === right.getMonth() && left.getDate() === right.getDate();
+
+const taskOccursOnDay = (task: ScheduledTaskEntry, day: Date): boolean => {
+  if (task.schedule_exhausted === true) return false;
+  if (task.next_run_at) {
+    const next = new Date(task.next_run_at);
+    if (!Number.isNaN(next.getTime()) && sameCalendarDay(next, day)) return true;
+  }
+  if (!task.enabled) return false;
+  const draft = readAutomationSchedule(task.schedule);
+  if (draft.mode === "hourly" || draft.mode === "daily") return true;
+  if (draft.mode === "weekdays") return day.getDay() >= 1 && day.getDay() <= 5;
+  if (draft.mode === "weekly") return draft.weekdays.includes(WEEKDAY_CODES[day.getDay()] as typeof AUTOMATION_WEEKDAYS[number]);
+  if (draft.mode === "custom") {
+    const custom = readCustomSchedule(draft.customRrule);
+    if (!custom) return false;
+    if (custom.frequency === "daily" || custom.frequency === "hourly") return true;
+    if (custom.frequency === "weekly") return custom.weekdays.includes(WEEKDAY_CODES[day.getDay()] as typeof AUTOMATION_WEEKDAYS[number]);
+    if (custom.frequency === "monthly") return custom.monthDays.includes(day.getDate());
+    if (custom.frequency === "yearly") return custom.month === day.getMonth() + 1 && custom.monthDays.includes(day.getDate());
+  }
+  return false;
+};
+
+const recurrenceGroupFor = (task: ScheduledTaskEntry): RecurrenceGroup => {
+  const draft = readAutomationSchedule(task.schedule);
+  if (draft.mode === "daily") return "daily";
+  if (draft.mode === "weekdays") return "weekdays";
+  if (draft.mode === "weekly") return "weekly";
+  if (draft.mode === "custom") {
+    const custom = readCustomSchedule(draft.customRrule);
+    if (custom?.frequency === "daily") return "daily";
+    if (custom?.frequency === "weekly") return "weekly";
+    if (custom?.frequency === "monthly" || custom?.frequency === "yearly") return "monthly";
+  }
+  return "other";
+};
 
 function ScheduledLandingCalendarIcon() {
   const maskId = `scheduled-landing-calendar-cutout-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -208,7 +239,6 @@ const isImeComposing = (event: KeyboardEvent<HTMLElement>): boolean =>
   || event.nativeEvent?.keyCode === 229
   || event.key === "Process";
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
-const labels = (tr: Translate) => ({ all: tr("所有任务"), active: tr("进行中"), paused: tr("已暂停"), completed: tr("已完成") });
 function scheduledTaskStatus(task: ScheduledTaskEntry): Exclude<StatusFilter, "all"> {
   if (task.schedule_exhausted === true) return "completed";
   if (!task.enabled) return "paused";
@@ -230,8 +260,9 @@ function scheduleLabel(tr: Translate, value: string) {
 }
 
 export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
+  const labels = useMemo(() => statusLabels(formatMessage), [formatMessage]);
   const { sidebarOpen, navigationId } = useAutomationsPageState();
   const settingsIntent = useAutomationSettingsIntent();
   const deepLinkIntent = useAutomationDeepLinkIntent();
@@ -265,11 +296,11 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const [rows, setRows] = useState<ScheduledTaskRow[]>([]);
   const [runs, setRuns] = useState<ScheduledTaskRunEntry[]>([]);
   const [query, setQuery] = useState("");
-  const [searchOpen, setSearchOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
-  const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const [filter, setFilter] = useState<StatusFilter>("all");
-  const [filterAnchor, setFilterAnchor] = useState<HTMLButtonElement | null>(null);
+  const [view, setView] = useState<DirectoryView>("list");
+  const [newMenuAnchor, setNewMenuAnchor] = useState<HTMLButtonElement | null>(null);
+  const [calendarWeekOffset, setCalendarWeekOffset] = useState(0);
   const [taskMenu, setTaskMenu] = useState<{ row: ScheduledTaskRow; anchor: HTMLButtonElement } | null>(null);
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -281,7 +312,11 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const [createId, setCreateId] = useState<string | null>(null);
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginSummary[]>([]);
   const [enablingPluginId, setEnablingPluginId] = useState("");
-  useEffect(() => { if (searchOpen && active) searchRef.current?.focus(); }, [searchOpen, active]);
+  // Legacy renderer-only inbox state is superseded by the persisted run chat
+  // archive/read state supplied by the scheduler snapshot.
+  useEffect(() => {
+    try { window.localStorage.removeItem("minicode.automation.runInboxState"); } catch { /* ignore */ }
+  }, []);
 
   useEffect(() => {
     if (!active || !isConnected || typeof fetch !== "function") return;
@@ -393,9 +428,10 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const createWithMiniCode = () => {
     const state = useAppStore.getState();
     const root = currentOwner?.workspaceRoot || workingDirectory || "";
-    const prompt = isEn
-      ? "Help me design and create a scheduled automation. Ask me about the goal, cadence, target workspace, and whether to use worktree isolation."
-      : "请帮我设计并创建一个定时任务：先确认任务目标、执行频率、目标项目以及是否使用独立 Worktree 隔离，再完成配置。";
+    const prompt = formatMessage({
+      id: "inbox.automations.createWithChatGPT.prompt",
+      defaultMessage: "Let's set up a scheduled task together. First, explain how scheduled tasks work in ChatGPT. Then interview me to figure out what I need scheduled and when it should run.",
+    });
     closeAutomations();
     state.startConversationDraft({
       forceNew: true,
@@ -480,59 +516,227 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const canCreate = Boolean(isConnected && currentOwner);
   const isTrulyEmpty = !loading && !listError && isConnected && loaded && visibleRows.length === 0 && !query.trim() && filter === "all";
   const showTaskGroupHeading = visibleRows.length > 0 || loading || Boolean(listError) || Boolean(query.trim()) || filter !== "all" || !isConnected;
+  const emptyDirectoryMessage = query.trim()
+    ? formatMessage({ id: "scheduled.directory.noMatches", defaultMessage: "No matching tasks" })
+    : filter === "paused"
+      ? formatMessage({ id: "scheduled.directory.noPaused", defaultMessage: "No paused tasks" })
+      : filter === "completed"
+        ? formatMessage({ id: "scheduled.directory.noCompleted", defaultMessage: "No completed tasks" })
+        : formatMessage({ id: "scheduled.directory.noActive", defaultMessage: "No active tasks" });
+  const renderTaskRow = (row: ScheduledTaskRow) => {
+    const status = scheduledTaskStatus(row.task);
+    return <div className="scheduled-task-row" role="listitem" key={row.task.id} data-selected={selectedId === row.task.id}>
+      <button type="button" className="scheduled-task-select" data-sidebar-cycle-item="" aria-current={selectedId === row.task.id ? "page" : undefined} onClick={() => openTask(row)}>
+        <span className="scheduled-task-name">{row.task.name}</span><span className="scheduled-task-summary">{status === "completed" ? <span>{tr("已完成")}</span> : status === "paused" ? <span>{tr("已暂停")}</span> : null}{scheduleLabel(tr, row.task.schedule)}</span>
+      </button>
+      <button type="button" className="mc-icon-button scheduled-task-actions" aria-label={tr("已安排任务操作")} title={tr("已安排任务操作")} aria-haspopup="menu" aria-expanded={taskMenu?.row.task.id === row.task.id} disabled={Boolean(pendingTaskId)} onClick={event => setTaskMenu({ row, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button>
+    </div>;
+  };
+  const calendarDays = Array.from({ length: 7 }, (_, index) => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + calendarWeekOffset * 7 + index);
+  });
+  const recurrenceGroups = RECURRENCE_GROUPS.map(group => ({ group, rows: visibleRows.filter(row => recurrenceGroupFor(row.task) === group) })).filter(entry => entry.rows.length > 0);
+  const calendarWeekday = new Intl.DateTimeFormat(locale, { weekday: "short" });
+  const calendarDate = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" });
+  const taskTimeLabel = (task: ScheduledTaskEntry) => {
+    if (task.next_run_at) {
+      const next = new Date(task.next_run_at);
+      if (!Number.isNaN(next.getTime())) {
+        try {
+          return new Intl.DateTimeFormat(locale, { timeZone: task.timezone || undefined, hour: "2-digit", minute: "2-digit", hour12: false }).format(next);
+        } catch { /* fall through to the schedule time */ }
+      }
+    }
+    const draft = readAutomationSchedule(task.schedule);
+    return draft.mode === "hourly" ? scheduleLabel(tr, task.schedule) : draft.time || scheduleLabel(tr, task.schedule);
+  };
+  const viewLabels = {
+    list: formatMessage({ id: "scheduled.directory.listView", defaultMessage: "List view" }),
+    calendar: formatMessage({ id: "scheduled.directory.calendarView", defaultMessage: "Calendar view" }),
+    recurrence: formatMessage({ id: "scheduled.directory.recurrenceView", defaultMessage: "Group by recurrence" }),
+  };
+  const newLabel = formatMessage({ id: "scheduled.directory.new", defaultMessage: "New" });
+  const directoryEmptyStatus = loading ? null : visibleRows.length === 0 ? <p className="scheduled-task-note" role="status">{emptyDirectoryMessage}</p> : null;
 
   return <div className="scheduled-tasks-page" data-layout="single-surface" data-has-selection={selectedId ? "true" : undefined} data-empty={isTrulyEmpty ? "true" : undefined}>
     <nav className="scheduled-tasks-sidebar" data-sidebar-navigation-root="automations" data-layout="single-surface" data-empty={isTrulyEmpty ? "true" : undefined} data-has-selection={selectedId ? "true" : undefined} aria-label={tr("已安排任务文件夹")} hidden={!sidebarOpen}>
       <div className="scheduled-toolbar-row">
-        <div className="scheduled-sidebar-heading"><h1>{tr("定时任务")}</h1>
-          <div className="scheduled-heading-actions">
-            <button type="button" className="mc-icon-button" aria-label={tr("筛选任务")} title={tr("筛选任务")} aria-haspopup="menu" aria-expanded={Boolean(filterAnchor)} data-active={filter !== "all"} onClick={event => setFilterAnchor(event.currentTarget)}><ScheduledFilterSourceIcon /></button>
-            <button ref={searchTriggerRef} type="button" className="mc-icon-button" aria-label={tr("搜索定时任务")} title={tr("搜索定时任务")} aria-expanded={searchOpen} onClick={() => setSearchOpen(open => !open)}><Search size={16} /></button>
+        <div className="scheduled-sidebar-heading">
+          <h1>{formatMessage({ id: "automations.scheduled.page.title", defaultMessage: "Scheduled" })}</h1>
+          <p className="scheduled-directory-subtitle">{formatMessage({ id: "scheduled.directory.subtitle", defaultMessage: "Manage chats that run on a schedule" })}</p>
+        </div>
+        <div className="scheduled-heading-actions">
+          <button
+            type="button"
+            className="scheduled-sidebar-create"
+            title={canCreate ? newLabel : tr("请先打开项目任务。")}
+            aria-label={newLabel}
+            aria-haspopup="menu"
+            aria-expanded={Boolean(newMenuAnchor)}
+            onClick={event => { const anchor = event.currentTarget; setNewMenuAnchor(current => current ? null : anchor); }}
+          >
+            <Plus size={16} /><span>{newLabel}</span><ChevronDown size={14} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <label className="scheduled-task-search">
+        <Search size={15} aria-hidden="true" />
+        <input
+          ref={searchRef}
+          value={query}
+          aria-label={formatMessage({ id: "scheduled.directory.search", defaultMessage: "Search tasks" })}
+          placeholder={formatMessage({ id: "scheduled.directory.placeholder", defaultMessage: "Search" })}
+          onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (isImeComposing(event)) {
+              if (event.key === "Escape") event.stopPropagation();
+              return;
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              if (query) setQuery("");
+              else searchRef.current?.blur();
+            }
+          }}
+        />
+      </label>
+      <div className="scheduled-directory-toolbar">
+        <div
+          className="scheduled-status-tabs"
+          role="tablist"
+          aria-label={formatMessage({ id: "scheduled.directory.tabs", defaultMessage: "Scheduled chats" })}
+        >
+          {(["all", "active", "paused", "completed"] as StatusFilter[]).map(value => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={filter === value}
+              data-active={filter === value}
+              className="scheduled-status-tab"
+              onClick={() => setFilter(value)}
+            >
+              {labels[value]}
+            </button>
+          ))}
+        </div>
+        <div className="scheduled-view-switch" role="group" aria-label={formatMessage({ id: "scheduled.directory.tabs", defaultMessage: "Scheduled chats" })}>
+          {(["list", "calendar", "recurrence"] as DirectoryView[]).map(mode => (
+            <button
+              key={mode}
+              type="button"
+              className="mc-icon-button"
+              aria-label={viewLabels[mode]}
+              title={viewLabels[mode]}
+              aria-pressed={view === mode}
+              data-active={view === mode}
+              onClick={() => setView(mode)}
+            >
+              {mode === "list" ? <List size={16} aria-hidden="true" /> : mode === "calendar" ? <CalendarClock size={16} aria-hidden="true" /> : <Layers size={16} aria-hidden="true" />}
+            </button>
+          ))}
+        </div>
+      </div>
+      {view === "calendar" && visibleRows.length > 0 ? (
+        <div className="scheduled-calendar" data-testid="scheduled-calendar-view">
+          <div className="scheduled-calendar-header">
+            <span className="scheduled-calendar-title">{formatMessage({ id: "scheduled.directory.calendar", defaultMessage: "Calendar" })}</span>
+            <div className="scheduled-calendar-nav">
+              <button
+                type="button"
+                className="mc-icon-button"
+                aria-label={formatMessage({ id: "scheduled.directory.previousWeek", defaultMessage: "Previous week" })}
+                title={formatMessage({ id: "scheduled.directory.previousWeek", defaultMessage: "Previous week" })}
+                onClick={() => setCalendarWeekOffset(offset => offset - 1)}
+              >
+                <ChevronLeft size={16} aria-hidden="true" />
+              </button>
+              <button type="button" className="scheduled-calendar-today" onClick={() => setCalendarWeekOffset(0)}>
+                {formatMessage({ id: "scheduled.directory.today", defaultMessage: "Today" })}
+              </button>
+              <button
+                type="button"
+                className="mc-icon-button"
+                aria-label={formatMessage({ id: "scheduled.directory.nextWeek", defaultMessage: "Next week" })}
+                title={formatMessage({ id: "scheduled.directory.nextWeek", defaultMessage: "Next week" })}
+                onClick={() => setCalendarWeekOffset(offset => offset + 1)}
+              >
+                <ChevronRight size={16} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+          <div className="scheduled-calendar-grid" role="grid" aria-label={viewLabels.calendar}>
+            {calendarDays.map(day => {
+              const dayRows = visibleRows.filter(row => taskOccursOnDay(row.task, day));
+              return (
+                <div
+                  key={day.toISOString().slice(0, 10)}
+                  role="gridcell"
+                  className="scheduled-calendar-day"
+                  data-today={sameCalendarDay(day, new Date()) ? "true" : undefined}
+                >
+                  <div className="scheduled-calendar-day-head">
+                    <span>{calendarWeekday.format(day)}</span>
+                    <span>{calendarDate.format(day)}</span>
+                  </div>
+                  {dayRows.map(row => (
+                    <button
+                      key={row.task.id}
+                      type="button"
+                      className="scheduled-calendar-task"
+                      data-status={scheduledTaskStatus(row.task)}
+                      onClick={() => openTask(row)}
+                    >
+                      <span className="scheduled-calendar-task-time">{taskTimeLabel(row.task)}</span>
+                      <span className="scheduled-calendar-task-name">{row.task.name}</span>
+                    </button>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+          {!calendarDays.some(day => visibleRows.some(row => taskOccursOnDay(row.task, day))) && (
+            <p className="scheduled-task-note" role="status">{formatMessage({ id: "scheduled.directory.noUpcomingRun", defaultMessage: "No upcoming run" })}</p>
+          )}
+        </div>
+      ) : view === "recurrence" && visibleRows.length > 0 ? (
+        <div className="scheduled-recurrence" data-testid="scheduled-recurrence-view">
+          {recurrenceGroups.map(({ group, rows: groupRows }) => (
+            <section
+              key={group}
+              className="scheduled-task-section scheduled-recurrence-group"
+              aria-label={formatMessage({ id: "scheduled.directory.recurrenceHeading", defaultMessage: "{cadence, select, daily {Daily} weekdays {Weekdays} weekly {Weekly} monthly {Monthly} other {Other}}" }, { cadence: group })}
+            >
+              <div className="scheduled-task-group-heading">
+                <span>{formatMessage({ id: "scheduled.directory.recurrenceHeading", defaultMessage: "{cadence, select, daily {Daily} weekdays {Weekdays} weekly {Weekly} monthly {Monthly} other {Other}}" }, { cadence: group })}</span>
+              </div>
+              <div className="scheduled-task-list" role="list">{groupRows.map(renderTaskRow)}</div>
+            </section>
+          ))}
+        </div>
+      ) : (
+        <div className="scheduled-task-section">
+          {showTaskGroupHeading && <div className="scheduled-task-group-heading"><span>{formatMessage({ id: "scheduled.directory.section.me", defaultMessage: "Created by me" })}</span></div>}
+          <div className="scheduled-task-list" role="list">
+            {visibleRows.map(renderTaskRow)}
+            {!loading && !listError && isConnected && loaded && visibleRows.length === 0 && directoryEmptyStatus}
+            {loading && (
+              <div className="scheduled-task-skeleton-list" role="status" aria-busy="true" aria-label={formatMessage({ id: "scheduled.directory.loading", defaultMessage: "Loading tasks…" })} data-testid="scheduled-task-loading-skeleton">
+                {SKELETON_ROW_WIDTHS.map((width, index) => (
+                  <div className="scheduled-task-skeleton-row" key={index} aria-hidden="true">
+                    <span className="scheduled-task-skeleton-dot" />
+                    <span className="scheduled-task-skeleton-bar" style={{ width }} />
+                  </div>
+                ))}
+              </div>
+            )}
+            {listError && <div className="scheduled-task-note" role="alert">{formatMessage({ id: "scheduled.directory.error", defaultMessage: "Couldn’t load some tasks." })}{" "}{listError}<button type="button" onClick={() => setReload(version => version + 1)}>{formatMessage({ id: "scheduled.directory.retry", defaultMessage: "Retry" })}</button></div>}
+            {!isConnected && <p className="scheduled-task-note" role="status">{tr("后端连接尚未就绪，恢复连接后将重新加载。")}</p>}
           </div>
         </div>
-        <button type="button" className="scheduled-sidebar-create" title={canCreate ? tr("新建任务") : tr("请先打开项目任务。")} disabled={!canCreate} onClick={() => createTask()}><Plus size={16} />{tr("新建任务")}</button>
-      </div>
-      {searchOpen && <label className="scheduled-task-search"><Search size={15} /><input ref={searchRef} value={query} aria-label={tr("搜索定时任务")} placeholder={tr("搜索定时任务")} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
-        if (isImeComposing(event)) {
-          if (event.key === "Escape") event.stopPropagation();
-          return;
-        }
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          setSearchOpen(false);
-          searchTriggerRef.current?.focus();
-        }
-      }} /></label>}
-      <div className="scheduled-task-section">
-        {showTaskGroupHeading && <div className="scheduled-task-group-heading"><span>{filter === "paused" || filter === "completed" ? labels(tr)[filter] : tr("已开启")}</span></div>}
-        <div className="scheduled-task-list" role="list">
-          {visibleRows.map(row => {
-            const status = scheduledTaskStatus(row.task);
-            return <div className="scheduled-task-row" role="listitem" key={row.task.id} data-selected={selectedId === row.task.id}>
-              <button type="button" className="scheduled-task-select" data-sidebar-cycle-item="" aria-current={selectedId === row.task.id ? "page" : undefined} onClick={() => openTask(row)}>
-                <span className="scheduled-task-name">{row.task.name}</span><span className="scheduled-task-summary">{status === "completed" ? <span>{tr("已完成")}</span> : status === "paused" ? <span>{tr("已暂停")}</span> : null}{scheduleLabel(tr, row.task.schedule)}</span>
-              </button>
-              <button type="button" className="mc-icon-button scheduled-task-actions" aria-label={tr("已安排任务操作")} title={tr("已安排任务操作")} aria-haspopup="menu" aria-expanded={taskMenu?.row.task.id === row.task.id} disabled={Boolean(pendingTaskId)} onClick={event => setTaskMenu({ row, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button>
-            </div>;
-          })}
-          {!loading && !listError && isConnected && loaded && visibleRows.length === 0 && (
-            <p className="scheduled-task-note" role="status">{query.trim() || filter !== "all" ? tr("没有匹配的定时任务") : tr("暂无定时任务")}</p>
-          )}
-          {loading && (
-            <div className="scheduled-task-skeleton-list" role="status" aria-busy="true" aria-label={tr("正在读取定时任务…")} data-testid="scheduled-task-loading-skeleton">
-              {SKELETON_ROW_WIDTHS.map((width, index) => (
-                <div className="scheduled-task-skeleton-row" key={index} aria-hidden="true">
-                  <span className="scheduled-task-skeleton-dot" />
-                  <span className="scheduled-task-skeleton-bar" style={{ width }} />
-                </div>
-              ))}
-            </div>
-          )}
-          {listError && <div className="scheduled-task-note" role="alert">{listError}<button type="button" onClick={() => setReload(version => version + 1)}>{tr("重试")}</button></div>}
-          {!isConnected && <p className="scheduled-task-note" role="status">{tr("后端连接尚未就绪，恢复连接后将重新加载。")}</p>}
-        </div>
-      </div>
+      )}
     </nav>
     <main className="scheduled-tasks-main" aria-label={tr("定时任务")}>
       {!selectedId && <div className="scheduled-tasks-welcome">
@@ -541,7 +745,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
             <ScheduledLandingCalendarIcon />
             <h2>{tr("安排任务")}</h2>
             <p>{tr("MiniCode 可以帮你处理持续性任务，让你不必亲自动手。")}</p>
-            {!showHomepageSuggestions && (
+            {(
               <div className="scheduled-welcome-actions" data-testid="scheduled-welcome-actions">
                 <button type="button" className="scheduled-create-button" disabled={!canCreate} title={canCreate ? undefined : tr("请先打开项目任务。")} onClick={() => createTask()}>{tr("新建任务")}</button>
                 <button
@@ -672,7 +876,16 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
         setReload(version => version + 1);
         if (draftUnchanged) { setCreateId(null); setSelectedId(task.id); setEditors(previous => previous.filter(entry => entry.editor.id !== editor.id)); openTask({ task, owner: taskOwner(task) }); }
       }} />)}
-    {filterAnchor && <ContextMenu anchor={filterAnchor} position={{ x: filterAnchor.getBoundingClientRect().right, y: filterAnchor.getBoundingClientRect().bottom }} ariaLabel={tr("筛选任务")} onClose={() => setFilterAnchor(null)} items={(Object.keys(labels(tr)) as StatusFilter[]).map(value => ({ label: labels(tr)[value], checked: filter === value, checkType: "radio", onClick: () => setFilter(value) }))} />}
+    {newMenuAnchor && <ContextMenu
+      anchor={newMenuAnchor}
+      position={{ x: newMenuAnchor.getBoundingClientRect().right, y: newMenuAnchor.getBoundingClientRect().bottom }}
+      ariaLabel={newLabel}
+      onClose={() => setNewMenuAnchor(null)}
+      items={[
+        { label: formatMessage({ id: "scheduled.directory.inChat", defaultMessage: "Create in chat" }), disabled: !isConnected, onClick: () => { setNewMenuAnchor(null); createWithMiniCode(); } },
+        { label: formatMessage({ id: "scheduled.directory.manual", defaultMessage: "Create manually" }), disabled: !canCreate, onClick: () => { newMenuAnchor.focus(); setNewMenuAnchor(null); createTask(); } },
+      ]}
+    />}
     {taskMenu && <ContextMenu anchor={taskMenu.anchor} position={{ x: taskMenu.anchor.getBoundingClientRect().right, y: taskMenu.anchor.getBoundingClientRect().bottom }} ariaLabel={tr("已安排任务操作")} onClose={() => setTaskMenu(null)} items={[
       { label: tr("立即运行"), onClick: () => { void runTaskAction(taskMenu.row, "scheduler.run_now"); } },
       { label: taskMenu.row.task.enabled ? tr("暂停") : tr("恢复"), onClick: () => { void runTaskAction(taskMenu.row, "scheduler.toggle"); } },
@@ -711,13 +924,14 @@ function ScheduledTaskCreateDialog({ editor, template, open, onClose, onDiscard,
 function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
   task: ScheduledTaskEntry; owner: ThreadAutomationOwner; recentRuns: ScheduledTaskRunEntry[]; active: boolean;
 }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const conversations = useAppStore(state => state.conversations);
   const [page, setPage] = useState<{ runs: ScheduledTaskRunEntry[]; next_offset: number; has_more: boolean } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [inboxState, setInboxState] = useState<RunInboxState>(() => readRunInboxState());
+  const [archivedOverrides, setArchivedOverrides] = useState<Record<string, boolean>>({});
+  const [unreadOverrides, setUnreadOverrides] = useState<Record<string, boolean>>({});
   const [showArchived, setShowArchived] = useState(false);
   const [runMenu, setRunMenu] = useState<{ run: ScheduledTaskRunEntry; position: { x: number; y: number }; anchor?: HTMLButtonElement } | null>(null);
   const [historyActionsAnchor, setHistoryActionsAnchor] = useState<HTMLButtonElement | null>(null);
@@ -737,64 +951,120 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
     setError("");
     setShowArchived(false);
     setRunMenu(null);
+    // A newly selected task starts from the backend-owned chat state again.
+    setArchivedOverrides({});
+    setUnreadOverrides({});
   }, [task.id]);
-  const updateInboxState = (updater: (prev: RunInboxState) => RunInboxState) => {
-    setInboxState((prev) => {
-      const next = updater(prev);
-      writeRunInboxState(next);
-      return next;
-    });
-  };
+  const conversationForRun = (run: ScheduledTaskRunEntry) =>
+    run.conversation_id ? conversations.find(conversation => conversation.id === run.conversation_id) : undefined;
   const runs = [...new Map([...(page?.runs ?? []), ...recentRuns.filter(run => run.task_id === task.id)].map(run => [run.id, run])).values()]
     .sort((left, right) => (right.started_at || right.scheduled_at).localeCompare(left.started_at || left.scheduled_at));
-  const autoArchiveEnabled = readAutomationAutoArchive(task.id);
+  // The run's chat is the source of truth (Codex archives/marks the chat);
+  // overrides only hold a just-confirmed acknowledgement until the next
+  // scheduler snapshot arrives, and are discarded on failure.
   const isRunArchived = (run: ScheduledTaskRunEntry): boolean => {
-    if (inboxState.archivedIds.includes(run.id)) return true;
-    const conv = run.conversation_id ? conversations.find((c) => c.id === run.conversation_id) : undefined;
-    if (conv?.archived) return true;
-    return autoArchiveEnabled && run.status === "completed";
+    if (Object.prototype.hasOwnProperty.call(archivedOverrides, run.id)) return archivedOverrides[run.id];
+    if (typeof run.conversation_archived === "boolean") return run.conversation_archived;
+    return Boolean(conversationForRun(run)?.archived);
   };
   const isRunUnread = (run: ScheduledTaskRunEntry): boolean => {
-    if (inboxState.unreadIds.includes(run.id)) return true;
-    if (inboxState.readIds.includes(run.id)) return false;
-    const conv = run.conversation_id ? conversations.find((c) => c.id === run.conversation_id) : undefined;
-    if (conv?.readState) return Boolean(conv.hasUnreadTurn || conv.readState.firstUnread !== null);
+    if (Object.prototype.hasOwnProperty.call(unreadOverrides, run.id)) return unreadOverrides[run.id];
+    if (typeof run.conversation_unread === "boolean") return run.conversation_unread;
+    const conversation = conversationForRun(run);
+    if (conversation?.readState) return Boolean(conversation.hasUnreadTurn || conversation.readState.firstUnread !== null);
     return false;
   };
-  const markRunReadState = async (targetRuns: ScheduledTaskRunEntry[], unread: boolean) => {
-    const ids = targetRuns.map((run) => run.id);
-    updateInboxState((prev) => ({
-      ...prev,
-      readIds: unread
-        ? prev.readIds.filter((id) => !ids.includes(id))
-        : [...new Set([...prev.readIds, ...ids])],
-      unreadIds: unread
-        ? [...new Set([...prev.unreadIds, ...ids])]
-        : prev.unreadIds.filter((id) => !ids.includes(id)),
-    }));
-    for (const run of targetRuns) {
-      const conv = run.conversation_id ? conversations.find((c) => c.id === run.conversation_id) : undefined;
-      if (conv?.readState) {
-        void setThreadReadState(conv.id, unread, conv.readState.revision).catch(() => {});
-      }
-    }
+  const readStateRevisionFor = (run: ScheduledTaskRunEntry): string | undefined => {
+    const conversation = conversationForRun(run);
+    if (conversation?.readState?.revision) return conversation.readState.revision;
+    const revision = run.conversation_read_state?.revision;
+    return revision === undefined || revision === null ? undefined : String(revision);
   };
-  const setRunsArchivedState = async (targetRuns: ScheduledTaskRunEntry[], archived: boolean) => {
-    const ids = targetRuns.map((run) => run.id);
-    updateInboxState((prev) => ({
-      ...prev,
-      archivedIds: archived
-        ? [...new Set([...prev.archivedIds, ...ids])]
-        : prev.archivedIds.filter((id) => !ids.includes(id)),
-    }));
+  const markRunReadState = async (targetRuns: ScheduledTaskRunEntry[], unread: boolean): Promise<boolean> => {
+    const succeededIds: string[] = [];
+    let failureMessage = "";
     for (const run of targetRuns) {
-      if (run.conversation_id) {
-        void sendClientCommandAwaitResult(
-          { type: archived ? "conversation.archive" : "conversation.unarchive", conversation_id: run.conversation_id },
-          archived ? "conversation.archive" : "conversation.unarchive",
-        ).catch(() => {});
+      const revision = readStateRevisionFor(run);
+      if (!run.conversation_id || !revision) {
+        failureMessage ||= tr("已读状态已变更，请先查看最新结果后再重试。");
+        continue;
+      }
+      try {
+        const result = await setThreadReadState(run.conversation_id, unread, revision);
+        if (!commandResultSucceeded(result)) {
+          failureMessage = result.message || failureMessage;
+          continue;
+        }
+        succeededIds.push(run.id);
+      } catch (failure) {
+        failureMessage = errorMessage(failure) || failureMessage;
       }
     }
+    if (succeededIds.length) {
+      if (!mountedRef.current) return succeededIds.length === targetRuns.length;
+      setUnreadOverrides(previous => {
+        const next = { ...previous };
+        for (const id of succeededIds) next[id] = unread;
+        return next;
+      });
+    }
+    if (succeededIds.length !== targetRuns.length) {
+      pushToast(failureMessage || formatMessage({ id: "inbox.automations.updateError", defaultMessage: "Could not update scheduled task" }), "error");
+      return false;
+    }
+    return true;
+  };
+  const setRunsArchivedState = async (
+    targetRuns: ScheduledTaskRunEntry[],
+    archived: boolean,
+    options?: { announceAll?: boolean },
+  ): Promise<{ succeededCount: number; failedCount: number }> => {
+    const succeededIds: string[] = [];
+    let failureMessage = "";
+    for (const run of targetRuns) {
+      if (!run.conversation_id) {
+        failureMessage ||= formatMessage({ id: archived ? "inbox.automations.history.archiveError" : "inbox.automations.history.unarchiveError", defaultMessage: archived ? "Could not archive run" : "Failed to unarchive chat" });
+        continue;
+      }
+      try {
+        const result = await setConversationArchived(run.conversation_id, archived);
+        if (!commandResultSucceeded(result)) {
+          failureMessage = result.message || failureMessage;
+          continue;
+        }
+        succeededIds.push(run.id);
+      } catch (failure) {
+        failureMessage = errorMessage(failure) || failureMessage;
+      }
+    }
+    if (succeededIds.length && mountedRef.current) {
+      setArchivedOverrides(previous => {
+        const next = { ...previous };
+        for (const id of succeededIds) next[id] = archived;
+        return next;
+      });
+    }
+    const failedCount = targetRuns.length - succeededIds.length;
+    const errorCopy = formatMessage({
+      id: archived ? "inbox.automations.history.archiveError" : "inbox.automations.history.unarchiveError",
+      defaultMessage: archived ? "Could not archive run" : "Failed to unarchive chat",
+    });
+    if (options?.announceAll) {
+      if (failedCount === 0 && succeededIds.length > 0) {
+        pushToast(formatMessage({
+          id: "inbox.automations.history.archiveAllSuccess",
+          defaultMessage: "Archived {count, plural, one {# run} other {# runs}}",
+        }, { count: succeededIds.length }), "success");
+      } else if (failedCount > 0) {
+        pushToast(formatMessage({
+          id: "inbox.automations.history.archiveAllPartialError",
+          defaultMessage: "Archived {succeededCount}; could not archive {failedCount}",
+        }, { succeededCount: succeededIds.length, failedCount }), "error");
+      }
+    } else if (failedCount > 0) {
+      pushToast(failureMessage || errorCopy, "error");
+    }
+    return { succeededCount: succeededIds.length, failedCount };
   };
   const loadMore = async () => {
     const seq = ++requestSeqRef.current;
@@ -823,32 +1093,38 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
       unread: isRunUnread(run),
     };
   });
-  const archivedCount = formattedRuns.filter((item) => item.archived).length;
-  const displayedRuns = formattedRuns.filter((item) => (showArchived ? item.archived : !item.archived));
+  const archivedCount = formattedRuns.filter(item => item.archived).length;
+  const displayedRuns = formattedRuns.filter(item => (showArchived ? item.archived : !item.archived));
   const groupedRuns = useMemo(() => {
     const groups: Array<{ key: string; label: string; items: typeof displayedRuns }> = [];
     for (const item of displayedRuns) {
-      const bucket = getRunDateBucket(item.timestamp, locale);
+      const bucket = getRunDateBucket(item.timestamp, locale, formatMessage);
       const last = groups[groups.length - 1];
       if (last && last.key === bucket.key) last.items.push(item);
       else groups.push({ key: bucket.key, label: bucket.label, items: [item] });
     }
     return groups;
-  }, [displayedRuns, locale]);
+  }, [displayedRuns, formatMessage, locale]);
   const invalidTimezone = formattedRuns.find(item => item.formatted.invalidTimezone)?.formatted.invalidTimezone ?? null;
   const emptyConfirmed = !loading && !error && page !== null && formattedRuns.length === 0;
-  const hasUnreadDisplayed = displayedRuns.some((item) => item.unread);
+  const hasUnreadDisplayed = displayedRuns.some(item => item.unread);
+  const runTitle = (run: ScheduledTaskRunEntry) => {
+    if (run.result_summary) return run.result_summary;
+    const status = runStatusLabel(run, formatMessage);
+    return run.status === "failed" && run.error ? `${status}: ${run.error}` : status;
+  };
+  const archivedTooltip = formatMessage({ id: "inbox.automations.history.archivedTooltip", defaultMessage: "Run was archived" });
   return <section className="scheduled-task-history" aria-label={tr("运行历史")}>
     {formattedRuns.length > 0 && (
       <div className="scheduled-history-header" data-testid="scheduled-history-toolbar">
-        <span className="scheduled-history-title">{isEn ? "Previous runs" : "运行记录"}</span>
+        <span className="scheduled-history-title">{formatMessage({ id: "inbox.automations.history", defaultMessage: "Previous runs" })}</span>
         <div className="scheduled-history-header-actions">
           {(archivedCount > 0 || showArchived) && (
             <button
               type="button"
               className="settings-action-button"
               data-testid="scheduled-history-toggle-archived"
-              onClick={() => setShowArchived((value) => !value)}
+              onClick={() => setShowArchived(value => !value)}
             >
               {showArchived
                 ? (isEn ? "Show active runs" : "返回运行记录")
@@ -859,7 +1135,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
             type="button"
             className="mc-icon-button"
             data-testid="scheduled-history-actions"
-            aria-label={isEn ? "Previous run actions" : "运行记录操作"}
+            aria-label={formatMessage({ id: "inbox.automations.history.actions", defaultMessage: "Previous run actions" })}
             aria-haspopup="menu"
             aria-expanded={Boolean(historyActionsAnchor)}
             onClick={(event) => {
@@ -873,7 +1149,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
       </div>
     )}
     {invalidTimezone && <p className="scheduled-task-note" role="status">{tr("任务时区“{timezone}”无效，已按本地时间显示运行历史。", { timezone: invalidTimezone })}</p>}
-    {emptyConfirmed && <p className="scheduled-task-note" role="status">{tr("尚无运行记录")}</p>}
+    {emptyConfirmed && <p className="scheduled-task-note" role="status">{formatMessage({ id: "automations.runs.empty", defaultMessage: "No runs yet" })}</p>}
     {groupedRuns.map((group) => (
       <div key={group.key} className="scheduled-history-date-group" data-testid={`scheduled-history-date-group-${group.key}`}>
         <div className="scheduled-history-date-label">{group.label}</div>
@@ -901,6 +1177,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
               <span className="scheduled-history-run-lead">
                 <span
                   aria-hidden="true"
+                  title={archived ? archivedTooltip : undefined}
                   className={
                     unread && archived
                       ? "scheduled-run-dot is-danger"
@@ -909,7 +1186,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
                         : "scheduled-run-dot"
                   }
                 />
-                <span className="scheduled-history-run-title">{run.result_summary || (run.status === "failed" && run.error ? `${run.status}: ${run.error}` : run.status)}</span>
+                <span className="scheduled-history-run-title">{runTitle(run)}</span>
               </span>
               <time dateTime={timestamp}>{formatted.text}</time>
             </button>
@@ -917,7 +1194,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
               type="button"
               className="mc-icon-button"
               data-testid={`scheduled-run-menu-${run.id}`}
-              aria-label={isEn ? "Run actions" : "运行记录操作"}
+              aria-label={formatMessage({ id: "automations.scheduled.localRun.actions", defaultMessage: "Run actions" })}
               aria-haspopup="menu"
               onClick={(event) => {
                 const anchor = event.currentTarget;
@@ -931,8 +1208,8 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
         ))}
       </div>
     ))}
-    {active && (!page || page.has_more) && <button type="button" className="scheduled-history-more" disabled={loading} onClick={() => { void loadMore(); }}>{loading ? tr("正在读取…") : tr("显示更多运行记录")}</button>}
-    {error && <p role="alert">{error}</p>}
+    {active && (!page || page.has_more) && <button type="button" className="scheduled-history-more" disabled={loading} onClick={() => { void loadMore(); }}>{loading ? formatMessage({ id: "automations.runs.loading", defaultMessage: "Loading task results" }) : formatMessage({ id: "automations.runs.loadMore", defaultMessage: "Load more" })}</button>}
+    {error && <p role="alert">{formatMessage({ id: "automations.runs.error", defaultMessage: "Couldn’t load task results" })}{isEn ? ": " : "："}{error}<button type="button" onClick={() => { void loadMore(); }}>{formatMessage({ id: "automations.runs.retry", defaultMessage: "Try again" })}</button></p>}
     {historyActionsAnchor && (
       <ContextMenu
         anchor={historyActionsAnchor}
@@ -940,35 +1217,44 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
           x: historyActionsAnchor.getBoundingClientRect().right,
           y: historyActionsAnchor.getBoundingClientRect().bottom,
         }}
-        ariaLabel={isEn ? "Previous run actions" : "运行记录操作"}
+        ariaLabel={formatMessage({ id: "inbox.automations.history.actions", defaultMessage: "Previous run actions" })}
         onClose={() => setHistoryActionsAnchor(null)}
         items={showArchived ? [
           {
-            label: isEn ? "Unarchive all" : "全部取消归档",
+            label: formatMessage({ id: "inbox.automations.history.unarchive", defaultMessage: "Unarchive" }),
             disabled: displayedRuns.length === 0,
-            onClick: () => void setRunsArchivedState(displayedRuns.map((item) => item.run), false),
+            onClick: () => void setRunsArchivedState(displayedRuns.map(item => item.run), false, { announceAll: true }),
           },
         ] : [
           {
-            label: isEn ? "Mark all as read" : "全部标为已读",
+            label: formatMessage({ id: "inbox.automations.history.markAllRead", defaultMessage: "Mark all as read" }),
             disabled: !hasUnreadDisplayed,
-            onClick: () => void markRunReadState(displayedRuns.map((item) => item.run), false),
+            onClick: () => void markRunReadState(displayedRuns.map(item => item.run), false),
           },
           {
-            label: isEn ? "Archive all" : "全部归档",
+            label: formatMessage({ id: "inbox.automations.history.archiveAll", defaultMessage: "Archive all" }),
             disabled: displayedRuns.length === 0,
             onClick: () => {
               void (async () => {
+                const count = displayedRuns.length;
                 const confirmed = await showConfirm({
-                  title: isEn ? "Archive all automation runs?" : "确定归档全部运行记录？",
-                  message: isEn
-                    ? `Archive all ${displayedRuns.length} visible runs for this automation.`
-                    : `将归档当前显示的全部 ${displayedRuns.length} 条运行记录。`,
-                  confirmLabel: isEn ? "Archive all" : "全部归档",
+                  title: formatMessage({
+                    id: "inbox.automations.history.archiveAllConfirmTitleNatural",
+                    defaultMessage: "{count, plural, one {Archive this run?} other {Archive # runs?}}",
+                  }, { count }),
+                  message: formatMessage({
+                    id: "inbox.automations.history.archiveAllConfirmSubtitleNatural",
+                    defaultMessage: "{count, plural, one {You can find this run’s chat later in archived chats} other {You can find these runs’ chats later in archived chats}}",
+                  }, { count }),
+                  confirmLabel: formatMessage({
+                    id: "inbox.automations.history.archiveAllConfirm",
+                    defaultMessage: "{count, plural, one {Archive} other {Archive all}}",
+                  }, { count }),
+                  cancelLabel: formatMessage({ id: "inbox.automations.history.archiveAllCancel", defaultMessage: "Cancel" }),
                   danger: true,
                 });
                 if (!confirmed) return;
-                await setRunsArchivedState(displayedRuns.map((item) => item.run), true);
+                await setRunsArchivedState(displayedRuns.map(item => item.run), true, { announceAll: true });
               })();
             },
           },
@@ -979,29 +1265,23 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
       <ContextMenu
         anchor={runMenu.anchor}
         position={runMenu.position}
-        ariaLabel={isEn ? "Run actions" : "运行记录操作"}
+        ariaLabel={formatMessage({ id: "automations.scheduled.localRun.actions", defaultMessage: "Run actions" })}
         onClose={() => setRunMenu(null)}
         items={[
-          ...(runMenu.run.conversation_id ? [{
-            label: isEn ? "Open run chat" : "打开运行对话",
-            onClick: () => {
-              void markRunReadState([runMenu.run], false);
-              closeAutomations();
-              useAppStore.getState().requestConversationSwitch(runMenu.run.conversation_id!);
-            },
+          ...(isRunArchived(runMenu.run) ? [{
+            label: formatMessage({ id: "inbox.automations.history.unarchive", defaultMessage: "Unarchive" }),
+            onClick: () => void setRunsArchivedState([runMenu.run], false),
           }] : []),
           {
             label: isRunUnread(runMenu.run)
-              ? (isEn ? "Mark as read" : "标为已读")
-              : (isEn ? "Mark as unread" : "标为未读"),
+              ? formatMessage({ id: "inbox.contextMenu.markRead", defaultMessage: "Mark as read" })
+              : formatMessage({ id: "inbox.contextMenu.markUnread", defaultMessage: "Mark as unread" }),
             onClick: () => void markRunReadState([runMenu.run], !isRunUnread(runMenu.run)),
           },
-          {
-            label: isRunArchived(runMenu.run)
-              ? (isEn ? "Unarchive run" : "取消归档")
-              : (isEn ? "Archive run" : "归档此运行"),
-            onClick: () => void setRunsArchivedState([runMenu.run], !isRunArchived(runMenu.run)),
-          },
+          ...(!isRunArchived(runMenu.run) && runMenu.run.conversation_id ? [{
+            label: formatMessage({ id: "inbox.contextMenu.archiveRun", defaultMessage: "Archive" }),
+            onClick: () => void setRunsArchivedState([runMenu.run], true),
+          }] : []),
         ]}
       />
     )}

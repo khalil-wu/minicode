@@ -29,33 +29,6 @@ const EMPTY_CONVERSATIONS: never[] = [];
 import { pushToast } from "./ToastContainer";
 import "./thread-automation-panel.css";
 
-const AUTO_ARCHIVE_STORAGE_KEY = "minicode.automation.autoArchive";
-
-export function readAutomationAutoArchive(taskId: string | undefined): boolean {
-  if (!taskId) return false;
-  try {
-    const raw = window.localStorage.getItem(AUTO_ARCHIVE_STORAGE_KEY);
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as Record<string, boolean>;
-    return parsed?.[taskId] === true;
-  } catch {
-    return false;
-  }
-}
-
-export function writeAutomationAutoArchive(taskId: string, enabled: boolean): void {
-  if (!taskId) return;
-  try {
-    const raw = window.localStorage.getItem(AUTO_ARCHIVE_STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
-    if (enabled) parsed[taskId] = true;
-    else delete parsed[taskId];
-    window.localStorage.setItem(AUTO_ARCHIVE_STORAGE_KEY, JSON.stringify(parsed));
-  } catch {
-    // Ignore storage quota / private mode errors.
-  }
-}
-
 export interface AutomationTemplateSeed {
   name: string;
   prompt: string;
@@ -187,7 +160,8 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
   const [model, setModel] = useState<string | null>(editor.task?.model ?? null);
   const [effort, setEffort] = useState<string | null>(editor.task?.reasoning_effort ?? null);
   const [notificationPolicy, setNotificationPolicy] = useState(editor.task?.notification_policy ?? null);
-  const [autoArchive, setAutoArchive] = useState<boolean>(() => readAutomationAutoArchive(editor.task?.id));
+  const [autoArchive, setAutoArchive] = useState<boolean>(() => editor.task?.auto_archive === true);
+  const [timezone, setTimezone] = useState<string>(() => editor.task?.timezone || localTimezone);
   const [endRepeatDate, setEndRepeatDate] = useState<string>(() => extractEndRepeatDate(editor.task?.schedule ?? initialTemplate?.schedule));
   const [endRepeatDirty, setEndRepeatDirty] = useState(false);
   const [schedule, setSchedule] = useState(() => readAutomationSchedule(editor.task?.schedule ?? initialTemplate?.schedule ?? (createDialog ? "0 9 * * *" : undefined)));
@@ -219,13 +193,13 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
     : (!savedTask?.workspace_root && editor.owner.workspaceRoot === "" ? "" : null);
   const rawFields = useMemo(() => ({
     name: createDialog && !savedTask ? prompt.trim().split("\n")[0] : name.trim(), prompt: prompt.trim(), schedule: effectiveSchedule ?? "", kind,
-    timezone: savedTask?.timezone ?? localTimezone, isolation: kind === "cron" ? isolation : (savedTask?.isolation ?? "workspace"),
-    permission_mode: savedTask?.permission_mode ?? "auto", notification_policy: notificationPolicy,
+    timezone, isolation: kind === "cron" ? isolation : (savedTask?.isolation ?? "workspace"),
+    permission_mode: savedTask?.permission_mode ?? "auto", notification_policy: notificationPolicy, auto_archive: autoArchive,
     conversation_id: kind === "heartbeat" ? targetId : "",
     execution_workspace_root: kind === "cron" ? resolvedExecutionRoot : null,
     provider: kind === "cron" ? provider : null, model: kind === "cron" ? model : null,
     reasoning_effort: kind === "cron" ? effort : null,
-  }), [name, prompt, effectiveSchedule, kind, isolation, createDialog, savedTask, notificationPolicy, targetId, resolvedExecutionRoot, provider, model, effort]);
+  }), [name, prompt, effectiveSchedule, kind, isolation, createDialog, savedTask, notificationPolicy, autoArchive, timezone, targetId, resolvedExecutionRoot, provider, model, effort]);
   const fields = useMemo(() => ({
     ...rawFields,
     reasoning_effort: kind === "cron" ? effectiveEffort : null,
@@ -261,13 +235,15 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
     setIsolation(task.isolation === "worktree" ? "worktree" : "workspace");
     setExecutionRoot(task.execution_workspace_root ?? null); setProvider(task.provider ?? null);
     setModel(task.model ?? null); setEffort(task.reasoning_effort ?? null); setNotificationPolicy(task.notification_policy ?? null);
+    setAutoArchive(task.auto_archive === true); setTimezone(task.timezone || localTimezone);
     const nextSchedule = readAutomationSchedule(task.schedule);
     setSchedule(nextSchedule); setCustom(readCustomSchedule(nextSchedule.customRrule));
     setOriginalSchedule(task.schedule); setScheduleDirty(false); setCustomDirty(false);
     setSavedTask(task);
     setSavedRawPatch(JSON.stringify({ name: task.name.trim(), prompt: task.prompt.trim(), schedule: task.schedule, kind: nextKind,
-      timezone: task.timezone ?? localTimezone, isolation: task.isolation ?? "workspace", permission_mode: task.permission_mode,
-      notification_policy: task.notification_policy ?? null, conversation_id: nextKind === "heartbeat" ? task.conversation_id || editor.owner.id : "",
+      timezone: task.timezone || localTimezone, isolation: task.isolation ?? "workspace", permission_mode: task.permission_mode,
+      notification_policy: task.notification_policy ?? null, auto_archive: task.auto_archive === true,
+      conversation_id: nextKind === "heartbeat" ? task.conversation_id || editor.owner.id : "",
       execution_workspace_root: nextKind === "cron" ? task.execution_workspace_root ?? null : null,
       provider: nextKind === "cron" ? task.provider ?? null : null, model: nextKind === "cron" ? task.model ?? null : null,
       reasoning_effort: nextKind === "cron" ? task.reasoning_effort ?? null : null }));
@@ -305,7 +281,6 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
         : { type: "scheduler.add", ...configuration }, task ? "scheduler.update" : "scheduler.add");
       if (!commandResultSucceeded(result)) throw new Error(result.message || tr("无法保存定时任务"));
       const saved = (result.data as unknown as { task: ScheduledTaskEntry }).task;
-      writeAutomationAutoArchive(saved.id, autoArchive);
       if (!task && createDialog) setName(saved.name);
       if (!task && fields.kind === "heartbeat" && !fields.conversation_id) setTargetId(targetConversationId);
       const savedKind = saved.kind ?? kind;
@@ -341,7 +316,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
       pushToast(`${tr("无法保存定时任务")}：${message}`, "error");
       return null;
     } finally { pendingRef.current = false; setPending(null); }
-  }, [canSave, rawPatch, fields, kind, autoArchive, ownerScope, editor.id, editor.owner.id, editor.owner.workspaceRoot, editor.owner.schedulerScope, createDialog, onTaskSaved, tr, pick]);
+  }, [canSave, rawPatch, fields, kind, ownerScope, editor.id, editor.owner.id, editor.owner.workspaceRoot, editor.owner.schedulerScope, createDialog, onTaskSaved, tr, pick]);
 
   useEffect(() => {
     if (!active || !savedTask || !canSave || pending || deleteOpen || deleted.current || rawPatch === savedRawPatch || rawPatch === failedPatch) return;
@@ -426,6 +401,8 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
       setModel(savedTask.model ?? null);
       setEffort(savedTask.reasoning_effort ?? null);
       setNotificationPolicy(savedTask.notification_policy ?? null);
+      setAutoArchive(savedTask.auto_archive === true);
+      setTimezone(savedTask.timezone || localTimezone);
       const nextSchedule = readAutomationSchedule(savedTask.schedule);
       setSchedule(nextSchedule);
       setCustom(readCustomSchedule(nextSchedule.customRrule));
@@ -510,33 +487,31 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
     <DetailRow label={tr("通知")}><SelectMenu className="automation-select" value={notificationPolicy ?? ""} onValueChange={value => setNotificationPolicy(value === "failed_runs_only" ? value : null)} ariaLabel={tr("通知")} align="end">
       <option value="">{kind === "heartbeat" ? tr("重要更新") : tr("所有运行")}</option><option value="failed_runs_only">{tr("仅失败运行")}</option>
     </SelectMenu></DetailRow>
-    <DetailRow label={pick("运行后自动归档", "Auto-archive runs")}>
+    {kind === "cron" && <DetailRow label={formatMessage({ id: "automations.configuration.autoArchive", defaultMessage: "Archive successful runs" })}>
       <button
         type="button"
         className="automation-new-chat-toggle"
         role="switch"
         data-testid="automation-auto-archive-toggle"
-        aria-label={pick("运行后自动归档", "Auto-archive runs")}
+        aria-label={formatMessage({ id: "automations.configuration.autoArchive", defaultMessage: "Archive successful runs" })}
         aria-checked={autoArchive}
-        onClick={() => {
-          const next = !autoArchive;
-          setAutoArchive(next);
-          if (savedTask) writeAutomationAutoArchive(savedTask.id, next);
-        }}
+        onClick={() => setAutoArchive(current => !current)}
       >
         <span />
       </button>
-    </DetailRow>
+    </DetailRow>}
   </>;
 
   if (createDialog) {
-    const timezoneLabel = formatTimezoneDisplayLabel(locale, fields.timezone);
+    const timezoneLabel = formatTimezoneDisplayLabel(locale, timezone);
     const isCreatingNew = !savedTask;
     return <form className="automation-create-form" data-creation={isCreatingNew ? "" : undefined} onSubmit={event => { event.preventDefault(); void save(); }}>
       <textarea className="automation-create-description" aria-label={tr("说明…")} placeholder={tr("说明…")} value={prompt} rows={3} onChange={event => setPrompt(event.target.value)} />
       <AutomationFrequencySection
         variant="dialog"
         timezoneLabel={timezoneLabel}
+        timezone={timezone}
+        onTimezoneChange={setTimezone}
         draft={schedule}
         custom={custom}
         endRepeatDate={endRepeatDate}
@@ -649,6 +624,8 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
       <AutomationFrequencySection
         draft={schedule}
         custom={custom}
+        timezone={timezone}
+        onTimezoneChange={setTimezone}
         endRepeatDate={endRepeatDate}
         onEndRepeatDateChange={(date) => { setEndRepeatDate(date); setEndRepeatDirty(true); }}
         onChange={changeSchedule}

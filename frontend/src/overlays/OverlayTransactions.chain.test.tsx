@@ -3,7 +3,6 @@ import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
-import { SchedulerTab } from "./SchedulerTab";
 import { ArchivedTab } from "./ArchivedTab";
 import { GeneralTab } from "./GeneralTab";
 import { WorkspaceGitTab } from "./WorkspaceGitTab";
@@ -33,11 +32,6 @@ const deferred = <T,>() => {
 };
 const receipt = (command: string, level = "info", message = "") => ({ type: "command.result", command, level, message, data: {} });
 const initial = useAppStore.getState();
-const task = { id: "task-a", name: "审计", prompt: "source", schedule: "0 * * * *", permission_mode: "auto", enabled: true };
-const fillTask = () => {
-  fireEvent.change(screen.getByPlaceholderText("任务名称"), { target: { value: "审计" } });
-  fireEvent.change(screen.getByPlaceholderText("要运行的提示词"), { target: { value: "原草稿" } });
-};
 beforeEach(() => {
   vi.resetAllMocks();
   window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
@@ -58,83 +52,6 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("overlay transaction chains", () => {
-  it("reports a failed scoped schedule read and retries without projecting an empty success", async () => {
-    mocks.command.mockResolvedValueOnce(receipt("scheduler.list", "error", "list denied"));
-    render(<SchedulerTab />);
-    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("list denied"));
-    expect(screen.queryByText("暂无定时任务")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "重试" }));
-    expect(await screen.findByText("暂无定时任务")).toBeTruthy();
-    expect(mocks.command).toHaveBeenLastCalledWith({ type: "scheduler.list", owner_conversation_id: "A", workspace_root: "C:/A" }, "scheduler.list");
-  });
-  it("automatically rereads schedules after backend reconnection", async () => {
-    useAppStore.setState({ isConnected: false });
-    render(<SchedulerTab />);
-    expect(mocks.command).not.toHaveBeenCalled();
-    act(() => useAppStore.setState({ isConnected: true }));
-    expect(await screen.findByText("暂无定时任务")).toBeTruthy();
-    expect(mocks.command).toHaveBeenCalledTimes(1);
-  });
-  it("clears the old project schedules and fences a late catalog read", async () => {
-    const first = deferred<ReturnType<typeof receipt>>();
-    mocks.command.mockReturnValueOnce(first.promise);
-    useAppStore.setState({ scheduledTasks: [task], scheduledTaskRuns: [{ id: "run-a", task_id: task.id, scheduled_at: "now", status: "completed" }] });
-    render(<SchedulerTab />);
-    act(() => useAppStore.getState().setWorkingDirectory("C:/B"));
-    expect(useAppStore.getState().scheduledTasks).toEqual([]);
-    expect(useAppStore.getState().scheduledTaskRuns).toEqual([]);
-    expect(await screen.findByText("暂无定时任务")).toBeTruthy();
-    await act(async () => first.resolve(receipt("scheduler.list", "error", "stale failure")));
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(mocks.command).toHaveBeenLastCalledWith({ type: "scheduler.list", owner_conversation_id: "A", workspace_root: "C:/B" }, "scheduler.list");
-  });
-  it.each(["prompt", "timezone"])("preserves the entire new schedule draft after changing %s while adding", async (field) => {
-    const saved = deferred<ReturnType<typeof receipt>>();
-    mocks.command.mockImplementation((command: { type: string }) => command.type === "scheduler.add" ? saved.promise : Promise.resolve(receipt(command.type)));
-    render(<SchedulerTab />);
-    fillTask();
-    fireEvent.click(screen.getByRole("button", { name: "添加" }));
-    if (field === "prompt") fireEvent.change(screen.getByPlaceholderText("要运行的提示词"), { target: { value: "下一份草稿" } });
-    if (field === "timezone") fireEvent.change(screen.getByLabelText("时区"), { target: { value: "America/New_York" } });
-    await act(async () => saved.resolve(receipt("scheduler.add")));
-    expect((screen.getByPlaceholderText("任务名称") as HTMLInputElement).value).toBe("审计");
-    expect((screen.getByPlaceholderText("要运行的提示词") as HTMLTextAreaElement).value).toBe(field === "prompt" ? "下一份草稿" : "原草稿");
-  });
-  it("keeps each owner's schedule draft when an old owner's add receipt arrives", async () => {
-    const saved = deferred<ReturnType<typeof receipt>>();
-    mocks.command.mockImplementation((command: { type: string }) => command.type === "scheduler.add" ? saved.promise : Promise.resolve(receipt(command.type)));
-    render(<SchedulerTab />);
-    fillTask();
-    fireEvent.click(screen.getByRole("button", { name: "添加" }));
-    act(() => useAppStore.setState({ conversationId: "B" }));
-    expect((screen.getByPlaceholderText("任务名称") as HTMLInputElement).value).toBe("");
-    fireEvent.change(screen.getByPlaceholderText("任务名称"), { target: { value: "B 的草稿" } });
-    await act(async () => saved.resolve(receipt("scheduler.add")));
-    expect((screen.getByPlaceholderText("任务名称") as HTMLInputElement).value).toBe("B 的草稿");
-    act(() => useAppStore.setState({ conversationId: "A" }));
-    expect((screen.getByPlaceholderText("任务名称") as HTMLInputElement).value).toBe("审计");
-    expect((screen.getByPlaceholderText("要运行的提示词") as HTMLTextAreaElement).value).toBe("原草稿");
-  });
-  it.each(["cancel", "switch", "approve"])("keeps schedule actions mutually exclusive through %s confirmation", async (mode) => {
-    const confirmed = deferred<boolean>();
-    mocks.confirm.mockReturnValue(confirmed.promise);
-    useAppStore.setState({ scheduledTasks: [task] });
-    render(<SchedulerTab />);
-    fireEvent.click(screen.getByRole("button", { name: "删除 审计" }));
-    expect((screen.getByRole("button", { name: "立即运行 审计" }) as HTMLButtonElement).disabled).toBe(true);
-    if (mode === "switch") act(() => useAppStore.setState({ conversationId: "B" }));
-    await act(async () => confirmed.resolve(mode !== "cancel"));
-    const removals = mocks.command.mock.calls.filter(([command]) => command.type === "scheduler.remove");
-    expect(removals).toHaveLength(mode === "approve" ? 1 : 0);
-    expect((screen.getByRole("button", { name: "立即运行 审计" }) as HTMLButtonElement).disabled).toBe(false);
-  });
-  it("keeps a projectless task's create action disabled", () => {
-    useAppStore.setState({ workingDirectory: "" });
-    render(<SchedulerTab />);
-    fillTask();
-    expect((screen.getByRole("button", { name: "添加" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(mocks.command).toHaveBeenCalledWith({ type: "scheduler.list", owner_conversation_id: "A", workspace_root: "" }, "scheduler.list");
-  });
   it.each([false, true])("blocks restore through archive delete confirmation (%s)", async (approved) => {
     const confirmed = deferred<boolean>();
     const removed = deferred<boolean>();

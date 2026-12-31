@@ -1,6 +1,7 @@
 import { useId, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useI18n, type Translate } from "../i18n";
+import { AutomationTimezoneRow } from "./AutomationTimezonePicker";
 import { SelectMenu } from "../components/SelectMenu";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
@@ -87,7 +88,7 @@ export function EndRepeatRow({ endRepeatDate, onEndRepeatDateChange }: {
   );
 }
 
-export function AutomationFrequencySection({ draft, custom, onChange, onCustomChange, onRuleSave, afterScheduleRows, variant = "panel", timezoneLabel, endRepeatDate = "", onEndRepeatDateChange }: {
+export function AutomationFrequencySection({ draft, custom, onChange, onCustomChange, onRuleSave, afterScheduleRows, variant = "panel", timezoneLabel, timezone, onTimezoneChange, endRepeatDate = "", onEndRepeatDateChange }: {
   draft: AutomationScheduleDraft;
   custom: CustomScheduleDraft | null;
   onChange: (draft: AutomationScheduleDraft) => void;
@@ -96,6 +97,8 @@ export function AutomationFrequencySection({ draft, custom, onChange, onCustomCh
   afterScheduleRows?: ReactNode;
   variant?: "panel" | "dialog";
   timezoneLabel?: string;
+  timezone?: string;
+  onTimezoneChange?: (timezone: string) => void;
   endRepeatDate?: string;
   onEndRepeatDateChange?: (date: string) => void;
 }) {
@@ -114,7 +117,7 @@ export function AutomationFrequencySection({ draft, custom, onChange, onCustomCh
     </div>}
     <div className="automation-detail-row"><span>{tr("重复")}</span>
       <SelectMenu className="automation-select" value={draft.mode} onValueChange={mode => update({ mode: mode as AutomationScheduleMode })} ariaLabel={tr("重复计划")} align="end">
-        {(variant === "panel" || draft.mode === "hourly") && <option value="hourly">{tr("间隔")}</option>}<option value="daily">{tr("每天")}</option><option value="weekdays">{tr("工作日")}</option>
+        <option value="hourly">{tr("间隔")}</option><option value="daily">{tr("每天")}</option><option value="weekdays">{tr("工作日")}</option>
         <option value="weekly">{tr("每周")}</option><option value="custom">{tr("自定义")}</option>
       </SelectMenu>
     </div>
@@ -156,6 +159,9 @@ export function AutomationFrequencySection({ draft, custom, onChange, onCustomCh
           : <div className="automation-detail-row"><span>{tr("开始时间")}</span><TimePicker value={custom.time} timezoneLabel={timezoneLabel} onChange={time => updateCustom({ time })} /></div>}
       </>}
     </>}
+    {timezone !== undefined && onTimezoneChange && (
+      <AutomationTimezoneRow timezone={timezone} onTimezoneChange={onTimezoneChange} />
+    )}
     {onEndRepeatDateChange && (
       <EndRepeatRow endRepeatDate={endRepeatDate} onEndRepeatDateChange={onEndRepeatDateChange} />
     )}
