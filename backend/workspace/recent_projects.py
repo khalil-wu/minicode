@@ -151,6 +151,15 @@ class RecentProjectStore:
             replaced = [project for project in self._projects if canonical_file_path_key(project.path) not in identities]
             identity = folders[0] if folders else str(Path(managed_workspace_root).resolve())
             # Desktop createLocal registers and selects a project independently of its pin.
+            if not name:
+                name = Path(folders[0]).name if folders else ""
+                if not name:
+                    existing = {p.name for p in replaced}
+                    name = "New project"
+                    suffix = 2
+                    while name in existing:
+                        name = f"New project {suffix}"
+                        suffix += 1
             project = RecentProject(identity, name, "project", time.time(), folders, False, appearance, True, managed_workspace_root)
             self._save([*replaced, project])
             return project

@@ -42,7 +42,7 @@ class ProjectAppearance(BaseModel):
 
 
 class ProjectCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    name: str = Field(default="", max_length=120)
     source_folders: list[str] = Field(default_factory=list, max_length=_MAX_SOURCE_FOLDERS)
     appearance: ProjectAppearance | None = None
 
@@ -68,7 +68,10 @@ def _accepted_folders(folders: list[str]) -> list[str]:
             raise HTTPException(422, "Source folder path is invalid or too long.")
         path = Path(folder).expanduser().resolve()
         if not path.is_dir(): raise HTTPException(409, f"Source folder does not exist: {path}")
-        if not is_workspace_trusted(path): raise HTTPException(403, f"Source folder is not trusted: {path}")
+        # A declared restricted project may be listed. It receives no trust
+        # grant, execution roots or Git inventory privileges from registration.
+        if not is_workspace_trusted(path) and project_trust_level_from_user_config(path) != "untrusted":
+            raise HTTPException(403, f"Source folder is not trusted: {path}")
         accepted.append(str(path))
     return accepted
 
@@ -166,7 +169,6 @@ async def project_git_origins(response: Response, project_path: str = Query(min_
 @router.post("/api/projects")
 async def create_project(request: ProjectCreate) -> dict[str, Any]:
     name = request.name.strip()
-    if not name: raise HTTPException(422, "Project name is required.")
     folders = await to_thread_cancel_safe(_accepted_folders, request.source_folders)
     store = RecentProjectStore()
     managed_root = await _create_managed_workspace(store) if not folders else None

@@ -193,3 +193,35 @@ def test_managed_project_user_files_search_and_preview_succeed_while_state_and_e
     with pytest.raises(HTTPException) as untrusted_exc:
         service.preview_file("src/lib/helper.ts")
     assert untrusted_exc.value.status_code == 403
+
+
+def test_unnamed_projects_use_the_source_basename_or_a_unique_default(project_api, tmp_path):
+    client, _, _ = project_api
+    first = client.post("/api/projects", json={"name": ""}).json()["project"]
+    second = client.post("/api/projects", json={}).json()["project"]
+    assert (first["name"], second["name"]) == ("New project", "New project 2")
+    assert first["path"] != second["path"]
+    source = tmp_path / "Existing"
+    source.mkdir()
+    trust.trust_created_task_directory(source)
+    result = client.post("/api/projects", json={"name": "  ", "source_folders": [str(source)]})
+    assert result.json()["project"]["name"] == "Existing"
+
+
+def test_explicitly_restricted_sources_never_grant_sibling_access_or_git_inventory(project_api, tmp_path, monkeypatch):
+    client, _, _ = project_api
+    restricted, allowed = tmp_path / "restricted", tmp_path / "allowed"
+    restricted.mkdir()
+    allowed.mkdir()
+    trust.trust_created_task_directory(allowed)
+    def declared(path):
+        return "untrusted" if path == restricted else None
+
+    monkeypatch.setattr(trust, "project_trust_level_from_user_config", declared)
+    monkeypatch.setattr(routes_projects, "project_trust_level_from_user_config", declared)
+    result = client.post("/api/projects", json={"source_folders": [str(restricted), str(allowed)]})
+    assert result.status_code == 200, result.text
+    assert not trust.is_workspace_trusted(restricted)
+    assert local_project_source_selection(restricted)[1] == (restricted,)
+    assert local_project_source_selection(allowed)[1] == (allowed,)
+    assert client.get("/api/projects/git-origins", params={"project_path": str(restricted)}).status_code == 403

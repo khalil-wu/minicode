@@ -9,6 +9,8 @@ def local_project_source_selection(workspace_root: Path | str) -> tuple[str | No
     primary = Path(workspace_root).expanduser().resolve()
     project = RecentProjectStore().project_for_root(str(primary))
     if project is None or not project.named: return None, (primary,)
+    if not is_workspace_trusted(primary):
+        return project.path, (primary,)
     folders = project.workspace_roots
     # Registration comes from explicit desktop folder choices. Revoked or
     # unavailable folders cannot silently remain executor grants.
