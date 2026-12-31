@@ -207,6 +207,10 @@ test("More releases the floating sidebar after pointer, keyboard and context-men
   for (const key of ["ArrowDown", "ArrowUp", "Enter", "Space"]) {
     await open();
     await more.press(key);
+    if (key === "ArrowUp") {
+      await expect(menu.getByRole("menuitem", { name: "自定义边栏", exact: true })).toBeFocused();
+      await page.keyboard.press("ArrowUp");
+    }
     await expect(row).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(more).toBeFocused();
@@ -288,15 +292,25 @@ const addSidebarProject = async (app: ElectronApplication, page: Page, profile: 
     const addProject = page.getByRole("button", { name: "添加新项目", exact: true });
     await page.locator(".mc-sidebar-project-heading").filter({ has: addProject }).hover();
     await addProject.click();
-    const dialog = page.getByRole("dialog");
-    await dialog.getByRole("button", { name: "添加此电脑上的文件夹" }).click();
-    await expect(dialog.getByRole("textbox", { name: "项目名称" })).toHaveValue("MiniCode");
+    const dialog = page.getByRole("dialog", { name: "创建项目", exact: true });
+    await dialog.getByRole("button", { name: "添加", exact: true }).click();
+    await expect(dialog.locator(".mc-project-source-title")).toHaveText("MiniCode");
+    const name = dialog.getByRole("textbox", { name: "项目名称", exact: true });
+    await expect(name).toHaveValue("");
+    await name.fill("MiniCode");
+    await dialog.getByRole("button", { name: "创建项目", exact: true }).click();
+    const trust = page.getByRole("dialog", { name: "信任此文件夹吗？" });
+    await expect(trust.getByRole("listitem")).toHaveText(project);
     const registration = page.waitForResponse(response =>
       new URL(response.url()).pathname === "/api/projects" && response.request().method() === "POST");
-    await dialog.getByRole("button", { name: "创建", exact: true }).click();
-    expect((await registration).ok()).toBe(true);
+    await trust.getByRole("button", { name: "信任文件夹", exact: true }).click();
+    const response = await registration;
+    expect(response.ok()).toBe(true);
+    expect(await response.json()).toMatchObject({ project: { name: "MiniCode", path: project, source_folders: [project] } });
+    await expect(trust).toBeHidden();
     await expect(dialog).toBeHidden();
-    await page.evaluate(root => (window as any).__zustandStore.getState().setWorkingDirectory(root), project);
+    await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().workingDirectory)).toBe(project);
+    await expect(page.locator("h1.workbench-empty-title").getByRole("button")).toHaveText("MiniCode");
     return { addProject, project };
   } finally {
     await owner.dispose();
@@ -466,6 +480,7 @@ test("sidebar project menus retain shortcuts, section placement and project acti
           tag: element.tagName, role: element.getAttribute("role"), cls: element.getAttribute("class"),
           text: element.textContent?.trim().slice(0, 64), x, y, width, height, font: style.font,
           color: style.color, bg: style.backgroundColor, border: style.border, radius: style.borderRadius,
+          corner: style.getPropertyValue("corner-shape"),
           shadow: style.boxShadow, padding: style.padding, margin: style.margin, gap: style.gap,
         };
       };
@@ -489,7 +504,13 @@ test("sidebar project menus retain shortcuts, section placement and project acti
     await capture("project-sidebar");
     const initial = await metrics();
     const surface = initial.all.find(node => node.role === "menu")!;
-    expect(surface).toMatchObject({ radius: "16px", padding: "6px" });
+    const checkCorners = ({ all }: typeof initial) => {
+      for (const node of all) {
+        if (node.role === "menu") expect(node).toMatchObject({ radius: "16px", corner: "round", padding: "6px" });
+        if (node.role === "menuitem") expect(node).toMatchObject({ radius: "12px", corner: "round", padding: "5px 8px" });
+      }
+    };
+    checkCorners(initial);
     expect(surface.width).toBeGreaterThanOrEqual(179.9);
     expect(surface.height).toBeCloseTo(210.4, 0);
     await writeFile(info.outputPath("project-metrics.json"), JSON.stringify(initial));
@@ -554,7 +575,10 @@ test("sidebar project menus retain shortcuts, section placement and project acti
       await expect(create).toBeVisible();
       await capture("project-section" + suffix);
       const nested = await metrics();
-      const flyout = nested.all.filter(node => node.role === "menu").at(-1)!;
+      checkCorners(nested);
+      const menus = nested.all.filter(node => node.role === "menu");
+      expect(menus).toHaveLength(2);
+      const flyout = menus[1]!;
       expect(flyout.x).toBeCloseTo(surface.x + surface.width - 3, 0);
       expect(flyout.height).toBeCloseTo(40.57, 0);
       await writeFile(info.outputPath("project-section-metrics" + suffix + ".json"), JSON.stringify(nested));
@@ -715,7 +739,7 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     await more.hover();
     await expect(scheduled).toBeVisible();
     await expect(input).toBeFocused();
-    await expect(menu.getByRole("menuitem")).toHaveCount(1);
+    await expect(menu.getByRole("menuitem")).toHaveText(["定时任务", "自定义边栏"]);
     await expect(menu).toHaveCSS("opacity", "1");
     await capture("left-more");
     const preview = await measure();
@@ -735,7 +759,7 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     await expect(menu).toBeHidden();
     await more.click();
     await expect(scheduled).toBeFocused();
-    await panel.getByRole("button", { name: "切换工作模式" }).click();
+    await panel.getByRole("button", { name: "切换模式，当前模式：MiniCode", exact: true }).click();
     await expect(menu).toBeHidden();
     await expect(page.getByRole("menu", { name: "工作模式" })).toBeVisible();
     await page.mouse.move(660, 300);
