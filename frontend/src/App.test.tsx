@@ -52,6 +52,7 @@ vi.mock("./shell/WorkbenchShell", () => ({ WorkbenchShell: () => {
 
 import { useAppStore } from "./stores";
 import { App } from "./App";
+import { useStandaloneRouteStore } from "./lib/standalone-routes";
 import { clearDiffCommentScope, clearSubmittedDiffComments, removeDiffComment, restoreSubmittedDiffComments,
   saveDiffComment, setDiffCommentDraft } from "./lib/diff-comment-storage";
 import { diffCommentKey, type DiffComment } from "./lib/diff-comments";
@@ -583,5 +584,32 @@ it("W10APP-01: attaches desktop appTools renderer relay, validates args, guards 
     closeArtifactEditor();
     useAppStore.setState({ requestConversationSwitch: originalSwitch });
     window.__MINICODE_RUNTIME__ = prevRuntime;
+  }
+});
+
+it("keeps a projectless local home mounted when roots arrive or account onboarding is requested", () => {
+  const previous = useAppStore.getState();
+  const routes = useStandaloneRouteStore.getState();
+  useAppStore.setState({ recentWorkspacesStatus: "idle", recentWorkspaces: [], conversations: [],
+    workingDirectory: "", settingsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false,
+    projectEditTarget: null, modelsOpen: false });
+  const view = render(<App />);
+  try {
+    const composer = screen.getByRole("textbox", { name: "side-chat draft" });
+    fireEvent.change(composer, { target: { value: "keep this draft" } });
+    act(() => useAppStore.setState({ recentWorkspacesStatus: "loaded" }));
+    expect(useStandaloneRouteStore.getState().activeRoute).toBeNull();
+    for (const step of ["welcome", "first-run"] as const) {
+      act(() => routes.openOnboarding(step));
+      expect(useStandaloneRouteStore.getState().activeRoute).toBeNull();
+      expect(screen.getByDisplayValue("keep this draft")).toBe(composer);
+    }
+    act(() => routes.openOnboarding("select-workspace"));
+    expect(useStandaloneRouteStore.getState().activeRoute).toEqual({ kind: "onboarding", step: "select-workspace" });
+    expect(screen.queryByRole("textbox", { name: "side-chat draft" })).toBeNull();
+  } finally {
+    view.unmount();
+    routes.setActiveRoute(routes.activeRoute);
+    useAppStore.setState(previous);
   }
 });

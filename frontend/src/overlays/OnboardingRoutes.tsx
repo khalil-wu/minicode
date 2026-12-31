@@ -6,7 +6,7 @@ import { SourceFolderIcon } from "../lib/SourceFolderIcon";
 import { useI18n } from "../i18n";
 import { isDesktop, pickDirectory, pickWorkspaceDirectory, trustWorkspace } from "../desktop/runtime";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
-import { useStandaloneRouteStore, type OnboardingStep } from "../lib/standalone-routes";
+import { useStandaloneRouteStore } from "../lib/standalone-routes";
 import {
   projectExecutionRoot,
   projectProjection,
@@ -21,7 +21,7 @@ import { useAppStore } from "../stores";
 import { pushToast } from "./ToastContainer";
 
 interface OnboardingRoutesProps {
-  initialStep: OnboardingStep;
+  initialStep: "select-workspace";
   onComplete?: () => void;
 }
 

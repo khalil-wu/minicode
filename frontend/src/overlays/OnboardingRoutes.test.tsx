@@ -80,7 +80,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const renderOnboarding = (onComplete = vi.fn()) => {
   render(
     <LanguageProvider locale="zh-CN">
-      <OnboardingRoutes initialStep="welcome" onComplete={onComplete} />
+      <OnboardingRoutes initialStep="select-workspace" onComplete={onComplete} />
     </LanguageProvider>,
   );
   return onComplete;
@@ -243,8 +243,8 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
   });
 
   it("opens via minicode onboarding route state and closes it through onComplete", async () => {
-    useStandaloneRouteStore.getState().openOnboarding("welcome");
-    expect(useStandaloneRouteStore.getState().activeRoute).toEqual({ kind: "onboarding", step: "welcome" });
+    useStandaloneRouteStore.getState().openOnboarding("select-workspace");
+    expect(useStandaloneRouteStore.getState().activeRoute).toEqual({ kind: "onboarding", step: "select-workspace" });
     const onComplete = vi.fn(() => useStandaloneRouteStore.getState().closeStandaloneRoute());
     renderOnboarding(onComplete);
     await screen.findByTestId("onboarding-empty");

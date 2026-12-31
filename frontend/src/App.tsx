@@ -52,7 +52,6 @@ const WorkbookEditor = lazy(() => import("./editors/WorkbookEditor").then((m) =>
 const PresentationEditor = lazy(() => import("./editors/PresentationEditor").then((m) => ({ default: m.PresentationEditor })));
 const GlobalDictationPage = lazy(() => import("./dictation/GlobalDictationPage").then((m) => ({ default: m.GlobalDictationPage })));
 const OnboardingRoutes = lazy(() => import("./overlays/OnboardingRoutes").then((m) => ({ default: m.OnboardingRoutes })));
-const ONBOARDING_COMPLETED_STORAGE_KEY = "minicode.onboarding.completed";
 const McpAppGlobalViewPage = lazy(() => import("./overlays/McpAppGlobalViewPage").then((m) => ({ default: m.McpAppGlobalViewPage })));
 const BrowserHandoffPage = lazy(() => import("./overlays/BrowserHandoffPage").then((m) => ({ default: m.BrowserHandoffPage })));
 const StandaloneDiffPage = lazy(() => import("./overlays/StandaloneDiffPlanPages").then((m) => ({ default: m.StandaloneDiffPage })));
@@ -148,35 +147,13 @@ const AppContent = () => {
   useEffect(() => { if (settingsOpen) setSettingsVisited(true); }, [settingsOpen]);
   useEffect(() => { if (modelsOpen) setModelsVisited(true); }, [modelsOpen]);
   useEffect(() => { if (agentEditorOpen && agentEditorEnabled) setAgentEditorVisited(true); }, [agentEditorOpen, agentEditorEnabled]);
-  // Codex 26.1218.102019 SelectWorkspacePage: open the local project selector on first run
-  // when no projects exist yet and onboarding has not been completed.
+  // 49173, 946952 bOaq.z. Only the explicit workspace target opens the
+  // selector. The local provider shell has no ChatGPT account onboarding gate.
   useEffect(() => {
-    const maybeOpenFirstRunOnboarding = () => {
-      let completed = false;
-      try {
-        completed = window.localStorage.getItem(ONBOARDING_COMPLETED_STORAGE_KEY) === "true";
-      } catch {
-        return;
-      }
-      if (completed) return;
-      const state = useAppStore.getState();
-      if (state.recentWorkspacesStatus !== "loaded" || state.recentWorkspaces.length > 0) return;
-      if (state.workingDirectory || state.conversations.length > 0) return;
-      if (state.settingsOpen || state.projectsOpen || state.modelsOpen || state.skillsMarketplaceOpen) return;
-      if (useStandaloneRouteStore.getState().activeRoute) return;
-      useStandaloneRouteStore.getState().openOnboarding("welcome");
-    };
-    maybeOpenFirstRunOnboarding();
-    return useAppStore.subscribe(maybeOpenFirstRunOnboarding);
-  }, []);
-  const completeOnboarding = () => {
-    try {
-      window.localStorage.setItem(ONBOARDING_COMPLETED_STORAGE_KEY, "true");
-    } catch {
-      // Ignore storage restrictions; closing the route still completes onboarding for this run.
+    if (standaloneRoute?.kind === "onboarding" && standaloneRoute.step !== "select-workspace") {
+      closeStandaloneRoute();
     }
-    closeStandaloneRoute();
-  };
+  }, [standaloneRoute, closeStandaloneRoute]);
   useEffect(() => {
     registerHandoffStoreSnapshotGetter(() => useAppStore.getState(), listener => useAppStore.subscribe(listener));
     bindGitPreferencesEventListener();
@@ -274,12 +251,12 @@ const AppContent = () => {
 
   // SelectWorkspacePage owns the viewport. Avoid rendering a second,
   // interactive composer underneath it, including while loading its chunk.
-  if (standaloneRoute?.kind === "onboarding" && !standaloneSpotlight) {
+  if (standaloneRoute?.kind === "onboarding" && standaloneRoute.step === "select-workspace" && !standaloneSpotlight) {
     return (
       <>
         <ChunkErrorBoundary resetKey={`onboarding:${standaloneRoute.step}`}>
           <Suspense fallback={<RouteLoading label={isEn ? "Loading onboarding" : "正在加载启动引导"} />}>
-            <OnboardingRoutes initialStep={standaloneRoute.step} onComplete={completeOnboarding} />
+            <OnboardingRoutes initialStep={standaloneRoute.step} onComplete={closeStandaloneRoute} />
           </Suspense>
         </ChunkErrorBoundary>
         <ToastContainer placement="top" />
