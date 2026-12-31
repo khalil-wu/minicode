@@ -115,7 +115,8 @@ export const SideChatPanel = ({ active = true }: { active?: boolean }) => {
     if (!saved) state.ensureSideChat(id, { workspaceRoot, permissionMode, parentConversationId: parentConversationId ?? undefined });
     // The layout effect can replay before a pending owner registration commits.
     setOwners(current => current.some(owner => owner.id === id) ? current : [...current, {
-      id, workspaceRoot, permissionMode: saved?.permissionMode ?? permissionMode,
+      id, workspaceRoot: saved?.quickChatDock ? saved.workspaceRoot ?? "" : workspaceRoot,
+      permissionMode: saved?.permissionMode ?? permissionMode,
       parentConversationId: saved ? saved.parentConversationId : parentConversationId ?? undefined,
     }]);
     if (activeSideChatId !== id) useAppStore.setState({ activeSideChatId: id });
@@ -288,19 +289,21 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     let create!: Promise<void>;
     create = (async () => {
       try {
-        const attached = useAppStore.getState().conversations.find(row => row.id === id && row.attachedToThreadId);
+        const stored = useAppStore.getState();
+        const docked = stored.sideChats[id]?.quickChatDock;
+        const attached = stored.conversations.find(row => row.id === id && (docked || row.attachedToThreadId));
         let data: Record<string, unknown>;
         let restored: ReturnType<typeof hydrateMessages>;
-        if (attached) {
+        if (attached || docked) {
           const sessionId = getWebSocket()?.sessionId;
-          if (!sessionId || attached.attachedToThreadId !== owner.parentConversationId || attached.archived) {
+          if (!sessionId || (!docked && attached?.attachedToThreadId !== owner.parentConversationId) || attached?.archived) {
             throw new Error(tr("服务器没有确认当前侧边对话的标识。"));
           }
           restored = await loadCompleteConversationMessages({ id, sessionId, messages: [] }, {
-            afterMessageIndex: attached.parentMessageIndex ?? -1,
+            afterMessageIndex: docked ? -1 : attached?.parentMessageIndex ?? -1,
           });
           if (archiveScope() !== scope) return;
-          data = { revision: attached.revision, ephemeral: false };
+          data = { revision: attached?.revision, ephemeral: false };
         } else {
           const result = await sendClientCommandAwaitResult({
             type: "conversation.create",
@@ -325,7 +328,8 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         let applied = false;
         useAppStore.setState(state => {
           const saved = state.sideChats[id];
-          if (!saved || !sideChatMatchesOwner(saved, workingDirectory, owner.parentConversationId)) return state;
+          if (!saved || (docked ? saved.quickChatDock !== docked
+            : !sideChatMatchesOwner(saved, workingDirectory, owner.parentConversationId))) return state;
           applied = true;
           const currentRevision = normalizedConversationRevision(saved.revision);
           const older = currentRevision !== undefined && (revision === undefined || revision < currentRevision);

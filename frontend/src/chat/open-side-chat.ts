@@ -82,15 +82,17 @@ export function clearSideChatExpired(id: string): void {
   useSideChatMetaStore.getState().clearExpired(id);
 }
 
-export function reopenSideChatThread(id: string): void {
+export function reopenSideChatThread(id: string, options?: { dockQuickChat: boolean }): void {
   if (!id) return;
   const state = useAppStore.getState();
   const existing = state.sideChats[id];
   const conv = state.conversations.find((item) => item.id === id);
-  if ((!existing && !conv) || existing?.archived || conv?.archived || closingIds.has(id)) return;
+  const dock = options?.dockQuickChat && !conv?.attachedToThreadId && conv?.conversationType !== "side_chat"
+    ? { workspaceRoot: state.workingDirectory, conversationId: state.conversationId } : undefined;
+  if ((!dock && !existing && !conv) || existing?.archived || conv?.archived || closingIds.has(id)) return;
   if (!existing) {
     state.ensureSideChat(id, {
-      workspaceRoot: conv?.worktreePath || conv?.workspaceRoot || state.workingDirectory,
+      workspaceRoot: conv?.worktreePath || conv?.workspaceRoot || (dock ? "" : state.workingDirectory),
       permissionMode: state.permissionMode,
       ...(conv?.attachedToThreadId || conv?.parentConversationId
         ? { parentConversationId: conv.attachedToThreadId || conv.parentConversationId }
@@ -100,8 +102,12 @@ export function reopenSideChatThread(id: string): void {
   useAppStore.setState(current => {
     const thread = current.sideChats[id];
     if (!thread) return current;
-    return { activeSideChatId: id, sideChats: { ...current.sideChats, [id]: {
+    return { ...(dock && !existing ? { sideChatPendingContext: state.sideChatPendingContext } : {}),
+      activeSideChatId: id, sideChats: { ...current.sideChats, [id]: {
       ...thread,
+      ...(dock ? { quickChatDock: dock, parentConversationId: undefined, ephemeral: false,
+        workspaceRoot: conv?.worktreePath || conv?.workspaceRoot || "",
+        selectedContext: existing?.selectedContext } : {}),
       tabClosed: false,
       ...(typeof conv?.ephemeral === "boolean" && thread.ephemeral === undefined ? { ephemeral: conv.ephemeral } : {}),
       ...(typeof conv?.revision === "number" && thread.revision === undefined ? { revision: conv.revision } : {}),
@@ -284,11 +290,13 @@ export function isAnySideChatClosing(): boolean {
 }
 
 export function sideChatMatchesOwner(
-  thread: Pick<SideChatThread, "workspaceRoot" | "parentConversationId"> | undefined,
+  thread: Pick<SideChatThread, "workspaceRoot" | "parentConversationId" | "quickChatDock"> | undefined,
   workspaceRoot: string,
   parentConversationId?: string | null,
 ): boolean {
   if (!thread) return false;
+  if (thread.quickChatDock) return workspaceRootsEqual(thread.quickChatDock.workspaceRoot, workspaceRoot)
+    && thread.quickChatDock.conversationId === (parentConversationId ?? null);
   return workspaceRootsEqual(thread.workspaceRoot, workspaceRoot)
     && (thread.parentConversationId === parentConversationId
       || (parentConversationId ?? undefined) === undefined && thread.parentConversationId == null

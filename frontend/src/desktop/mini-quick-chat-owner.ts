@@ -25,6 +25,8 @@ export const quickChatThreadTarget = (attachments: readonly ComposerAttachment[]
 /** Quid.nR / nE: the Mini input scope lives independently of its task target. */
 export function createMiniQuickChatOwner(api: AppshotsComposerApi) {
   let snapshot: Snapshot = { queued: false, submitting: false, error: "", conversationId: null, submittedAt: 0 };
+  // A preview of a newly submitted task is not an explicit history selection.
+  let selectedThread: AppshotThreadTarget | null = null;
   let inputOwner: CapturedComposerOwner | undefined;
   let queued: QueuedSubmit | undefined;
   let scheduled: ReturnType<typeof setTimeout> | undefined;
@@ -77,7 +79,7 @@ export function createMiniQuickChatOwner(api: AppshotsComposerApi) {
     }
   };
   const checkedTarget = () => {
-    const target = quickChatThreadTarget(attachments());
+    const target = quickChatThreadTarget(attachments()) ?? selectedThread;
     if (target && target.hostId !== currentSettingsHost().id) {
       throw new Error("This QuickChat target host is not connected to the Mini window.");
     }
@@ -87,7 +89,13 @@ export function createMiniQuickChatOwner(api: AppshotsComposerApi) {
     conversationWorkspacePath(useAppStore.getState().conversations.find(item => item.id === conversationId));
   const resolveDestination = async (): Promise<string | null> => {
     const target = checkedTarget();
-    if (target) return target.conversationId;
+    if (target) {
+      const conversation = useAppStore.getState().conversations.find(row => row.id === target.conversationId);
+      if (conversation?.archived || (target === selectedThread && !conversation)) {
+        throw new Error("This QuickChat conversation is no longer available.");
+      }
+      return target.conversationId;
+    }
     const input = owner();
     let state = useAppStore.getState();
     const context = state.conversationDrafts[input.draftId!];
@@ -305,7 +313,19 @@ export function createMiniQuickChatOwner(api: AppshotsComposerApi) {
       reconcile();
     },
     selectConversation(conversationId: string | null) {
-      publish({ conversationId: conversationId && conversationId.trim() ? conversationId.trim() : null });
+      if (snapshot.submitting) return;
+      cancelQueued();
+      const id = conversationId?.trim() || null;
+      selectedThread = id ? { hostId: currentSettingsHost().id, conversationId: id } : null;
+      if (!id) {
+        const key = owner().draftId!;
+        useAppStore.setState(state => {
+          const input = state.conversationDrafts[key];
+          if (!input?.quickChatDestinationDraftId) return state;
+          return { conversationDrafts: { ...state.conversationDrafts, [key]: { ...input, quickChatDestinationDraftId: undefined } } };
+        });
+      }
+      publish({ conversationId: id, error: "" });
     },
     requestSubmit(): boolean | Promise<boolean> {
       const rawPrompt = useAppStore.getState().draft;

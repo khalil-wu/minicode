@@ -22,6 +22,7 @@ const desktop = {
   miniQuickChat: {
     hide: () => ipcRenderer.invoke("minicode:miniQuickChat:hide"),
     resize: bounds => ipcRenderer.invoke("minicode:miniQuickChat:resize", bounds),
+    markRead: conversationId => ipcRenderer.invoke("minicode:miniQuickChat:markRead", conversationId),
     openInMain: request => ipcRenderer.invoke("minicode:miniQuickChat:openInMain", request),
     onFocus: callback => listen("minicode:miniQuickChat:focus", callback),
     onVisibilityChanged: callback => listen("minicode:miniQuickChat:visibility", callback),

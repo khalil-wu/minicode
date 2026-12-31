@@ -206,6 +206,29 @@ describe("SideChatPanel server lifecycle", () => {
     expect(useAppStore.getState().draft).toBe("Main draft");
   });
 
+  it("loads the docked Quick Chat transcript without creating a new side conversation", async () => {
+    const api = await import("../protocol/api");
+    const socket = await import("../hooks/useWebSocket");
+    const session = vi.spyOn(socket, "getWebSocket").mockReturnValue({ sessionId: "mini-owner" } as ReturnType<typeof socket.getWebSocket>);
+    const id = "quick-docked";
+    const read = vi.spyOn(api, "fetchWithTimeout").mockImplementation(async input => {
+      expect(new URL(String(input)).pathname).toBe(`/api/conversations/${id}/messages`);
+      return Response.json({ conversation_id: id, transcript: [{ id: "answer", role: "assistant", content: "Docked reply", timestamp: 1 }],
+        transcript_page: { total_messages: 1, has_more: false, before_message_id: "" } });
+    });
+    try {
+      useAppStore.setState({ isConnected: true, conversations: [{ id, title: "Quick", workspaceRoot: "/other" }], draft: "Keep main draft" });
+      reopenSideChatThread(id, { dockQuickChat: true });
+      const view = render(<SideChatPanel />);
+      expect(await screen.findByText("Docked reply")).toBeTruthy();
+      expect(useAppStore.getState().draft).toBe("Keep main draft");
+      expect(mocks.awaitResult).not.toHaveBeenCalled();
+      view.rerender(<SideChatPanel active={false} />);
+      await act(async () => { expect(await discardSideChatThread(id, { closingTab: true })).toBe(true); });
+      expect(mocks.deleteConversation).not.toHaveBeenCalled();
+    } finally { session.mockRestore(); read.mockRestore(); }
+  });
+
   it.each([false, true])("opens paged attached history and closes its tab without create or delete (retry: %s)", async retry => {
     const api = await import("../protocol/api");
     const socket = await import("../hooks/useWebSocket");

@@ -2405,6 +2405,7 @@ export interface MiniQuickChatDesktop {
   miniQuickChat: {
     hide(): Promise<void>;
     resize(bounds: { width: number; height: number }): Promise<void>;
+    markRead?(conversationId: string): Promise<boolean>;
     openInMain?(request: { conversationId: string | null; target: "right-panel" | "tab" }): Promise<boolean>;
     onFocus(callback: () => void): () => void;
     onVisibilityChanged(callback: (visible: boolean) => void): () => void;

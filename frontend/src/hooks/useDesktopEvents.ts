@@ -30,6 +30,7 @@ import { applyDesktopDotNotificationEvent, clearDotUnreadForConversation, type D
 import { latestConversationAttentionTarget } from "../chat/control-events";
 import { bindingMatchesTerminalClear, canNavigateSidebar, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused, recordingShortcut } from "../lib/shortcut-context";
 import { browserOwnerId, readBrowserWorkbench, saveBrowserWorkbenchLayout } from "../stores/browser-workbench";
+import { reopenSideChatThread } from "../chat/open-side-chat";
 import { automaticReadHolds, setThreadReadState } from "../chat/thread-read-state";
 import { hasNativeLocalThreadReadState, startNativeThreadReadState } from "../desktop/native-thread-read-state";
 import { commandResultSucceeded } from "../protocol/ws-outbox";
@@ -398,10 +399,11 @@ export const useDesktopEvents = () => {
         const conversationId = typeof detail?.conversationId === "string" ? detail.conversationId.trim() : "";
         if (!conversationId) return;
         const store = useAppStore.getState();
-        if (store.conversationId !== conversationId) store.requestConversationSwitch(conversationId);
-        if (detail?.target === "right-panel" && !useAppStore.getState().rightPanelOpen) {
-          useAppStore.setState({ rightPanelOpen: true });
+        if (detail?.target === "right-panel") {
+          reopenSideChatThread(conversationId, { dockQuickChat: true });
+          return;
         }
+        if (store.conversationId !== conversationId) store.requestConversationSwitch(conversationId);
         requestAnimationFrame(() => {
           document.querySelector<HTMLElement>("[data-composer-input]")?.focus();
         });

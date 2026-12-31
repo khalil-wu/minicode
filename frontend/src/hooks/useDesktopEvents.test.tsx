@@ -275,6 +275,21 @@ describe("useDesktopEvents open actions", () => {
     }
   });
 
+  it("docks the requested Quick Chat apart from the main task or opens the full thread", () => {
+    const requestConversationSwitch = vi.fn();
+    useAppStore.setState({ conversationId: "parent", workingDirectory: "/project", sideChats: {}, requestConversationSwitch,
+      conversations: [{ id: "quick", title: "Quick", workspaceRoot: "/other" }] });
+    render(<Harness />);
+    const open = (target: string) => fireEvent(window, new CustomEvent("open-thread-in-main", { detail: { conversationId: "quick", target } }));
+    open("right-panel");
+    expect(useAppStore.getState()).toMatchObject({ conversationId: "parent", rightPanelOpen: true, rightStackTab: "sidechat",
+      activeSideChatId: "quick", sideChats: { quick: { workspaceRoot: "/other", quickChatDock: { workspaceRoot: "/project", conversationId: "parent" } } } });
+    expect(requestConversationSwitch).not.toHaveBeenCalled();
+    open("tab");
+    expect(requestConversationSwitch).toHaveBeenCalledWith("quick");
+    useAppStore.setState({ sideChats: {}, activeSideChatId: null });
+  });
+
   it("native context opens the shared tasks surface from another tab and then toggles it", () => {
     useAppStore.setState({ rightPanelOpen: true, rightStackTab: "browser", appMode: "code", workingDirectory: "C:\\CurrentProject" });
     const original = useAppStore.getState();

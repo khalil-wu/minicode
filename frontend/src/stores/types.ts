@@ -1677,6 +1677,8 @@ export interface ConnectionStateDetails {
 
 export interface SideChatThread {
   id: string;
+  /** Display owner only. A docked Quick Chat keeps its own execution workspace. */
+  quickChatDock?: { workspaceRoot: string; conversationId: string | null };
   tabClosed?: boolean;
   ephemeral?: boolean;
   archived?: boolean;

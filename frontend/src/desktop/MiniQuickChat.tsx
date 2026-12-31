@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useAppStore } from "../stores";
+import { readLS, writeLS } from "../stores/shared-helpers";
+import { setThreadReadState } from "../chat/thread-read-state";
 import { useWebSocketConnection } from "../hooks/useWebSocket";
 import { useI18n } from "../i18n";
 import { ArrowUp, ChevronLeft, History, Minimize2, MoreHorizontal, Plus, X } from "../lib/icons";
 import { ComposerTextarea } from "../composer/ComposerTextarea";
-import { ToastContainer } from "../overlays/ToastContainer";
+import { ToastContainer, pushToast } from "../overlays/ToastContainer";
 import { applyComposerAppshotEvent } from "../composer/uploads";
 import { useAppshotsAvailability, useAppshotsState } from "./appshots";
 import { createMiniQuickChatOwner } from "./mini-quick-chat-owner";
@@ -12,7 +14,7 @@ import type { MiniQuickChatDesktop } from "./runtime";
 
 export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
   useWebSocketConnection();
-  const { t, formatMessage } = useI18n();
+  const { t, formatMessage, locale } = useI18n();
   const input = useAppStore(state => state.draft);
   const attachments = useAppStore(state => state.attachments);
   const appshotCapturePending = attachments.some(item => Boolean(item.capturePhase));
@@ -37,7 +39,7 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
   const [minimized, setMinimized] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [responseStatus, setResponseStatus] = useState<"idle" | "working" | "ready">("idle");
-  const [previewDismissed, setPreviewDismissed] = useState(false);
+  const [dismissed, setDismissed] = useState<Record<string, string>>({});
 
   const trackedId = submission.conversationId;
   const trackedConversation = trackedId ? conversations.find(item => item.id === trackedId) : undefined;
@@ -58,6 +60,26 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
   }, [trackedMessages]);
   const responseText = (latestAssistant?.content || "").trim();
   const working = submission.submitting || trackedStreaming;
+  const previewKey = trackedId ? `minicode.quickChat.readResponse.${trackedId}` : "";
+  const responseId = latestAssistant?.id;
+  const previewDismissed = Boolean(responseId && (dismissed[previewKey] ?? readLS(previewKey)) === responseId);
+  const dismissResponse = async () => {
+    if (!trackedId || !responseId || previewDismissed) return;
+    // The completion belongs to a specific turn, including when history is reopened.
+    setDismissed(current => ({ ...current, [previewKey]: responseId }));
+    try {
+      if (api.miniQuickChat.markRead) {
+        if (!await api.miniQuickChat.markRead(trackedId)) throw new Error(locale === "zh-CN" ? "无法标记为已读" : "Could not mark this reply as read");
+      } else if (trackedConversation?.readState) {
+        const result = await setThreadReadState(trackedId, false, trackedConversation.readState.revision);
+        if (result.level === "error") throw new Error(result.message);
+      }
+      writeLS(previewKey, responseId);
+    } catch (error) {
+      setDismissed(current => current[previewKey] === responseId ? { ...current, [previewKey]: "" } : current);
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    }
+  };
   const showResponsePreview = Boolean(trackedId)
     && !working
     && Boolean(responseText)
@@ -72,13 +94,11 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
     if (!trackedId) {
       wasWorkingRef.current = false;
       setResponseStatus("idle");
-      setPreviewDismissed(false);
       return;
     }
     if (working) {
       wasWorkingRef.current = true;
       setResponseStatus("working");
-      setPreviewDismissed(false);
     } else if (wasWorkingRef.current || responseStatus === "working") {
       wasWorkingRef.current = false;
       setResponseStatus(responseText ? "ready" : "idle");
@@ -157,23 +177,24 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
     setMenuOpen(false);
     const conversationId = trackedId;
     if (!conversationId) return;
-    setPreviewDismissed(true);
     const openInMainApi = api.miniQuickChat.openInMain;
     if (typeof openInMainApi === "function") {
-      void openInMainApi({ conversationId, target }).then(() => api.miniQuickChat.hide()).catch(() => {
-        useAppStore.getState().requestConversationSwitch(conversationId);
-        void api.miniQuickChat.hide().catch(() => {});
-      });
+      const failed = () => pushToast(locale === "zh-CN" ? "无法打开聊天" : "Could not open this chat", "error");
+      void openInMainApi({ conversationId, target }).then(async opened => {
+        if (!opened) { failed(); return; }
+        await dismissResponse();
+        await api.miniQuickChat.hide();
+      }).catch(failed);
       return;
     }
     useAppStore.getState().requestConversationSwitch(conversationId);
     void api.miniQuickChat.hide().catch(() => {});
   };
   const startNewChat = () => {
+    if (submission.submitting) return;
     setHistoryOpen(false);
     setMenuOpen(false);
     setCollapsed(false);
-    setPreviewDismissed(false);
     setResponseStatus("idle");
     wasWorkingRef.current = false;
     owner.selectConversation(null);
@@ -183,13 +204,12 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
   const selectRecentConversation = (conversationId: string) => {
     owner.selectConversation(conversationId);
     setHistoryOpen(false);
-    setPreviewDismissed(false);
     setResponseStatus("idle");
     wasWorkingRef.current = false;
   };
   const statusText = working
     ? formatMessage({ id: "quickChat.responseWorking", defaultMessage: "Working…" })
-    : trackedId && responseText
+    : trackedId && responseText && !previewDismissed
       ? formatMessage({ id: "quickChat.responseReady", defaultMessage: "Response ready" })
       : null;
 
@@ -259,7 +279,7 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
         ? <div className="mini-quick-chat-empty">{formatMessage({ id: "quickChat.emptyState.recentChats", defaultMessage: "Recent chats" })}</div>
         : recentConversations.map(conversation => <button key={conversation.id} type="button" className="mini-quick-chat-history-row"
           aria-current={conversation.id === trackedId ? "true" : undefined}
-          onClick={() => selectRecentConversation(conversation.id)}>
+          disabled={submission.submitting} onClick={() => selectRecentConversation(conversation.id)}>
           {conversation.title || formatMessage({ id: "quickChat.newChatTitle", defaultMessage: "New chat" })}
         </button>)}
     </div> : !collapsed && <>
@@ -269,7 +289,7 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
           <button type="button" className="mini-quick-chat-icon-btn"
             aria-label={formatMessage({ id: "quickChat.dismissCompletedResponse", defaultMessage: "Dismiss and mark as read" })}
             title={formatMessage({ id: "quickChat.dismissResponsePreview", defaultMessage: "Hide response preview" })}
-            onClick={() => setPreviewDismissed(true)}>
+            onClick={() => void dismissResponse()}>
             <X size={14} aria-hidden="true" />
           </button>
         </div>

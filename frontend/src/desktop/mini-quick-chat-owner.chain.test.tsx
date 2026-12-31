@@ -380,7 +380,10 @@ it("F158: MiniQuickChat exposes history, new chat, status, response preview, opt
   const { MiniQuickChat } = await import("./MiniQuickChat");
   const hide = vi.fn(async () => {});
   const switchSpy = vi.fn();
+  const markRead = vi.fn(async () => true);
   const f = fixture();
+  window.__MINICODE_RUNTIME__!.desktop!.appshots = f.api;
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ requirements: { allow_appshots: true } })));
   useAppStore.setState({
     draft: "Draft text",
     conversations: [
@@ -401,7 +404,7 @@ it("F158: MiniQuickChat exposes history, new chat, status, response preview, opt
         windowControls: { captureUnloadIntent: () => ({ id: "1", action: "close", ignoreCache: false }), resumeUnload: async () => true },
         appshots: f.api,
         miniQuickChat: {
-          hide,
+          hide, markRead,
           resize: vi.fn(async () => {}),
           onFocus: () => () => {},
           onVisibilityChanged: () => () => {},
@@ -418,6 +421,12 @@ it("F158: MiniQuickChat exposes history, new chat, status, response preview, opt
 
     expect(await screen.findByTestId("mini-quick-chat-response")).toBeTruthy();
     expect(screen.getByText("Completed mini response")).toBeTruthy();
+    const send = view.container.querySelector<HTMLButtonElement>(".mini-quick-chat-send")!;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ conversationId: "existing-a", displayContent: "Draft text" });
+    expect(mocks.materialize).not.toHaveBeenCalled();
     expect(screen.getByTestId("mini-quick-chat-status").textContent).toBe("回复已就绪");
 
     act(() => useAppStore.setState({ conversationStreaming: { "existing-a": true } }));
@@ -428,6 +437,14 @@ it("F158: MiniQuickChat exposes history, new chat, status, response preview, opt
 
     fireEvent.click(screen.getByRole("button", { name: "关闭并标记为已读" }));
     expect(screen.queryByTestId("mini-quick-chat-response")).toBeNull();
+    expect(markRead).toHaveBeenCalledWith("existing-a");
+    fireEvent.click(screen.getByRole("button", { name: "查看聊天历史记录，当前聊天：Task A" }));
+    fireEvent.click(screen.getByRole("button", { name: "Task A" }));
+    expect(screen.queryByTestId("mini-quick-chat-response")).toBeNull();
+    act(() => useAppStore.setState({ conversationMessages: {
+      "existing-a": [{ id: "a2", role: "assistant", content: "New completion", timestamp: 2, artifacts: [] } as never],
+    } }));
+    expect(await screen.findByText("New completion")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "聊天选项" }));
     expect(screen.getByRole("menuitem", { name: "在右侧面板中打开聊天" })).toBeTruthy();
@@ -446,4 +463,27 @@ it("F158: MiniQuickChat exposes history, new chat, status, response preview, opt
   } finally {
     view.unmount();
   }
+});
+
+it("keeps explicit history selection across sends, cancels stale queued sends and clears it for new chat", async () => {
+  const { owner } = fixture();
+  owner.selectConversation("existing-a");
+  for (const message of ["one", "two"]) {
+    useAppStore.getState().setDraft(message);
+    expect(await owner.requestSubmit()).toBe(true);
+    expect(mocks.send.mock.calls.at(-1)![0].conversationId).toBe("existing-a");
+  }
+  owner.selectConversation("existing-b");
+  useAppStore.getState().setDraft("upload");
+  owner.addFiles([new File(["data"], "test.txt", { type: "text/plain" })]);
+  expect(await owner.requestSubmit()).toBe(true);
+  owner.selectConversation(null);
+  await waitFor(() => expect(useAppStore.getState().attachments[0].status).toBe("ready"));
+  expect(owner.getSnapshot().queued).toBe(false);
+  expect(mocks.send).toHaveBeenCalledTimes(2);
+  owner.removeAttachment(useAppStore.getState().attachments[0].id);
+  useAppStore.getState().setDraft("fresh");
+  expect(await owner.requestSubmit()).toBe(true);
+  expect(mocks.materialize).toHaveBeenCalledOnce();
+  expect(mocks.send.mock.calls[2][0].conversationId).toMatch(/^task-/);
 });

@@ -30,6 +30,11 @@ test("Mini preload authenticates its exact auxiliary main frame and exposes only
       handle: (channel, handler) => handles.set(channel, handler) } } : requireDesktop(name),
   });
   moduleBox.exports.init({
+    getThreadReadState: () => ({ set: (sender, id, unread) => {
+      assert.equal(sender, contents); assert.equal(id, "selected"); assert.equal(unread, false);
+      return { status: "ok" };
+    } }),
+    getMainWindows: () => [mainWindow],
     appshots: api, getWindowForSender: sender => sender === mainContents ? mainWindow : null,
     getAuxiliaryWindowForSender: (sender, kind) => sender === contents && kind === "mini-quick-chat" ? window : null,
     getWindowRecord: () => ({ windowInstanceId: "main-instance" }), getRuntimeConfig: owner => {
@@ -59,6 +64,26 @@ test("Mini preload authenticates its exact auxiliary main frame and exposes only
   const native = exposed.desktop;
   assert.deepEqual(Object.keys(native).sort(), ["appshots", "miniQuickChat", "platformInfo", "preferences", "windowControls"]);
   assert.deepEqual(Object.keys(native.preferences).sort(), ["get", "onChanged"]);
+  const mainIpc = new (require("node:events").EventEmitter)();
+  mainIpc.sendSync = () => ({ apiBaseUrl: "http://127.0.0.1:8000", wsBaseUrl: "ws://127.0.0.1:8000" });
+  const deliveredEvents = [];
+  vm.runInNewContext(fs.readFileSync(path.join(desktopRoot, "preload.js"), "utf8"), {
+    require: () => ({ ipcRenderer: mainIpc, contextBridge: { exposeInMainWorld() {} } }),
+    process: { env: {}, argv: [], contextIsolated: true, platform: process.platform, arch: process.arch },
+    window: { dispatchEvent: event => deliveredEvents.push(event) }, console, Event,
+  });
+  mainWindow.show = mainWindow.focus = () => {};
+  mainContents.send = (channel, payload) => mainIpc.emit(channel, {}, payload);
+  for (const target of ["right-panel", "tab"]) {
+    assert.equal(await native.miniQuickChat.openInMain({ conversationId: "selected", target }), true);
+    const delivered = deliveredEvents.shift();
+    assert.equal(delivered.type, "open-thread-in-main");
+    assert.equal(delivered.detail.conversationId, "selected");
+    assert.equal(delivered.detail.target, target);
+  }
+  assert.equal(await native.miniQuickChat.openInMain({ conversationId: " " }), false);
+  assert.equal(await native.miniQuickChat.markRead("selected"), true);
+  assert.equal(await native.miniQuickChat.markRead("   "), false);
   assert.equal(native.appshots.setHotkey, undefined); assert.equal(native.appshots.acceptIntro, undefined);
   assert.equal(native.fs, undefined); assert.equal(native.settings, undefined); assert.equal(native.pets, undefined);
   assert.equal(await native.preferences.get(), preferences); assert.equal(await native.appshots.get(), state);
