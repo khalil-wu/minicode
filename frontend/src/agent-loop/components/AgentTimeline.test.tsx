@@ -736,16 +736,16 @@ it("merges consecutive completed subagent collaboration rows into one inline sen
   expect(groups[1].textContent).toBe("Surface reference review已完成");
   expect(groups[1].querySelectorAll(".mc-agent-avatar")).toHaveLength(1);
 
-  const first = screen.getByRole("button", { name: "打开子智能体：Activity runtime review" });
+  const first = screen.getByRole("button", { name: "打开子智能体 Activity runtime review" });
   expect(first.tagName).toBe("SPAN");
   fireEvent.click(first);
   expect(useAppStore.getState()).toMatchObject({ focusedSubagentId: "sub-1", rightStackTab: "subagents", rightPanelOpen: true });
 
-  const second = screen.getByRole("button", { name: "打开子智能体：Terminal osc52 validation" });
+  const second = screen.getByRole("button", { name: "打开子智能体 Terminal osc52 validation" });
   fireEvent.keyDown(second, { key: "Enter" });
   expect(useAppStore.getState().focusedSubagentId).toBe("sub-2");
 
-  const third = screen.getByRole("button", { name: "打开子智能体：Surface reference review" });
+  const third = screen.getByRole("button", { name: "打开子智能体 Surface reference review" });
   fireEvent.keyDown(third, { key: " " });
   fireEvent.keyUp(third, { key: " " });
   expect(useAppStore.getState().focusedSubagentId).toBe("sub-3");
@@ -775,13 +775,13 @@ it("keeps a restored completion's saved name and actual child ID through the mai
       rightStackTab: "tasks", rightPanelOpen: false, viewMode: "normal" });
     const turn = projectMessagesToTurns(messages, false)[0];
     const { container } = render(<ChatTurn turn={turn} conversationId={conversationId} />);
-    expect(screen.queryByRole("button", { name: `打开子智能体：${displayName}` })).toBeNull();
+    expect(screen.queryByRole("button", { name: `打开子智能体 ${displayName}` })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "展开处理步骤" }));
     const group = container.querySelector('[data-testid="subagent-activity-inline-group"]');
     expect(group?.textContent).toBe(`${displayName}已完成`);
     expect(group?.querySelectorAll(".mc-agent-avatar")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "打开子智能体：Historical review", exact: true })).toBeNull();
-    const open = screen.getByRole("button", { name: `打开子智能体：${displayName}`, exact: true });
+    expect(screen.queryByRole("button", { name: "打开子智能体 Historical review", exact: true })).toBeNull();
+    const open = screen.getByRole("button", { name: `打开子智能体 ${displayName}`, exact: true });
     expect(open.tagName).toBe("SPAN");
     expect(useAppStore.getState().subagents).toEqual([]);
     fireEvent.click(open);
@@ -919,7 +919,7 @@ it.each(real02CoordinationCalls)("restores real-02 $name from its receipt withou
     expect(missingRows).toHaveLength(1);
     expect(missingRows[0].textContent).toBe("");
     expect(missingRows[0].querySelector(".mc-agent-avatar")).toBeNull();
-    expect(screen.queryByRole("button", { name: "打开子智能体：read_worker" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开子智能体 read_worker" })).toBeNull();
     before.unmount();
 
     for (const messages of [[liveMessage], restored]) {
@@ -933,7 +933,7 @@ it.each(real02CoordinationCalls)("restores real-02 $name from its receipt withou
       expect(row.querySelector(".collaboration-delegated-row")?.getAttribute("data-started")).toBe("false");
       expect(row.querySelector(".collaboration-delegated-start")).toBeNull();
       expect(view.container.textContent).not.toContain(body);
-      fireEvent.click(screen.getByRole("button", { name: "打开子智能体：read_worker" }));
+      fireEvent.click(screen.getByRole("button", { name: "打开子智能体 read_worker" }));
       expect(useAppStore.getState().focusedSubagentId).toBe(registry[0].id);
       expect(useAppStore.getState().subagents).toEqual(registry);
       view.unmount();

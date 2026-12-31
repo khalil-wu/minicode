@@ -52,3 +52,18 @@
 button.collaboration-completion-row { cursor: pointer; }
 button.collaboration-completion-row:hover .collaboration-completion-label { color: var(--text-primary); }
 button.collaboration-completion-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: 4px; }
+
+/* Codex localConversation.multiAgentAction header/rows (wait/resume/list). */
+.collaboration-codex-action-header {
+  line-height: 20px;
+  color: var(--text-secondary);
+  font-weight: inherit;
+}
+.collaboration-delegated-action {
+  color: var(--text-secondary);
+  font-weight: inherit;
+}
+.collaboration-delegated-state {
+  color: var(--text-muted);
+  font-weight: inherit;
+}

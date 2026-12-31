@@ -566,7 +566,8 @@ const SubagentCompletionGroup = memo(function SubagentCompletionGroup({
 }: {
   cells: CollaborationCellState[];
 }) {
-  const { t, locale } = useI18n();
+  const { t, formatMessage, locale } = useI18n();
+  const defaultAgentName = formatMessage({ id: "localConversation.subagentActivity.defaultName", defaultMessage: "Agent" });
   const dedupedEntries = useMemo(() => {
     const seen = new Set<string>();
     const list: CollaborationCellState["entries"] = [];
@@ -600,7 +601,7 @@ const SubagentCompletionGroup = memo(function SubagentCompletionGroup({
   };
   const items = dedupedEntries.map((entry) => {
     const agent = agentFor(entry.agentId);
-    const label = collaborationAgentDisplayName(entry, agent?.title, t("子智能体"));
+    const label = collaborationAgentDisplayName(entry, agent?.title, defaultAgentName);
     const canOpen = Boolean(entry.agentId.trim() && (agent || (entry.agentStatus && !ownerElsewhere)) && ownerId);
     const open = () => {
       const store = useAppStore.getState();
@@ -636,8 +637,15 @@ const SubagentCompletionGroup = memo(function SubagentCompletionGroup({
   const namedCount = items.length > 3 ? 2 : items.length;
   const joinPair = locale === "en-US" ? " and " : "和";
   const joinComma = locale === "en-US" ? ", " : "、";
-  const moreLabel = locale === "en-US" ? `${items.length - 2} more` : `其他 ${items.length - 2} 个`;
-  const openSubagentAria = (name: string) => (locale === "en-US" ? `Open subagent: ${name}` : `打开子智能体：${name}`);
+  // Codex subagentGroup.subject: {count, plural, =0 {Agent activity} one {# agent} other {# agents}}.
+  const moreLabel = formatMessage(
+    { id: "localConversation.subagentGroup.subject", defaultMessage: "{count, plural, =0 {Agent activity} one {# agent} other {# agents}}" },
+    { count: items.length },
+  );
+  const openSubagentAria = (name: string) => formatMessage(
+    { id: "localConversation.subagentActivity.openSubagent", defaultMessage: "Open {displayName} subagent" },
+    { displayName: name },
+  );
   const openSubagentTitle = (name: string) => (locale === "en-US" ? `View ${name} work log` : `查看 ${name} 的工作记录`);
   const renderName = (item: typeof items[number], key: string) => item.canOpen ? (
     <span
@@ -667,7 +675,8 @@ const SubagentCompletionGroup = memo(function SubagentCompletionGroup({
 
   return (
     <div className="chat-turn-process-cell agent-loop-process-cell agent-loop-subagent-activity" data-status={status}>
-      <section className="agent-loop-subagent-inline-group" data-testid="subagent-activity-inline-group">
+      <section className="agent-loop-subagent-inline-group" data-testid="subagent-activity-inline-group"
+        aria-label={formatMessage({ id: "localConversation.subagentGroup.empty", defaultMessage: "Agent activity" })}>
         <span className="agent-loop-subagent-avatars">
           {items.slice(0, 4).map((item, index) => {
             const avatar = <AgentAvatar identityKey={item.seed} size="small" showStatus={false} />;

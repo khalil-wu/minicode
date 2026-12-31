@@ -44,6 +44,9 @@ export const isAgentWaitRecord = (record: Pick<ActivityToolRecord, "name">): boo
 export const isHiddenAgentWaitRecord = (record: ActivityToolRecord): boolean => {
   if (!isAgentWaitRecord(record)) return false;
   if (["failed", "blocked", "timeout"].includes(record.status)) return false;
+  // Codex hides only wait receipts without receiver agents; waits that name
+  // receivers render through multiAgentAction (localConversation.multiAgentAction.wait).
+  if ((record.recipientIds?.length ?? 0) > 0 || Boolean(record.recipientId)) return false;
   if (!["partial", "cancelled"].includes(record.status)) return true;
   const diagnostic = record.outputPreview || record.contentPreview || record.developerDetail || record.userSummary || "";
   const receipt = safeJsonParse<{ timed_out?: unknown } | null>(diagnostic, null);

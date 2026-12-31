@@ -35,7 +35,7 @@ describe("CollaborationCell agent navigation", () => {
     expect(commits.mock.calls.length).toBe(initial);
     act(() => useAppStore.setState((state) => ({ subagents: state.subagents.map((agent) => agent.id === "worker-a"
       ? { ...agent, teammateName: "Ada updated" } : agent) })));
-    expect(screen.getByRole("button", { name: "打开子智能体：Ada updated" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开子智能体 Ada updated" })).toBeTruthy();
   });
 
   it("keeps the dispatch identity while a saved ordinary worker snapshot arrives", () => {
@@ -45,12 +45,12 @@ describe("CollaborationCell agent navigation", () => {
     const avatar = container.querySelector(".mc-agent-avatar")!;
     const identity = avatar.getAttribute("data-identity-index");
     expect(identity).not.toBeNull();
-    expect(screen.getByRole("button", { name: "打开子智能体：Parser review" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开子智能体 Parser review" })).toBeTruthy();
     act(() => useAppStore.setState({ subagents: [{ id: "ordinary", agentPath: "/root/parser_review", displayName: "parser_review",
       sourceSpawnVersion: "v2", role: "explore", status: "running", objective: "Mutable explanation" }] }));
-    expect(screen.getByRole("button", { name: "打开子智能体：Parser review" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开子智能体 Parser review" })).toBeTruthy();
     expect(avatar.getAttribute("data-identity-index")).toEqual(identity);
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Parser review" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Parser review" }));
     expect(useAppStore.getState().focusedSubagentId).toBe("ordinary");
   });
 
@@ -58,7 +58,7 @@ describe("CollaborationCell agent navigation", () => {
     render(<CollaborationCell cell={cell} conversationId="collaboration-owner" />);
     expect(screen.getByText("开始工作")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /子任务详情/ })).toBeNull();
-    const name = screen.getByRole("button", { name: "打开子智能体：Ada" });
+    const name = screen.getByRole("button", { name: "打开子智能体 Ada" });
     expect(name.textContent).toBe("Ada");
     expect(name.closest(".collaboration-delegated-row")?.textContent).toBe("Ada开始工作");
     fireEvent.click(name);
@@ -75,14 +75,14 @@ describe("CollaborationCell agent navigation", () => {
     expect(container.querySelector("details")).toBeNull();
     expect(container.querySelector(".collaboration-cell-details")).toBeNull();
     expect(container.querySelector(".mc-agent-avatar-status")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Ada" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Ada" }));
     expect(useAppStore.getState().focusedSubagentId).toBe("worker-a");
   });
 
   it("opens work records on Enter keydown and Space keyup only from the real name", () => {
     useAppStore.setState({ rightPanelOpen: false });
     render(<CollaborationCell cell={cell} conversationId="collaboration-owner" />);
-    const name = screen.getByRole("button", { name: "打开子智能体：Ada" });
+    const name = screen.getByRole("button", { name: "打开子智能体 Ada" });
     const row = name.closest(".collaboration-delegated-row")!;
     const suffix = row.querySelector(".collaboration-delegated-start")!;
     const avatar = row.querySelector(".mc-agent-avatar")!;
@@ -123,11 +123,11 @@ describe("CollaborationCell agent navigation", () => {
 
   it("resolves a named message recipient to the same child", () => {
     render(<CollaborationCell cell={{ ...cell, action: "sent_message", entries: [{ agentId: "Ada", agentLabel: "Ada", content: "检查深色主题" }] }} conversationId="collaboration-owner" />);
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Ada" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Ada" }));
     expect(useAppStore.getState().focusedSubagentId).toBe("worker-a");
     expect(screen.queryByText("已发送消息 · 1 个子任务")).toBeNull();
     expect(screen.queryByText("检查深色主题")).toBeNull();
-    expect(screen.getByRole("button", { name: "打开子智能体：Ada" }).textContent).toBe("Ada");
+    expect(screen.getByRole("button", { name: "打开子智能体 Ada" }).textContent).toBe("Ada");
   });
 
   it.each(["sent_message", "closed"] as const)("keeps %s as one identity row without exposing follow-up instructions or duplicate summaries", (action) => {
@@ -136,12 +136,12 @@ describe("CollaborationCell agent navigation", () => {
       entries: [{ agentId: "worker-a", agentLabel: "Ada", content: instructions }],
     }} conversationId="collaboration-owner" />);
     expect(container.querySelectorAll(".collaboration-delegated-row")).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "打开子智能体：Ada" }).textContent).toBe("Ada");
+    expect(screen.getByRole("button", { name: "打开子智能体 Ada" }).textContent).toBe("Ada");
     expect(container.querySelector(".collaboration-cell-details")).toBeNull();
     expect(container.querySelector(".collaboration-cell-summary")).toBeNull();
     expect(container.textContent).not.toContain(instructions);
     expect(container.querySelector("details")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Ada" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Ada" }));
     expect(useAppStore.getState().focusedSubagentId).toBe("worker-a");
     expect(useAppStore.getState().rightStackTab).toBe("subagents");
   });
@@ -155,7 +155,7 @@ describe("CollaborationCell agent navigation", () => {
     expect(screen.getByRole("alert").textContent).toBe("消息发送失败，请重新连接");
     expect(screen.queryByRole("status")).toBeNull();
     expect(container.textContent).not.toContain("Secret worker instructions");
-    expect(screen.getByRole("button", { name: "打开子智能体：Ada" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开子智能体 Ada" })).toBeTruthy();
   });
 
   it("does not invent a clickable child from a prompt or an unknown id", () => {
@@ -178,7 +178,7 @@ describe("CollaborationCell agent navigation", () => {
     expect(container.querySelector("details")?.open).toBe(true);
     expect(container.textContent).not.toContain(instructions);
     expect(screen.queryByText("委派指令")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Ada" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Ada" }));
     expect(useAppStore.getState().focusedSubagentId).toBe("worker-a");
   });
 
@@ -209,7 +209,7 @@ describe("CollaborationCell agent navigation", () => {
     for (const row of rows) expect(row.querySelectorAll(".mc-agent-avatar")).toHaveLength(1);
     expect(screen.getAllByText("开始工作")).toHaveLength(2);
     expect(screen.queryByText("Implement all parser details")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Lin" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Lin" }));
     expect(useAppStore.getState().focusedSubagentId).toBe("worker-b");
   });
 
@@ -231,12 +231,12 @@ describe("CollaborationCell agent navigation", () => {
     expect(artwork).toBeTruthy();
     act(() => useAppStore.setState((state) => ({ subagents: state.subagents.map((agent) => ({ ...agent, status: "done" as const })) })));
     view.rerender(<CollaborationCell cell={cell} conversationId="collaboration-owner" />);
-    const name = screen.getByRole("button", { name: "打开子智能体：Ada" });
+    const name = screen.getByRole("button", { name: "打开子智能体 Ada" });
     expect(name.textContent).toBe("Ada");
     expect(name.closest(".collaboration-delegated-row")?.textContent).toBe("Ada开始工作");
     expect(avatar.getAttribute("data-identity-index")).toBe(identity);
     expect(view.container.querySelector(".mc-agent-avatar-art")!.getAttribute("src")).toBe(artwork);
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Ada" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Ada" }));
     expect(useAppStore.getState().focusedSubagentId).toBe("worker-a");
   });
 
@@ -244,7 +244,7 @@ describe("CollaborationCell agent navigation", () => {
     const name = "Editor question defaults ".repeat(20).trim();
     useAppStore.setState((state) => ({ subagents: state.subagents.map((agent) => ({ ...agent, teammateName: name })) }));
     const { container } = render(<CollaborationCell cell={cell} conversationId="collaboration-owner" />);
-    const nameButton = screen.getByRole("button", { name: `打开子智能体：${name}` });
+    const nameButton = screen.getByRole("button", { name: `打开子智能体 ${name}` });
     const row = nameButton.closest(".collaboration-delegated-row")!;
     expect(nameButton.textContent).toBe(name);
     expect(row.textContent).toBe(`${name}开始工作`);
@@ -256,14 +256,14 @@ describe("CollaborationCell agent navigation", () => {
   it("does not call a real queued identity started before the worker begins", () => {
     useAppStore.setState((state) => ({ subagents: state.subagents.map((agent) => ({ ...agent, status: "pending" as const, startedAt: 0 })) }));
     render(<CollaborationCell cell={cell} conversationId="collaboration-owner" />);
-    expect(screen.getByRole("button", { name: "打开子智能体：Ada" }).textContent).toBe("Ada");
+    expect(screen.getByRole("button", { name: "打开子智能体 Ada" }).textContent).toBe("Ada");
     expect(screen.queryByText("开始工作")).toBeNull();
   });
 
   it("keeps an actual start receipt after that child is queued for another turn", () => {
     useAppStore.setState((state) => ({ subagents: state.subagents.map((agent) => ({ ...agent, status: "pending" as const, startedAt: 0 })) }));
     render(<CollaborationCell cell={{ ...cell, entries: [{ ...cell.entries[0], agentStartedAt: 100 }] }} conversationId="collaboration-owner" />);
-    const name = screen.getByRole("button", { name: "打开子智能体：Ada" });
+    const name = screen.getByRole("button", { name: "打开子智能体 Ada" });
     expect(name.textContent).toBe("Ada");
     expect(name.closest(".collaboration-delegated-row")?.textContent).toBe("Ada开始工作");
   });
@@ -271,13 +271,13 @@ describe("CollaborationCell agent navigation", () => {
   it("does not turn owned resources or a preflight failure into a started worker", () => {
     useAppStore.setState((state) => ({ subagents: state.subagents.map((agent) => ({ ...agent, status: "error" as const, startedAt: 0 })) }));
     render(<CollaborationCell cell={{ ...cell, entries: [{ ...cell.entries[0], agentStartedAt: 0, agentStatus: "error" }] }} conversationId="collaboration-owner" />);
-    expect(screen.getByRole("button", { name: "打开子智能体：Ada" }).textContent).toBe("Ada");
+    expect(screen.getByRole("button", { name: "打开子智能体 Ada" }).textContent).toBe("Ada");
     expect(screen.queryByText("开始工作")).toBeNull();
   });
 
   it("retains the real execution start even when the child later fails", () => {
     render(<CollaborationCell cell={{ ...cell, status: "failed", entries: [{ ...cell.entries[0], agentStartedAt: 100, agentStatus: "error" }] }} conversationId="collaboration-owner" />);
-    const name = screen.getByRole("button", { name: "打开子智能体：Ada" });
+    const name = screen.getByRole("button", { name: "打开子智能体 Ada" });
     expect(name.textContent).toBe("Ada");
     expect(name.closest(".collaboration-delegated-row")?.textContent).toBe("Ada开始工作");
   });
@@ -297,7 +297,7 @@ describe("CollaborationCell agent navigation", () => {
 
   it.each(["running", "failed", "partial", "cancelled"] as const)("never converts a %s delegation into a successful start", (status) => {
     render(<CollaborationCell cell={{ ...cell, status }} conversationId="collaboration-owner" />);
-    expect(screen.getByRole("button", { name: "打开子智能体：Ada" }).textContent).toBe("Ada");
+    expect(screen.getByRole("button", { name: "打开子智能体 Ada" }).textContent).toBe("Ada");
     expect(screen.queryByText("开始工作")).toBeNull();
   });
 
@@ -306,7 +306,7 @@ describe("CollaborationCell agent navigation", () => {
     render(<CollaborationCell cell={{ ...cell, entries: [{ agentId: "worker-a", agentLabel: "Editor question defaults",
       agentIdentity: "/root/editor_question_defaults", agentStatus: "done" }] }} conversationId="collaboration-owner" />);
     expect(screen.queryByText("开始工作")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Editor question defaults" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Editor question defaults" }));
     expect(useAppStore.getState().focusedSubagentId).toBe("worker-a");
     expect(useAppStore.getState().subagents[0]).toMatchObject({ id: "worker-a", agentPath: "/root/editor_question_defaults", status: "done" });
   });
@@ -314,7 +314,7 @@ describe("CollaborationCell agent navigation", () => {
   it.each(["running", "done", "error"] as const)("does not invent a start from an untimed %s worker state", (status) => {
     useAppStore.setState((state) => ({ subagents: state.subagents.map((agent) => ({ ...agent, status, startedAt: undefined })) }));
     render(<CollaborationCell cell={cell} conversationId="collaboration-owner" />);
-    expect(screen.getByRole("button", { name: "打开子智能体：Ada" }).textContent).toBe("Ada");
+    expect(screen.getByRole("button", { name: "打开子智能体 Ada" }).textContent).toBe("Ada");
   });
 
   it.each(["failed", "partial", "cancelled"] as const)("keeps a %s parent-message attempt neutral with its real error in details", (status) => {
@@ -333,11 +333,11 @@ describe("CollaborationCell agent navigation", () => {
       entries: [{ agentId: "worker-a", agentLabel: "Ada", agentIdentity: "/root/a" }],
     }} conversationId="collaboration-owner" />);
     expect(screen.getByText("Ada 已完成")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "打开子智能体：Ada" }).textContent).toBe("Ada 已完成");
+    expect(screen.getByRole("button", { name: "打开子智能体 Ada" }).textContent).toBe("Ada 已完成");
     expect(container.querySelector(".mc-agent-avatar-status")).toBeNull();
     expect(screen.queryByText("查看运行详情")).toBeNull();
     expect(screen.queryByText("委派指令")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Ada" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Ada" }));
     expect(useAppStore.getState().focusedSubagentId).toBe("worker-a");
     expect(useAppStore.getState().rightStackTab).toBe("subagents");
     expect(useAppStore.getState().rightPanelOpen).toBe(true);
@@ -353,16 +353,16 @@ describe("CollaborationCell agent navigation", () => {
   });
 
   it.each([
-    ["success", "已完成"], ["failed", "失败"], ["partial", "部分完成"], ["cancelled", "已停止"],
+    ["success", "已完成"], ["failed", "未成功"], ["partial", "部分完成"], ["cancelled", "已停止"],
   ] as const)("keeps the real %s status and original long name in one summary", (status, suffix) => {
     const name = "Subagent surface alignment ".repeat(16).trim();
     useAppStore.setState((state) => ({ subagents: state.subagents.map((agent) => ({ ...agent, teammateName: name })) }));
     const { container } = render(<CollaborationCell cell={{ ...cell, action: "completed", status }} conversationId="collaboration-owner" />);
-    expect(screen.getByRole("button", { name: `打开子智能体：${name}` }).textContent).toBe(`${name} ${suffix}`);
+    expect(screen.getByRole("button", { name: `打开子智能体 ${name}` }).textContent).toBe(`${name} ${suffix}`);
     expect(container.querySelector(".collaboration-completion-label")?.textContent).toBe(`${name} ${suffix}`);
     expect(container.querySelector(".mc-agent-avatar-status")).toBeNull();
     expect(screen.queryByText("开始工作")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: `打开子智能体：${name}` }));
+    fireEvent.click(screen.getByRole("button", { name: `打开子智能体 ${name}` }));
     expect(useAppStore.getState().focusedSubagentId).toBe("worker-a");
   });
 
@@ -437,4 +437,40 @@ describe("CollaborationCell agent navigation", () => {
     );
     expect(details().open).toBe(true);
   });
+  it("renders Codex multiAgentAction headers, row states and interrupted/unknown-wait states", () => {
+    const waited: CollaborationCellState = { id: "wait", kind: "collaboration", action: "waited", status: "success",
+      codexAction: "wait", codexStatus: "completed", collapsed: false, createdAt: 1,
+      entries: [{ agentId: "worker-a", agentLabel: "Ada", agentCodexState: "running" }] };
+    const view = render(<CollaborationCell cell={waited} conversationId="collaboration-owner" />);
+    expect(screen.getByTestId("multi-agent-action-header").textContent).toBe("已等待1 个智能体");
+    expect(view.container.querySelector(".collaboration-delegated-row")?.textContent).toBe("已等待 Ada (正在运行)");
+
+    const resumed: CollaborationCellState = { ...waited, id: "resume", action: "resumed", codexAction: "resumeAgent",
+      entries: [{ agentId: "worker-a", agentLabel: "Ada", agentCodexState: "completed" }] };
+    view.rerender(<CollaborationCell cell={resumed} conversationId="collaboration-owner" />);
+    expect(screen.getByTestId("multi-agent-action-header").textContent).toBe("已恢复1 个智能体");
+    expect(view.container.querySelector(".collaboration-delegated-row")?.textContent).toBe("已恢复 Ada");
+
+    const listed: CollaborationCellState = { ...waited, id: "list", action: "listed", codexAction: "listAgents",
+      entries: [
+        { agentId: "worker-a", agentLabel: "Ada", agentCodexState: "errored", agentCodexStateMessage: "boom" },
+        { agentId: "worker-b", agentLabel: "Lin", agentCodexState: "interrupted" },
+      ] };
+    view.rerender(<CollaborationCell cell={listed} conversationId="collaboration-owner" />);
+    expect(screen.getByTestId("multi-agent-action-header").textContent).toBe("挂牌2 个智能体");
+    const rows = [...view.container.querySelectorAll(".collaboration-delegated-row")].map((row) => row.textContent);
+    expect(rows).toEqual(["挂牌 Ada (出错: boom)", "挂牌 Lin (已中断)"]);
+
+    const interrupted: CollaborationCellState = { ...waited, id: "wait-interrupted", status: "cancelled", codexStatus: "interrupted" };
+    view.rerender(<CollaborationCell cell={interrupted} conversationId="collaboration-owner" />);
+    expect(screen.getByTestId("multi-agent-action-header").textContent).toBe("已中断1 个智能体");
+
+    const unknown: CollaborationCellState = { ...waited, id: "wait-unknown", status: "failed", codexStatus: "failed", entries: [], error: "Wait for agents" };
+    view.rerender(<CollaborationCell cell={unknown} conversationId="collaboration-owner" />);
+    expect(screen.getByTestId("multi-agent-action-header").textContent).toBe("等待未成功");
+    expect(view.container.querySelector("details summary")?.textContent).toBe("等待未成功");
+    fireEvent.click(screen.getByText("等待未成功", { selector: "summary" }));
+    expect(screen.getByRole("alert").textContent).toBe("Wait for agents");
+  });
+
 });

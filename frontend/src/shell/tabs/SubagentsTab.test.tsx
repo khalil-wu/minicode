@@ -71,9 +71,9 @@ describe("SubagentsTab", () => {
     render(<><ChatTurn turn={projectMessagesToTurns(messages, false)[0]} conversationId={owner} workspaceRoot="/workspace/archive" readOnly={readonly} /><SubagentsTab /></>);
     const expandProcess = screen.queryByRole("button", { name: "展开处理步骤" });
     if (expandProcess) fireEvent.click(expandProcess);
-    expect(screen.getByTestId("subagent-activity-inline-group").textContent).toContain("其他 2 个");
+    expect(screen.getByTestId("subagent-activity-inline-group").textContent).toContain("4 个智能体");
     expect(screen.queryByRole("button", { name: "其他 2 个" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Archived child" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Archived child" }));
     expect(screen.getByRole("region", { name: "子智能体任务详情：Archived child" })).toBeTruthy();
     await waitFor(() => expect(sendClientCommandAwaitResultMock).toHaveBeenCalledWith({ type: "subagent.transcript",
       subagent_id: "archive-child", conversation_id: owner, workspace_root: "/workspace/archive" }, "subagent.transcript", { silent: true }));
@@ -154,7 +154,7 @@ describe("SubagentsTab", () => {
     expect(completion.entries[0]).toMatchObject({ agentId: "historical-child", agentLabel: "Historical review",
       agentIdentity: "/root/historical_review", agentStatus: "done" });
     render(<><CollaborationCell cell={completion} conversationId="conversation-1" /><SubagentsTab /></>);
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Historical review" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Historical review" }));
     await waitFor(() => expect(screen.getByText("来自持久化子任务的实际结果")).toBeTruthy());
     expect(sendClientCommandAwaitResultMock).toHaveBeenCalledWith(expect.objectContaining({ type: "subagent.transcript",
       subagent_id: "historical-child", conversation_id: "conversation-1", workspace_root: "C:\\workspace" }), "subagent.transcript", { silent: true });

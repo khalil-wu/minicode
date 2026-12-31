@@ -155,7 +155,7 @@ describe("thread summary through WorkbenchShell, MainSlots and ChatPane", () => 
     useAppStore.setState({ subagents: [{ id: "summary-audit", status: "done", role: "reviewer", objective: "Layout audit" }] });
     render(<WorkbenchShell />);
     fireEvent.click(toggle());
-    const openAgents = screen.getByRole("button", { name: /^打开子智能体：/ });
+    const openAgents = screen.getByRole("button", { name: /^打开子智能体 / });
     fireEvent.pointerDown(openAgents);
     fireEvent.click(openAgents);
     const right = await screen.findByRole("button", { name: "Agent work record" });
@@ -170,7 +170,7 @@ describe("thread summary through WorkbenchShell, MainSlots and ChatPane", () => 
     expect(useAppStore.getState().rightPanelOpen).toBe(true);
     fireEvent.click(toggle());
     expect(summary()?.getAttribute("data-surface")).toBe("popover");
-    fireEvent.click(screen.getByRole("button", { name: /^打开子智能体：/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^打开子智能体 / }));
     expect(summary()).toBeNull();
     expect(screen.getByRole("dialog", { name: "右侧面板" })).toBeTruthy();
     expect(useAppStore.getState()).toMatchObject({ compactPanel: "right", rightPanelOpen: true,

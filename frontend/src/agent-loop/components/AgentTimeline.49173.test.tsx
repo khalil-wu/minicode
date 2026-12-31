@@ -286,7 +286,7 @@ describe("Scoped CSS (no inline style attributes) & reasoning/subagent localizat
           <AgentTimeline cells={cells} renderCell={renderCell} />
         </LanguageProvider>,
       );
-      expect(screen.getByRole("button", { name: "Open subagent: Code reviewer" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Open Code reviewer subagent" })).toBeTruthy();
       expect(screen.getByText("Code reviewer").parentElement?.textContent).toBe("Code reviewer finished");
     } finally {
       useAppStore.setState(previous);

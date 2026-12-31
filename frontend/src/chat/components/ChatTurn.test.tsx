@@ -746,7 +746,7 @@ describe("ChatTurn", () => {
     expect(screen.queryByText("请完整审计渲染链路并返回证据。")).toBeNull();
     expect(screen.queryByText("优先核对真实生产问题。")).toBeNull();
     expect(screen.queryByText("已停止 · 1 个子任务")).toBeNull();
-    expect(screen.getAllByRole("button", { name: "打开子智能体：Kant" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "打开子智能体 Kant" })).toHaveLength(2);
   });
 
   it("keeps the completed tool transcript visible and renders the final answer separately", () => {

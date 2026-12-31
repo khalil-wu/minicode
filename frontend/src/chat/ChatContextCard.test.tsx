@@ -169,7 +169,7 @@ describe("ChatContextCard", () => {
     render(<ChatContextCard />);
     expect(screen.getByRole("button", { name: "1 失败 · 1 已停止 · 1 运行中 · 1 等待中 · 1 已完成" })).toBeTruthy();
     expect(screen.queryByText("4 个运行中")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：检查样式" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 检查样式" }));
     expect(useAppStore.getState().focusedSubagentId).toBe("failed");
     expect(useAppStore.getState().rightStackTab).toBe("subagents");
   });
@@ -521,7 +521,7 @@ describe("ChatContextCard", () => {
   it("opens a selected agent in the right sidebar", () => {
     render(<ChatContextCard />);
 
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Audit layout" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Audit layout" }));
 
     expect(useAppStore.getState()).toMatchObject({
       focusedSubagentId: "subagent-layout",
@@ -904,7 +904,7 @@ describe("ChatContextCard", () => {
     expect(subagentsSection.getAttribute("data-expanded")).toBe("false");
     expect(subagentsHeading.querySelector(".mc-chat-context-source-disclosure")?.getAttribute("data-expanded")).toBe("false");
     expect(subagentsHeading.querySelector(".mc-chat-context-section-count")?.textContent).toBe("·1");
-    expect(screen.queryByRole("button", { name: "打开子智能体：Audit layout" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开子智能体 Audit layout" })).toBeNull();
     expect(localStorage.getItem("minicode.thread-summary-panel-section-expanded-background-subagents")).toBe("false");
     expect(useAppStore.getState()).toMatchObject({
       conversationId: "conv-active",
@@ -939,7 +939,7 @@ describe("ChatContextCard", () => {
     render(<ChatContextCard />);
     expect(screen.getByRole("region", { name: "子智能体摘要" }).querySelector("button.mc-chat-context-section-title")?.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByRole("region", { name: "后台任务摘要" }).querySelector("button.mc-chat-context-section-title")?.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("button", { name: "打开子智能体：Audit layout" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开子智能体 Audit layout" })).toBeNull();
     expect(screen.queryByRole("button", { name: "查看后台任务：npm test" })).toBeNull();
 
     // 4. Re-expand both sections and verify specific item navigation remains exact
@@ -948,7 +948,7 @@ describe("ChatContextCard", () => {
     expect(localStorage.getItem("minicode.thread-summary-panel-section-expanded-background-subagents")).toBe("true");
     expect(localStorage.getItem("minicode.thread-summary-panel-section-expanded-background-tasks")).toBe("true");
 
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Audit layout" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Audit layout" }));
     expect(useAppStore.getState()).toMatchObject({
       focusedSubagentId: "subagent-layout",
       rightStackTab: "subagents",
@@ -1040,7 +1040,7 @@ describe("ChatContextCard", () => {
       useAppStore.setState({ subagents: [{ ...legacyAgent, status: "done", completedAt: Date.now() }] });
     });
     // Manual click inside section before 30s cancels auto-collapse permanently for that cycle
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Owned legacy agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Owned legacy agent" }));
     act(() => { useAppStore.getState().setContextCardCollapsed(false); });
     act(() => { vi.advanceTimersByTime(35_000); });
     expect(subagentsHeader().getAttribute("aria-expanded")).toBe("true");
@@ -1150,7 +1150,7 @@ describe("ChatContextCard", () => {
       .querySelector("button.mc-chat-context-section-title") as HTMLButtonElement;
 
     // Cancel conv-lru-0 before 30s
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Agent agent-conv-lru-0" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Agent agent-conv-lru-0" }));
     act(() => { useAppStore.getState().setContextCardCollapsed(false); });
 
     // Visit conv-lru-1..19 (total 20 owners) — conv-lru-0 remains inside capacity 20
@@ -1164,11 +1164,11 @@ describe("ChatContextCard", () => {
 
     // Seed conv-lru-evict-seed then visit 20 newer owners (conv-lru-100..119) to evict it from the 20-owner LRU
     setOwner("conv-lru-evict-seed");
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Agent agent-conv-lru-evict-seed" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Agent agent-conv-lru-evict-seed" }));
     act(() => { useAppStore.getState().setContextCardCollapsed(false); });
     for (let i = 100; i < 120; i += 1) {
       setOwner(`conv-lru-${i}`);
-      fireEvent.click(screen.getByRole("button", { name: `打开子智能体：Agent agent-conv-lru-${i}` }));
+      fireEvent.click(screen.getByRole("button", { name: `打开子智能体 Agent agent-conv-lru-${i}` }));
       act(() => { useAppStore.getState().setContextCardCollapsed(false); });
     }
     setOwner("conv-lru-100");

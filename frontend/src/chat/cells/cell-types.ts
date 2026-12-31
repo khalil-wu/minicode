@@ -309,6 +309,32 @@ export interface ThinkingCellState {
   segmentClosed?: boolean;
 }
 
+export type CollaborationCellAction = "sent_message" | "closed" | "delegated" | "completed" | "waited" | "resumed" | "listed";
+
+/** Codex 26.1218.102019 localConversation.multiAgentAction tool kinds. */
+export type CollaborationCodexAction =
+  | "spawnAgent"
+  | "sendInput"
+  | "sendMessage"
+  | "followupTask"
+  | "resumeAgent"
+  | "closeAgent"
+  | "wait"
+  | "interruptAgent"
+  | "listAgents";
+
+export type CollaborationCodexStatus = "inProgress" | "completed" | "failed" | "interrupted";
+
+/** Codex multiAgentAction.agentState values. */
+export type CollaborationAgentCodexState =
+  | "pendingInit"
+  | "running"
+  | "interrupted"
+  | "shutdown"
+  | "completed"
+  | "errored"
+  | "notFound";
+
 export interface CollaborationCellEntry {
   agentId: string;
   agentLabel: string;
@@ -320,6 +346,9 @@ export interface CollaborationCellEntry {
   /** Actual receiver resolved by a successful coordination tool receipt. */
   agentRecipientConfirmed?: boolean;
   content?: string;
+  /** Codex multiAgentAction.agentState per-agent status shown as a row suffix. */
+  agentCodexState?: CollaborationAgentCodexState;
+  agentCodexStateMessage?: string;
 }
 
 /** MiniCode-style transcript projection for parent/child control actions. The
@@ -328,7 +357,7 @@ export interface CollaborationCellEntry {
 export interface CollaborationCellState {
   kind: "collaboration";
   id: string;
-  action: "sent_message" | "closed" | "delegated" | "completed";
+  action: CollaborationCellAction;
   status: "running" | "success" | "failed" | "partial" | "cancelled";
   background?: boolean;
   entries: CollaborationCellEntry[];
@@ -337,6 +366,9 @@ export interface CollaborationCellState {
   createdAt: number;
   segment?: number;
   segmentClosed?: boolean;
+  /** Codex multiAgentAction copy selector; wait/resume/list cells use header/row keys. */
+  codexAction?: CollaborationCodexAction;
+  codexStatus?: CollaborationCodexStatus;
 }
 
 // ── Cell Union ──────────────────────────────────────────────────────
