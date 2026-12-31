@@ -522,6 +522,10 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
       }
       else get().setRightStackTab(`file:${id}`);
     },
+    reopenWorkspaceFileTab: id => set(state => {
+      if (!state.workspaceFileTabs.some(tab => tab.id === id && !tab.open)) return state;
+      return { workspaceFileTabs: saveFiles(state.workspaceFileTabs.map(tab => tab.id === id ? { ...tab, open: true } : tab)) };
+    }),
     closeWorkspaceFileTab: id => {
       const tab = get().workspaceFileTabs.find(value => value.id === id)!;
       const next = get().workspaceFileTabs.find(value => value.id !== id && value.open && value.pane === "left" && value.owner.scopeId === tab.owner.scopeId);

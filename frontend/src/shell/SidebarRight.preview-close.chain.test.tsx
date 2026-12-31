@@ -37,6 +37,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   localStorage.removeItem("minicode:right-pinned-tabs:v1");
+  localStorage.removeItem("minicode:right-panel-tabs:v1");
   resetPreviewRequestScopesForTests();
   vi.unstubAllGlobals();
 });

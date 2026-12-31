@@ -53,6 +53,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   io.pick.mockReset();
   localStorage.removeItem("app-shell-file-tree-open");
+  localStorage.removeItem("minicode:right-panel-tabs:v1");
   clearFileBrowserTreeViewCache();
   useFileBrowserShell.setState({ treeVisible: false, animateTree: false });
   useAppStore.setState({

@@ -152,6 +152,7 @@ vi.mock("../panels/TerminalPanel", () => ({
   }),
 }));
 vi.mock("../panels/FilesPanel", () => ({ FilesPanel: () => <div>Files panel</div> }));
+vi.mock("../panels/file-viewer/FileViewerPanel", () => ({ FileViewerPanel: () => <div>File viewer panel</div> }));
 
 vi.mock("../hooks/useWebSocket", () => ({
   getWebSocket: () => ({ send: sendMock, sessionId: mockWsSessionId }),
@@ -178,6 +179,7 @@ import { ArtifactsTab } from "./tabs/ArtifactsTab";
 import { InspectorTab } from "./tabs/InspectorTab";
 import { handleArtifactEvent } from "../chat/artifact-events";
 import { handleChatStreamEvent } from "../chat/chat-stream-events";
+import { ToastContainer } from "../overlays/ToastContainer";
 
 const chatMessage = (patch: Partial<ChatMessage> & Pick<ChatMessage, "id" | "role">): ChatMessage => ({
   content: "",
@@ -187,6 +189,7 @@ const chatMessage = (patch: Partial<ChatMessage> & Pick<ChatMessage, "id" | "rol
 });
 
 const resetSidebarState = () => {
+  localStorage.removeItem("minicode:right-panel-tabs:v1");
   mockWsSessionId = "session-sidebar-test";
   browserFixtureCount = 1;
   browserFixtureMounts = 0;
@@ -4825,5 +4828,142 @@ describe("SidebarRight diagnostics", () => {
     } finally {
       style.remove();
     }
+  });
+});
+
+describe("SidebarRight tab persistence", () => {
+  beforeEach(() => {
+    resetSidebarState();
+    useAppStore.setState({ workspaceFileTabs: [] });
+    localStorage.removeItem("minicode:right-panel-tabs:v1");
+    localStorage.removeItem("minicode:right-pinned-tabs:v1");
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllEnvs();
+    window.__MINICODE_RUNTIME__ = undefined;
+    localStorage.removeItem("minicode:right-panel-tabs:v1");
+    localStorage.removeItem("minicode:right-pinned-tabs:v1");
+  });
+
+  const stripKeys = () => Array.from(document.querySelectorAll<HTMLElement>(
+    '[data-panel-tab-present="true"] [data-workspace-tab-key]',
+  )).map(node => node.dataset.workspaceTabKey);
+
+  it("persists open tabs, order and the active tab and restores them after a restart", async () => {
+    useAppStore.setState({ conversationId: "persist-owner", rightStackTab: "tasks", rightStackTabLocked: false, rightPanelOpen: true, appMode: "cowork" });
+    const view = render(<SidebarRight />);
+    expect(stripKeys()).toEqual(["tasks"]);
+    act(() => useAppStore.getState().setRightStackTab("diff"));
+    act(() => useAppStore.getState().setRightStackTab("files"));
+    await waitFor(() => expect(stripKeys()).toEqual(["tasks", "diff", "files"]));
+    const strip = screen.getByRole("tablist", { name: "聊天选项卡" });
+    const frames = () => Array.from(strip.querySelectorAll<HTMLElement>("[data-workspace-tab-key]"));
+    for (const frame of frames()) {
+      vi.spyOn(frame, "getBoundingClientRect").mockImplementation(() => {
+        const left = frames().indexOf(frame) * 100;
+        return new DOMRect(left, 0, 100, 40);
+      });
+    }
+    const filesButton = frames().find(frame => frame.dataset.workspaceTabKey === "files")!.querySelector<HTMLButtonElement>('button[role="tab"]')!;
+    fireEvent.pointerDown(filesButton, { pointerId: 31, pointerType: "mouse", button: 0, clientX: 250, clientY: 20 });
+    fireEvent.pointerMove(strip, { pointerId: 31, clientX: 10, clientY: 20 });
+    fireEvent.pointerUp(strip, { pointerId: 31, clientX: 10, clientY: 20 });
+    await waitFor(() => expect(stripKeys()).toEqual(["files", "tasks", "diff"]));
+    await waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem("minicode:right-panel-tabs:v1")!)["persist-owner"];
+      expect(stored).toMatchObject({ tabs: ["tasks", "diff", "files"], order: ["files", "tasks", "diff"], active: "files" });
+    });
+    view.unmount();
+    useAppStore.setState({ rightStackTab: "tasks", rightStackTabLocked: false, rightPanelOpen: true });
+    render(<SidebarRight />);
+    await waitFor(() => expect(stripKeys()).toEqual(["files", "tasks", "diff"]));
+    await waitFor(() => expect(
+      document.querySelector('[data-workspace-tab-key="files"] button[role="tab"]')?.getAttribute("aria-selected"),
+    ).toBe("true"));
+  });
+
+  it("offers a single pin action for file tabs and restores the pinned file route after a restart", async () => {
+    const owner = { scopeId: "conversation:persist-files", conversationId: "persist-files", executionCwd: "C:/persist", browserRoot: "C:/persist" };
+    useAppStore.setState({
+      conversationId: "persist-files", workingDirectory: "C:/persist", rightStackTab: "tasks",
+      rightStackTabLocked: false, rightPanelOpen: true, appMode: "cowork", workspaceFileTabs: [],
+    });
+    let id = "";
+    act(() => { id = useAppStore.getState().openWorkspaceFileTab(owner, "src/app.ts"); });
+    const view = render(<SidebarRight />);
+    const fileTab = await screen.findByRole("tab", { name: /app\.ts/ });
+    fireEvent.contextMenu(fileTab, { clientX: 100, clientY: 50 });
+    const menu = await screen.findByRole("menu", { name: "标签页操作" });
+    expect(within(menu).getAllByRole("menuitem", { name: "置顶到侧边栏" })).toHaveLength(1);
+    expect(within(menu).queryAllByRole("menuitem", { name: "从侧边栏取消置顶" })).toHaveLength(0);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "置顶到侧边栏" }));
+    expect(useAppStore.getState().workspaceFileTabs.find(tab => tab.id === id)).toMatchObject({ pinned: true });
+    expect(JSON.parse(localStorage.getItem("minicode:right-pinned-tabs:v1")!)["persist-files"]).toEqual([`file:${id}`]);
+    await waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem("minicode:right-panel-tabs:v1")!)["persist-files"];
+      expect(stored.pins).toEqual([expect.objectContaining({
+        key: `file:${id}`, panel: `file:${id}`, fileTabId: id, path: "src/app.ts",
+      })]);
+    });
+    fireEvent.contextMenu(screen.getByRole("tab", { name: /app\.ts/ }), { clientX: 100, clientY: 50 });
+    const pinnedMenu = await screen.findByRole("menu", { name: "标签页操作" });
+    expect(within(pinnedMenu).getAllByRole("menuitem", { name: "从侧边栏取消置顶" })).toHaveLength(1);
+    expect(within(pinnedMenu).queryAllByRole("menuitem", { name: "置顶到侧边栏" })).toHaveLength(0);
+    fireEvent.keyDown(within(pinnedMenu).getByRole("menuitem", { name: "从侧边栏取消置顶" }), { key: "Escape" });
+    view.unmount();
+    // A pinned file tab whose workspace record was persisted closed is reopened
+    // from the saved route on the next start.
+    useAppStore.setState({
+      workspaceFileTabs: useAppStore.getState().workspaceFileTabs.map(tab => tab.id === id ? { ...tab, open: false } : tab),
+      rightStackTab: "tasks", rightStackTabLocked: false, rightPanelOpen: true,
+    });
+    render(<SidebarRight />);
+    await waitFor(() => expect(useAppStore.getState().workspaceFileTabs.find(tab => tab.id === id)?.open).toBe(true));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /app\.ts/ }).getAttribute("aria-selected")).toBe("true"));
+  });
+
+  it("restores a pinned browser tab together with its panel route", async () => {
+    localStorage.setItem("minicode:right-panel-tabs:v1", JSON.stringify({
+      "persist-browser": {
+        tabs: ["tasks"],
+        order: ["browser:fixture-browser-2", "browser:fixture-browser-1", "tasks"],
+        active: "browser",
+        pins: [{ key: "browser:fixture-browser-2", panel: "browser", nativeId: "fixture-browser-2", title: "浏览器 2" }],
+      },
+    }));
+    browserFixtureCount = 2;
+    useAppStore.setState({
+      conversationId: "persist-browser", rightStackTab: "tasks", rightStackTabLocked: false,
+      rightPanelOpen: true, appMode: "cowork",
+    });
+    render(<SidebarRight />);
+    await screen.findByRole("tab", { name: "浏览器 2", exact: true });
+    expect(stripKeys()).toEqual(["browser:fixture-browser-2", "browser:fixture-browser-1", "tasks"]);
+    await waitFor(() => expect(useAppStore.getState().rightStackTab).toBe("browser"));
+    await waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem("minicode:right-panel-tabs:v1")!)["persist-browser"];
+      expect(stored.pins).toEqual([expect.objectContaining({
+        key: "browser:fixture-browser-2", panel: "browser", nativeId: "fixture-browser-2", title: "浏览器 2",
+      })]);
+    });
+  });
+
+  it("reports an unavailable pinned tab with the Codex toast and unpins it from the action", async () => {
+    localStorage.setItem("minicode:right-pinned-tabs:v1", JSON.stringify({ "persist-toast": ["browser:missing-page"] }));
+    useAppStore.setState({
+      conversationId: "persist-toast", rightStackTab: "tasks", rightStackTabLocked: false,
+      rightPanelOpen: true, appMode: "cowork",
+    });
+    render(<><SidebarRight /><ToastContainer /></>);
+    expect(screen.queryByTestId("pinned-tab-unavailable-banner")).toBeNull();
+    expect(screen.queryByText("此来源标签页不可用。你可以保留置顶状态，也可以取消置顶。")).toBeNull();
+    await screen.findByText("此来源标签页不可用。你可以保留置顶状态，也可以取消置顶。", {}, { timeout: 4000 });
+    expect(screen.queryByTestId("pinned-tab-unavailable-banner")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "从侧边栏取消置顶" }));
+    await waitFor(() => expect(
+      JSON.parse(localStorage.getItem("minicode:right-pinned-tabs:v1")!)["persist-toast"],
+    ).toEqual([]));
   });
 });

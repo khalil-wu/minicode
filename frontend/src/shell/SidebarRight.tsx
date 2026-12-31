@@ -36,6 +36,16 @@ import type { RightStackTab } from "../stores/types";
 import { currentFileWorkspaceOwner, fileWorkspaceScope } from "../protocol/file-workspace";
 import { chatFileIcon } from "../lib/chat-file-icons";
 import { workspaceFileTabMenuItems } from "./WorkspaceFileTabs";
+import {
+  nativeIdForTabKey,
+  panelForTabKey,
+  readLegacyPinnedTabKeys,
+  readRightPanelScopeState,
+  writeLegacyPinnedTabKeys,
+  writeRightPanelScopeState,
+  type RightPanelPinnedTabRecord,
+  type RightPanelScopeState,
+} from "./right-panel-tab-persistence";
 import { ContextMenu } from "../components/ContextMenu";
 import { DesktopContextMenu } from "./SidebarNativeMenu";
 import { MoveToWindowIcon } from "./DetachedWindowIcons";
@@ -306,6 +316,39 @@ function removeScopedTabOrderKeys(
   return setScopedTabOrder(previous, scope, current.filter((key) => !removed.has(key)));
 }
 
+// Give lazy panels/native tabs a short window to report restored tabs before
+// telling the user a pinned content tab is unavailable.
+const PINNED_TAB_UNAVAILABLE_TOAST_DELAY_MS = 1500;
+
+function persistedPinnedTabRecords(
+  keys: string[],
+  orderedTabs: ReadonlyArray<{ key: string; label: string; nativeId?: string }>,
+  fileTabs: ReadonlyArray<{ id: string; path: string; title: string }>,
+  previousPins?: RightPanelPinnedTabRecord[],
+): RightPanelPinnedTabRecord[] {
+  return keys.flatMap(key => {
+    const previous = previousPins?.find(pin => pin.key === key);
+    const panel = panelForTabKey(key) ?? previous?.panel;
+    if (!panel) return [];
+    const frame = orderedTabs.find(tab => tab.key === key);
+    const record: RightPanelPinnedTabRecord = { key, panel };
+    const nativeId = frame?.nativeId ?? nativeIdForTabKey(key) ?? previous?.nativeId;
+    if (nativeId) record.nativeId = nativeId;
+    const title = frame?.label ?? previous?.title;
+    if (title) record.title = title;
+    if (key.startsWith("file:")) {
+      const fileId = key.slice(5);
+      record.panel = key as StackTab;
+      record.fileTabId = fileId;
+      const fileTab = fileTabs.find(tab => tab.id === fileId);
+      const path = fileTab?.path ?? previous?.path;
+      if (path) record.path = path;
+      if (fileTab?.title) record.title = fileTab.title;
+    }
+    return [record];
+  });
+}
+
 function completedSideChatAssistantCount(thread: SideChatThread): number {
   let count = 0;
   for (const message of thread.messages) {
@@ -376,9 +419,37 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       ? [normalizeInitialTab(initialTab)]
       : rightPanelOpen ? [normalizeInitialTab(rightStackTab)] : []
   );
-  const [tabsByScope, setTabsByScope] = useState<Record<string, StackTab[]>>(() => ({
-    [tabScopeKey]: defaultScopedTabsRef.current(),
-  }));
+  const isPersistedTabAvailable = (tab: StackTab): boolean => {
+    if (tab === "sidechat") return sideChatOpen;
+    if (tab === "inspector") return debugAllowed || focusedRecordAvailable;
+    if (tab === "diagnostics") return debugAllowed;
+    if (tab === "goal") return goalsEnabled;
+    if (tab.startsWith("file:")) {
+      const id = tab.slice(5);
+      return workspaceFileTabs.some(value => value.id === id && value.pane === "right" && value.owner.scopeId === fileScope && (value.open || rightStackTab === tab));
+    }
+    if (tab.startsWith("automation:")) {
+      const id = tab.slice(11);
+      return automationEditors.some(editor => editor.open && editor.owner.id === conversationId && editor.id === id);
+    }
+    if (tab.startsWith("plan:")) {
+      return planSidePanels.some(entry => entry.open && entry.tabId === tab && (entry.conversationId ? entry.conversationId === conversationId : !conversationId));
+    }
+    if (tab.startsWith("mcp-app:")) return mcpAppPanels.some(panel => mcpAppTabId(panel.id) === tab);
+    return true;
+  };
+  const initialScopeSnapshotRef = useRef<RightPanelScopeState | undefined>(
+    initialTab === undefined ? readRightPanelScopeState(tabScopeKey) : undefined,
+  );
+  const [tabsByScope, setTabsByScope] = useState<Record<string, StackTab[]>>(() => {
+    if (initialTab !== undefined) return { [tabScopeKey]: [normalizeInitialTab(initialTab)] };
+    const saved = initialScopeSnapshotRef.current;
+    if (!saved) return { [tabScopeKey]: defaultScopedTabsRef.current() };
+    const restored = saved.tabs.filter(tab => isPersistedTabAvailable(tab));
+    const active = saved.active === "plan" ? "tasks" : saved.active;
+    if (active && rightPanelOpen && isPersistedTabAvailable(active) && !restored.includes(active)) restored.push(active);
+    return { [tabScopeKey]: restored };
+  });
   const openTabIds = tabsByScope[tabScopeKey] ?? defaultScopedTabsRef.current();
   const setOpenTabIds = useCallback((nextOrUpdater: React.SetStateAction<StackTab[]>) => {
     const scope = tabScopeKeyRef.current;
@@ -401,13 +472,14 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   const [tabActionWidths, setTabActionWidths] = useState<Record<string, number>>({});
   const [tabMenu, setTabMenu] = useState<{ key: string; x: number; y: number; anchor: HTMLElement } | null>(null);
   const [pinnedTabKeysByScope, setPinnedTabKeysByScope] = useState<Record<string, string[]>>(() => {
-    try {
-      const raw = localStorage.getItem("minicode:right-pinned-tabs:v1");
-      const parsed = raw ? JSON.parse(raw) : null;
-      return parsed && typeof parsed === "object" ? parsed as Record<string, string[]> : {};
-    } catch {
-      return {};
+    const stored = readLegacyPinnedTabKeys();
+    if (initialTab === undefined) {
+      const persistedKeys = initialScopeSnapshotRef.current?.pins.map(pin => pin.key) ?? [];
+      if (persistedKeys.length) {
+        stored[tabScopeKey] = [...new Set([...(stored[tabScopeKey] ?? []), ...persistedKeys])];
+      }
     }
+    return stored;
   });
   const [customTabTitlesByScope, setCustomTabTitlesByScope] = useState<Record<string, Record<string, string>>>(() => {
     try {
@@ -418,14 +490,15 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       return {};
     }
   });
-  const togglePinTabKey = useCallback((scope: string, key: string) => {
+  const togglePinTabKey = useCallback((scope: string, key: string, pinned?: boolean) => {
     setPinnedTabKeysByScope((current) => {
       const existing = current[scope] ?? [];
-      const nextList = existing.includes(key)
-        ? existing.filter((item) => item !== key)
-        : [...existing, key];
+      const shouldPin = pinned ?? !existing.includes(key);
+      const nextList = shouldPin
+        ? (existing.includes(key) ? existing : [...existing, key])
+        : existing.filter((item) => item !== key);
       const next = { ...current, [scope]: nextList };
-      try { localStorage.setItem("minicode:right-pinned-tabs:v1", JSON.stringify(next)); } catch { /* ignore */ }
+      writeLegacyPinnedTabKeys(next);
       return next;
     });
   }, []);
@@ -590,7 +663,11 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   const [terminalTabs, setTerminalTabs] = useState<TerminalTabSummary[]>([]);
   const terminalPanelRef = useRef<TerminalPanelHandle>(null);
   const browserPanelRef = useRef<BrowserPanelHandle>(null);
-  const [tabOrderByScope, setTabOrderByScope] = useState<Record<string, string[]>>({});
+  const [tabOrderByScope, setTabOrderByScope] = useState<Record<string, string[]>>(() => {
+    if (initialTab !== undefined) return {};
+    const order = initialScopeSnapshotRef.current?.order;
+    return order?.length ? { [tabScopeKey]: order } : {};
+  });
   const tabOrder = tabOrderByScope[tabScopeKey] ?? [];
   const suppressSideChatOpenFocusRef = useRef(false);
   const tabPointerDrag = useRef<{
@@ -1106,9 +1183,12 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       setPinnedTabKeysByScope((current) => {
         const nextList = (current[scope] ?? []).filter(item => item !== pinned.key);
         const next = { ...current, [scope]: nextList };
-        try { localStorage.setItem("minicode:right-pinned-tabs:v1", JSON.stringify(next)); } catch { /* ignore */ }
+        writeLegacyPinnedTabKeys(next);
         return next;
       });
+      if (pinned.panel.id.startsWith("file:")) {
+        useAppStore.getState().pinWorkspaceFileTab(pinned.panel.id.slice(5), false);
+      }
     }
     const confirmed = closing.filter(tab => closedKeys.has(tab.key));
     const closedPanels = new Set(confirmed.filter(tab => !tab.nativeId).map(tab => tab.panel.id));
@@ -1178,6 +1258,184 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     const activeKeys = new Set(orderedTabs.map(tab => tab.key));
     return pinnedKeys.filter(key => !activeKeys.has(key));
   }, [pinnedTabKeysByScope, tabScopeKey, orderedTabs]);
+  const restoredScopesRef = useRef(new Set<string>());
+  const skipRestoredActiveAddRef = useRef<string | null>(null);
+  const skipPersistenceScopeRef = useRef<string | null>(null);
+  // Restore the persisted right-panel workspace once per scope (first mount or
+  // the first time a conversation/workspace scope is shown).
+  useEffect(() => {
+    if (initialTab !== undefined) return;
+    const scope = tabScopeKey;
+    if (restoredScopesRef.current.has(scope)) return;
+    const state = useAppStore.getState();
+    const currentScope = state.conversationId || fileWorkspaceScope(state) || "__home__";
+    if (currentScope !== scope) return;
+    restoredScopesRef.current.add(scope);
+    const snapshot = readRightPanelScopeState(scope);
+    if (snapshot) {
+      skipPersistenceScopeRef.current = scope;
+      if (tabsByScope[scope] === undefined) {
+        const restored = snapshot.tabs.filter(tab => isPersistedTabAvailable(tab));
+        setTabsByScope(previous => previous[scope] !== undefined ? previous : { ...previous, [scope]: restored });
+      }
+      setTabOrderByScope(previous => previous[scope] !== undefined ? previous : setScopedTabOrder(previous, scope, snapshot.order));
+    }
+    const persistedPinKeys = snapshot?.pins.map(pin => pin.key) ?? [];
+    if (persistedPinKeys.length) {
+      setPinnedTabKeysByScope(current => {
+        const existing = current[scope] ?? [];
+        const merged = [...existing];
+        for (const key of persistedPinKeys) if (!merged.includes(key)) merged.push(key);
+        if (merged.length === existing.length) return current;
+        const next = { ...current, [scope]: merged };
+        writeLegacyPinnedTabKeys(next);
+        return next;
+      });
+    }
+    const addRestoredPanel = (tab: StackTab) => {
+      setTabsByScope(previous => {
+        const current = previous[scope] ?? defaultScopedTabsRef.current();
+        if (current.includes(tab)) return previous;
+        return { ...previous, [scope]: [...current, tab] };
+      });
+    };
+    const legacyPinKeys = readLegacyPinnedTabKeys()[scope] ?? [];
+    const pinKeys = [...new Set([...persistedPinKeys, ...legacyPinKeys, ...(pinnedTabKeysByScope[scope] ?? [])])];
+    for (const key of pinKeys) {
+      const record = snapshot?.pins.find(pin => pin.key === key);
+      if (key.startsWith("file:")) {
+        const fileId = record?.fileTabId ?? key.slice(5);
+        const latest = useAppStore.getState();
+        const fileTab = latest.workspaceFileTabs.find(tab => tab.id === fileId);
+        if (!fileTab || fileTab.pane !== "right" || fileTab.owner.scopeId !== fileWorkspaceScope(latest)) continue;
+        if (!fileTab.open) latest.reopenWorkspaceFileTab(fileId);
+        addRestoredPanel(key as StackTab);
+        continue;
+      }
+      const panel = panelForTabKey(key) ?? record?.panel;
+      if (!panel || panel === "plan") continue;
+      if (key === "preview") {
+        const latest = useAppStore.getState();
+        if (selectPreviewSurface(latest).previewArtifact || latest.livePreviewUrl) addRestoredPanel("preview");
+        continue;
+      }
+      if (key === "sidechat" || key.startsWith("sidechat:")) {
+        if (useAppStore.getState().sideChatOpen) addRestoredPanel("sidechat");
+        continue;
+      }
+      if (key === "browser" || key.startsWith("browser:") || key === "terminal" || key.startsWith("terminal:")) {
+        addRestoredPanel(panel);
+        continue;
+      }
+      if (key.startsWith("sources:")) {
+        addRestoredPanel(key as StackTab);
+        continue;
+      }
+      if (key.startsWith("mcp-app:") || key.startsWith("automation:") || key.startsWith("plan:")) {
+        if (isPersistedTabAvailable(key as StackTab)) addRestoredPanel(key as StackTab);
+        continue;
+      }
+      if (isPersistedTabAvailable(panel)) addRestoredPanel(panel);
+    }
+    if (snapshot?.active) {
+      const latest = useAppStore.getState();
+      const active = snapshot.active === "plan" ? "tasks" : snapshot.active;
+      let activeAvailable = true;
+      if (active === "sidechat") activeAvailable = latest.sideChatOpen;
+      else if (active === "inspector") activeAvailable = debugAllowed || focusedRecordAvailable;
+      else if (active === "diagnostics") activeAvailable = debugAllowed;
+      else if (active === "goal") activeAvailable = goalsEnabled;
+      else if (active.startsWith("file:")) {
+        const fileId = active.slice(5);
+        activeAvailable = latest.workspaceFileTabs.some(tab => tab.id === fileId && tab.pane === "right"
+          && tab.owner.scopeId === fileWorkspaceScope(latest) && tab.open);
+      } else if (active.startsWith("automation:") || active.startsWith("mcp-app:") || active.startsWith("plan:")) {
+        activeAvailable = isPersistedTabAvailable(active);
+      }
+      if (activeAvailable && !latest.rightStackTabLocked && latest.rightStackTab !== active) {
+        skipRestoredActiveAddRef.current = scope;
+        useAppStore.setState({ rightStackTab: active });
+      }
+    }
+  }, [initialTab, tabScopeKey, tabsByScope, pinnedTabKeysByScope, isPersistedTabAvailable, debugAllowed, focusedRecordAvailable, goalsEnabled]);
+  const openTabIdsPersistenceKey = openTabIds.join("\u0001");
+  const tabOrderPersistenceKey = tabOrder.join("\u0001");
+  const pinnedKeysPersistenceKey = pinnedKeys.join("\u0001");
+  const pinnedFramePersistenceKey = orderedTabs
+    .filter(tab => pinnedKeys.includes(tab.key))
+    .map(tab => `${tab.key}\u0001${tab.nativeId ?? ""}\u0001${tab.label}`)
+    .join("\u0002");
+  const persistedScopeSignaturesRef = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (initialTab !== undefined) return;
+    const scope = tabScopeKey;
+    if (skipPersistenceScopeRef.current === scope) {
+      skipPersistenceScopeRef.current = null;
+      return;
+    }
+    const previous = readRightPanelScopeState(scope);
+    const snapshot: RightPanelScopeState = {
+      tabs: openTabIds,
+      order: tabOrder,
+      active: activeTab,
+      pins: persistedPinnedTabRecords(pinnedKeys, orderedTabs, workspaceFileTabs, previous?.pins),
+    };
+    const signature = JSON.stringify(snapshot);
+    if (persistedScopeSignaturesRef.current.get(scope) === signature) return;
+    persistedScopeSignaturesRef.current.set(scope, signature);
+    writeRightPanelScopeState(scope, snapshot);
+  }, [initialTab, tabScopeKey, openTabIdsPersistenceKey, tabOrderPersistenceKey, activeTab, pinnedKeysPersistenceKey, pinnedFramePersistenceKey, workspaceFileTabs]);
+  const unpinPinnedTabKeys = useCallback((scope: string, keys: string[]) => {
+    if (!keys.length) return;
+    const targets = new Set(keys);
+    setPinnedTabKeysByScope((current) => {
+      const existing = current[scope] ?? [];
+      const nextList = existing.filter(key => !targets.has(key));
+      if (nextList.length === existing.length) return current;
+      const next = { ...current, [scope]: nextList };
+      writeLegacyPinnedTabKeys(next);
+      return next;
+    });
+    for (const key of keys) {
+      if (key.startsWith("file:")) useAppStore.getState().pinWorkspaceFileTab(key.slice(5), false);
+    }
+  }, []);
+  const unavailablePinnedKeysRef = useRef(unavailablePinnedKeys);
+  unavailablePinnedKeysRef.current = unavailablePinnedKeys;
+  const notifiedUnavailablePinnedRef = useRef(new Set<string>());
+  const unavailablePinnedSignature = unavailablePinnedKeys.join("\u0001");
+  useEffect(() => {
+    if (initialTab !== undefined || !ownerVisible || unavailablePinnedKeys.length === 0) return;
+    const scope = tabScopeKey;
+    const pending = unavailablePinnedKeys.filter(key => !notifiedUnavailablePinnedRef.current.has(`${scope}\u0000${key}`));
+    if (pending.length === 0) return;
+    const timer = window.setTimeout(() => {
+      if (tabScopeKeyRef.current !== scope || !tabFocusOwnerVisibleRef.current) return;
+      const stillUnavailable = unavailablePinnedKeysRef.current.filter(key => pending.includes(key));
+      if (stillUnavailable.length === 0) return;
+      for (const key of stillUnavailable) notifiedUnavailablePinnedRef.current.add(`${scope}\u0000${key}`);
+      pushToast(
+        formatMessage({
+          id: "codex.pinnedContentTabs.unavailable",
+          defaultMessage: isEn
+            ? "This source tab is unavailable. You can keep it pinned or unpin it."
+            : "此来源标签页不可用。你可以保留置顶状态，也可以取消置顶。",
+        }),
+        "info",
+        6000,
+        {
+          id: `right-pinned-unavailable:${scope}`,
+          label: formatMessage({
+            id: "codex.tabs.contextMenu.unpinFromSidebar",
+            defaultMessage: isEn ? "Unpin from sidebar" : "从侧边栏取消置顶",
+          }),
+          onClick: () => unpinPinnedTabKeys(scope, stillUnavailable),
+        },
+        { id: `right-pinned-unavailable:${scope}` },
+      );
+    }, PINNED_TAB_UNAVAILABLE_TOAST_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [initialTab, ownerVisible, tabScopeKey, unavailablePinnedSignature, formatMessage, isEn, unpinPinnedTabKeys]);
   useEffect(() => {
     if (!pendingFileTabId) return;
     const tab = workspaceFileTabs.find(value => value.id === pendingFileTabId)!;
@@ -1292,6 +1550,12 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   const prevSideChatStateRef = useRef({ open: false, scope: tabScopeKey });
   // openPreviewSurface selects the tab explicitly. Restoring cached content is not an open action.
   useEffect(() => {
+    // The persisted active tab replaced the store tab in the restore effect
+    // above for this commit; do not resurrect the superseded default tab.
+    if (skipRestoredActiveAddRef.current === tabScopeKey) {
+      skipRestoredActiveAddRef.current = null;
+      return;
+    }
     if (
       rightPanelOpen
       && (activeTab !== "sidechat" || sideChatOpen)
@@ -1899,44 +2163,6 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       <div className="mc-sidebar-right-content">
       <div className="mc-sidebar-right-inner" style={{ width: expanded || embedded ? "100%" : `${sidebarWidth}px` }}>
       {titlebar ? createPortal(panelHeader, titlebar) : panelHeader}
-      {ownerVisible && unavailablePinnedKeys.length > 0 && (
-        <div
-          role="status"
-          data-testid="pinned-tab-unavailable-banner"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            padding: "6px 12px",
-            borderBottom: "1px solid var(--border-subtle)",
-            background: "var(--surface-soft)",
-            color: "var(--text-secondary)",
-            fontSize: "var(--text-xs)",
-          }}
-        >
-          <span>
-            {isEn
-              ? `${unavailablePinnedKeys.length} pinned tab(s) are currently unavailable.`
-              : `有 ${unavailablePinnedKeys.length} 个已固定标签页当前不可用。`}
-          </span>
-          <button
-            type="button"
-            className="btn-ghost"
-            style={{ fontSize: "var(--text-xs)", padding: "2px 6px" }}
-            onClick={() => {
-              setPinnedTabKeysByScope((current) => {
-                const nextList = (current[tabScopeKey] ?? []).filter(key => !unavailablePinnedKeys.includes(key));
-                const next = { ...current, [tabScopeKey]: nextList };
-                try { localStorage.setItem("minicode:right-pinned-tabs:v1", JSON.stringify(next)); } catch { /* ignore */ }
-                return next;
-              });
-            }}
-          >
-            {isEn ? "Unpin unavailable" : "取消固定不可用项"}
-          </button>
-        </div>
-      )}
       {ownerVisible && launcherAnchor && !pendingConversationSwitchId && <ContextMenu
         position={{ x: 0, y: 0 }} anchor={launcherAnchor} returnFocusTo={launcherAnchor} align="start"
         ariaLabel={addTabLabel} compactDropdown="pointer" className="mc-panel-tab-launcher"
@@ -2005,7 +2231,11 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
           }),
           menuShortcut: "P",
           icon: isPinned ? <UnpinTabIcon aria-hidden="true" /> : <PinTabIcon aria-hidden="true" />,
-          onClick: () => togglePinTabKey(tabScopeKey, frame.key),
+          onClick: () => {
+            const nextPinned = !isPinned;
+            togglePinTabKey(tabScopeKey, frame.key, nextPinned);
+            if (file) useAppStore.getState().pinWorkspaceFileTab(file.id, nextPinned);
+          },
         };
         const renameItem = {
           label: isEn ? "Rename…" : "重命名…",
@@ -2088,6 +2318,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
         return <DesktopContextMenu menuShortcuts anchor={tabMenu.anchor} position={tabMenu}
           ariaLabel={tr("标签页操作")} onClose={() => setTabMenu(null)} items={file ? [
           ...workspaceFileTabMenuItems(file, tr, {
+            includePin: false,
             close, closeOthers, closeRight, otherCount: others.length, rightCount: right.length,
             move: pane => { useAppStore.getState().moveWorkspaceFileTab(file.id, pane); if (pane === "left") closeOpenTab(frame.panel.id, false); },
           }),

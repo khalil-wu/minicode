@@ -6925,5 +6925,6 @@
   "settings.computerUse.messages.sendAccess.title": "发送权限",
   "codeReview.menu.copy": "复制链接",
   "codeReview.originalLinkCopied": "已复制原始链接",
-  "codeReview.siteLinkCopied": "已复制 {site} 链接"
+  "codeReview.siteLinkCopied": "已复制 {site} 链接",
+  "codex.pinnedContentTabs.unavailable": "此来源标签页不可用。你可以保留置顶状态，也可以取消置顶。"
 }
