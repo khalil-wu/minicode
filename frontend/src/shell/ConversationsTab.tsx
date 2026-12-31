@@ -3,7 +3,6 @@ import { cloneElement, lazy, memo, Suspense, type ReactNode, useCallback, useEff
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import {
-  Archive,
   Folder,
   FolderOpen,
   Globe,
@@ -15,7 +14,6 @@ import {
   SquarePen,
   Volume2,
   VolumeX,
-  X,
 } from "../lib/icons";
 import { desktop, type RemoteDesktopConnection } from "../desktop/runtime";
 import { dictationController } from "../composer/dictation-controller";
@@ -66,6 +64,7 @@ import { useDotUnreadConversationIds } from "../chat/completion-notifications";
 import { dispatchQueuedMessageHistory, recordAppUndo } from "../composer/queued-message-undo";
 import { executePinWithUndo } from "../lib/thread-undo";
 import { archiveSchedules, archiveScope, archiveThreadWithConfirmation, watchArchiveSchedules } from "../lib/archive-confirmation";
+import { archiveChatGroup } from "../lib/archive-chat-group";
 import { ActivityViewOptions, readActivityViewOptions, writeActivityViewOptions, type ActivityViewOptionsState } from "./ActivityViewOptions";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { useSidebarSections, type SidebarSection } from "../protocol/thread-metadata";
@@ -547,7 +546,6 @@ export const ConversationsTab = memo(function ConversationsTab({
     setBrowserMediaEntries(getGlobalBrowserMediaActivities());
   }), []);
   const archiveStreakRef = useRef<{ groupKey: string; groupLabel: string; timestamps: number[] }>({ groupKey: "", groupLabel: "", timestamps: [] });
-  const [archiveSuggestion, setArchiveSuggestion] = useState<{ groupKey: string; groupLabel: string; remainingIds: string[] } | null>(null);
   const projectOptionsTrigger = useRef<HTMLButtonElement>(null);
   const restoreOptionsFocus = useRef(false);
   useLayoutEffect(() => {
@@ -1371,6 +1369,69 @@ export const ConversationsTab = memo(function ConversationsTab({
     persistPendingConversationUiState();
   }, [persistPendingConversationUiState]);
 
+  const showArchiveSuggestion = useCallback((suggestion: { groupKey: string; groupLabel: string }) => {
+    const inGroup = (conv: ConversationMeta) => !conv.ephemeral && !conv.archived && !conv.pinned
+      && conv.conversationType !== "side_chat" && !conv.attachedToThreadId
+      && (suggestion.groupKey === "recent"
+        ? !conversationWorkspacePath(conv)
+        : workspaceGroupIdentity(conversationWorkspacePath(conv)) === suggestion.groupKey);
+    // 657527.841353d60c.js suggestSidebarGroupArchive: Review reloads every
+    // chat of the group from the directory (following the sidebar cursors)
+    // before opening the confirmation, so chats beyond the loaded pages are
+    // covered and a failed load only reports archiveSuggestion.loadError.
+    const loadRemainingIds = async (): Promise<string[]> => {
+      const directory = useAppStore.getState().conversationDirectory;
+      const projectKey = suggestion.groupKey === "recent" ? undefined : suggestion.groupKey;
+      let cursor = directory ? (projectKey === undefined ? directory.nextCursor : directory.projectCursors[projectKey] ?? null) : null;
+      const loaded = new Map<string, ConversationMeta>();
+      if (cursor) {
+        const sessionId = getWebSocket()?.sessionId;
+        if (!sessionId) throw new Error(tr("后端连接尚未就绪，恢复连接后将重新读取。"));
+        const seen = new Set<string>();
+        while (cursor) {
+          if (seen.has(cursor)) throw new Error("Sidebar history did not finish loading");
+          seen.add(cursor);
+          const page = await fetchConversationDirectory({
+            sidebar_scope: projectKey === undefined ? "recent" : "project",
+            ...(projectKey === undefined ? {} : { sidebar_project: projectKey }),
+            cursor,
+            limit: 100,
+          }, sessionId);
+          if (getWebSocket()?.sessionId !== sessionId) throw new Error(tr("后端连接尚未就绪，恢复连接后将重新读取。"));
+          for (const item of page.data) loaded.set(item.id, toConversationMeta(item));
+          cursor = page.next_cursor;
+        }
+      }
+      const merged = new Map(useAppStore.getState().conversations.map(conv => [conv.id, conv] as const));
+      for (const [id, conv] of loaded) merged.set(id, conv);
+      return [...merged.values()].filter(inGroup).map(conv => conv.id);
+    };
+    // 657527.841353d60c.js: info toast with a Review action; the archive
+    // confirmation opens only after the user reviews it.
+    pushToast(
+      formatMessage({ id: "sidebarElectron.archiveSuggestion.offer", defaultMessage: "Archive the remaining chats in {groupName}?" }, { groupName: suggestion.groupLabel }),
+      "info",
+      6000,
+      {
+        id: "sidebar-archive-suggestion",
+        label: formatMessage({ id: "sidebarElectron.archiveSuggestion.review", defaultMessage: "Review" }),
+        onClick: () => {
+          void (async () => {
+            try {
+              const ids = await loadRemainingIds();
+              if (!ids.length) return;
+              await archiveChatGroup({ kind: "suggestion", label: suggestion.groupLabel, ids, suggested: true }, {
+                isConnected: useAppStore.getState().isConnected,
+              });
+            } catch {
+              pushToast(formatMessage({ id: "sidebarElectron.archiveSuggestion.loadError", defaultMessage: "Couldn't load all chats in {groupName}" }, { groupName: suggestion.groupLabel }), "error");
+            }
+          })();
+        },
+      },
+    );
+  }, [formatMessage, tr]);
+
   const archiveConversation = useCallback(async (id: string, archived: boolean) => {
     const state = useAppStore.getState();
     const owner = state.conversations.find((conversation) => conversation.id === id);
@@ -1396,7 +1457,8 @@ export const ConversationsTab = memo(function ConversationsTab({
             .filter(conv => !conv.ephemeral && !conv.archived && !conv.pinned && conv.id !== id && (groupKey === "recent" ? !conversationWorkspacePath(conv) : workspaceGroupIdentity(conversationWorkspacePath(conv)) === groupKey))
             .map(conv => conv.id);
           if (remaining.length > 0) {
-            setArchiveSuggestion({ groupKey, groupLabel, remainingIds: remaining });
+            archiveStreakRef.current = { groupKey, groupLabel, timestamps: [] };
+            showArchiveSuggestion({ groupKey, groupLabel });
           }
         }
       } else {
@@ -1412,7 +1474,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         6000,
       );
     }
-  }, [locale, tr]);
+  }, [locale, tr, showArchiveSuggestion]);
 
   const forkConversation = useCallback(async (id: string, target?: "worktree") => {
     const isEn = locale === "en-US";
@@ -2241,60 +2303,6 @@ export const ConversationsTab = memo(function ConversationsTab({
           )}
         </div>
       )}
-      {archiveSuggestion && archiveSuggestion.remainingIds.length > 0 && (
-        <div
-          role="status"
-          data-testid="sidebar-archive-suggestion"
-          style={{
-            margin: "4px 8px",
-            padding: "8px 10px",
-            borderRadius: "var(--radius-md)",
-            border: "1px solid var(--border-subtle)",
-            background: "var(--surface-soft)",
-            display: "grid",
-            gap: 6,
-            fontSize: "var(--text-xs)",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-            <span>
-              {isEn
-                ? `Archive the remaining ${archiveSuggestion.remainingIds.length} chats in "${archiveSuggestion.groupLabel}"?`
-                : `是否归档「${archiveSuggestion.groupLabel}」中其余 ${archiveSuggestion.remainingIds.length} 个聊天？`}
-            </span>
-            <button type="button" className="mc-icon-button mc-icon-button-compact" aria-label={tr("关闭")} onClick={() => setArchiveSuggestion(null)}>
-              <X size={12} />
-            </button>
-          </div>
-          <div style={{ display: "flex", gap: 6 }}>
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ fontSize: "var(--text-xs)", padding: "3px 8px" }}
-              onClick={() => {
-                const suggestion = archiveSuggestion;
-                setArchiveSuggestion(null);
-                void (async () => {
-                  let archivedCount = 0;
-                  for (const id of suggestion.remainingIds) {
-                    const res = await setConversationArchived(id, true);
-                    if (wsOutbox.commandResultSucceeded(res)) archivedCount += 1;
-                  }
-                  if (archivedCount > 0) {
-                    pushToast(
-                      isEn ? `Archived ${archivedCount} remaining chats` : `已批量归档其余 ${archivedCount} 个聊天`,
-                      "success",
-                    );
-                  }
-                })();
-              }}
-            >
-              <Archive size={12} aria-hidden="true" />
-              <span>{isEn ? "Archive all remaining" : "全部归档"}</span>
-            </button>
-          </div>
-        </div>
-      )}
       <SidebarThreadSelection.Provider value={threadSelection.selection}>
       <div
         ref={listRef}
@@ -2312,40 +2320,20 @@ export const ConversationsTab = memo(function ConversationsTab({
           })
             .catch(error => pushToast(error instanceof Error ? error.message : String(error), "error")); }}
           onArchive={section => { void (async () => {
-            if (!await showConfirm({ title: tr("归档分组中的聊天？"), message: section.name, confirmLabel: tr("归档") })) return;
-            const archivedIds: string[] = [];
-            for (const thread of await sectionThreads(section)) {
-              const result = await setConversationArchived(thread.id, true);
-              if (!wsOutbox.commandResultSucceeded(result)) throw new Error(result.message);
-              archivedIds.push(thread.id);
-            }
-            if (archivedIds.length > 0) {
-              const isEn = locale === "en-US";
-              recordAppUndo({
-                ownerId: `batch-archive:section:${section.id}`,
-                expiresAfterMs: 60_000,
-                switchToOwnerOnRestore: false,
-                undoToast: isEn ? `Restored ${archivedIds.length} archived chats` : `已恢复 ${archivedIds.length} 个已归档的聊天`,
-                redoToast: isEn ? `Re-archived ${archivedIds.length} chats` : `已重新归档 ${archivedIds.length} 个聊天`,
-                undo: async () => {
-                  const restored = await Promise.all(archivedIds.map(id => setConversationArchived(id, false)
-                    .then(res => wsOutbox.commandResultSucceeded(res), () => false)));
-                  if (restored.some(ok => !ok)) throw new Error(tr("无法取消归档聊天，请重试。"));
-                },
-                redo: async () => {
-                  const rearchived = await Promise.all(archivedIds.map(id => setConversationArchived(id, true)
-                    .then(res => wsOutbox.commandResultSucceeded(res), () => false)));
-                  if (rearchived.some(ok => !ok)) throw new Error(tr("聊天操作未完成，请重试。"));
-                },
+            try {
+              const threads = await sectionThreads(section);
+              const ids = threads
+                .filter(thread => !thread.archived && thread.conversationType !== "side_chat" && !thread.attachedToThreadId)
+                .map(thread => thread.id);
+              if (ids.length === 0) return;
+              await archiveChatGroup({ kind: "section", label: section.name, ids }, {
+                isConnected: useAppStore.getState().isConnected,
+                markPending: markArchivePending,
               });
-              pushToast(
-                isEn ? `Archived ${archivedIds.length} chats from "${section.name}"` : `已归档「${section.name}」中的 ${archivedIds.length} 个聊天`,
-                "success",
-                5000,
-                undoActionToast(`undo-section-archive-${section.id}`),
-              );
+            } catch (error) {
+              pushToast(error instanceof Error ? error.message : String(error), "error");
             }
-          })().catch(error => pushToast(String(error), "error")); }}
+          })(); }}
           onNewChat={section => {
             startConversationDraft({ bindWorkspace: false, appMode: "cowork", sidebarSectionId: section.id });
           }}

@@ -3,7 +3,7 @@ import { ContextMenu } from "../components/ContextMenu";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
 import { showConfirm } from "../overlays/DialogService";
-import { setConversationArchived } from "../chat/archive-conversation";
+import { archiveChatGroup } from "../lib/archive-chat-group";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { projectSectionPlacement, setProjectPinned } from "../lib/project-pin";
@@ -19,7 +19,6 @@ import { X } from "../lib/icons";
 import "../shell/SidebarSectionMenu.css";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "../chat/thread-read-state";
-import { isConversationRunning } from "../shell/session-status";
 import { markSideChatRead, useSideChatMetaStore } from "../chat/open-side-chat";
 import { workspacePathComparisonKey } from "../lib/workspace-path";
 import { canonicalWorkspacePath } from "../lib/workspace-display";
@@ -62,8 +61,7 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
   onClose: () => void;
   onEdit?: () => void;
 }) {
-  const { t, locale, formatMessage } = useI18n();
-  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
+  const { t, formatMessage } = useI18n();
   const state = useAppStore.getState();
   const projectKey = workspacePathComparisonKey(canonicalWorkspacePath(path));
   const placement = projectSectionPlacement(path, sections);
@@ -135,68 +133,13 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
       pushToast(reason instanceof Error ? reason.message : String(reason), "error");
       return;
     }
-    const targetIds = targetChats.map(chat => chat.id);
-    if (targetIds.length === 0) return;
-    const hasRunningTargets = () => {
-      const live = useAppStore.getState();
-      const activePromptIds = new Set<string>();
-      for (const prompt of [live.pendingAskUser, ...live.askUserQueue, live.pendingDiffReview, ...live.diffReviewQueue, live.pendingApproval, ...live.approvalQueue]) {
-        const id = prompt?.conversationId?.trim();
-        if (id) activePromptIds.add(id);
-      }
-      for (const item of live.runtimeSession?.pending_approvals ?? []) {
-        const id = String(item?.conversation_id || "").trim();
-        if (id) activePromptIds.add(id);
-      }
-      return targetIds.some(id => activePromptIds.has(id) || isConversationRunning({
-        conversationId: id,
-        activeConversationId: live.conversationId,
-        activeIsStreaming: live.isStreaming,
-        conversationStreaming: live.conversationStreaming,
-      }));
-    };
-    const confirmOptionsFor = (runningNow: boolean) => (runningNow
-      ? {
-          title: t("停止并归档 {count} 个聊天？", { count: targetIds.length }),
-          message: t("归档会停止所有正在进行的工作。你可以稍后在设置中恢复已归档的聊天。"),
-          confirmLabel: t("停止并归档"),
-          danger: true,
-        }
-      : {
-          title: t("归档聊天"),
-          message: t("归档“{name}”中的所有聊天？", { name: project.name }),
-          confirmLabel: t("归档"),
-        });
-    let confirmedRunning = hasRunningTargets();
-    while (true) {
-      const confirmed = await showConfirm({
-        ...confirmOptionsFor(confirmedRunning),
-        subscribe: listener => useAppStore.subscribe(listener),
-        resolveOptions: () => {
-          if (hasRunningTargets()) confirmedRunning = true;
-          return confirmOptionsFor(confirmedRunning);
-        },
-      });
-      if (!confirmed) return;
-      if (!confirmedRunning && hasRunningTargets()) {
-        confirmedRunning = true;
-        continue;
-      }
-      break;
-    }
-    try {
-      let failed = 0;
-      for (const chat of targetChats) {
-        const result = await setConversationArchived(chat.id, true);
-        if (!commandResultSucceeded(result)) failed += 1;
-      }
-      if (failed > 0) {
-        pushToast(
-          pick(`已归档 ${targetChats.length - failed} 个聊天；${failed} 个无法归档`, `Archived ${targetChats.length - failed} chats; ${failed} failed`),
-          "warning",
-        );
-      }
-    } catch (reason) { pushToast(String(reason), "error"); }
+    const ids = targetChats
+      .filter(chat => !chat.archived && chat.conversationType !== "side_chat" && !chat.attachedToThreadId)
+      .map(chat => chat.id);
+    if (ids.length === 0) return;
+    await archiveChatGroup({ kind: "project", label: project.name, ids }, {
+      isConnected: useAppStore.getState().isConnected,
+    });
   };
   // ChatGPT 26.1218.102019 (49173), 946952.RSO8 and 285293 projectsIndex.
   // Only the sidebar has section actions, menu letters and the native secondary click.
