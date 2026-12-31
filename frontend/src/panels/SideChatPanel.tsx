@@ -152,8 +152,7 @@ const formatSideChatQuotedMessage = (quote: ComposerQuote): string => {
 };
 
 const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideChatOwner }) => {
-  const { t: tr, locale, formatMessage } = useI18n();
-  const isEn = locale === "en-US";
+  const { t: tr, formatMessage } = useI18n();
   const ensureSideChat = useAppStore((s) => s.ensureSideChat);
   const setDraft = useAppStore((s) => s.setSideChatDraft);
   const [referenceInsertion, setReferenceInsertion] = useState<{ owner: string; request: ComposerReferenceInsertion }>();
@@ -796,12 +795,12 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         "model.set",
       );
       if (!commandResultSucceeded(result)) {
-        pushToast(result.message || (isEn ? "Failed to switch side chat model." : "切换侧边对话模型失败。"), "error");
+        pushToast(result.message || tr("切换侧边对话模型失败。"), "error");
         return;
       }
       if (mountedRef.current) setModelView("simple");
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : (isEn ? "Failed to switch side chat model." : "切换侧边对话模型失败。"), "error");
+      pushToast(error instanceof Error ? error.message : tr("切换侧边对话模型失败。"), "error");
     } finally {
       if (mountedRef.current) setSettingsBusy(null);
     }
@@ -816,12 +815,12 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         "effort",
       );
       if (!commandResultSucceeded(result)) {
-        pushToast(result.message || (isEn ? "Failed to update side chat reasoning effort." : "更新侧边对话推理强度失败。"), "error");
+        pushToast(result.message || tr("更新侧边对话推理强度失败。"), "error");
         return;
       }
       // llm.model.updated projects the effective provider value before the receipt.
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : (isEn ? "Failed to update side chat reasoning effort." : "更新侧边对话推理强度失败。"), "error");
+      pushToast(error instanceof Error ? error.message : tr("更新侧边对话推理强度失败。"), "error");
     } finally {
       if (mountedRef.current) setSettingsBusy(null);
     }
@@ -848,7 +847,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         "conversation.permission_mode.set",
       );
       if (!commandResultSucceeded(result)) {
-        pushToast(result.message || (isEn ? "Failed to update side chat permission mode." : "更新侧边对话权限模式失败。"), "error");
+        pushToast(result.message || tr("更新侧边对话权限模式失败。"), "error");
         return;
       }
       useAppStore.setState((state) => {
@@ -859,7 +858,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       setPermissionOpen(false);
       queueMicrotask(() => permissionRef.current?.querySelector<HTMLButtonElement>(":scope > button")?.focus({ preventScroll: true }));
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : (isEn ? "Failed to update side chat permission mode." : "更新侧边对话权限模式失败。"), "error");
+      pushToast(error instanceof Error ? error.message : tr("更新侧边对话权限模式失败。"), "error");
     } finally {
       if (mountedRef.current) setSettingsBusy(null);
     }
@@ -1059,7 +1058,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
                 color: "var(--text-secondary)",
               }}
             >
-              <span>{isEn ? "Editing queued message (Esc to cancel)" : "正在编辑排队消息（按 Esc 取消并恢复原队列）"}</span>
+              <span>{tr("正在编辑排队消息（按 Esc 取消并恢复原队列）")}</span>
               <button
                 type="button"
                 className="mc-dialog-btn"
@@ -1067,7 +1066,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
                 style={{ padding: "2px 8px", fontSize: "11px" }}
                 onClick={() => void cancelQueuedMessageEdit(id)}
               >
-                {isEn ? "Cancel edit" : "取消编辑"}
+                {tr("取消编辑")}
               </button>
             </div>
           )}
@@ -1147,7 +1146,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
               setOpen={(open) => { setPermissionOpen(open); if (open) setModelOpen(false); }}
               mode={effectivePermissionMode} availableModes={runtimeCapabilities?.permission?.available_modes}
               showFullAccess={preferences?.showFullAccess === true}
-              title={isEn ? "Side chat permission mode" : "侧边对话权限模式"}
+              title={tr("侧边对话权限模式")}
               disabled={!isConnected || !serverReady || settingsBusy !== null || submitting}
               onSelect={(mode) => { void updateSidePermissionMode(mode); }} />
             <span className="composer-footer-spacer" aria-hidden="true" />
@@ -1155,7 +1154,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
               <span className="side-chat-send-hint">{!isConnected ? tr("正在连接…") : tr("正在准备对话…")}</span>
             ) : (
               <div ref={modelRef} className="composer-model-controls composer-model-picker" role="group" aria-label={tr("模型与推理强度")}>
-                <button type="button" className="composer-model-select" aria-label={isEn ? "Side chat model and reasoning effort" : "侧边对话模型与推理强度"}
+                <button type="button" className="composer-model-select" aria-label={tr("侧边对话模型与推理强度")}
                   aria-haspopup="menu" aria-expanded={modelOpen} disabled={settingsBusy !== null || submitting}
                   onClick={() => { setModelOpen(!modelOpen); setPermissionOpen(false); }}>
                   <span className="composer-model-trigger-copy"><span className="composer-model-trigger-label">{modelLabel}</span>

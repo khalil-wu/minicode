@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { AlertTriangle, LoaderCircle, RotateCcw } from "../lib/icons";
 import { useAppStore } from "../stores";
 import type { AppStore, ConversationMeta } from "../stores/types";
-import { getAppLocale, useI18n } from "../i18n";
+import { translateApp, useI18n } from "../i18n";
 import {
   fetchWorkspaceGitWorktree,
   fetchWorkspaceGitWorktreeSnapshots,
@@ -163,15 +163,9 @@ export const getLostWorktreeState = (conversationId?: string | null): WorktreeBa
 export const getLostWorktreeBlockReason = (conversationId?: string | null): string | null => {
   const lost = getLostWorktreeState(conversationId);
   if (!lost) return null;
-  const isEn = getAppLocale() === "en-US";
-  if (lost.kind === "restorable") {
-    return isEn
-      ? "This chat's worktree was cleaned up. Restore the worktree before sending."
-      : "当前会话的工作树已被清理，请先恢复工作树后再发送消息。";
-  }
-  return isEn
-    ? "This chat's working directory no longer exists."
-    : "当前会话的工作目录已不存在，无法继续发送。";
+  return translateApp(lost.kind === "restorable"
+    ? "当前会话的工作树已被清理，请先恢复工作树后再发送消息。"
+    : "当前会话的工作目录已不存在，无法继续发送。");
 };
 
 export const resetWorktreeRestoreStateForTests = (): void => {
@@ -228,14 +222,12 @@ export async function restoreTrackedWorktree(
   conversationId: string,
 ): Promise<{ ok: boolean; path?: string; error?: string }> {
   const key = conversationId.trim();
-  const isEn = getAppLocale() === "en-US";
-  const pick = (zh: string, en: string) => (isEn ? en : zh);
   const current = bannerByConversation.get(key);
   if (!key || !current || current.kind !== "restorable") {
-    return { ok: false, error: pick("没有可恢复的工作树快照", "No restorable worktree snapshot") };
+    return { ok: false, error: translateApp("没有可恢复的工作树快照") };
   }
   if (restoringConversationIds.has(key)) {
-    return { ok: false, error: pick("正在恢复工作树", "Worktree restore already in progress") };
+    return { ok: false, error: translateApp("正在恢复工作树") };
   }
   restoringConversationIds.add(key);
   notifyBannerListeners();
@@ -247,7 +239,7 @@ export async function restoreTrackedWorktree(
       { worktreePath: current.missingPath, repoRoot: current.repoRoot },
     );
     if (!restored.restored) {
-      throw new Error(restored.error || pick("恢复工作树失败", "Failed to restore worktree"));
+      throw new Error(restored.error || translateApp("恢复工作树失败"));
     }
     const restoredPath = restored.path || current.missingPath;
     const store = useAppStore.getState();
@@ -269,10 +261,10 @@ export async function restoreTrackedWorktree(
         },
       }));
     }
-    pushToast(pick("工作树已恢复", "Worktree restored"), "success", 3000);
+    pushToast(translateApp("工作树已恢复"), "success", 3000);
     return { ok: true, path: restoredPath };
   } catch (error) {
-    const message = error instanceof Error ? error.message : pick("恢复工作树失败", "Failed to restore worktree");
+    const message = error instanceof Error ? error.message : translateApp("恢复工作树失败");
     pushToast(message, "error", 5000);
     return { ok: false, error: message };
   } finally {
@@ -282,8 +274,7 @@ export async function restoreTrackedWorktree(
 }
 
 export function WorktreeRestoreBanner() {
-  const { t: tr, locale } = useI18n();
-  const pick = useCallback((zh: string, en: string) => (locale === "en-US" ? en : zh), [locale]);
+  const { t: tr } = useI18n();
   const conversationId = useAppStore((state) => state.conversationId);
   const isConnected = useAppStore((state) => state.isConnected);
   const workingDirectory = useAppStore((state) => state.workingDirectory);
@@ -411,7 +402,7 @@ export function WorktreeRestoreBanner() {
           kind: "error",
           message: lastError instanceof Error
             ? lastError.message
-            : pick("无法检查工作树状态", "Couldn't check worktree status"),
+            : tr("无法检查工作树状态"),
         });
         return;
       }
@@ -420,10 +411,10 @@ export function WorktreeRestoreBanner() {
       if (seq !== activeCheckId.current) return;
       setConversationBannerState(conversationId, {
         kind: "error",
-        message: error instanceof Error ? error.message : pick("无法检查工作树状态", "Couldn't check worktree status"),
+        message: error instanceof Error ? error.message : tr("无法检查工作树状态"),
       });
     }
-  }, [isConnected, conversationId, isIsolatedWorktree, activeCheckout, candidateRootsKey, worktreePath, pick]);
+  }, [isConnected, conversationId, isIsolatedWorktree, activeCheckout, candidateRootsKey, worktreePath, tr]);
 
   useEffect(() => {
     void checkWorktreeStatus();
@@ -463,17 +454,17 @@ export function WorktreeRestoreBanner() {
         <div style={{ minWidth: 0 }}>
           <div style={{ fontWeight: 600 }}>
             {banner.kind === "restorable"
-              ? pick("工作树已清理", "Worktree cleaned up")
+              ? tr("工作树已清理")
               : banner.kind === "gone"
-                ? pick("当前工作目录缺失", "Current working directory missing")
-                : pick("无法检查工作树状态", "Couldn't check worktree status")}
+                ? tr("当前工作目录缺失")
+                : tr("无法检查工作树状态")}
           </div>
           <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
             {banner.kind === "restorable"
-              ? pick("已移除此聊天的工作树以节省磁盘空间，请先恢复后再继续发送", "This chat's worktree was removed to save disk space. Restore it before sending.")
+              ? tr("已移除此聊天的工作树以节省磁盘空间，请先恢复后再继续发送")
               : banner.kind === "gone"
-                ? pick("此聊天的工作目录已不存在", "This chat's working directory no longer exists")
-                : pick("重试以验证此聊天的工作目录", "Retry to verify this chat's working directory")}
+                ? tr("此聊天的工作目录已不存在")
+                : tr("重试以验证此聊天的工作目录")}
           </div>
         </div>
       </div>
@@ -485,7 +476,7 @@ export function WorktreeRestoreBanner() {
           onClick={() => void handleRestore()}
         >
           {restoring ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <RotateCcw size={14} aria-hidden="true" />}
-          <span>{restoring ? pick("正在恢复…", "Restoring…") : pick("恢复工作树", "Restore worktree")}</span>
+          <span>{restoring ? tr("正在恢复…") : tr("恢复工作树")}</span>
         </button>
       )}
       {banner.kind === "error" && (

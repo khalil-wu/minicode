@@ -52,8 +52,7 @@ export function ErrorCell({
   onFork,
   onChooseModel,
 }: ErrorCellProps) {
-  const { locale } = useI18n();
-  const isEn = locale === "en-US";
+  const { t } = useI18n();
   const isPermissionNotice = cell.source === "permission";
   const tone = isPermissionNotice ? "warning" : "danger";
   const displayMessage = purifyToolErrorText(cell.message);
@@ -137,24 +136,22 @@ export function ErrorCell({
           }}
         >
           <div>
-            <div style={{ fontWeight: 600 }}>{isEn ? "Open in another app" : "已在另一个应用中打开"}</div>
+            <div style={{ fontWeight: 600 }}>{t("已在另一个应用中打开")}</div>
             <div style={{ color: "var(--text-muted)", marginTop: "2px" }}>
-              {isEn
-                ? "Another writer modified this thread concurrently. Retry ownership or fork into a clean chat."
-                : "检测到另一窗口或应用正在并发写入此会话。你可以重试接管或分叉到新聊天继续。"}
+              {t("检测到另一窗口或应用正在并发写入此会话。你可以重试接管或分叉到新聊天继续。")}
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
             {onRetry && (
               <button type="button" className="mc-dialog-btn" data-variant="ghost" style={{ padding: "4px 10px", fontSize: "12px" }} onClick={onRetry}>
                 <RotateCw size={12} aria-hidden="true" />
-                <span>{isEn ? "Retry" : "重试"}</span>
+                <span>{t("重试")}</span>
               </button>
             )}
             {onFork && (
               <button type="button" className="mc-dialog-btn" data-variant="primary" style={{ padding: "4px 10px", fontSize: "12px" }} onClick={onFork}>
                 <GitBranch size={12} aria-hidden="true" />
-                <span>{isEn ? "Fork chat" : "分叉新聊天"}</span>
+                <span>{t("分叉新聊天")}</span>
               </button>
             )}
           </div>
@@ -178,8 +175,8 @@ export function ErrorCell({
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontWeight: 500 }}>
               {countdown > 0 && !countdownPaused
-                ? (isEn ? `Server overloaded · Retrying in ${countdown}s` : `服务过载 · ${countdown} 秒后自动重试`)
-                : (isEn ? "Server overloaded · Ready to retry" : "服务过载 · 可立即重试")}
+                ? t("服务过载 · {countdown} 秒后自动重试", { countdown })
+                : t("服务过载 · 可立即重试")}
             </div>
             {initialCountdown > 0 && (
               <div
@@ -215,12 +212,12 @@ export function ErrorCell({
                 style={{ padding: "4px 8px", fontSize: "12px" }}
                 onClick={() => setCountdownPaused((value) => !value)}
               >
-                {countdownPaused ? (isEn ? "Resume" : "继续倒计时") : (isEn ? "Pause" : "暂停")}
+                {countdownPaused ? t("继续倒计时") : t("暂停")}
               </button>
             )}
             <button type="button" className="mc-dialog-btn" data-variant="primary" style={{ padding: "4px 10px", fontSize: "12px" }} onClick={onRetry}>
               <RotateCw size={12} aria-hidden="true" />
-              <span>{isEn ? "Retry now" : "立即重试"}</span>
+              <span>{t("立即重试")}</span>
             </button>
           </div>
         </div>
@@ -248,7 +245,7 @@ export function ErrorCell({
               style={{ padding: "4px 10px", fontSize: "12px" }}
               onClick={onChooseModel}
             >
-              {isEn ? "Choose another model" : "选择其他模型"}
+              {t("选择其他模型")}
             </button>
         </div>
       )}
@@ -264,7 +261,7 @@ export function ErrorCell({
               onClick={onRetry}
             >
               <RotateCw size={12} aria-hidden="true" />
-              <span>{isEn ? "Retry" : "重试"}</span>
+              <span>{t("重试")}</span>
             </button>
           </div>
       )}
