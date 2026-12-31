@@ -168,11 +168,12 @@ class CodeExecutionRuntime:
                 return ToolResult("The original code for this invocation cannot be replaced.", is_error=True, status="failed")
         return await self.wait(cell_id, yield_time_ms=yield_time_ms)
 
-    async def wait(self, cell_id: str, *, yield_time_ms: int, terminate: bool = False) -> ToolResult:
+    async def wait(self, cell_id: str, *, yield_time_ms: int, terminate: bool = False,
+                   native_wait: bool = False) -> ToolResult:
         started = time.monotonic()
         live_cell = self.store.cells.get(cell_id)
         cell = live_cell or self.store.receipts.get(cell_id)
-        if cell is None:
+        if cell is None and not native_wait:
             previous = [{"tool": record.tool_name, "status": record.status, "output": record.tool_output,
                          "artifact_id": record.artifact_id, "request_digest": record.request_digest}
                         for record in self.state.tool_calls if record.call_source.get("cell_id") == cell_id]
@@ -181,17 +182,18 @@ class CodeExecutionRuntime:
             await self.store.elicitations.wait_until_clear(self.tool_context.cancel_event)
             return ToolResult(json.dumps(report, ensure_ascii=False), is_error=True, status="failed", error_kind="code_cell_unavailable",
                               runtime_metadata={"code_cell": report})
-        if terminate and cell.status == "running":
+        running = cell is not None and cell.status == "running"
+        if terminate and running:
             cell.terminated = True
             cell.cancel.set()
             if not cell.task.cancelling():
                 cell.task.cancel()
             await asyncio.gather(cell.task, return_exceptions=True)
-        elif cell.status == "running" and cell.tool_name == "exec":
+        elif running and cell.tool_name == "exec":
             await self._wait_native(cell, yield_time_ms)
             if cell.native_terminal_status != "running" and cell.task is not asyncio.current_task():
                 await asyncio.shield(cell.task)
-        elif cell.status == "running" and not cell.output_segments and yield_time_ms > 0:
+        elif running and not cell.output_segments and yield_time_ms > 0:
             steer_ctx = (
                 self.kernel.steer_wake_event()
                 if self.kernel is not None and hasattr(self.kernel, "steer_wake_event")
@@ -216,6 +218,18 @@ class CodeExecutionRuntime:
                             return_exceptions=True,
                         )
         await self.store.elicitations.wait_until_clear(self.tool_context.cancel_event)
+        # Codex 49173, code-mode-runtime/src/service.rs::begin_wait and terminate.
+        # A final observation is collectible exactly once, including across turns.
+        # Claim it after the last await so two waiters cannot consume the same result.
+        if cell is not None and cell.tool_name == "exec" and cell.status != "running":
+            cell_id = cell.id  # the host assigns its own id after exec starts
+            receipt = self.store.receipts.get(cell_id)
+            if receipt is None or receipt.output is not cell.output:
+                cell = None
+            else:
+                del self.store.receipts[cell_id]
+        if cell is None:
+            cell = CodeCellReceipt(cell_id, "failed", f"exec cell {cell_id} not found", [], 0, tool_name="exec")
         # Completed receipts share these buffers with the originating cell;
         # consuming them in either turn must not replay the same output twice.
         if cell.output_segments and not terminate and cell.status == "running":

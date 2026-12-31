@@ -366,7 +366,9 @@ class ToolWaitTool(BaseTool):
     async def execute(self, args, context: ToolExecutionContext | None = None) -> ToolResult:
         if context is None or context.run_context is None or context.run_context.code_execution is None:
             return ToolResult(f"{self.name} requires a QueryEngine-owned code runtime.", is_error=True, status="failed")
-        result = await context.run_context.code_execution.wait(args["cell_id"], yield_time_ms=args.get("yield_time_ms", 10000), terminate=args.get("terminate", False))
+        result = await context.run_context.code_execution.wait(
+            args["cell_id"], yield_time_ms=args.get("yield_time_ms", 10000), terminate=args.get("terminate", False),
+            **({"native_wait": True} if self.name == "wait" else {}))
         return await _present_result(result, context, args.get("max_tokens", 10000), self.name)
 
 

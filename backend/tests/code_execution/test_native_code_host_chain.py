@@ -5,14 +5,22 @@ from contextlib import asynccontextmanager, contextmanager
 
 import pytest
 
+from backend.agent.code_execution import CodeExecutionRuntime
+from backend.agent.code_execution_store import CodeExecutionStore
+from backend.agent.context import ContextBuilder
 from backend.agent.native_code_host import NativeCodeHostSession
+from backend.agent.run_context import RunContext
+from backend.agent.state import AgentState
 from backend.agent.turn_kernel import TurnKernel
 from backend.config import LLMSettings
 from backend.llm.base import StreamEvent, StreamEventType, ToolCallEvent
+from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tests.ws import test_ws_code_cell_ownership as ownership
 from backend.tests.code_execution.test_code_execution import ScriptModel, run_model
 from backend.tests.code_execution.test_source_code_mode_chain import definition
 from backend.tools.code_execution import ExecTool, WaitTool
+from backend.tools.registry import ToolRegistry
+from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
 
 
 @asynccontextmanager
@@ -36,6 +44,72 @@ async def run(host, code, *, catalog=(), invoke=None, notify=None, yield_time_ms
 def text(result):
     response = next(iter(result.values()))
     return [item["text"] for item in response["content_items"] if item["type"] == "input_text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminate", [False, True])
+async def test_wait_on_consumed_native_cell_matches_host_missing_result(tmp_path, terminate):
+    async def collect_again(report):
+        assert report["status"] == "completed" and report["output"] == ["once"]
+        return ToolCallEvent(id="repeat", name="wait", arguments={"cell_id": report["cell_id"], "terminate": terminate})
+
+    model = ScriptModel("text('once');", after_first=collect_again, exec_name="exec", wait_name="wait")
+    model._settings = LLMSettings(api_key="source")
+    state, _, _, _, _ = await run_model(tmp_path, model, model_info=definition(), canonical_registry=True)
+    assert state.terminal_status == "completed", model.reports
+    first, repeat = model.reports
+    assert repeat["status"] == "failed" and repeat["output"] == []
+    assert repeat["error"] == f"exec cell {first['cell_id']} not found"
+    message = next(m for m in model.inputs[-1] if m.role == "tool" and m.tool_call_id == "repeat")
+    header, error = message.code_mode_output
+    assert header["text"].startswith("Script failed\nWall time ")
+    assert error == {"type": "input_text", "text": "Script error:\n" + repeat["error"]}
+    # Independently ask the bundled host about an already collected cell.
+    async with session() as host:
+        cell, result = await run(host, "text('once');")
+        assert text(result) == ["once"]
+        missing = await cell.observe(0)
+        assert missing["Result"]["error_text"] == f"exec cell {cell.id} not found"
+        await cell.aclose()
+
+
+def native_runtime(tmp_path, store, call_id):
+    owner = RunContext()
+    owner.code_store = store
+    context = ToolExecutionContext(
+        permission=PermissionContext(), run_context=owner, workspace_root=tmp_path,
+        tool_registry=ToolRegistry(), tool_call_id=call_id,
+        metadata={ACTIVE_TOOLSET_POLICY_METADATA_KEY: ToolsetPolicy.default()})
+    return CodeExecutionRuntime(context=ContextBuilder(workspace_root=tmp_path),
+        state=AgentState(user_message="collect", workspace_root=tmp_path), tool_context=context,
+        permission_checker=None, skill_manager=None, turn_kernel=None)
+
+
+@pytest.mark.asyncio
+async def test_native_concurrent_waiters_collect_once_across_turns_and_keep_other_sessions_isolated(tmp_path):
+    store, other = CodeExecutionStore(), CodeExecutionStore()
+    issuer = native_runtime(tmp_path, store, "issuer")
+    reader = native_runtime(tmp_path, store, "reader")
+    outsider = native_runtime(tmp_path, other, "outsider")
+    try:
+        result = await issuer.execute("text('first');await yield_control();"
+            "await new Promise(resolve=>setTimeout(resolve,250));text('last');",
+            issuer.tool_context, yield_time_ms=10000, tool_name="exec")
+        cell_id = result.runtime_metadata["code_cell"]["cell_id"]
+        assert result.runtime_metadata["code_cell"]["status"] == "running"
+        assert result.code_mode_output == [{"type": "input_text", "text": "first"}]
+        issuer.finish_turn()
+        unrelated = await outsider.wait(cell_id, yield_time_ms=0, native_wait=True, terminate=True)
+        assert unrelated.is_error and unrelated.runtime_metadata["code_cell"]["error"] == f"exec cell {cell_id} not found"
+        observations = await asyncio.gather(*(reader.wait(cell_id, yield_time_ms=10000, native_wait=True) for _ in range(2)))
+        success, missing = sorted(observations, key=lambda item: item.is_error)
+        assert not success.is_error and success.code_mode_output == [{"type": "input_text", "text": "last"}]
+        assert missing.is_error and missing.runtime_metadata["code_cell"]["error"] == f"exec cell {cell_id} not found"
+        assert cell_id not in store.receipts and cell_id not in store.cells
+        legacy = await reader.wait(cell_id, yield_time_ms=0)
+        assert legacy.error_kind == "code_cell_unavailable" and legacy.code_mode_output is None
+    finally:
+        await asyncio.gather(store.aclose(), other.aclose())
 
 
 @pytest.mark.asyncio
