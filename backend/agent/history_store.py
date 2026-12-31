@@ -83,7 +83,8 @@ def repair_tool_messages(
     """Pair assistant tool_calls with their tool results.
 
     Ordinary results belong to the immediately preceding assistant calls.
-    Native search results pair by ID across retained Responses items.
+    Native search results and calls retained in a Responses compaction
+    window can have their results later in the history.
     Interrupted streams and older
     snapshots can leave either dangling assistant tool_calls or orphan tool
     messages. Returns ``(repaired, inserted, dropped)`` where ``inserted``
@@ -122,6 +123,10 @@ def repair_tool_messages(
         if m.role == "tool" and m.tool_call_id and m.tool_search_output is not None
     }
     pending_search: set[str] = set()
+    # Calls inside encrypted-window carriers have no LLMMessage.tool_calls.
+    # Keep their exposed function/custom slots until the real output arrives,
+    # without synthesizing placeholders into durable history.
+    window_calls: dict[tuple[str, bool], str | None] = {}
 
     def flush_pending() -> None:
         nonlocal inserted
@@ -131,14 +136,21 @@ def repair_tool_messages(
         pending.clear()
 
     for index, message in enumerate(messages):
-        if typed_results:
-            for provider_item in message.provider_items or ():
-                items = (provider_item,)
-                if provider_item.get("type") == "responses_compaction":
-                    items = provider_item.get("output") or ()
-                for item in items:
-                    if item.get("type") == "tool_search_call" and typed_results.get(item.get("call_id"), -1) > index:
-                        pending_search.add(item["call_id"])
+        for provider_item in message.provider_items or ():
+            if provider_item.get("type") == "responses_compaction":
+                for item in provider_item.get("output") or ():
+                    call_id = item.get("call_id")
+                    if not isinstance(call_id, str) or not call_id:
+                        continue
+                    kind = item.get("type")
+                    if kind in {"function_call", "local_shell_call", "custom_tool_call"}:
+                        window_calls[call_id, kind == "custom_tool_call"] = item.get("name")
+                    elif kind in {"function_call_output", "custom_tool_call_output"}:
+                        window_calls.pop((call_id, kind == "custom_tool_call_output"), None)
+                    elif kind == "tool_search_call" and typed_results.get(call_id, -1) > index:
+                        pending_search.add(call_id)
+            elif provider_item.get("type") == "tool_search_call" and typed_results.get(provider_item.get("call_id"), -1) > index:
+                pending_search.add(provider_item["call_id"])
         if message.role == "assistant":
             flush_pending()
             repaired.append(message)
@@ -170,6 +182,17 @@ def repair_tool_messages(
                 continue
             # Legacy search results and repair markers have no typed payload.
             key = (call_id, message.name if counts[call_id] > 1 else None)
+            if window_calls and message.tool_search_output is None and message.content_kind != "history.missing_tool_output":
+                # Match the Responses projection's custom-call discriminator.
+                # A live batch can reuse an ID from a different retained kind.
+                custom = (call_id, True) in window_calls and (not message.name or window_calls[call_id, True] == message.name)
+                slot = (call_id, custom)
+                if slot in window_calls and (key not in pending or (
+                    pending[key] != message.name and window_calls[slot] == message.name
+                )):
+                    repaired.append(message)
+                    del window_calls[slot]
+                    continue
             if call_id and key in pending:
                 repaired.append(message)
                 del pending[key]

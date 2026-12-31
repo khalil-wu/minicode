@@ -156,6 +156,53 @@ async def test_native_checkpoint_normalizes_tool_pairs_only_in_the_next_request(
     assert [url.rsplit("/", 1)[-1] for url, _, _ in endpoint.requests] == ["compact", "responses", "responses"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("custom_first", [True, False])
+async def test_native_checkpoint_keeps_late_real_results_through_history_repair(tmp_path, custom_first):
+    endpoint = Endpoint()
+    checkpoint = {"type": "compaction", "id": "cmp_split", "encrypted_content": "opaque"}
+    endpoint.output = [
+        {"type": "function_call", "call_id": "shared", "name": "inspect", "arguments": "{}"},
+        {"type": "custom_tool_call", "call_id": "shared", "name": "apply_patch", "input": "patch"},
+        {"type": "tool_search_call", "call_id": "shared", "execution": "client", "arguments": {}},
+        {"type": "local_shell_call", "call_id": "shell", "status": "completed", "action": {"type": "exec", "command": ["pwd"]}},
+        checkpoint,
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(endpoint)) as client:
+        adapter = OpenAIAdapter(settings(supports_custom_tools=True), http_client=client)
+        builder = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        builder.append_user("Check the previous results.")
+        await builder.compact()
+        builder.append_assistant("Waiting on the remaining results.")
+        results = [("apply_patch", "custom_tool_call_output"), ("inspect", "function_call_output")]
+        if not custom_first:
+            results.reverse()
+        for name, _ in results:
+            builder.append_tool_result("shared", name, ToolResult(f"{name} finished"))
+        builder.append_tool_result("shell", "shell", ToolResult("shell finished"))
+        tools = [{"type": "function", "name": "inspect"}]
+        builder.append_tool_result("shared", "tool_search", ToolResult("", tool_search_output=tools))
+        restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        restored.load_snapshot(json.loads(json.dumps(builder.export_snapshot())))
+        restored.reconcile_dangling_tool_calls()
+
+        for context in (builder, restored):
+            state = AgentState(user_message="Continue")
+            await context.start_turn("Continue", state)
+            events = [event async for event in adapter.stream_chat(await context.build(state))]
+            assert events[-1].type == StreamEventType.DONE
+            sent = endpoint.requests[-1][1]["input"]
+            assert sent[sent.index(endpoint.output[0]):sent.index(checkpoint) + 1] == endpoint.output
+            outputs = [item for item in sent if item.get("call_id") in {"shared", "shell"} and item["type"].endswith("_output")]
+            assert [(item["type"], item["output"]) for item in outputs[:-1]] == [
+                *((kind, f"{name} finished") for name, kind in results),
+                ("function_call_output", "shell finished"),
+            ]
+            assert outputs[-1]["tools"] == tools
+            assert sent.index(outputs[0]) > sent.index(checkpoint) + 1
+            assert native_compaction_windows(context._history[0])[0]["output"] == endpoint.output
+
+
 def test_native_retry_pins_model_endpoint_headers_and_accounts_once(monkeypatch):
     monkeypatch.setattr("backend.llm.base._SIDE_QUERY_BASE_DELAY_SECONDS", 0)
     async def scenario():
