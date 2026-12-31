@@ -2051,6 +2051,7 @@ export interface MiniCodeDesktop {
       | { kind: "automations"; automationId?: string; automationSource?: string; edit?: boolean }
       | { kind: "review"; pullRequest?: string; path?: string; line?: number; side?: "left" | "right" }
       | { kind: "launch" }
+      | { kind: "onboarding"; step?: "welcome" | "select-workspace" | "first-run" }
       | { kind: "pets"; action?: string; params?: Record<string, string> };
   }) => void): (() => void) | void;
   ackDeepLink(id: string): Promise<boolean>;

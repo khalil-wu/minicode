@@ -1238,6 +1238,11 @@ export const useDesktopEvents = () => {
         } else {
           toggleChangesPanel();
         }
+      } else if (target.kind === "onboarding") {
+        const store = useAppStore.getState();
+        if (store.settingsOpen) store.toggleSettings();
+        useAppStore.setState({ modelsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false });
+        useStandaloneRouteStore.getState().openOnboarding(target.step || "welcome");
       } else if (target.kind === "pets") {
         openSettings("pets");
       } else if (target.kind === "file" && target.path) {

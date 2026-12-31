@@ -1,196 +1,341 @@
-import { useCallback, useEffect, useState } from "react";
-import { Check, ChevronRight, FolderOpen, RefreshCw, Sparkles, X } from "../lib/icons";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FolderOpen, LoaderCircle, Plus } from "../lib/icons";
 import { useI18n } from "../i18n";
-import { isDesktop, pickDirectory, pickWorkspaceDirectory, setDesktopPreferences, trustWorkspace } from "../desktop/runtime";
-import { apiBase, authHeaders, fetchWithTimeout, LONG_HTTP_TIMEOUT_MS } from "../protocol/api";
+import { isDesktop, pickDirectory, pickWorkspaceDirectory, trustWorkspace } from "../desktop/runtime";
+import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { useStandaloneRouteStore, type OnboardingStep } from "../lib/standalone-routes";
+import {
+  projectExecutionRoot,
+  projectProjection,
+  saveProject,
+} from "../lib/project-registry";
+import { workspaceDisplayName } from "../lib/workspace-display";
+import { activateWorkspaceFolder } from "../workspace/open-workspace-folder";
+import type { WorkspaceRecentProjectPayload } from "../protocol/workspace-types";
+import type { RecentWorkspaceProjection } from "../stores/types";
 import { useAppStore } from "../stores";
-import type { PermissionMode } from "../stores/types";
 import { pushToast } from "./ToastContainer";
-
-type AutonomyLevel = PermissionMode;
-
-interface DetectedImportItem {
-  id: string;
-  provider_id: string;
-  item_type: string;
-  title: string;
-  supported?: boolean;
-}
 
 interface OnboardingRoutesProps {
   initialStep: OnboardingStep;
   onComplete?: () => void;
 }
 
-const STEPS: readonly OnboardingStep[] = ["welcome", "select-workspace", "first-run"];
+interface ProjectOption {
+  root: string;
+  label: string;
+  description: string;
+  project?: RecentWorkspaceProjection;
+}
+
+// Codex 26.1218.102019 (49173) 538816 SelectWorkspacePage: canonical path keys.
+const rootKey = (value: string): string => value.trim().replace(/\/+$/, "").toLowerCase();
+
+function uniqueProjectName(projects: readonly RecentWorkspaceProjection[], base: string): string {
+  const existing = new Set(projects.map((project) => project.name.trim().toLowerCase()).filter(Boolean));
+  if (!existing.has(base.toLowerCase())) return base;
+  let index = 2;
+  while (existing.has(`${base} ${index}`.toLowerCase())) index += 1;
+  return `${base} ${index}`;
+}
 
 export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesProps) {
-  const { locale } = useI18n();
-  const isEn = locale === "en-US";
+  const { t, formatMessage } = useI18n();
   const closeStandaloneRoute = useStandaloneRouteStore((s) => s.closeStandaloneRoute);
-  const workingDirectory = useAppStore((s) => s.workingDirectory);
-  const permissionMode = useAppStore((s) => s.permissionMode);
 
-  const [step, setStep] = useState<OnboardingStep>(initialStep);
-  const [detecting, setDetecting] = useState(false);
-  const [detectedItems, setDetectedItems] = useState<DetectedImportItem[]>([]);
-  const [detectionId, setDetectionId] = useState("");
-  const [detectError, setDetectError] = useState("");
-  const [importing, setImporting] = useState(false);
-  const [importedCount, setImportedCount] = useState<number | null>(null);
+  const [projects, setProjects] = useState<RecentWorkspaceProjection[]>([]);
+  const [extraRoots, setExtraRoots] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [loadNonce, setLoadNonce] = useState(0);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [pendingAction, setPendingAction] = useState<"continue" | "skip" | null>(null);
+  const [consentError, setConsentError] = useState("");
+  const [skipError, setSkipError] = useState("");
+  const [autoContinueRoot, setAutoContinueRoot] = useState<string | null>(null);
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  const continueRef = useRef<(() => Promise<void>) | null>(null);
 
-  const [selectedFolder, setSelectedFolder] = useState(workingDirectory || "");
-  const [pickingFolder, setPickingFolder] = useState(false);
+  const finish = useCallback(() => {
+    if (onComplete) onComplete();
+    else closeStandaloneRoute();
+  }, [onComplete, closeStandaloneRoute]);
 
-  const [autonomy, setAutonomy] = useState<AutonomyLevel>(() => {
-    if (permissionMode === "plan" || permissionMode === "confirm" || permissionMode === "auto" || permissionMode === "bypass") {
-      return permissionMode;
+  // Codex SelectWorkspacePage loads the available project roots first.
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setLoadError("");
+    void fetchWithTimeout(new URL("/api/projects", apiBase()), {
+      headers: authHeaders(),
+      cache: "no-store" as RequestCache,
+    }).then(async (response) => {
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        throw new Error(text.trim() || response.statusText);
+      }
+      const data = await response.json() as { projects?: WorkspaceRecentProjectPayload[] };
+      if (cancelled) return;
+      setProjects(Array.isArray(data.projects) ? data.projects.map(projectProjection) : []);
+    }).catch((reason) => {
+      if (!cancelled) setLoadError(reason instanceof Error ? reason.message : String(reason));
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [loadNonce]);
+
+  const options = useMemo<ProjectOption[]>(() => {
+    const byKey = new Map<string, ProjectOption>();
+    for (const project of projects) {
+      const root = projectExecutionRoot(project);
+      const key = rootKey(root);
+      if (!key || byKey.has(key)) continue;
+      byKey.set(key, {
+        root,
+        label: project.name?.trim() || workspaceDisplayName(root),
+        description: root,
+        project,
+      });
     }
-    return "confirm";
-  });
-  const [savingAutonomy, setSavingAutonomy] = useState(false);
+    for (const root of extraRoots) {
+      const key = rootKey(root);
+      if (!key || byKey.has(key)) continue;
+      byKey.set(key, { root, label: workspaceDisplayName(root), description: root });
+    }
+    return [...byKey.values()].sort((left, right) => left.root.localeCompare(right.root));
+  }, [projects, extraRoots]);
+
+  const selectedByKey = useMemo(() => new Set(selected.map(rootKey)), [selected]);
+  const selectedOptions = useMemo(
+    () => options.filter((option) => selectedByKey.has(rootKey(option.root))),
+    [options, selectedByKey],
+  );
+  const selectedCount = selectedOptions.length;
+  const allSelected = options.length > 0 && selectedCount === options.length;
+  const indeterminate = selectedCount > 0 && selectedCount < options.length;
 
   useEffect(() => {
-    setStep(initialStep);
-  }, [initialStep]);
+    if (selectAllRef.current) selectAllRef.current.indeterminate = indeterminate;
+  }, [indeterminate]);
 
-  const navigateStep = useCallback((nextStep: OnboardingStep) => {
-    setStep(nextStep);
-    if (typeof window !== "undefined") {
-      try {
-        window.history.replaceState(window.history.state, "", `/${nextStep}`);
-      } catch {
-        // Ignore sandboxed history errors
-      }
-    }
-  }, []);
-
-  const detectImports = useCallback(async () => {
-    setDetecting(true);
-    setDetectError("");
-    try {
-      const response = await fetchWithTimeout(
-        new URL("/api/settings/import/detect", apiBase()),
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ workspace_roots: selectedFolder ? [selectedFolder] : [] }),
-        },
-        { timeoutMs: LONG_HTTP_TIMEOUT_MS },
-      );
-      if (!response.ok) {
-        throw new Error(await response.text() || response.statusText);
-      }
-      const data = await response.json() as { detection_id?: string; items?: DetectedImportItem[] };
-      setDetectionId(typeof data.detection_id === "string" ? data.detection_id : "");
-      setDetectedItems(Array.isArray(data.items) ? data.items.filter((item) => item.supported !== false) : []);
-    } catch (reason) {
-      setDetectError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setDetecting(false);
-    }
-  }, [selectedFolder]);
-
-  useEffect(() => {
-    if (step === "welcome") {
-      void detectImports();
-    }
-  }, [step, detectImports]);
-
-  const handleApplyImport = async () => {
-    if (!detectedItems.length) {
-      navigateStep("select-workspace");
-      return;
-    }
-    setImporting(true);
-    setDetectError("");
-    try {
-      const response = await fetchWithTimeout(
-        new URL("/api/settings/import/apply", apiBase()),
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            detection_id: detectionId || undefined,
-            item_ids: detectedItems.map((item) => item.id),
-          }),
-        },
-        { timeoutMs: LONG_HTTP_TIMEOUT_MS },
-      );
-      if (!response.ok) {
-        throw new Error(await response.text() || response.statusText);
-      }
-      setImportedCount(detectedItems.length);
-      pushToast(
-        isEn
-          ? `Imported ${detectedItems.length} item(s) from external AI apps.`
-          : `已导入 ${detectedItems.length} 项外部智能体配置。`,
-        "success",
-      );
-      navigateStep("select-workspace");
-    } catch (reason) {
-      setDetectError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setImporting(false);
-    }
+  const toggleRoot = (root: string, checked: boolean) => {
+    setConsentError("");
+    setSelected((prev) => {
+      const key = rootKey(root);
+      const exists = prev.some((item) => rootKey(item) === key);
+      if (checked && !exists) return [...prev, root];
+      if (!checked && exists) return prev.filter((item) => rootKey(item) !== key);
+      return prev;
+    });
   };
 
-  const handlePickExistingFolder = async () => {
-    setPickingFolder(true);
+  const toggleAll = (checked: boolean) => {
+    setConsentError("");
+    setSelected(checked ? options.map((option) => option.root) : []);
+  };
+
+  // Codex "Use an existing folder" → pickRoot({ allowMultiple: false }).
+  const handleOpenFolder = async () => {
+    setMenuOpen(false);
+    setConsentError("");
+    if (pendingAction) return;
+    const consentText = formatMessage({ id: "onboarding.workspace.consentError", defaultMessage: "Could not add the selected folders" });
     try {
       const picked = isDesktop()
         ? (await pickWorkspaceDirectory()) ?? (await pickDirectory())
         : null;
-      if (picked) {
-        setSelectedFolder(picked);
-        if (isDesktop()) {
-          await trustWorkspace(picked).catch(() => null);
+      if (!picked) return;
+      let root = picked;
+      if (isDesktop()) {
+        const trusted = await trustWorkspace(picked).catch(() => null);
+        if (!trusted) {
+          setConsentError(consentText);
+          pushToast(consentText, "error", 4500);
+          return;
         }
-        useAppStore.getState().setWorkingDirectory(picked);
-        navigateStep("first-run");
+        root = trusted;
       }
-    } finally {
-      setPickingFolder(false);
+      const key = rootKey(root);
+      const existing = options.find((option) => (
+        rootKey(option.root) === key
+        || (option.project ? [option.project.path, ...(option.project.sourceFolders ?? [])].some((item) => rootKey(item) === key) : false)
+      ));
+      const resolvedRoot = existing?.root ?? root;
+      const hadNoRoots = options.length === 0;
+      if (!existing) {
+        setExtraRoots((prev) => (prev.some((item) => rootKey(item) === key) ? prev : [...prev, root]));
+      }
+      setSelected((prev) => (prev.some((item) => rootKey(item) === rootKey(resolvedRoot)) ? prev : [...prev, resolvedRoot]));
+      // Codex auto-continues when there were no existing project roots.
+      if (hadNoRoots) setAutoContinueRoot(resolvedRoot);
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : String(reason);
+      setConsentError(message || consentText);
+      pushToast(message || consentText, "error", 4500);
     }
   };
 
-  const handleStartFromScratch = async () => {
-    const cleanPath = selectedFolder.trim();
-    if (cleanPath) {
-      if (isDesktop()) {
-        await trustWorkspace(cleanPath).catch(() => null);
-      }
-      useAppStore.getState().setWorkingDirectory(cleanPath);
-    }
-    navigateStep("first-run");
-  };
-
-  const handleFinish = async () => {
-    setSavingAutonomy(true);
+  const handleContinue = async () => {
+    if (pendingAction || loading || selectedOptions.length === 0) return;
+    const consentText = formatMessage({ id: "onboarding.workspace.consentError", defaultMessage: "Could not add the selected folders" });
+    setConsentError("");
+    setPendingAction("continue");
     try {
-      await useAppStore.getState().setPermissionMode(autonomy);
-      if (isDesktop()) {
-        await setDesktopPreferences({ defaultPermissionMode: autonomy }).catch(() => {});
+      let targets: string[];
+      try {
+        const resolvedTargets: string[] = [];
+        for (const option of selectedOptions) {
+          let project = option.project;
+          if (!project) {
+            let root = option.root;
+            if (isDesktop()) {
+              const trusted = await trustWorkspace(root).catch(() => null);
+              if (!trusted) throw new Error(consentText);
+              root = trusted;
+            }
+            project = await saveProject({
+              name: workspaceDisplayName(root),
+              source_folders: [root],
+              appearance: null,
+            });
+          }
+          resolvedTargets.push(projectExecutionRoot(project));
+        }
+        targets = resolvedTargets;
+      } catch (reason) {
+        const raw = reason instanceof Error && reason.message ? reason.message : "";
+        setConsentError(consentText);
+        pushToast(raw && raw !== consentText ? `${consentText}: ${raw}` : consentText, "error", 4500);
+        return;
       }
-      pushToast(
-        isEn ? "Workspace onboarding complete." : "初始设置已完成，欢迎使用 MiniCode。",
-        "success",
-        2200,
-      );
-      if (onComplete) onComplete();
-      else closeStandaloneRoute();
+      const activated = await activateWorkspaceFolder(targets[0], "cowork");
+      if (!activated) {
+        setConsentError(consentText);
+        return;
+      }
+      finish();
     } finally {
-      setSavingAutonomy(false);
+      setPendingAction(null);
+    }
+  };
+  continueRef.current = handleContinue;
+
+  // Codex codex-app: when no project roots existed and the user picks one, continue automatically.
+  useEffect(() => {
+    if (!autoContinueRoot || loading || pendingAction) return;
+    if (!selectedByKey.has(rootKey(autoContinueRoot))) return;
+    setAutoContinueRoot(null);
+    void continueRef.current?.();
+  }, [autoContinueRoot, loading, pendingAction, selectedByKey]);
+
+  // Codex "Start from scratch" and "Skip": skipOnboarding({ initializeGitRepository: true }).
+  const handleCreateNewProject = async () => {
+    if (pendingAction) return;
+    setMenuOpen(false);
+    setSkipError("");
+    setConsentError("");
+    setPendingAction("skip");
+    try {
+      const name = uniqueProjectName(projects, "New project");
+      const project = await saveProject({ name, source_folders: [], appearance: null });
+      const root = projectExecutionRoot(project);
+      const activated = await activateWorkspaceFolder(root, "cowork");
+      if (!activated) throw new Error(t("无法打开工作区。"));
+      finish();
+    } catch (reason) {
+      setSkipError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setPendingAction(null);
     }
   };
 
-  const stepIndex = STEPS.indexOf(step);
+  const title = formatMessage({ id: "electron.onboarding.workspace.title", defaultMessage: "Select a project" });
+  const subtitle = formatMessage({
+    id: "electron.onboarding.workspace.subtitle",
+    defaultMessage: "ChatGPT will be able to edit files and run commands in selected folders",
+  });
+  const addProjectLabel = formatMessage({ id: "electron.onboarding.workspace.openFolder", defaultMessage: "Add project" });
+  const continueLabel = formatMessage({ id: "electron.onboarding.workspace.continue", defaultMessage: "Continue" });
+  const skipLabel = pendingAction === "skip"
+    ? formatMessage({ id: "electron.onboarding.workspace.skipping", defaultMessage: "Creating a new project…" })
+    : formatMessage({ id: "electron.onboarding.workspace.skip", defaultMessage: "Skip" });
+
+  const addProjectButton = (primary: boolean) => (
+    <div className="onboarding-add-menu" style={{ position: "relative", display: "flex", flex: 1 }}>
+      <button
+        type="button"
+        className={primary ? "settings-action-button onboarding-add-primary" : "settings-action-button"}
+        data-primary={primary ? "true" : undefined}
+        data-testid="onboarding-add-project"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        disabled={Boolean(pendingAction) || loading}
+        style={{ flex: 1, justifyContent: "center" }}
+        onClick={() => setMenuOpen((open) => !open)}
+      >
+        <Plus size={14} aria-hidden="true" />
+        {addProjectLabel}
+      </button>
+      {menuOpen && (
+        <div
+          className="onboarding-add-dropdown"
+          role="menu"
+          aria-label={addProjectLabel}
+          style={{
+            position: "absolute",
+            top: "calc(100% + 4px)",
+            left: 0,
+            right: 0,
+            zIndex: 20,
+            display: "grid",
+            gap: 2,
+            padding: 4,
+            border: "1px solid var(--border-subtle)",
+            borderRadius: 10,
+            background: "var(--surface-raised, var(--bg-secondary))",
+            boxShadow: "var(--shadow-lg)",
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              setMenuOpen(false);
+            }
+          }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="onboarding-start-from-scratch"
+            disabled={Boolean(pendingAction)}
+            style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 10px", border: 0, borderRadius: 6, background: "transparent", color: "var(--text-primary)", font: "inherit", fontSize: 13, textAlign: "left", cursor: "pointer" }}
+            onClick={() => { void handleCreateNewProject(); }}
+          >
+            {formatMessage({ id: "projectSetup.addProjectMenu.startFromScratch", defaultMessage: "Start from scratch" })}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="onboarding-use-existing-folder"
+            disabled={Boolean(pendingAction)}
+            style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 10px", border: 0, borderRadius: 6, background: "transparent", color: "var(--text-primary)", font: "inherit", fontSize: 13, textAlign: "left", cursor: "pointer" }}
+            onClick={() => { void handleOpenFolder(); }}
+          >
+            <FolderOpen size={13} aria-hidden="true" />
+            {formatMessage({ id: "projectSetup.addProjectMenu.useExistingFolder", defaultMessage: "Use an existing folder" })}
+          </button>
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div
       data-testid="onboarding-route-page"
-      data-onboarding-step={step}
+      data-onboarding-step={initialStep}
+      className="onboarding-route-page"
       style={{
         position: "fixed",
         inset: 0,
@@ -203,226 +348,147 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
       }}
     >
       <section
-        aria-label={isEn ? "MiniCode first-run onboarding" : "MiniCode 首次启动引导"}
+        aria-label={title}
+        className="onboarding-card"
         style={{
-          width: "min(620px, 100%)",
+          width: "min(560px, 100%)",
           borderRadius: 18,
           background: "var(--surface-elevated, var(--bg-secondary))",
           border: "1px solid var(--border-subtle)",
           padding: 24,
           display: "grid",
-          gap: 18,
+          gap: 16,
           boxShadow: "var(--shadow-lg)",
         }}
       >
-        <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Sparkles size={18} />
-            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              {isEn ? `Step ${stepIndex + 1} of ${STEPS.length}` : `第 ${stepIndex + 1} / ${STEPS.length} 步`}
-            </span>
-          </div>
-          <button
-            type="button"
-            className="settings-icon-button"
-            aria-label={isEn ? "Skip onboarding" : "跳过引导"}
-            onClick={() => (onComplete ? onComplete() : closeStandaloneRoute())}
-          >
-            <X size={16} />
-          </button>
+        <header style={{ display: "grid", gap: 6, textAlign: "center" }}>
+          <h1 style={{ margin: 0, fontSize: 20 }}>{title}</h1>
+          <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: 13 }}>{subtitle}</p>
         </header>
 
-        {step === "welcome" && (
-          <div data-testid="onboarding-step-welcome" style={{ display: "grid", gap: 14 }}>
-            <h1 style={{ margin: 0, fontSize: 22 }}>
-              {isEn ? "Welcome to MiniCode" : "欢迎使用 MiniCode"}
-            </h1>
-            <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: 13 }}>
-              {isEn
-                ? "Import existing projects, MCP tools, skills, and recent chats from other AI apps like Claude Code or Cursor."
-                : "可一键导入你在 Claude Code、Cursor 等其他 AI 工具中的项目、MCP、技能与近期对话。"}
-            </p>
-            <div className="settings-card" style={{ padding: 14, display: "grid", gap: 10 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <strong>
-                  {detecting
-                    ? (isEn ? "Scanning for compatible setups…" : "正在检测可导入的外部配置…")
-                    : detectedItems.length > 0
-                      ? (isEn ? `Found ${detectedItems.length} importable item(s)` : `检测到 ${detectedItems.length} 项可导入内容`)
-                      : (isEn ? "No external agent configs detected" : "暂未检测到外部智能体配置")}
-                </strong>
-                <button
-                  type="button"
-                  className="settings-action-button"
-                  disabled={detecting}
-                  onClick={() => void detectImports()}
-                >
-                  <RefreshCw size={13} /> {isEn ? "Re-scan" : "重新检测"}
-                </button>
+        {loading && options.length === 0 ? (
+          <div
+            className="onboarding-loading"
+            role="status"
+            data-testid="onboarding-loading"
+            style={{
+              display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
+              padding: "20px 12px", borderRadius: 12, border: "1px solid var(--border-subtle)",
+            }}
+          >
+            <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
+            <span>{formatMessage({ id: "electron.onboarding.workspace.loading", defaultMessage: "Loading projects…" })}</span>
+          </div>
+        ) : loadError && options.length === 0 ? (
+          <div className="onboarding-error" role="alert" data-testid="onboarding-load-error" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span>{loadError}</span>
+            <button type="button" className="settings-action-button" onClick={() => setLoadNonce((value) => value + 1)}>
+              {t("重试")}
+            </button>
+          </div>
+        ) : (
+          <div style={{ display: "grid", gap: 8 }}>
+            {options.length === 0 ? (
+              <p className="onboarding-empty" role="status" data-testid="onboarding-empty" style={{ margin: 0, textAlign: "center", color: "var(--text-secondary)", fontSize: 13 }}>
+                {formatMessage({ id: "electron.onboarding.workspace.empty", defaultMessage: "Add a project to continue." })}
+              </p>
+            ) : (
+              <div
+                className="onboarding-project-list"
+                role="group"
+                aria-label={formatMessage({ id: "electron.onboarding.workspace.listLabel", defaultMessage: "Available projects" })}
+                style={{ display: "grid", gap: 4, maxHeight: 260, overflow: "auto" }}
+              >
+                <label className="onboarding-select-all" style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px", fontSize: 13 }}>
+                  <input
+                    ref={selectAllRef}
+                    type="checkbox"
+                    checked={allSelected}
+                    disabled={loading || Boolean(pendingAction)}
+                    onChange={(event) => toggleAll(event.target.checked)}
+                  />
+                  <span>{formatMessage({ id: "electron.onboarding.workspace.selectAll", defaultMessage: "Select all" })}</span>
+                </label>
+                {options.map((option) => {
+                  const checked = selectedByKey.has(rootKey(option.root));
+                  return (
+                    <label
+                      key={option.root}
+                      className="onboarding-project-option"
+                      data-testid={`onboarding-project-option:${option.root}`}
+                      style={{
+                        display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 10,
+                        border: `1px solid ${checked ? "var(--accent-primary)" : "var(--border-subtle)"}`,
+                        background: checked ? "var(--surface-selected)" : "transparent",
+                        opacity: loading ? 0.5 : 1,
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={loading || Boolean(pendingAction)}
+                        onChange={(event) => toggleRoot(option.root, event.target.checked)}
+                      />
+                      <span style={{ display: "grid", minWidth: 0 }}>
+                        <span style={{ fontSize: 13, fontWeight: 500 }}>{option.label}</span>
+                        <span style={{ fontSize: 11, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {option.description}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
-              {detectError && <p role="alert" style={{ margin: 0, fontSize: 12, color: "var(--text-danger, var(--text-secondary))" }}>{detectError}</p>}
-              {detectedItems.slice(0, 6).map((item) => (
-                <div key={item.id} style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-                  <span>{item.title}</span>
-                  <span style={{ color: "var(--text-muted)" }}>{item.provider_id} · {item.item_type}</span>
-                </div>
-              ))}
-              {importedCount !== null && (
-                <div style={{ fontSize: 12, color: "var(--text-success, var(--text-primary))" }}>
-                  <Check size={13} /> {isEn ? `Imported ${importedCount} item(s).` : `已导入 ${importedCount} 项。`}
-                </div>
+            )}
+          </div>
+        )}
+
+        {options.length === 0 && !loading && !loadError ? (
+          <div style={{ display: "grid" }}>{addProjectButton(true)}</div>
+        ) : (
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div style={{ flex: 1, display: "flex" }}>{addProjectButton(false)}</div>
+            <button
+              type="button"
+              className="settings-action-button"
+              data-primary="true"
+              data-testid="onboarding-continue"
+              disabled={selectedCount === 0 || loading || Boolean(pendingAction)}
+              aria-busy={pendingAction === "continue" || undefined}
+              style={{ flex: 1, justifyContent: "center" }}
+              onClick={() => { void handleContinue(); }}
+            >
+              {pendingAction === "continue" && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
+              {continueLabel}
+            </button>
+          </div>
+        )}
+
+        {consentError && (
+          <p role="alert" data-testid="onboarding-consent-error" style={{ margin: 0, textAlign: "center", fontSize: 12, color: "var(--text-danger, var(--text-secondary))" }}>
+            {consentError}
+          </p>
+        )}
+
+        <div style={{ display: "grid", gap: 6, justifyItems: "center" }}>
+          <button
+            type="button"
+            className="settings-text-button"
+            data-testid="onboarding-skip"
+            disabled={Boolean(pendingAction)}
+            onClick={() => { void handleCreateNewProject(); }}
+          >
+            {skipLabel}
+          </button>
+          {skipError && (
+            <p role="alert" data-testid="onboarding-skip-error" style={{ margin: 0, textAlign: "center", fontSize: 12, color: "var(--text-danger, var(--text-secondary))" }}>
+              {formatMessage(
+                { id: "electron.onboarding.workspace.skip.error", defaultMessage: "Couldn't create a new project: {message}" },
+                { message: skipError },
               )}
-            </div>
-            <footer style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-              <button type="button" className="settings-text-button" onClick={() => navigateStep("select-workspace")}>
-                {isEn ? "Skip for now" : "暂时跳过"}
-              </button>
-              <button
-                type="button"
-                className="settings-action-button"
-                data-testid="onboarding-import-continue"
-                disabled={importing}
-                onClick={() => void handleApplyImport()}
-              >
-                {detectedItems.length > 0
-                  ? (importing ? (isEn ? "Importing…" : "正在导入…") : (isEn ? "Import & Continue" : "导入并继续"))
-                  : (isEn ? "Continue" : "继续")}
-                <ChevronRight size={14} />
-              </button>
-            </footer>
-          </div>
-        )}
-
-        {step === "select-workspace" && (
-          <div data-testid="onboarding-step-select-workspace" style={{ display: "grid", gap: 14 }}>
-            <h1 style={{ margin: 0, fontSize: 22 }}>
-              {isEn ? "Choose your workspace" : "选择你的工作区"}
-            </h1>
-            <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: 13 }}>
-              {isEn
-                ? "Pick an existing project folder or start from scratch with a clean workspace."
-                : "选择一个本地项目文件夹，或从零开始直接进入空白工作区。"}
             </p>
-            <div className="settings-card" style={{ padding: 14, display: "grid", gap: 10 }}>
-              <label style={{ display: "grid", gap: 6, fontSize: 12 }}>
-                <span>{isEn ? "Project folder path" : "本地项目路径"}</span>
-                <input
-                  type="text"
-                  aria-label={isEn ? "Project folder path" : "本地项目路径"}
-                  value={selectedFolder}
-                  placeholder={isEn ? "/path/to/your/project" : "/path/to/your/project"}
-                  onChange={(event) => setSelectedFolder(event.target.value)}
-                />
-              </label>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="settings-action-button"
-                  data-testid="onboarding-pick-folder"
-                  disabled={pickingFolder}
-                  onClick={() => void handlePickExistingFolder()}
-                >
-                  <FolderOpen size={14} /> {isEn ? "Use an existing folder" : "选择已有文件夹"}
-                </button>
-                <button
-                  type="button"
-                  className="settings-action-button"
-                  data-testid="onboarding-start-scratch"
-                  onClick={handleStartFromScratch}
-                >
-                  {isEn ? "Start from scratch" : "从零开始"}
-                </button>
-              </div>
-            </div>
-            <footer style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-              <button type="button" className="settings-text-button" onClick={() => navigateStep("welcome")}>
-                {isEn ? "Back" : "上一步"}
-              </button>
-              <button type="button" className="settings-action-button" onClick={handleStartFromScratch}>
-                {isEn ? "Continue" : "下一步"} <ChevronRight size={14} />
-              </button>
-            </footer>
-          </div>
-        )}
-
-        {step === "first-run" && (
-          <div data-testid="onboarding-step-first-run" style={{ display: "grid", gap: 14 }}>
-            <h1 style={{ margin: 0, fontSize: 22 }}>
-              {isEn ? "Set default agent autonomy" : "配置默认权限自主度"}
-            </h1>
-            <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: 13 }}>
-              {isEn
-                ? "Control how much approval MiniCode asks for before editing files or running shell commands."
-                : "决定 MiniCode 在修改代码或执行终端命令前的审批严格程度，可随时在设置中更改。"}
-            </p>
-            <div role="radiogroup" aria-label={isEn ? "Default agent autonomy" : "默认权限自主度"} className="settings-card" style={{ padding: 8, display: "grid", gap: 6 }}>
-              {([
-                {
-                  id: "plan",
-                  title: isEn ? "Plan only" : "仅规划（Plan）",
-                  desc: isEn ? "Read-only exploration and plan drafting before any write." : "只读分析并先起草方案，不执行写入。",
-                },
-                {
-                  id: "confirm",
-                  title: isEn ? "Ask before actions (Recommended)" : "执行前询问（推荐）",
-                  desc: isEn ? "Prompt for confirmation on edits and shell commands." : "编辑文件与运行命令前请求确认。",
-                },
-                {
-                  id: "auto",
-                  title: isEn ? "Auto-edit files" : "自动编辑文件",
-                  desc: isEn ? "Apply workspace edits automatically; ask for risky commands." : "自动应用文件修改，仅对高风险命令询问。",
-                },
-                {
-                  id: "bypass",
-                  title: isEn ? "Full access" : "完全自动授权",
-                  desc: isEn ? "Run tools without interruption in trusted workspaces." : "在受信任工作区中自动放行工具调用。",
-                },
-              ] as const).map((option) => {
-                const selected = autonomy === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    data-autonomy-option={option.id}
-                    onClick={() => setAutonomy(option.id)}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      textAlign: "left",
-                      padding: "10px 12px",
-                      borderRadius: 10,
-                      border: `1px solid ${selected ? "var(--accent-primary)" : "var(--border-subtle)"}`,
-                      background: selected ? "var(--surface-selected)" : "transparent",
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>{option.title}</div>
-                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{option.desc}</div>
-                    </div>
-                    {selected && <Check size={15} />}
-                  </button>
-                );
-              })}
-            </div>
-            <footer style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-              <button type="button" className="settings-text-button" onClick={() => navigateStep("select-workspace")}>
-                {isEn ? "Back" : "上一步"}
-              </button>
-              <button
-                type="button"
-                className="settings-action-button"
-                data-testid="onboarding-finish"
-                disabled={savingAutonomy}
-                onClick={() => void handleFinish()}
-              >
-                {isEn ? "Start using MiniCode" : "开始使用 MiniCode"}
-              </button>
-            </footer>
-          </div>
-        )}
+          )}
+        </div>
       </section>
     </div>
   );

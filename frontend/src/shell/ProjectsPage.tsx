@@ -12,6 +12,7 @@ import { setProjectPinned } from "../lib/project-pin";
 import { saveProject } from "../lib/project-registry";
 import { leaveProjectsToHome, visitNavigationRoot } from "../lib/page-navigation";
 import { useEscapeKey } from "../hooks/useFocusTrap";
+import { useStandaloneRouteStore } from "../lib/standalone-routes";
 import { pushToast } from "../overlays/ToastContainer";
 import type { ConversationMeta, RecentWorkspaceProjection } from "../stores/types";
 import "../styles/shared-controls.css";
@@ -208,7 +209,17 @@ export function ProjectsPage() {
           <p className="mc-projects-state" role="status">{t("没有匹配的项目或聊天")}</p>
         )}
         {listStateBranch === "empty" && (
-          <p className="mc-projects-state" role="status">{t("暂无项目")}</p>
+          <div className="mc-projects-state">
+            <p role="status">{t("暂无项目")}</p>
+            <button
+              type="button"
+              className="settings-action-button"
+              data-testid="projects-open-onboarding"
+              onClick={() => useStandaloneRouteStore.getState().openOnboarding("welcome")}
+            >
+              {formatMessage({ id: "electron.onboarding.workspace.title", defaultMessage: "Select a project" })}
+            </button>
+          </div>
         )}
         {projects.map(project => {
           const displayName = projectDisplayName(project);

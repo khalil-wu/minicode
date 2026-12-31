@@ -13,6 +13,7 @@
 .mc-projects-sort-icon { flex: none; transition: transform var(--transition-fast); }
 .mc-projects-sort-icon.is-descending { transform: rotate(180deg); }
 .mc-projects-state { margin: 0; padding: 40px 0; text-align: center; color: var(--text-muted); font-size: var(--text-sm); }
+.mc-projects-state p { margin: 0 0 12px; }
 .mc-projects-state.is-error { display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--state-danger); }
 .mc-projects-skeleton { min-width: 0; }
 .mc-projects-skeleton-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(4rem, 7.5rem) 8rem; column-gap: 16px; align-items: center; min-height: 70px; padding: 8px 0; border-bottom: 1px solid var(--border-subtle); }
