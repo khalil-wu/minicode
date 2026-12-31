@@ -68,7 +68,20 @@ def registry_with(*tools):
 
 
 @pytest.mark.asyncio
-async def test_source_freeform_grammar_declarations_and_runtime_metadata_reach_real_responses_requests(tmp_path):
+async def test_source_freeform_grammar_declarations_and_runtime_metadata_reach_real_responses_requests(tmp_path, monkeypatch):
+    from backend.agent import native_code_host
+
+    # Observe the actual execution frame without replacing the host, the tool or its validation.
+    encode = native_code_host.encode_frame
+    sent = []
+
+    def record(message):
+        request = message.get("request", {})
+        if request.get("method") == "session/execute":
+            sent.extend(request["request"]["enabled_tools"])
+        return encode(message)
+
+    monkeypatch.setattr(native_code_host, "encode_frame", record)
     tool = SourceEcho()
     code = "text(ALL_TOOLS.every(entry => Object.keys(entry).sort().join(',') === 'description,name')); text(await tools.source_probe({value:'call'}));"
     endpoint = ResponsesEndpoint([
@@ -87,6 +100,9 @@ async def test_source_freeform_grammar_declarations_and_runtime_metadata_reach_r
     assert "### `source_probe`\nSource probe instructions.\n\nexec tool declaration:" in native["description"]
     assert "source_probe(args: { value?: string; }): Promise<string>;" in native["description"]
     assert "Limits: 10 seconds" not in native["description"]
+    probe = next(entry for entry in sent if entry["name"] == "source_probe")
+    assert "source_probe(args: { value?: string; }): Promise<string>;" in probe["description"]
+    assert all(entry.get("input_schema") is None and entry.get("output_schema") is None for entry in sent)
     output = next(item for item in endpoint.requests[1]["input"] if item.get("type") == "custom_tool_call_output"
         and item["call_id"] == "source-parent")["output"]
     texts = [item["text"] for item in output if item["type"] == "input_text"]
