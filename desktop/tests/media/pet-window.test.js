@@ -64,9 +64,23 @@ test("the Mini attention card opens the exact actual task and treats its title a
   const card = h.dom.window.document.querySelector(".notice");
   assert.equal(card.querySelector("img"), null);
   assert.equal(card.querySelector(".notice-title").textContent, "<img src=x> Actual approval");
-  assert.equal(card.querySelector(".notice-review").textContent, "Review");
+  assert.equal(card.querySelector(".notice-review"), null);
+  assert.equal(card.querySelector(".notice-status").textContent, "Needs input");
+  assert.equal(card.querySelector(".notice-open").getAttribute("aria-label"), "Open notification");
+  assert.equal(card.querySelector(".notice-dismiss").getAttribute("aria-label"), "Dismiss <img src=x> Actual approval");
   card.querySelector(".notice-open").click(); await h.flush();
   const open = h.actions.find(item => item.action === "open-task"); assert.equal(open.payload.id, "real-approval");
+});
+
+test("Mini notification and follow-up copy follow Codex avatarOverlay.* messages in zh-CN", async t => {
+  const h = await renderer(t, [{ id: "zh-task", title: "Actual task", status: "waiting", followUpAllowed: true }], { locale: "zh-CN" });
+  const card = h.dom.window.document.querySelector(".notice");
+  assert.equal(card.querySelector(".notice-status").textContent, "需要输入");
+  assert.equal(card.querySelector(".notice-open").getAttribute("aria-label"), "打开通知");
+  assert.equal(card.querySelector(".notice-dismiss").getAttribute("aria-label"), "关闭“Actual task”");
+  const input = card.querySelector(".notice-followup textarea");
+  assert.equal(input.getAttribute("placeholder"), "继续跟进");
+  assert.equal(input.getAttribute("aria-label"), "继续跟进 Actual task");
 });
 
 test("clicking the pet opens the main composer while a real drag does not", async t => {

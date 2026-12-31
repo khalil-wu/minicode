@@ -157,9 +157,9 @@ test("Wake, Tuck, visibility, size and the two context actions consume one nativ
   assert.equal((await h.manager.toggleMini()).miniOpen, true);
   assert.equal(h.windows.length, 1);
   h.handles.get("minicode:pets:mini-action")({ sender: window.webContents }, "context-menu");
-  assert.deepEqual(Array.from(h.menu, item => item.label), ["Settings", "Close Mini"]);
+  assert.deepEqual(Array.from(h.menu, item => item.label), ["Settings", "Hide Mini", "Close Mini"]);
   h.menu[0].click(); assert.equal(h.settingsOwners[0], h.main);
-  h.menu[1].click(); assert.equal(h.manager.getState().miniOpen, false); assert.equal(window.destroyed, false);
+  h.menu[2].click(); assert.equal(h.manager.getState().miniOpen, false); assert.equal(window.destroyed, false);
   await h.manager.toggleMini();
   await h.manager.update({ petVisible: false });
   assert.equal(h.manager.getState().miniOpen, false); assert.equal(h.manager.getState().petVisible, false);
@@ -248,8 +248,8 @@ test("the native notification Mute chat entry persists only Mini suppression and
   h.manager.publishActivity(active, "task-owner"); await h.manager.toggleMini();
   const event = { sender: h.windows[0].webContents };
   h.handles.get("minicode:pets:mini-action")(event, "task-context-menu", { taskId: "actual" });
-  assert.deepEqual(Array.from(h.menu, item => item.label), ["Mute chat"]);
-  h.menu[0].click();
+  assert.deepEqual(Array.from(h.menu, item => item.label), ["Reply to Actual task", "Mute chat", "Dismiss Actual task"]);
+  h.menu[1].click();
   assert.deepEqual(Array.from(h.manager.getState().mutedConversationIds), ["actual"]);
   assert.equal(h.manager.getState().activity.tasks.length, 0);
   assert.equal(h.manager.getState().activity.running, true);
@@ -270,13 +270,43 @@ test("a failed Mini mute keeps the task and exposes the real persistence error",
   h.manager.publishActivity({ running: true, waiting: false, failed: false, review: false, tasks: [{ id: "actual", title: "Actual task", status: "running" }] }, "owner");
   await h.manager.toggleMini();
   h.handles.get("minicode:pets:mini-action")({ sender: h.windows[0].webContents }, "task-context-menu", { taskId: "actual" });
+  assert.deepEqual(Array.from(h.menu, item => item.label), ["Reply to Actual task", "Mute chat", "Dismiss Actual task"]);
   t.mock.method(fs, "writeFileSync", () => { throw new Error("Actual preference disk failure"); });
-  h.menu[0].click();
+  h.menu[1].click();
   assert.equal(h.manager.getState().activity.tasks.length, 1);
   assert.deepEqual(Array.from(h.manager.getState().mutedConversationIds), []);
   const [channel, message] = h.windows[0].webContents.sent.at(-1);
   assert.equal(channel, "minicode:pets:mini-error");
   assert.match(message, /Actual preference disk failure/);
+});
+
+test("Mini notification menu exposes reply, stop, mute toggle and dismiss, and the pet menu unmutes muted chats", async t => {
+  const h = harness(t); await h.manager.initialize();
+  const stopAction = { id: JSON.stringify({ type: "interrupt", conversation_id: "actual" }), label: "Stop" };
+  h.manager.publishActivity({ running: true, waiting: false, failed: false, review: false,
+    tasks: [{ id: "actual", title: "Actual task", status: "running", turnKey: "turn-1", actions: [stopAction] }] }, "owner");
+  await h.manager.toggleMini();
+  const window = h.windows[0];
+  const event = { sender: window.webContents };
+  h.handles.get("minicode:pets:mini-action")(event, "task-context-menu", { taskId: "actual" });
+  assert.deepEqual(Array.from(h.menu, item => item.label), ["Reply to Actual task", "Stop Actual task", "Mute chat", "Dismiss Actual task"]);
+  h.menu[0].click();
+  assert.equal(window.focusable, true); assert.equal(window.focused, true);
+  assert.deepEqual(window.webContents.sent.find(([channel]) => channel === "minicode:pets:mini-focus-followup"), ["minicode:pets:mini-focus-followup", "actual"]);
+  h.menu[1].click(); await Promise.resolve();
+  assert.deepEqual(h.taskActions, [{ owner: "owner", taskId: "actual", actionId: stopAction.id }]);
+  h.menu[2].click();
+  assert.deepEqual(Array.from(h.manager.getState().mutedConversationIds), ["actual"]);
+  assert.equal(h.manager.getState().activity.tasks.length, 0);
+  h.handles.get("minicode:pets:mini-action")(event, "context-menu");
+  assert.deepEqual(Array.from(h.menu, item => item.label), ["Settings", "Hide Mini", "Close Mini", "Unmute chat"]);
+  h.menu[3].click();
+  assert.deepEqual(Array.from(h.manager.getState().mutedConversationIds), []);
+  assert.equal(h.manager.getState().activity.tasks[0].title, "Actual task");
+  h.handles.get("minicode:pets:mini-action")(event, "task-context-menu", { taskId: "actual" });
+  assert.deepEqual(Array.from(h.menu, item => item.label), ["Reply to Actual task", "Stop Actual task", "Mute chat", "Dismiss Actual task"]);
+  h.menu[3].click();
+  assert.equal(h.manager.getState().activity.tasks.length, 0);
 });
 
 test("dismiss targets one turn and source expiration removes only the attention card", async t => {

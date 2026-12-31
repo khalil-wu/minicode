@@ -25,6 +25,55 @@ const pendingTasks = new Set();
 const actionErrors = new Map();
 const followupDrafts = new Map();
 const followupErrors = new Map();
+// Codex 49173 avatarOverlay.* / petOverlay.* source messages for the Mini overlay.
+const PET_COPY = {
+  zh: {
+    "avatarOverlay.statusRunning": "正在运行",
+    "avatarOverlay.statusWaiting": "需要输入",
+    "avatarOverlay.statusReview": "就绪",
+    "avatarOverlay.statusFailed": "已拦截",
+    "avatarOverlay.statusInfo": "信息",
+    "avatarOverlay.openNotification": "打开通知",
+    "avatarOverlay.dismissNotification": "关闭“{title}”",
+    "avatarOverlay.notificationList": "动态通知",
+    "avatarOverlay.notificationFollowUpInput": "继续跟进 {title}",
+    "avatarOverlay.notificationFollowUpPlaceholder": "继续跟进",
+    "avatarOverlay.notificationFollowUpError": "无法发送回复",
+    "petOverlay.hideMini": "隐藏迷你界面",
+    "petOverlay.closeMini": "关闭 Mini",
+    "petOverlay.settings": "设置",
+  },
+  en: {
+    "avatarOverlay.statusRunning": "Running",
+    "avatarOverlay.statusWaiting": "Needs input",
+    "avatarOverlay.statusReview": "Ready",
+    "avatarOverlay.statusFailed": "Blocked",
+    "avatarOverlay.statusInfo": "Info",
+    "avatarOverlay.openNotification": "Open notification",
+    "avatarOverlay.dismissNotification": "Dismiss {title}",
+    "avatarOverlay.notificationList": "Activity notifications",
+    "avatarOverlay.notificationFollowUpInput": "Follow up on {title}",
+    "avatarOverlay.notificationFollowUpPlaceholder": "Follow up",
+    "avatarOverlay.notificationFollowUpError": "Unable to send reply",
+    "petOverlay.hideMini": "Hide Mini",
+    "petOverlay.closeMini": "Close Mini",
+    "petOverlay.settings": "Settings",
+  },
+};
+const STATUS_COPY_KEYS = {
+  running: "avatarOverlay.statusRunning",
+  waiting: "avatarOverlay.statusWaiting",
+  failed: "avatarOverlay.statusFailed",
+  review: "avatarOverlay.statusReview",
+};
+function copyFor(locale) {
+  return /^zh/i.test(String(locale || "")) ? PET_COPY.zh : PET_COPY.en;
+}
+function formatCopy(key, values = {}) {
+  const table = state && state.copy && typeof state.copy[key] === "string" ? state.copy : copyFor(state && state.locale);
+  const template = table[key] ?? PET_COPY.en[key] ?? key;
+  return template.replace(/\{(\w+)\}/g, (_, name) => values[name] === undefined ? "" : String(values[name]));
+}
 const showError = reason => { spriteFailed = false; error.textContent = String(reason); error.hidden = false; };
 const showSpriteError = reason => { showError(reason); spriteFailed = true; sprite.hidden = true; };
 const act = (action, payload) => { void window.miniPet.act(action, payload).catch(showError); };
@@ -47,17 +96,15 @@ function renderActivity() {
   const chinese = /^zh/i.test(state.locale);
   activity.hidden = state.activity.tasks.length === 0;
   activity.style.maxHeight = `${state.layout.noticeHeight}px`;
-  const labels = chinese ? { running: "运行中", waiting: "需要输入", failed: "受阻", review: "已就绪" } : { running: "Running", waiting: "Needs input", failed: "Blocked", review: "Ready" };
   activity.replaceChildren(...state.activity.tasks.map(task => {
     const card = document.createElement("div"); card.className = "notice"; card.setAttribute("role", "group"); card.setAttribute("aria-label", task.title);
-    const open = document.createElement("button"); open.type = "button"; open.className = "notice-open"; open.setAttribute("aria-label", `${chinese ? "打开通知" : "Open notification"}: ${task.title}`);
+    const open = document.createElement("button"); open.type = "button"; open.className = "notice-open"; open.setAttribute("aria-label", formatCopy("avatarOverlay.openNotification"));
     const copy = document.createElement("span"); copy.className = "notice-copy";
     const title = document.createElement("span"); title.className = "notice-title"; title.textContent = task.title;
-    const status = document.createElement("span"); status.className = "notice-status"; status.textContent = labels[task.status]; copy.append(title, status); open.append(copy);
-    if (!task.actions?.length && task.status !== "running") { const review = document.createElement("span"); review.className = "notice-review"; review.textContent = chinese ? "审阅" : "Review"; open.append(review); }
+    const status = document.createElement("span"); status.className = "notice-status"; status.textContent = formatCopy(STATUS_COPY_KEYS[task.status] || "avatarOverlay.statusInfo"); copy.append(title, status); open.append(copy);
     open.addEventListener("click", () => act("open-task", { id: task.id }));
     const dismiss = document.createElement("button"); dismiss.type = "button"; dismiss.className = "notice-dismiss"; dismiss.textContent = "×";
-    dismiss.setAttribute("aria-label", `${chinese ? "关闭通知" : "Dismiss notification"}: ${task.title}`);
+    dismiss.setAttribute("aria-label", formatCopy("avatarOverlay.dismissNotification", { title: task.title }));
     dismiss.addEventListener("click", () => act("dismiss-task", { taskId: task.id, turnKey: task.turnKey }));
     const heading = document.createElement("div"); heading.className = "notice-heading"; heading.append(open, dismiss); card.append(heading);
     card.addEventListener("contextmenu", event => { event.preventDefault(); event.stopPropagation(); act("task-context-menu", { taskId: task.id }); });
@@ -75,7 +122,9 @@ function renderActivity() {
     if (task.followUpAllowed) {
       const form = document.createElement("form"); form.className = "notice-followup";
       const input = document.createElement("textarea"); input.rows = 1; input.dataset.taskId = task.id;
-      input.placeholder = chinese ? "跟进…" : "Follow up…"; input.setAttribute("aria-label", input.placeholder); input.value = followupDrafts.get(task.id) || "";
+      input.placeholder = formatCopy("avatarOverlay.notificationFollowUpPlaceholder");
+      input.setAttribute("aria-label", formatCopy("avatarOverlay.notificationFollowUpInput", { title: task.title }));
+      input.value = followupDrafts.get(task.id) || "";
       input.addEventListener("input", () => followupDrafts.set(task.id, input.value));
       input.addEventListener("compositionstart", () => { composingTask = task.id; });
       input.addEventListener("compositionend", () => { followupDrafts.set(task.id, input.value); composingTask = null; renderActivity(); });
@@ -97,7 +146,7 @@ function renderActivity() {
         finally { pendingTasks.delete(task.id); renderActivity(); }
       });
       card.append(form);
-      if (followupErrors.has(task.id)) { const message = document.createElement("p"); message.className = "notice-error"; message.setAttribute("role", "alert"); message.textContent = followupErrors.get(task.id); card.append(message); }
+      if (followupErrors.has(task.id)) { const message = document.createElement("p"); message.className = "notice-error"; message.setAttribute("role", "alert"); message.textContent = formatCopy("avatarOverlay.notificationFollowUpError"); message.title = followupErrors.get(task.id); card.append(message); }
     }
     return card;
   }));
@@ -217,6 +266,7 @@ async function apply(next) {
   renderActivity();
   // SKL-08: Keep the Mini capsule control bar (open button, notification count badge,
   // and `···` menu) visible alongside the selected pet whenever Mini is open and visible.
+  activity.setAttribute("aria-label", formatCopy("avatarOverlay.notificationList"));
   miniBar.hidden = !state.petVisible || !state.miniOpen;
   miniCount.hidden = state.activity.tasks.length === 0;
   miniCount.textContent = String(state.activity.tasks.length);
@@ -300,6 +350,10 @@ document.addEventListener("keydown", event => {
     event.preventDefault();
     act("dismiss-on-demand");
   }
+});
+window.miniPet.onFocusFollowup?.(taskId => {
+  const input = [...activity.querySelectorAll("textarea")].find(item => item.dataset.taskId === taskId);
+  if (input) input.focus();
 });
 window.miniPet.onState(next => { void apply(next).catch(showError); });
 window.miniPet.onError(showError);

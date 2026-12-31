@@ -120,7 +120,7 @@ it("complex forms, authentication, multiple questions and teammate plans remain 
 });
 
 it("Mini permissions offer the observed turn-only allow and deny and patch Review never sends rejection", async () => {
-  expect(t("Mini 拒绝")).toBe("Deny");
+  expect(t("审核")).toBe("Review");
   expect(t("拒绝")).toBe("Deny");
   useAppStore.setState({ pendingApproval: { requestId: "permission", conversationId: "chat", turnId: "actual-turn", toolName: "request_permissions", args: {},
     permissionRequest: { permissions: { network: { enabled: true } } } } });

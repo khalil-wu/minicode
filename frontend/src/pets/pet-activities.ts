@@ -55,7 +55,7 @@ export const petActivityInputsEqual = (left: PetActivityInputs, right: PetActivi
     return false;
   });
 function reviewInMain(request: PendingApproval | PendingAskUser | PendingDiffReview, t: Translate): Action {
-  return { id: JSON.stringify([request.requestId, request.conversationId, request.turnId, request.messageId, "open"]), label: t("审阅"), openInMainWindow: true,
+  return { id: JSON.stringify([request.requestId, request.conversationId, request.turnId, request.messageId, "open"]), label: t("审核"), openInMainWindow: true,
     submit: async () => { throw new Error("This request must be reviewed in its original task window."); } };
 }
 
@@ -83,11 +83,11 @@ export function petTaskActions(state: AppStore, conversationId: string, t: Trans
     if (approval.mcpApproval) return [reviewInMain(approval, t)];
     if (approval.permissionRequest) {
       add(approval.requestId, "turn", t("允许一次"), buildPermissionsResponseCommand(approval.requestId, approval.permissionRequest.permissions, "turn", owner(approval)), accepted);
-      add(approval.requestId, "deny", t("Mini 拒绝"), buildPermissionsResponseCommand(approval.requestId, {}, "turn", owner(approval)), accepted);
+      add(approval.requestId, "deny", t("拒绝"), buildPermissionsResponseCommand(approval.requestId, {}, "turn", owner(approval)), accepted);
     } else if (approval.networkApprovalContext && approval.availableDecisions) {
       for (const decision of approval.availableDecisions) {
         if (decision !== "approved" && decision !== "abort") continue;
-        const label = t(decision === "approved" ? "允许一次" : "Mini 拒绝");
+        const label = t(decision === "approved" ? "允许一次" : "拒绝");
         add(approval.requestId, JSON.stringify(decision), label, buildNetworkApprovalResponseCommand(approval.requestId, decision,
           { requestDigest: approval.requestDigest, owner: owner(approval) }), accepted);
       }
@@ -95,12 +95,12 @@ export function petTaskActions(state: AppStore, conversationId: string, t: Trans
       const options = { requestDigest: approval.requestDigest, owner: owner(approval) };
       if (approval.availableDecisions) {
         for (const decision of approval.availableDecisions) {
-          if (decision === "approved" || decision === "abort") add(approval.requestId, decision, t(decision === "approved" ? "允许一次" : "Mini 拒绝"),
+          if (decision === "approved" || decision === "abort") add(approval.requestId, decision, t(decision === "approved" ? "允许一次" : "拒绝"),
             buildApprovalResponseCommand(approval.requestId, decision === "approved" ? "approve" : "reject", { ...options, sourceCommandDecision: decision }), accepted);
         }
       } else {
         add(approval.requestId, "allow", t("允许一次"), buildApprovalResponseCommand(approval.requestId, "approve", options), accepted);
-        add(approval.requestId, "deny", t("Mini 拒绝"), buildApprovalResponseCommand(approval.requestId, "reject", options), accepted);
+        add(approval.requestId, "deny", t("拒绝"), buildApprovalResponseCommand(approval.requestId, "reject", options), accepted);
       }
     }
   } else if (diff) {
