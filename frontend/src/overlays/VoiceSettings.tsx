@@ -8,7 +8,7 @@ import { buildVoiceLanguageOptions, createVoiceLanguageMatcher, normalizeVoiceLa
 import { SelectMenu } from "../components/SelectMenu";
 import { ContextMenu } from "../components/ContextMenu";
 import { desktop, isDesktop, type DictationHotkeyState, type DictationSetupState } from "../desktop/runtime";
-import { shortcutFromEvent } from "../lib/keyboard-shortcuts";
+import { bindingFromElectronAccelerator, formatShortcutForDisplay, shortcutFromEvent, toElectronAccelerator } from "../lib/keyboard-shortcuts";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { isMacDesktop } from "../desktop/platform";
 import { fetchVoiceService, fetchDictationRecordingAudio, listDictationRecordings, deleteDictationRecording, downloadDictationRecording, transcribeDictationRecording, type DictationRecording } from "../protocol/voice";
@@ -44,6 +44,57 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
   const [savingScreenContext, setSavingScreenContext] = useState(false);
   const realtime = useAppStore((state) => state.runtimeCapabilities?.realtime);
   const voiceAvailable = realtime?.enabled && realtime.configured;
+  const realtimeHotkeyErrorGeneric = formatMessage({
+    id: "settings.general.realtimeVoiceHotkey.errorGeneric",
+    defaultMessage: "Failed to update voice chat hotkey",
+  });
+  const desktopRealtimeHotkey = desktopPrefs ? (desktopPrefs.realtimeVoiceHotkey ?? null) : null;
+  const realtimeHotkeyBinding = desktopPrefs
+    ? bindingFromElectronAccelerator(desktopRealtimeHotkey)
+    : settings.voiceRealtimeHotkey;
+  useEffect(() => {
+    if (!effectiveActive || !voiceAvailable) return undefined;
+    const api = desktop()?.realtimeVoice;
+    if (!api?.getHotkeyState) return undefined;
+    let cancelled = false;
+    void api.getHotkeyState().then((state) => {
+      if (cancelled) return;
+      setRealtimeHotkeyError(state?.accelerator && (!state.registered || state.error) ? realtimeHotkeyErrorGeneric : "");
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [effectiveActive, voiceAvailable, realtimeHotkeyErrorGeneric, desktopRealtimeHotkey]);
+  const saveRealtimeHotkey = useCallback(async (combo: string) => {
+    const next = combo.trim();
+    setRealtimeHotkeyError("");
+    const api = desktop()?.realtimeVoice;
+    if (api?.setHotkey) {
+      let accelerator: string | null = null;
+      if (next) {
+        accelerator = toElectronAccelerator(next);
+        if (!accelerator) {
+          setRealtimeHotkeyError(realtimeHotkeyErrorGeneric);
+          pushToast(realtimeHotkeyErrorGeneric, "error");
+          return;
+        }
+      }
+      setSavingRealtimeHotkey(true);
+      try {
+        const state = await api.setHotkey({ accelerator });
+        if (accelerator && (!state?.registered || state.error)) throw new Error(state?.error || "registration failed");
+        setWorkbenchPreferences({ voiceRealtimeHotkey: next });
+      } catch {
+        setRealtimeHotkeyError(realtimeHotkeyErrorGeneric);
+        pushToast(realtimeHotkeyErrorGeneric, "error");
+      } finally {
+        setSavingRealtimeHotkey(false);
+      }
+      return;
+    }
+    if (!setWorkbenchPreferences({ voiceRealtimeHotkey: next })) {
+      setRealtimeHotkeyError(realtimeHotkeyErrorGeneric);
+      pushToast(realtimeHotkeyErrorGeneric, "error");
+    }
+  }, [realtimeHotkeyErrorGeneric, setWorkbenchPreferences]);
   const update = (patch: Partial<DictationPreferences>) => {
     void saveDictationPreferences(patch).catch(reason => {
       if (!(reason instanceof DictationPreferencesPersistError && reason.alreadyNotified)) {
@@ -72,6 +123,8 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     }
   });
   const [capturingRealtimeHotkey, setCapturingRealtimeHotkey] = useState(false);
+  const [realtimeHotkeyError, setRealtimeHotkeyError] = useState("");
+  const [savingRealtimeHotkey, setSavingRealtimeHotkey] = useState(false);
   const [deviceError, setDeviceError] = useState("");
   const [devicesLoading, setDevicesLoading] = useState(true);
   const [devicesLoaded, setDevicesLoaded] = useState(false);
@@ -438,17 +491,30 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
         {voiceAvailable && <div className="settings-row" data-voice-realtime-hotkey="true">
           <div className="settings-row-copy">
             <div className="settings-row-title">{formatMessage({ id: "settings.general.realtimeVoiceHotkey.label" })}</div>
-            <div className="settings-row-description">{tr("设置启动或切换实时语音聊天的快捷键。")}</div>
+            <div className="settings-row-description">{formatMessage({ id: "settings.general.realtimeVoiceHotkey.description" })}</div>
+            {realtimeHotkeyError && (
+              <div
+                className="settings-row-description"
+                role="alert"
+                data-testid="voice-realtime-hotkey-error"
+                style={{ color: "var(--color-text-danger)" }}
+              >
+                {realtimeHotkeyError}
+              </div>
+            )}
           </div>
           <div className="settings-row-control" style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <input
               type="text"
               readOnly
               data-testid="voice-realtime-hotkey-input"
-              aria-label={formatMessage({ id: "settings.general.realtimeVoiceHotkey.label" })}
+              aria-label={formatMessage({ id: "settings.general.realtimeVoiceHotkey.captureAriaLabel" })}
+              aria-invalid={realtimeHotkeyError ? "true" : undefined}
               className="voice-shortcut-capture-input"
-              value={capturingRealtimeHotkey ? tr("按下快捷键") : (settings.voiceRealtimeHotkey || tr("未分配"))}
-              disabled={!active}
+              value={capturingRealtimeHotkey
+                ? tr("按下快捷键")
+                : (realtimeHotkeyBinding ? formatShortcutForDisplay(realtimeHotkeyBinding) : formatMessage({ id: "settings.general.realtimeVoiceHotkey.off", defaultMessage: "Off" }))}
+              disabled={!active || savingRealtimeHotkey}
               onFocus={() => setCapturingRealtimeHotkey(true)}
               onBlur={() => setCapturingRealtimeHotkey(false)}
               onKeyDown={(event) => {
@@ -461,25 +527,25 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
                   return;
                 }
                 if ((event.key === "Backspace" || event.key === "Delete") && !event.ctrlKey && !event.metaKey && !event.altKey) {
-                  setWorkbenchPreferences({ voiceRealtimeHotkey: "" });
+                  void saveRealtimeHotkey("");
                   setCapturingRealtimeHotkey(false);
                   return;
                 }
                 const combo = shortcutFromEvent(event.nativeEvent);
                 if (combo) {
-                  setWorkbenchPreferences({ voiceRealtimeHotkey: combo });
+                  void saveRealtimeHotkey(combo);
                   setCapturingRealtimeHotkey(false);
                 }
               }}
             />
-            {settings.voiceRealtimeHotkey && (
+            {realtimeHotkeyBinding && (
               <button
                 type="button"
                 className="settings-icon-button"
                 data-testid="voice-realtime-hotkey-clear"
                 aria-label={tr("清除快捷键")}
-                disabled={!active}
-                onClick={() => setWorkbenchPreferences({ voiceRealtimeHotkey: "" })}
+                disabled={!active || savingRealtimeHotkey}
+                onClick={() => void saveRealtimeHotkey("")}
               >
                 <SettingsHotkeySourceIcon icon="trash" />
               </button>

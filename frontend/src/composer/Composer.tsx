@@ -36,6 +36,7 @@ import { captureSteerTurnId } from "../lib/steer-command";
 import type { AppStore, ChatMessage, ComposerQuote, FollowUpBehavior, MessageAttachmentRef } from "../stores/types";
 import { ContextChipRegion } from "./ActionChipRegion";
 import { AttachmentStrip } from "./AttachmentStrip";
+import { ComposerTip } from "./ComposerTip";
 import { ComposerTextarea } from "./ComposerTextarea";
 import { appendComposerTokenAnchor, composerTokenAtSelection, type ComposerSelection } from "./input-selection";
 import { FooterRow } from "./FooterRow";
@@ -3131,6 +3132,24 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     uploadComposerFiles(files);
   };
 
+  const handleComposerTipPrefill = useCallback((text: string) => {
+    if (!text) return;
+    const current = useAppStore.getState().draft;
+    const needsSeparator = current.length > 0 && !/\s$/.test(current);
+    const next = `${current}${needsSeparator ? " " : ""}${text}`;
+    setDraft(next);
+    const cursor = next.length;
+    inputSelectionRef.current = { start: cursor, end: cursor };
+    setSelectionRequest({ start: cursor, end: cursor });
+    queueMicrotask(() => {
+      const input = Array.from(document.querySelectorAll<HTMLElement>("[data-composer-input]"))
+        .find((node) => !node.closest("[hidden], [inert], [aria-hidden='true']"));
+      input?.focus({ preventScroll: true });
+    });
+  }, [setDraft]);
+
+  const showComposerTip = !minimal && !hasPendingApproval && !planImplementation && !effectiveToolSuggestion && !audioRecordingState.active;
+
   return (
     <>
       {persistentTurn ? (
@@ -3138,6 +3157,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           {!hasPendingApproval && <TurnPlanProgress wide={wideMode} />}
         </PersistentTurnProgress>
       ) : !minimal && <TurnPlanProgress wide={wideMode} />}
+      {showComposerTip && <ComposerTip wideMode={wideMode} onPrefill={handleComposerTipPrefill} />}
       {!minimal && Boolean(
         subagents.length > 0
         || showWorktreeSuggestionBanner

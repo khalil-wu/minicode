@@ -296,6 +296,13 @@ const runtimeConfig = {
       endCall: () => ipcRenderer.invoke("minicode:realtimeVoice:controlActive", { type: "stop" }),
       setDictationActive: active => ipcRenderer.invoke("minicode:realtimeVoice:setDictationActive", Boolean(active)),
       getState: () => ipcRenderer.invoke("minicode:realtimeVoice:getState"),
+      setHotkey: payload => ipcRenderer.invoke("minicode:realtimeVoice:setHotkey", payload),
+      getHotkeyState: () => ipcRenderer.invoke("minicode:realtimeVoice:getHotkeyState"),
+      onHotkey: callback => {
+        const listener = (_event, value) => callback(value);
+        ipcRenderer.on("minicode:realtimeVoice:hotkey", listener);
+        return () => ipcRenderer.removeListener("minicode:realtimeVoice:hotkey", listener);
+      },
       onRequest: callback => {
         const listener = (_event, value) => callback(value);
         ipcRenderer.on("minicode:realtimeVoice:request", listener);

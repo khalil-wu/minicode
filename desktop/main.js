@@ -74,6 +74,7 @@ const { createDictationSetupWindow } = require("./dictation-setup-window");
 const { createAppshots, createWindowsAppshotBridge, createRegionScreenshotController } = require("./appshots");
 const { createCuaPipWindowController } = require("./cua-pip-window");
 const { createMiniQuickChat } = require("./mini-quick-chat");
+const { RealtimeVoiceHotkey } = require("./realtime-voice-hotkey");
 const { createPopoutWindow } = require("./popout-window");
 const { createTaskPresence } = require("./task-presence");
 const { createDockIcon } = require("./dock-icon");
@@ -826,6 +827,13 @@ const realtimeVoiceManager = new RealtimeVoiceManager({
       });
     }
   },
+});
+
+const realtimeVoiceHotkey = new RealtimeVoiceHotkey({
+  globalShortcut,
+  getMainWindows: windowManager.getMainWindows,
+  getFocusedMainWindow: windowManager.getFocusedMainWindow,
+  logger: appendDesktopLog,
 });
 
 async function releaseLocalEditorWindow(record, runtime) {
@@ -2575,6 +2583,7 @@ ipcHandlers.init({
   getAuxiliaryWindowForSender: windowManager.getAuxiliaryWindowForSender,
   getPreferenceWindows: () => [...windowManager.getMainWindows(), ...windowManager.getAuxiliaryWindows()],
   realtimeVoiceManager,
+  realtimeVoiceHotkey,
   dictationHotkeys,
   dictationSetup,
   getBackendRuntimeConfig,
@@ -2952,6 +2961,7 @@ async function drainDesktopResources() {
     taskPresence.dispose();
     if (typeof dictationSetup !== "undefined" && dictationSetup?.dispose) dictationSetup.dispose();
     await dictationHotkeys.dispose();
+    realtimeVoiceHotkey.dispose();
     await miniQuickChat.dispose();
     await appshots.dispose();
     generalMaintenance?.dispose();
@@ -3364,6 +3374,8 @@ app.whenReady().then(async () => {
     await traceController.maybeStartPendingStartupTrace(process.argv);
     void miniQuickChat.registerGlobalHotkeyAsync(desktopPreferences.getPreferences().miniQuickChatHotkey)
       .catch(error => appendDesktopLog(`[mini-quick-chat] async hotkey registration failed: ${error?.message || error}`));
+    void realtimeVoiceHotkey.registerGlobalHotkeyAsync(desktopPreferences.getPreferences().realtimeVoiceHotkey || null)
+      .catch(error => appendDesktopLog(`[realtime-voice] async hotkey registration failed: ${error?.message || error}`));
     [rollbackLaunched] = await Promise.all([updaterInitPromise, loginShellEnvPromise]);
   } catch (error) {
     await createStartupFailureWindow(serializeError(error, "MiniCode could not safely prepare the previous version. Current user content was preserved."));

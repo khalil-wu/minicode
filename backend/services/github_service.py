@@ -100,6 +100,61 @@ async def github_connection_status() -> dict:
     return {**base, "authenticated": True, "login": account.get("login"), "message": "GitHub 已连接。"}
 
 
+async def github_connected_instances() -> list[dict]:
+    """Connected GitHub hosts (gh auth status) with a safe fallback to the configured host."""
+    host = github_host()
+    instances: dict[str, str] = {}
+    command = github_cli_command()
+    if command is not None:
+        try:
+            process = await spawn_exec(command, "auth", "status", "--json", "hosts", "--active",
+                env=github_command_env(), stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output, _error = await communicate(process, timeout=10)
+            payload = json.loads(output.decode("utf-8", errors="replace")) if output.strip() else {}
+            hosts = payload.get("hosts") if isinstance(payload, dict) else None
+            if isinstance(hosts, dict):
+                for hostname, entries in hosts.items():
+                    if not isinstance(hostname, str) or not hostname.strip() or not isinstance(entries, list):
+                        continue
+                    account = next((entry for entry in entries if isinstance(entry, dict)
+                        and entry.get("active") and entry.get("state") == "success"), None)
+                    if account is not None:
+                        clean_host = hostname.strip().lower()
+                        login = str(account.get("login") or "").strip()
+                        instances[clean_host] = login or clean_host
+        except (GitHubCommandError, OSError, asyncio.TimeoutError, ValueError, RuntimeError):
+            pass
+    instances.setdefault(host, host)
+    return [{"hostname": hostname, "name": name} for hostname, name in sorted(instances.items())]
+
+
+async def gitlab_connected_instances() -> list[dict]:
+    """Connected GitLab hosts (glab auth status) with a safe fallback to the configured host."""
+    host = gitlab_host()
+    instances: dict[str, str] = {}
+    command = gitlab_cli_command()
+    if command is not None:
+        try:
+            process = await spawn_exec(command, "auth", "status",
+                env=gitlab_command_env(), stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output, error = await communicate(process, timeout=10)
+            text = (output + b"\n" + error).decode("utf-8", errors="replace")
+            for line in text.splitlines():
+                match = re.search(r"Logged in to (\S+?)(?:\s+account|\s+as)\s+([^\s(]+)", line)
+                if not match:
+                    continue
+                clean_host = match.group(1).strip().lower()
+                name = match.group(2).strip()
+                if clean_host and name:
+                    instances[clean_host] = name
+        except (GitHubCommandError, OSError, asyncio.TimeoutError, ValueError, RuntimeError):
+            pass
+    instances.setdefault(host, host)
+    return [{"hostname": hostname, "name": name} for hostname, name in sorted(instances.items())]
+
+
 def _parse_github_remote(remote: str) -> tuple[str, str, str]:
     """Return ``(host, sanitized_https_url, owner_repo)`` for a GitHub remote, or empty strings."""
     cleaned = remote.strip()

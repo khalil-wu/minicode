@@ -26,6 +26,7 @@ import {
   X,
 } from "../lib/icons";
 import { copyCodeReviewLink, openCodeReviewLink } from "../lib/code-review-links";
+import { defaultCodeReviewInstance, normalizeCodeReviewInstance } from "../lib/code-review-instances";
 import { useI18n } from "../i18n";
 import {
   closeCodeReview,
@@ -492,9 +493,22 @@ export function CodeReviewPage({
   const isEn = locale === "en-US";
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const conversations = useAppStore((s) => s.conversations);
+  const codeReviewProviderPref = useAppStore((s) => s.workbenchPreferences.codeReviewProvider);
+  const codeReviewInstancePref = useAppStore((s) => s.workbenchPreferences.codeReviewInstance);
+  const setWorkbenchPreferences = useAppStore((s) => s.setWorkbenchPreferences);
+  const preferredGithubHost = codeReviewProviderPref === "github"
+    ? normalizeCodeReviewInstance(codeReviewInstancePref) || "github.com"
+    : "github.com";
+  const initialProvider: CodeReviewProvider = route.prRef?.provider
+    ?? (codeReviewProviderPref === "gitlab" ? "gitlab" : "github");
+  const initialGitlabHost = route.prRef?.provider === "gitlab"
+    ? route.prRef.host
+    : codeReviewProviderPref === "gitlab"
+      ? normalizeCodeReviewInstance(codeReviewInstancePref) || "gitlab.com"
+      : "gitlab.com";
 
-  const [provider, setProvider] = useState<CodeReviewProvider>(route.prRef?.provider ?? "github");
-  const [gitlabHost, setGitlabHost] = useState(route.prRef?.provider === "gitlab" ? route.prRef.host : "gitlab.com");
+  const [provider, setProvider] = useState<CodeReviewProvider>(initialProvider);
+  const [gitlabHost, setGitlabHost] = useState(initialGitlabHost);
   const [navigationPrRef, setNavigationPrRef] = useState<PullRequestRouteRef | null>(route.prRef);
   const [activePrRef, setActivePrRef] = useState<PullRequestRouteRef | null>(route.prRef);
 
@@ -505,7 +519,7 @@ export function CodeReviewPage({
   const [recentDropdownOpen, setRecentDropdownOpen] = useState(false);
   const [highlightedRecentIdx, setHighlightedRecentIdx] = useState(-1);
   const [recentReviews, setRecentReviews] = useState<RecentReviewItem[]>(() => readRecentReviews(workingDirectory));
-  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => readCollapsedSections(route.prRef?.provider ?? "github"));
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => readCollapsedSections(initialProvider));
   const [sectionLimits, setSectionLimits] = useState<Record<string, number>>({});
 
   const [items, setItems] = useState<WorkspacePullRequestItem[]>([]);
@@ -600,6 +614,21 @@ export function CodeReviewPage({
       return next;
     });
   }, [workingDirectory]);
+
+  // Follow Settings › Code Review provider/instance changes after mount.
+  const lastProviderPrefRef = useRef({ provider: codeReviewProviderPref, instance: codeReviewInstancePref });
+  useEffect(() => {
+    const previous = lastProviderPrefRef.current;
+    if (previous.provider === codeReviewProviderPref && previous.instance === codeReviewInstancePref) return;
+    lastProviderPrefRef.current = { provider: codeReviewProviderPref, instance: codeReviewInstancePref };
+    const nextProvider: CodeReviewProvider = codeReviewProviderPref === "gitlab" ? "gitlab" : "github";
+    setProvider(nextProvider);
+    setGitlabHost(nextProvider === "gitlab"
+      ? normalizeCodeReviewInstance(codeReviewInstancePref) || "gitlab.com"
+      : "gitlab.com");
+    if (navigationPrRef && navigationPrRef.provider !== nextProvider) setNavigationPrRef(null);
+    if (activePrRef && activePrRef.provider !== nextProvider) setActivePrRef(null);
+  }, [codeReviewProviderPref, codeReviewInstancePref, navigationPrRef, activePrRef]);
 
   // Sync incoming route updates
   useEffect(() => {
@@ -710,8 +739,8 @@ export function CodeReviewPage({
         url: matchingNavigationRef.url,
       };
     }
-    return undefined;
-  }, [provider, gitlabHost, matchingNavigationRef]);
+    return { provider: "github", host: preferredGithubHost };
+  }, [provider, gitlabHost, matchingNavigationRef, preferredGithubHost]);
 
   const requestDetailTarget = useMemo<PullRequestTargetIdentity | undefined>(() => {
     if (provider === "gitlab") {
@@ -733,8 +762,8 @@ export function CodeReviewPage({
         url: matchingNavigationRef.url,
       };
     }
-    return undefined;
-  }, [provider, gitlabHost, matchingNavigationRef, selectedNumber]);
+    return { provider: "github", host: preferredGithubHost };
+  }, [provider, gitlabHost, matchingNavigationRef, selectedNumber, preferredGithubHost]);
 
   const detailIdentitySig = JSON.stringify([
     provider,
@@ -756,7 +785,7 @@ export function CodeReviewPage({
       : matchingPrRef && matchingPrRef.number === detail.number
         ? matchingPrRef
         : null;
-    const host = detail.host || refForDetail?.host || (detailProvider === "gitlab" ? gitlabHost : undefined);
+    const host = detail.host || refForDetail?.host || (detailProvider === "gitlab" ? gitlabHost : preferredGithubHost);
     const owner = detail.owner || refForDetail?.owner;
     const repo = detail.repo || refForDetail?.repo;
     if (detailProvider === "gitlab" || (owner && repo) || host) {
@@ -769,7 +798,7 @@ export function CodeReviewPage({
       };
     }
     return undefined;
-  }, [detail, provider, matchingPrRef, gitlabHost]);
+  }, [detail, provider, matchingPrRef, gitlabHost, preferredGithubHost]);
 
   const effectiveTargetForKey = useMemo<PullRequestTargetIdentity>(() => {
     if (lockedDetailTarget) return lockedDetailTarget;
@@ -1343,6 +1372,16 @@ export function CodeReviewPage({
   const handleProviderSwitch = (nextProvider: CodeReviewProvider) => {
     if (nextProvider === provider) return;
     setProvider(nextProvider);
+    if (nextProvider === "gitlab") {
+      const prefInstance = codeReviewProviderPref === "gitlab" ? normalizeCodeReviewInstance(codeReviewInstancePref) : "";
+      setGitlabHost(prefInstance || "gitlab.com");
+    }
+    if (codeReviewProviderPref !== nextProvider) {
+      setWorkbenchPreferences({
+        codeReviewProvider: nextProvider,
+        codeReviewInstance: defaultCodeReviewInstance(nextProvider),
+      });
+    }
     setItems([]);
     setDetail(null);
     setDetailError("");

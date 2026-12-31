@@ -224,3 +224,31 @@ async def test_local_git_delivery_survives_an_unavailable_optional_github_connec
     with pytest.raises(HTTPException) as error:
         await delivery.git_delivery_action(tmp_path, delivery.GitDeliveryRequest(action="draft_pr", expected_branch="main", title="Test", base="main"))
     assert error.value.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_connected_instances_lists_active_github_and_gitlab_hosts_with_fallbacks(monkeypatch):
+    monkeypatch.setattr(github_service, "github_cli_command", lambda: "managed-gh")
+    monkeypatch.setattr(github_service, "spawn_exec", AsyncMock(return_value=SimpleNamespace(returncode=0)))
+    payload = {"hosts": {
+        "github.com": [{"state": "success", "active": True, "login": "octo", "token": "secret"}],
+        "ghe.example.com": [{"state": "failure", "active": True, "login": "expired"}],
+    }}
+    monkeypatch.setattr(github_service, "communicate", AsyncMock(return_value=(json.dumps(payload).encode(), b"")))
+    result = await github_service.github_connected_instances()
+    assert result == [{"hostname": "github.com", "name": "octo"}]
+    assert "secret" not in json.dumps(result)
+
+    monkeypatch.setattr(github_service, "github_cli_command", lambda: None)
+    assert await github_service.github_connected_instances() == [{"hostname": "github.com", "name": "github.com"}]
+
+    monkeypatch.setattr(github_service, "gitlab_cli_command", lambda: "glab")
+    monkeypatch.setattr(github_service, "spawn_exec", AsyncMock(return_value=SimpleNamespace(returncode=0)))
+    text = b"gitlab.example.com\n  Logged in to gitlab.example.com account alice (keyring)\n"
+    monkeypatch.setattr(github_service, "communicate", AsyncMock(return_value=(text, b"")))
+    assert await github_service.gitlab_connected_instances() == [
+        {"hostname": "gitlab.com", "name": "gitlab.com"},
+        {"hostname": "gitlab.example.com", "name": "alice"},
+    ]
+    monkeypatch.setattr(github_service, "gitlab_cli_command", lambda: None)
+    assert await github_service.gitlab_connected_instances() == [{"hostname": "gitlab.com", "name": "gitlab.com"}]
