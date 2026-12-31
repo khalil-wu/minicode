@@ -1,60 +1,75 @@
-/* Codex 26.1218.102019 composer tip row (composerTips.*). */
+/* Codex desktop 49173, V4Zd.z, oZuj and mIrB. */
 .composer-tip {
   display: flex;
   justify-content: center;
-  margin: 0 auto 4px;
-  padding: 0 12px;
-  box-sizing: border-box;
+  margin-inline: auto;
   flex-shrink: 0;
+  font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+}
+
+.composer-tip-row,
+.composer-tip-copy {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 8px;
 }
 
 .composer-tip-row {
   position: relative;
-  display: inline-flex;
   max-width: 100%;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  column-gap: 8px;
-  row-gap: 4px;
   padding: 4px 28px;
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--text-secondary);
   user-select: none;
 }
 
 .composer-tip-badge {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
   flex-shrink: 0;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-soft);
-  color: var(--text-secondary);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  height: 20px;
+  padding-inline: 8px;
+  border-radius: 9999px;
+  color: #339cff;
+  background: color-mix(in oklab, #339cff 16%, transparent);
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 500;
+}
+
+[data-theme="light"] .composer-tip-badge {
+  color: #3a83f7;
+  background: #e8f3fe;
+}
+
+.composer-tip-copy {
+  column-gap: 12px;
+  font-size: 12px;
+  line-height: calc(12px * 20 / 14);
+  color: color-mix(in srgb, var(--text-primary) 65%, transparent);
 }
 
 .composer-tip-content {
   min-width: 0;
   text-align: center;
-  color: var(--text-secondary);
 }
 
 .composer-tip-action {
-  min-width: 0;
+  display: flex;
+  align-items: center;
+  appearance: button;
+  -webkit-app-region: no-drag;
+  gap: 4px;
+  touch-action: manipulation;
   margin: 0;
   padding: 0;
-  border: 0;
+  border: 0 solid transparent;
   background: transparent;
-  color: var(--text-secondary);
+  color: inherit;
   font: inherit;
+  white-space: nowrap;
   cursor: pointer;
   text-decoration: underline dotted;
   text-underline-offset: 4px;
@@ -75,10 +90,10 @@
   width: 20px;
   height: 20px;
   padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-muted, var(--text-secondary));
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--text-primary) 5%, transparent);
+  color: var(--text-primary);
   cursor: pointer;
   opacity: 0;
   pointer-events: none;

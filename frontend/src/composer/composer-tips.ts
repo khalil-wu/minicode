@@ -102,6 +102,28 @@ export function writeDismissedComposerTips(ids: readonly string[]): void {
   }
 }
 
-export function nextComposerTip(dismissed: readonly string[]): ComposerTipSpec | null {
-  return COMPOSER_TIPS.find((tip) => !dismissed.includes(tip.id)) ?? null;
+// Codex 49173 RfBd / FRAd / qnTx / hfJS. The catalog describes actions.
+// Only a conversation-scoped banner can nominate one of them.
+export interface InConversationBeacon {
+  beacon: {
+    beacon_id: string;
+    ui_info: { type: string; dismiss_variant?: string };
+  };
+  eventMetadata: { conversationId: string; messageId?: string | null };
+}
+
+export function resolveComposerTip(
+  suggestion: InConversationBeacon | undefined,
+  conversationId: string | null,
+  messageId: string | undefined,
+): ComposerTipSpec | null {
+  if (!conversationId || !messageId || suggestion?.eventMetadata?.conversationId !== conversationId) return null;
+  const { beacon, eventMetadata } = suggestion;
+  if (beacon?.ui_info?.type !== "beacon_banner_info") return null;
+  if (beacon.ui_info.dismiss_variant !== "persistent" && eventMetadata.messageId != null
+    && eventMetadata.messageId !== messageId) return null;
+  const prefix = "codex_composer_tip_";
+  if (typeof beacon.beacon_id !== "string" || !beacon.beacon_id.startsWith(prefix)) return null;
+  const id = beacon.beacon_id.slice(prefix.length).replaceAll("_", "-");
+  return COMPOSER_TIPS.find((tip) => tip.id === id) ?? null;
 }

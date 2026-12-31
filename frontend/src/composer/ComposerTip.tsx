@@ -1,14 +1,13 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { X } from "../lib/icons";
 import { openSettings } from "../lib/settings-navigation";
 import { visitNavigationRoot } from "../lib/page-navigation";
 import {
-  nextComposerTip,
+  resolveComposerTip,
   readDismissedComposerTips,
   writeDismissedComposerTips,
-  type ComposerTipSpec,
 } from "./composer-tips";
 import "./ComposerTip.css";
 
@@ -27,7 +26,12 @@ export function ComposerTip({
   const { formatMessage } = useI18n();
   const showEducationalTips = useAppStore((state) => state.workbenchPreferences.showEducationalTips);
   const [dismissed, setDismissed] = useState<string[]>(() => readDismissedComposerTips());
-  const tip = useMemo<ComposerTipSpec | null>(() => nextComposerTip(dismissed), [dismissed]);
+  const tip = useAppStore((state) => {
+    if (state.isStreaming || state.pendingConversationSwitchId || state.activeConversationDraftId) return null;
+    const last = state.messages.at(-1);
+    if (last?.role !== "assistant" || last.isStreaming || (last.terminalStatus && last.terminalStatus !== "completed")) return null;
+    return resolveComposerTip(state.inConversationBeacon, state.conversationId, last.id);
+  });
   const dismiss = useCallback((tipId: string) => {
     setDismissed((previous) => {
       const next = previous.includes(tipId) ? previous : [...previous, tipId];
@@ -35,7 +39,7 @@ export function ComposerTip({
       return next;
     });
   }, []);
-  if (!showEducationalTips || !tip) return null;
+  if (!showEducationalTips || !tip || dismissed.includes(tip.id)) return null;
 
   const openMarketplaceTab = (tab: "skills" | "plugins") => {
     const state = useAppStore.getState();
@@ -87,10 +91,12 @@ export function ComposerTip({
     >
       <div className="composer-tip-row">
         <span className="composer-tip-badge">{badge}</span>
-        <span className="composer-tip-content">{content}</span>
-        <button type="button" className="composer-tip-action" data-testid="composer-tip-action" onClick={runAction}>
-          {actionLabel}
-        </button>
+        <span className="composer-tip-copy">
+          <span className="composer-tip-content">{content}</span>
+          <button type="button" className="composer-tip-action" data-testid="composer-tip-action" onClick={runAction}>
+            {actionLabel}
+          </button>
+        </span>
         <button
           type="button"
           className="composer-tip-dismiss"
@@ -98,7 +104,7 @@ export function ComposerTip({
           aria-label={dismissLabel}
           onClick={() => dismiss(tip.id)}
         >
-          <X size={12} aria-hidden="true" />
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
     </aside>

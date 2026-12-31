@@ -1748,6 +1748,8 @@ export interface ConversationDraftOptions {
 }
 
 export interface ChatSlice {
+  /** Ephemeral in-conversation placement. Local providers have no beacon feed. */
+  inConversationBeacon?: import("../composer/composer-tips").InConversationBeacon;
   activeConversationDraftId: string | null;
   conversationDrafts: Record<string, ConversationDraftContext>;
   preparingComposerMessages: Record<string, ChatMessage>;
