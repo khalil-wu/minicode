@@ -926,6 +926,7 @@ export interface DesktopPreferences extends DictationPreferences {
   autoInstallUpdatesWhenIdle?: boolean;
   miniQuickChatEnabled?: boolean;
   miniQuickChatHotkey?: string | null;
+  realtimeVoiceHotkey?: string | null;
   screenContextEnabled?: boolean;
   defaultTerminalLocation: "bottom" | "right";
   macMenuBarEnabled: boolean;
@@ -1124,6 +1125,13 @@ export interface DesktopVoiceControlState {
   phase?: string;
   mutedByDictation?: boolean;
   screenContextEnabled?: boolean;
+}
+
+export interface RealtimeVoiceHotkeyState {
+  accelerator: string | null;
+  registered: boolean;
+  conflict?: boolean;
+  error?: string;
 }
 
 export interface QuickChatHotkeyState {
@@ -1853,6 +1861,9 @@ export interface MiniCodeDesktop {
     endCall?(): Promise<{ handled: boolean; active: boolean; action: string }>;
     setDictationActive?(active: boolean): Promise<DesktopVoiceControlState | void>;
     getState?(): Promise<DesktopVoiceControlState>;
+    setHotkey?(payload: { accelerator: string | null }): Promise<RealtimeVoiceHotkeyState>;
+    getHotkeyState?(): Promise<RealtimeVoiceHotkeyState>;
+    onHotkey?(callback: (payload: { accelerator?: string | null; timestamp?: number }) => void): () => void;
     onRequest(callback: (request: DesktopVoiceRequest) => void): () => void;
     onControl?(callback: (event: DesktopVoiceControlEvent) => void): () => void;
     onControlState?(callback: (state: DesktopVoiceControlState) => void): () => void;

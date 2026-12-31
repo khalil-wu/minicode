@@ -716,10 +716,22 @@ const DefaultSpeed = ({ active, tiers }: { active: boolean; tiers: ReturnType<ty
 };
 
 const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
-  const { locale } = useI18n();
+  const { locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const workbenchPreferences = useAppStore((s) => s.workbenchPreferences);
   const setWorkbenchPreferences = useAppStore((s) => s.setWorkbenchPreferences);
+  const educationalTipsLabel = formatMessage({
+    id: "settings.general.educationalTips.label",
+    defaultMessage: "Show educational tips",
+  });
+  const educationalTipsHelp = formatMessage({
+    id: "settings.composer.tips.help",
+    defaultMessage: "Get tips about app features while you write",
+  });
+  const scheduledTaskSuggestionsLabel = isEn ? "Scheduled task suggestions" : "定时任务建议";
+  const scheduledTaskSuggestionsHelp = isEn
+    ? "Show suggested task templates on the Scheduled tasks welcome page."
+    : "在定时任务页的欢迎界面显示推荐的任务模板。";
   const [wslSummary, setWslSummary] = useState("");
   const isWinPlatform = isDesktop()
     ? desktop()?.platformInfo?.platform === "win32"
@@ -729,14 +741,14 @@ const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
     <SettingsGroup title={isEn ? "Agent experience" : "智能体体验偏好"}>
       {!isDesktop() && <SpeedPreference active={active} />}
       <SettingsRow
-        title={isEn ? "Show educational tips" : "显示教学提示"}
-        description={isEn ? "Show feature tips above the composer while drafting prompts." : "在输入提示词时显示快捷功能提示条。"}
+        title={educationalTipsLabel}
+        description={educationalTipsHelp}
       >
         <button
           type="button"
           className="settings-toggle"
           role="switch"
-          aria-label={isEn ? "Show educational tips" : "显示教学提示"}
+          aria-label={educationalTipsLabel}
           aria-checked={workbenchPreferences.showEducationalTips}
           data-active={workbenchPreferences.showEducationalTips}
           data-testid="general-educational-tips-toggle"
@@ -746,14 +758,14 @@ const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
         </button>
       </SettingsRow>
       <SettingsRow
-        title={isEn ? "Homepage suggestions" : "首页任务建议"}
-        description={isEn ? "Recommend next tasks on the home screen based on local files and connected apps." : "基于本地项目文件与已连接应用在首页推荐下一步任务。"}
+        title={scheduledTaskSuggestionsLabel}
+        description={scheduledTaskSuggestionsHelp}
       >
         <button
           type="button"
           className="settings-toggle"
           role="switch"
-          aria-label={isEn ? "Homepage suggestions" : "首页任务建议"}
+          aria-label={scheduledTaskSuggestionsLabel}
           aria-checked={workbenchPreferences.showHomepageSuggestions}
           data-active={workbenchPreferences.showHomepageSuggestions}
           data-testid="general-homepage-suggestions-toggle"

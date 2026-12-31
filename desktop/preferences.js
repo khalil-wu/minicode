@@ -82,6 +82,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   appshotSoundEnabled: true,
   miniQuickChatEnabled: true,
   miniQuickChatHotkey: null,
+  realtimeVoiceHotkey: null,
   screenContextEnabled: true,
   primaryNumberShortcutTarget: "tabs",
   externalBrowserLinkShortcut: "primary",
@@ -398,6 +399,7 @@ function setPreferences(patch) {
     if (key === "popoutWindowShortcut" && (value === null || typeof value === "string" && value.trim())) continue;
     if (key === "openAvatarOverlayShortcut" && (value === null || typeof value === "string" && value.trim())) continue;
     if (key === "miniQuickChatHotkey" && (value === null || typeof value === "string")) continue;
+    if (key === "realtimeVoiceHotkey" && (value === null || typeof value === "string")) continue;
     if (key === "mutedThreadIds" && Array.isArray(value) && value.every(id => typeof id === "string" && id.trim().length > 0)) continue;
     if (key === "shortcutKeymap" && isShortcutKeymap(value)) continue;
     if (key === "defaultTaskDirectory" && (value === null || typeof value === "string" && path.isAbsolute(value))) continue;

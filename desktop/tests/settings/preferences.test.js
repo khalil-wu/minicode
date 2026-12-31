@@ -964,3 +964,20 @@ test("SKL-06 & TERMINAL-08: reasoning-effort-options uses canonical none (not of
     fs.rmSync(darwinFixture.directory, { recursive: true, force: true });
   }
 });
+
+test("realtimeVoiceHotkey persists the registered Electron accelerator as a nullable string and rejects other types", (t) => {
+  const { directory, file } = fixture();
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  assert.equal(preferences.getPreferences().realtimeVoiceHotkey, null);
+  preferences.setPreferences({ realtimeVoiceHotkey: "CommandOrControl+Shift+V" });
+  assert.equal(preferences.getPreferences().realtimeVoiceHotkey, "CommandOrControl+Shift+V");
+  preferences.init(file);
+  assert.equal(preferences.getPreferences().realtimeVoiceHotkey, "CommandOrControl+Shift+V");
+  preferences.setPreferences({ realtimeVoiceHotkey: null });
+  assert.equal(preferences.getPreferences().realtimeVoiceHotkey, null);
+  const before = fs.readFileSync(file, "utf8");
+  for (const invalid of [true, 1, {}, ["CommandOrControl+Shift+V"]]) {
+    assert.throws(() => preferences.setPreferences({ realtimeVoiceHotkey: invalid }), /Unsupported desktop preference: realtimeVoiceHotkey/);
+  }
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+});

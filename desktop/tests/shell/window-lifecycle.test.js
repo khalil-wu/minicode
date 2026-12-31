@@ -32,6 +32,8 @@ test("actual main drain retains a failed closed-window operation and retries it 
   let attempts = 0;
   const context = {
     module: { exports: {} }, Promise, RealtimeVoiceManager,
+    RealtimeVoiceHotkey: class { registerGlobalHotkeyAsync() { return Promise.resolve(); } getState() { return {}; } dispose() {} },
+    globalShortcut: { register() { return false; }, unregister() {} },
     remoteDesktop: null,
     dockIcon: { dispose() { events.push("dock-icon-stopped"); } },
     popoutWindow: { dispose() { events.push("popout-stopped"); } },

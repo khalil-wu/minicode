@@ -31,8 +31,10 @@ from backend.services.github_service import (
     get_pull_request_detail,
     get_pull_request_pending_review,
     github_cli_command,
+    github_connected_instances,
     github_connection_status,
     github_login_events,
+    gitlab_connected_instances,
     github_repository_context,
     gitlab_repository_context,
     list_gitlab_merge_requests,
@@ -271,6 +273,12 @@ async def github_status():
     except (GitHubCommandError, OSError, asyncio.TimeoutError) as exc:
         logger.warning("GitHub connection status failed: %s", exc)
         raise HTTPException(status_code=502, detail=t_api("github.status_failed")) from exc
+
+
+@router.get("/api/code-review/instances")
+async def code_review_instances(provider: Literal["github", "gitlab"] = Query(default="github")) -> dict[str, Any]:
+    instances = await (gitlab_connected_instances() if provider == "gitlab" else github_connected_instances())
+    return {"provider": provider, "instances": instances}
 
 
 @router.post("/api/github/login")

@@ -5,6 +5,7 @@ import { ToastContainer } from "./overlays/ToastContainer";
 import { watchArchiveSchedules } from "./lib/archive-confirmation";
 import { useWebSocketConnection } from "./hooks/useWebSocket";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { useRealtimeVoiceHotkey } from "./composer/realtime-voice-hotkey";
 import { useDesktopEvents } from "./hooks/useDesktopEvents";
 import { useNativeWindowAppearance } from "./hooks/useNativeWindowAppearance";
 import { useAppStore } from "./stores";
@@ -90,6 +91,7 @@ const AppContent = () => {
   useWebSocketConnection();
   useEffect(watchArchiveSchedules, []);
   useKeyboardShortcuts();
+  useRealtimeVoiceHotkey();
   useDesktopEvents();
   useNativeWindowAppearance();
   useEffect(attachUnsentReviewComments, []);

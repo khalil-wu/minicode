@@ -326,6 +326,28 @@ export const toElectronAccelerator = (binding: string): string | null => shortcu
     ?? (/^Digit\d$/.test(token) ? token.slice(5) : /^Numpad\d$/.test(token) ? `num${token.slice(6)}` : token),
 ).join("+") : null;
 
+const BINDING_FROM_ELECTRON_KEYS: Record<string, string> = {
+  Left: "ArrowLeft", Right: "ArrowRight", Up: "ArrowUp", Down: "ArrowDown",
+  "`": "Backquote", "\\": "Backslash", "[": "BracketLeft", "]": "BracketRight", ",": "Comma", "=": "Equal",
+  "-": "Minus", ".": "Period", ";": "Semicolon", "/": "Slash",
+  numadd: "NumpadAdd", numsub: "NumpadSubtract", nummult: "NumpadMultiply", numdiv: "NumpadDivide", numdec: "NumpadDecimal",
+};
+
+/** Convert an Electron accelerator registered in the main process back to a renderer shortcut binding. */
+export const bindingFromElectronAccelerator = (accelerator: string | null | undefined): string => {
+  const raw = String(accelerator ?? "").trim();
+  if (!raw) return "";
+  const mac = navigator.platform.startsWith("Mac");
+  return raw.split("+").filter(Boolean).map((token) => {
+    if (token === "CommandOrControl" || token === "CmdOrCtrl") return "Mod";
+    if (token === "Command" || token === "Cmd" || token === "Super") return mac ? "Mod" : "Command";
+    if (token === "Control") return "Ctrl";
+    if (token === "Alt" || token === "Option") return "Alt";
+    if (/^[0-9]$/.test(token)) return `Digit${token}`;
+    return BINDING_FROM_ELECTRON_KEYS[token] ?? token;
+  }).join("+");
+};
+
 export const nativeMenuAccelerators = (bindings: ShortcutBindings): Record<ShortcutActionId, string | null> =>
   Object.fromEntries(SHORTCUT_DEFINITIONS.map(definition => [definition.id,
     bindings[definition.id].map(toElectronAccelerator).find(accelerator => accelerator !== null) ?? null])) as Record<ShortcutActionId, string | null>;

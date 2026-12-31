@@ -168,6 +168,7 @@
       "browser-cdp-policy.js",
       "browser-webmcp.js",
       "browser-tab-lifecycle.js",
+      "realtime-voice-hotkey.js",
       "realtime-voice-manager.js",
       "ipc-handlers.js",
       "text-codec.js",

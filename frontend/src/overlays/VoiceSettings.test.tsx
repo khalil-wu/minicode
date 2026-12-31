@@ -23,17 +23,22 @@ function nativeBridge(holdHotkey = "Ctrl+Shift+Space") {
 }
 var bridge: ReturnType<typeof nativeBridge> | undefined;
 var preferencesBridge: { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn>; onChanged: ReturnType<typeof vi.fn> } | undefined;
-var desktopMock: { dictation?: ReturnType<typeof nativeBridge>; preferences?: typeof preferencesBridge } | undefined;
+var realtimeVoiceMock: {
+  setHotkey: ReturnType<typeof vi.fn>;
+  getHotkeyState: ReturnType<typeof vi.fn>;
+  onHotkey?: ReturnType<typeof vi.fn>;
+} | undefined;
+var desktopMock: { dictation?: ReturnType<typeof nativeBridge>; preferences?: typeof preferencesBridge; realtimeVoice?: typeof realtimeVoiceMock } | undefined;
 function syncDesktopMock() {
-  desktopMock = (bridge || preferencesBridge)
-    ? { ...(bridge ? { dictation: bridge } : {}), ...(preferencesBridge ? { preferences: preferencesBridge } : {}) }
+  desktopMock = (bridge || preferencesBridge || realtimeVoiceMock)
+    ? { ...(bridge ? { dictation: bridge } : {}), ...(preferencesBridge ? { preferences: preferencesBridge } : {}), ...(realtimeVoiceMock ? { realtimeVoice: realtimeVoiceMock } : {}) }
     : undefined;
 }
 vi.mock("../desktop/runtime", async original => ({
   ...await original<typeof import("../desktop/runtime")>(),
   desktop: () => {
-    if (!desktopMock && (bridge || preferencesBridge)) syncDesktopMock();
-    if (desktopMock && ((desktopMock.dictation !== bridge) || (desktopMock.preferences !== preferencesBridge))) syncDesktopMock();
+    if (!desktopMock && (bridge || preferencesBridge || realtimeVoiceMock)) syncDesktopMock();
+    if (desktopMock && ((desktopMock.dictation !== bridge) || (desktopMock.preferences !== preferencesBridge) || (desktopMock.realtimeVoice !== realtimeVoiceMock))) syncDesktopMock();
     return desktopMock;
   },
 }));
@@ -41,7 +46,7 @@ vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));
 let mediaDevices: EventTarget & { enumerateDevices: ReturnType<typeof vi.fn>; getUserMedia: ReturnType<typeof vi.fn> };
 let stopMicrophone: ReturnType<typeof vi.fn>;
 beforeEach(() => {
-  bridge = undefined; preferencesBridge = undefined; desktopMock = undefined; nativeCapture = undefined;
+  bridge = undefined; preferencesBridge = undefined; realtimeVoiceMock = undefined; desktopMock = undefined; nativeCapture = undefined;
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   recordings = [recording];
   service = supported;
@@ -1155,4 +1160,61 @@ it.each([
     const restore = render(<LanguageProvider locale="zh-CN"><span /></LanguageProvider>);
     restore.unmount();
   }
+});
+
+it("F168: registers and clears the realtime voice hotkey through desktop.realtimeVoice.setHotkey", async () => {
+  enableVoiceChat();
+  let prefsState: Record<string, unknown> = { screenContextEnabled: true, realtimeVoiceHotkey: null };
+  let onPrefsChanged: ((prefs: Record<string, unknown>) => void) | undefined;
+  const setPrefs = vi.fn(async (patch: Record<string, unknown>) => {
+    prefsState = { ...prefsState, ...patch };
+    onPrefsChanged?.(prefsState);
+    return prefsState;
+  });
+  preferencesBridge = {
+    get: vi.fn(async () => prefsState),
+    set: setPrefs,
+    onChanged: vi.fn((listener: (prefs: Record<string, unknown>) => void) => {
+      onPrefsChanged = listener;
+      return () => { onPrefsChanged = undefined; };
+    }),
+  };
+  realtimeVoiceMock = {
+    setHotkey: vi.fn(async ({ accelerator }: { accelerator: string | null }) => {
+      onPrefsChanged?.({ ...prefsState, realtimeVoiceHotkey: accelerator });
+      return { accelerator, registered: Boolean(accelerator), conflict: false, error: "" };
+    }),
+    getHotkeyState: vi.fn(async () => ({ accelerator: null, registered: false, conflict: false, error: "" })),
+  };
+  render(<VoiceSettings />);
+  const input = await screen.findByTestId("voice-realtime-hotkey-input");
+  expect(input.getAttribute("aria-label")).toBe("语音聊天快捷键录制");
+  expect((input as HTMLInputElement).value).toBe("关闭");
+  expect(screen.getByText("在桌面端任意位置启动语音聊天")).toBeTruthy();
+
+  fireEvent.focus(input);
+  fireEvent.keyDown(input, { key: "v", code: "KeyV", ctrlKey: true, shiftKey: true });
+  await waitFor(() => expect(realtimeVoiceMock!.setHotkey).toHaveBeenCalledWith({ accelerator: "CommandOrControl+Shift+V" }));
+  expect(useAppStore.getState().workbenchPreferences.voiceRealtimeHotkey).toBe("Mod+Shift+V");
+  expect(screen.queryByTestId("voice-realtime-hotkey-error")).toBeNull();
+
+  fireEvent.click(screen.getByTestId("voice-realtime-hotkey-clear"));
+  await waitFor(() => expect(realtimeVoiceMock!.setHotkey).toHaveBeenLastCalledWith({ accelerator: null }));
+  expect(useAppStore.getState().workbenchPreferences.voiceRealtimeHotkey).toBe("");
+});
+
+it("F168: shows the realtime voice hotkey error state when registration fails", async () => {
+  enableVoiceChat();
+  realtimeVoiceMock = {
+    setHotkey: vi.fn(async () => { throw new Error("Shortcut is already in use"); }),
+    getHotkeyState: vi.fn(async () => ({ accelerator: "CommandOrControl+Shift+V", registered: false, conflict: true, error: "conflict" })),
+  };
+  render(<VoiceSettings />);
+  const input = await screen.findByTestId("voice-realtime-hotkey-input");
+  await waitFor(() => expect(screen.getByTestId("voice-realtime-hotkey-error").textContent).toBe("未能更新语音聊天快捷键"));
+  fireEvent.focus(input);
+  fireEvent.keyDown(input, { key: "v", code: "KeyV", ctrlKey: true, shiftKey: true });
+  await waitFor(() => expect(pushToast).toHaveBeenCalledWith("未能更新语音聊天快捷键", "error"));
+  expect(screen.getByTestId("voice-realtime-hotkey-error").textContent).toBe("未能更新语音聊天快捷键");
+  expect(useAppStore.getState().workbenchPreferences.voiceRealtimeHotkey).toBe("");
 });

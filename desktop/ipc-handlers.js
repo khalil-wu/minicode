@@ -722,6 +722,21 @@ function registerIpcHandlers() {
     ctx.realtimeVoiceManager.setDictationActive(Boolean(active))));
   ipcMain.handle("minicode:realtimeVoice:getState", withMainSender("minicode:realtimeVoice:getState", () =>
     ctx.realtimeVoiceManager.getState()));
+  ipcMain.handle("minicode:realtimeVoice:getHotkeyState", withMainSender("minicode:realtimeVoice:getHotkeyState", () =>
+    ctx.realtimeVoiceHotkey?.getState?.() ?? { accelerator: null, registered: false, conflict: false, error: "unavailable" }));
+  ipcMain.handle("minicode:realtimeVoice:setHotkey", withMainSender("minicode:realtimeVoice:setHotkey", async (_event, payload) => {
+    if (!ctx.realtimeVoiceHotkey) throw new Error("Realtime voice hotkey controller is unavailable.");
+    const accelerator = payload && typeof payload === "object" ? payload.accelerator : payload;
+    const normalized = typeof accelerator === "string" ? accelerator.trim() : "";
+    const state = ctx.realtimeVoiceHotkey.registerGlobalHotkey(normalized || null);
+    if (normalized && !state.registered) {
+      throw new Error(state.error === "conflict" ? "Shortcut is already in use" : (state.error || "Unable to register shortcut"));
+    }
+    ctx.desktopPreferences.setPreferences({ realtimeVoiceHotkey: normalized || null });
+    invalidatePreferenceReads();
+    await publishPreferences();
+    return state;
+  }));
 
   ipcMain.handle("minicode:help:openAbout", withMainSender("minicode:help:openAbout", () => {
     ctx.aboutWindow?.open?.();
