@@ -383,6 +383,12 @@ test("sidebar thread menus retain native grouping, shortcuts and section placeme
     const title = page.locator('button.mc-header-thread-title[aria-haspopup="menu"]');
     await title.click();
     const titleMenu = page.locator(".mc-chat-actions-menu[id]");
+    const rows = titleMenu.getByRole("menuitem");
+    await expect(rows.nth(0)).toHaveAccessibleName("置顶");
+    await expect(rows.nth(1)).toHaveAccessibleName("重命名");
+    await expect(rows.nth(2)).toHaveAccessibleName("复制");
+    await expect(rows.nth((await rows.count()) - 2)).toHaveAccessibleName("归档");
+    await expect(rows.last()).toHaveAccessibleName("删除");
     const copy = titleMenu.getByRole("menuitem", { name: "复制", exact: true });
     await expect(copy).toBeVisible();
     await copy.hover();

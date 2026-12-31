@@ -157,7 +157,11 @@ it("opens the native title menu from the keyboard and restores focus on Escape",
   const menu = await screen.findByRole("menu", { name: "A" });
   expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "置顶", exact: true }));
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
   expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "重命名" }));
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "复制", exact: true }));
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(screen.queryByRole("menu")).toBeNull();
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
