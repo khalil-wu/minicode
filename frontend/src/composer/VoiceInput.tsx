@@ -82,9 +82,16 @@ export function VoiceInput() {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [phase]);
 
-  if (phase === "idle" && (!configured || (!loading && !service?.can_attempt))) return null;
-
   const realtimeActive = realtimeCall.phase !== "inactive";
+  const idleUnavailable = phase === "idle" && (!configured || (!loading && !service?.can_attempt));
+  const idleChecking = phase === "idle" && configured && loading && !service;
+  // Codex 26.1218.102019 keeps the composer Dictate control visible even before
+  // dictation is configured; clicking it opens the voice/dictation setup.
+  const openDictationSetup = () => {
+    const api = desktop()?.dictation;
+    if (api?.openSetup) void api.openSetup().catch(() => openSettings("voice"));
+    else openSettings("voice");
+  };
   const label = phase === "save-error"
     ? pick("重试保存录音", "Retry saving recording")
     : phase === "transcribe-error"
@@ -167,8 +174,9 @@ export function VoiceInput() {
         className="composer-voice-btn"
         aria-label={label}
         title={label}
-        disabled={(phase === "idle" && (!service?.can_attempt || realtimeActive))}
+        disabled={(phase === "idle" && (realtimeActive || idleChecking))}
         data-recording={phase === "recording"}
+        data-setup-needed={idleUnavailable ? "true" : undefined}
         data-testid={realtimeActive && phase === "idle" ? "dictation-realtime-guard" : undefined}
         onClick={() => {
           if (phase === "save-error") void dictationController.retrySave();
@@ -176,7 +184,9 @@ export function VoiceInput() {
           else if (phase === "permission-error") void dictationController.recheckPermissionAndStart();
           else if (phase === "recording") dictationController.stop();
           else if (phase !== "idle") dictationController.stop("cancelled");
-          else if (!realtimeActive) void dictationController.start();
+          else if (realtimeActive) return;
+          else if (idleUnavailable || !configured || !service?.can_attempt) openDictationSetup();
+          else void dictationController.start();
         }}
       >
         {isRetryableError ? <RotateCcw size={16} /> : phase === "recording" ? <StopFill size={14} /> : phase !== "idle" ? <LoaderCircle size={16} className="animate-spin" /> : <ComposerDictationMicrophone size={16} />}

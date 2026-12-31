@@ -7,6 +7,7 @@ import { realtimeController } from "./realtime-controller";
 import { VoiceInput } from "./VoiceInput";
 import { getDraftExtendedOptions } from "../stores/conversation-drafts";
 import { desktop } from "../desktop/runtime";
+import { openSettings } from "../lib/settings-navigation";
 import "./realtime.css";
 
 const RealtimeVoiceOnboardingModal = lazy(() => import("./RealtimeVoiceOnboardingModal"));
@@ -183,10 +184,10 @@ export function RealtimeComposerActions({ sendButton }: { sendButton: ReactNode 
       ? { testId: "realtime-guard-remote", message: pick("实时语音暂不支持远程主机工作区", "Realtime voice is not supported in remote workspaces") }
       : null;
 
-  const available = capable
-    && call.phase === "inactive"
+  const ready = call.phase === "inactive"
     && dictation.phase === "idle"
     && !blocked;
+  const available = capable && ready;
   const label = conversationId ? t("开始语音聊天") : t("开始新的语音聊天");
 
   const startCallWithOnboardingCheck = () => {
@@ -222,7 +223,7 @@ export function RealtimeComposerActions({ sendButton }: { sendButton: ReactNode 
         </button>
       )}
       <VoiceInput />
-      {available ? (
+      {ready ? (
         guardReason ? (
           <button
             type="button"
@@ -238,9 +239,10 @@ export function RealtimeComposerActions({ sendButton }: { sendButton: ReactNode 
           <button
             type="button"
             className="composer-voice-btn composer-realtime-start"
+            data-setup-needed={available ? undefined : "true"}
             aria-label={label}
             title={label}
-            onClick={startCallWithOnboardingCheck}
+            onClick={available ? startCallWithOnboardingCheck : () => openSettings("voice")}
           >
             <AudioLines size={16} />
           </button>
