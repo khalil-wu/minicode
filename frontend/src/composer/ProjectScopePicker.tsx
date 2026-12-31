@@ -20,7 +20,7 @@ import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientComma
 import { toBackendPermissionMode } from "../protocol/permissions";
 import { fetchWorkspaceGitWorktree, listWorkspaceTree, switchWorkspaceGitWorktree, type WorkspaceGitWorktreeResponse } from "../protocol/workspace";
 import { pushToast } from "../overlays/ToastContainer";
-import { getDraftExtendedOptions, readSelectedLocalEnvironment, setDraftExtendedOptions, writeSelectedLocalEnvironment } from "../stores/conversation-drafts";
+import { selectDraftWorktree, getDraftExtendedOptions, readSelectedLocalEnvironment, setDraftExtendedOptions, writeSelectedLocalEnvironment } from "../stores/conversation-drafts";
 import {
   clearConsumedIncludeUncommitted,
   getDraftMemoryOverride,
@@ -60,6 +60,7 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
   const conversationId = useAppStore(state => state.conversationId);
   const conversation = useAppStore(state => state.conversations.find(item => item.id === state.conversationId));
   const draftId = useAppStore(state => state.activeConversationDraftId);
+  const draftWorktree = useAppStore(state => draftId ? state.conversationDrafts[draftId]?.worktree : undefined);
   const workspaceRoot = conversation?.executionCwd && !conversation.workspaceRoot && !conversation.worktreePath ? "" : workingDirectory;
   const [open, setOpen] = useState(false);
   const [locationOpen, setLocationOpen] = useState(false);
@@ -69,6 +70,13 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
   const [targetError, setTargetError] = useState<string>("");
   const [worktreeInfo, setWorktreeInfo] = useState<WorkspaceGitWorktreeResponse | null>(null);
   const [selectedBaseBranch, setSelectedBaseBranch] = useState<string>("");
+  useEffect(() => {
+    setSelectedBaseBranch("");
+    setWorktreeInfo(null);
+  }, [draftId, workspaceRoot]);
+  useEffect(() => {
+    if (draftWorktree?.baseBranch) setSelectedBaseBranch(draftWorktree.baseBranch);
+  }, [draftWorktree?.baseBranch, draftId]);
   const [includeUncommitted, setIncludeUncommitted] = useState<boolean>(() =>
     readSelectedIncludeUncommitted(workspaceRoot, draftId),
   );
@@ -284,6 +292,7 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
     ? workspaceGit.branch
     : workspaceRoot && conversation && workspaceRootsEqual(conversation.worktreePath || conversation.workspaceRoot, workspaceRoot) ? conversation.gitBranch : undefined;
   const worktree = Boolean(workspaceRoot && (
+    draftWorktree ||
     (workspaceGit?.isWorktree && workspaceRootsEqual(workspaceGit.currentPath, workspaceRoot))
     || (conversation?.worktreePath && workspaceRootsEqual(conversation.worktreePath, workspaceRoot))
   ));
@@ -404,6 +413,13 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
         setTargetError(reason instanceof Error ? reason.message : String(reason));
       } finally {
         setTargetBusyStage(null);
+      }
+      return;
+    }
+    if (draftId && localDesktop) {
+      if (selectDraftWorktree(draftId, { baseBranch: selectedBaseBranch || branch || undefined })) {
+        setTargetOpen(false);
+        focusComposerInput();
       }
       return;
     }
@@ -559,6 +575,10 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
           aria-pressed={!worktree}
           disabled={Boolean(targetBusyStage)}
           onClick={() => {
+            if (draftId && draftWorktree) {
+              if (selectDraftWorktree(draftId, undefined)) setTargetOpen(false);
+              return;
+            }
             if (!worktree && !conversation?.gitIsolated) { setTargetOpen(false); return; }
             if (conversationId) {
               void handoffToLocalWorkspace();
@@ -596,7 +616,10 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
             aria-label={isEn ? "Base branch" : "起始基线分支"}
             value={selectedBaseBranch || baseBranchOptions[0] || ""}
             disabled={Boolean(targetBusyStage)}
-            onChange={(event) => setSelectedBaseBranch(event.target.value)}
+            onChange={(event) => {
+              setSelectedBaseBranch(event.target.value);
+              if (draftId && draftWorktree) selectDraftWorktree(draftId, { baseBranch: event.target.value });
+            }}
             style={{
               padding: "4px 6px",
               borderRadius: "6px",

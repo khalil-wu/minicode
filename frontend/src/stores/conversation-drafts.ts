@@ -30,6 +30,20 @@ const retiredDrafts = new Set<string>();
 const activationFailedDrafts = new Set<string>();
 const LOCAL_ENV_STORAGE_KEY = "minicode:composer-selected-env:v1";
 
+// Selecting a worktree in a new chat must not create or switch a conversation.
+// Keep ownership on the draft so recovery and concurrent sends use the same intent.
+export function selectDraftWorktree(id: string, target: { baseBranch?: string } | undefined): boolean {
+  const state = useAppStore.getState();
+  const context = state.conversationDrafts[id];
+  if (state.activeConversationDraftId !== id || state.conversationId || state.pendingConversationSwitchId
+    || !context?.bindWorkspace || context.adopted || context.materializing || context.conversationId || context.creationCommandId
+    || !context.workspaceRoot || !workspaceRootsEqual(context.workspaceRoot, state.workingDirectory)) return false;
+  useAppStore.setState({ conversationDrafts: {
+    ...state.conversationDrafts, [id]: { ...context, worktree: target },
+  } });
+  return true;
+}
+
 export interface DraftExtendedCreateOptions {
   ephemeral?: boolean;
   memoryMode?: "enabled" | "disabled";
@@ -43,7 +57,8 @@ export interface DraftExtendedCreateOptions {
 export type ExtendedConversationDraftOptions = ConversationDraftOptions & DraftExtendedCreateOptions;
 
 const draftExtendedOptions = new Map<string, DraftExtendedCreateOptions>();
-const pendingCreateMetadata = new Map<string, DraftExtendedCreateOptions>();
+type PendingCreateMetadata = DraftExtendedCreateOptions & Pick<ConversationDraftContext, "worktree">;
+const pendingCreateMetadata = new Map<string, PendingCreateMetadata>();
 
 export function readSelectedLocalEnvironment(workspaceRoot: string): string {
   try {
@@ -84,12 +99,12 @@ export function clearDraftExtendedOptions(draftId: string): void {
   draftExtendedOptions.delete(draftId);
 }
 
-export function setPendingCreateMetadata(conversationId: string, meta: DraftExtendedCreateOptions): void {
+export function setPendingCreateMetadata(conversationId: string, meta: PendingCreateMetadata): void {
   if (!conversationId) return;
   pendingCreateMetadata.set(conversationId, { ...meta });
 }
 
-export function consumePendingCreateMetadata(conversationId: string): DraftExtendedCreateOptions | undefined {
+export function consumePendingCreateMetadata(conversationId: string): PendingCreateMetadata | undefined {
   const meta = pendingCreateMetadata.get(conversationId);
   if (meta) pendingCreateMetadata.delete(conversationId);
   return meta;
@@ -663,8 +678,9 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
       if (retiredDrafts.has(id)) return null;
       const draftExtended = getDraftExtendedOptions(id);
       const selectedEnv = draftExtended?.environmentName || readSelectedLocalEnvironment(context.workspaceRoot);
-      const createMeta: DraftExtendedCreateOptions = {
+      const createMeta: PendingCreateMetadata = {
         ...draftExtended,
+        ...(context.worktree ? { worktree: context.worktree } : {}),
         ...(selectedEnv ? { environmentName: selectedEnv } : {}),
       };
       if (Object.keys(createMeta).length > 0) {

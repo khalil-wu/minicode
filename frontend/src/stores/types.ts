@@ -1713,6 +1713,8 @@ export interface OfficialDraftAccount {
 }
 
 export interface ConversationDraftContext {
+  /** Selected runtime, persisted with this draft until the first send. */
+  worktree?: { baseBranch?: string };
   id: string;
   ephemeral?: boolean;
   quickChatDestinationDraftId?: string;

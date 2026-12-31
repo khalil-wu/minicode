@@ -194,6 +194,7 @@ import { desktop } from "../desktop/runtime";
 import { toBackendPermissionMode } from "../protocol/permissions";
 import {
   commandResultSucceeded,
+  LONG_COMMAND_RESULT_TIMEOUT_MS,
   sendClientCommand,
   sendClientCommandAwaitResult,
   sendConversationDeleteCommand,
@@ -1039,7 +1040,11 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
         ...(effectiveMemoryMode ? { memory_mode: effectiveMemoryMode } : {}),
         ...(typeof effectiveUseMemories === "boolean" ? { use_memories: effectiveUseMemories } : {}),
         ...(effectiveEnvName ? { environment_name: effectiveEnvName } : {}),
-        ...(extendedMeta?.includeUncommitted ? { include_uncommitted: true } : {}),
+        ...(extendedMeta?.worktree ? {
+          git_isolated: true,
+          ...(extendedMeta.worktree.baseBranch ? { base_branch: extendedMeta.worktree.baseBranch } : {}),
+        } : {}),
+        ...(extendedMeta?.worktree && extendedMeta.includeUncommitted ? { include_uncommitted: true } : {}),
         ...(extendedMeta?.remoteHostId ? { remote_host_id: extendedMeta.remoteHostId } : {}),
         ...(options?.officialAccount ? { official_connection_id: options.officialAccount.connectionId,
           official_model: options.officialAccount.model,
@@ -1047,7 +1052,9 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
         client_command_id: options?.clientCommandId ?? uniqueMessageId("cmd"),
       } as const;
       rememberSentCommandProjection(createCommand, createCommand.client_command_id, state.conversationId);
-      const result = await sendClientCommandAwaitResult(createCommand, "conversation.create");
+      const result = extendedMeta?.worktree
+        ? await sendClientCommandAwaitResult(createCommand, "conversation.create", { timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS, silent: true })
+        : await sendClientCommandAwaitResult(createCommand, "conversation.create");
       if (!commandResultSucceeded(result)) {
         options?.onRejected?.(result);
         if (get().pendingConversationSwitchId === id) set({ pendingConversationSwitchId: null });

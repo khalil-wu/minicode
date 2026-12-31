@@ -3,7 +3,7 @@ import { File as NativeFile } from "node:buffer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore, waitComposerDraftRecovery } from "./index";
 import { activeDraftStorageKey, discardConversationDraftsForOwner, getDraftExtendedOptions, invalidateConversationDraftSelection,
-  startExtendedConversationDraft } from "./conversation-drafts";
+  selectDraftWorktree, setDraftExtendedOptions, startExtendedConversationDraft } from "./conversation-drafts";
 import { applyServiceTierSetting, getComposerServiceTier, getServiceTier, resetServiceTierStateForTests } from "../composer/service-tier-state";
 import { emptyConversationWorkbenchState } from "./ui-slice";
 import type { AppStore } from "./types";
@@ -260,6 +260,41 @@ it("moves an authored ownerless body once without recreating its legacy cwd alia
   const owner = await useAppStore.getState().materializeConversationDraft(id);
   expect(useAppStore.getState().workspaceComposerDrafts).toEqual({});
   expect(useAppStore.getState().conversationWorkbenchStates[owner!].draft).toBe("authored before local draft normalization");
+});
+
+it("keeps a new worktree local to its draft and sends one isolated create on first submit", async () => {
+  const id = currentDraft();
+  useAppStore.getState().setDraft("parallel task");
+  await useAppStore.getState().refreshConversationDraftSelection(id);
+  expect(selectDraftWorktree(id, { baseBranch: "feature" })).toBe(true);
+  expect(selectDraftWorktree("other", undefined)).toBe(false);
+  await flushComposerDrafts();
+  expect((await loadComposerDrafts()).find(record => record.owner.id === id)?.draftContext?.worktree)
+    .toEqual({ baseBranch: "feature" });
+  expect(useAppStore.getState().draft).toBe("parallel task");
+  expect(wire.order).toEqual([]);
+  setDraftExtendedOptions(id, { environmentName: "staging", includeUncommitted: true });
+  const sent = sendChatMessage({ displayContent: "parallel task" });
+  expect(selectDraftWorktree(id, undefined)).toBe(false);
+  expect(await sent).toBe(true);
+  expect(commandOfType("conversation.create")).toMatchObject({
+    git_isolated: true, workspace_root: root, base_branch: "feature", activate: false,
+    environment_name: "staging", include_uncommitted: true,
+  });
+  expect(wire.order.filter(type => type === "conversation.create")).toHaveLength(1);
+  expect(wire.order.at(-1)).toBe("user_message");
+});
+
+it("cancels a pending worktree without a backend call or loss of input", async () => {
+  const id = currentDraft();
+  useAppStore.getState().setDraft("keep my changes");
+  expect(selectDraftWorktree(id, { baseBranch: "main" })).toBe(true);
+  expect(selectDraftWorktree(id, undefined)).toBe(true);
+  expect(wire.order).toEqual([]);
+  expect(useAppStore.getState().draft).toBe("keep my changes");
+  expect(await sendChatMessage({ displayContent: "keep my changes" })).toBe(true);
+  expect(commandOfType("conversation.create")).not.toHaveProperty("git_isolated");
+  expect(commandOfType("conversation.create")).not.toHaveProperty("base_branch");
 });
 
 it("deduplicates resource creation and confirms explicit owner settings before the first actual user_message", async () => {
