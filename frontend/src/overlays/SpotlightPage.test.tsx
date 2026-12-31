@@ -18,14 +18,17 @@ vi.mock("../protocol/conversation-search", async (importOriginal) => ({
 }));
 vi.mock("./ToastContainer", () => ({ pushToast: mocks.toast }));
 
-const makeHit = (index: number, overrides?: Partial<{ id: string; title: string; snippet: string; message_id: string }>) => ({
+const makeHit = (index: number, overrides?: Partial<{
+  id: string; title: string; snippet: string; message_id: string;
+  archived: boolean; conversation_type: "main" | "side_chat";
+}>) => ({
   conversation: {
     id: overrides?.id ?? `conv-${index}`,
     title: overrides?.title ?? `Chat Result ${index}`,
     created_at: `2026-12-05T10:${String(index % 60).padStart(2, "0")}:00Z`,
     updated_at: `2026-12-05T11:${String(index % 60).padStart(2, "0")}:00Z`,
-    conversation_type: "main" as const,
-    archived: false,
+    conversation_type: overrides?.conversation_type ?? "main" as const,
+    archived: overrides?.archived ?? false,
     project_id: null,
     workspace_root: "/repo",
     execution_cwd: "/repo",
@@ -41,7 +44,14 @@ describe("SpotlightPage FE-016 & FE-017 regression suite", () => {
     vi.clearAllMocks();
     mocks.connection.sessionId = "spot-sess-1";
     mocks.searchConversations.mockResolvedValue({ data: [], next_cursor: null });
-    useSpotlightStore.setState({ open: true, initialScope: "chats", initialQuery: "", returnFocusTo: null });
+    useSpotlightStore.setState({
+      open: true,
+      initialScope: "chats",
+      initialQuery: "",
+      initialDirection: null,
+      directionRequest: null,
+      returnFocusTo: null,
+    });
     useAppStore.setState({
       isConnected: true,
       conversationId: "conv-current",
@@ -313,4 +323,123 @@ describe("SpotlightPage FE-016 & FE-017 regression suite", () => {
       window.__MINICODE_RUNTIME__ = prevRuntime;
     }
   });
+
+  it("F11: filters archived chats, side chats and attached threads from local fallback and search hits", async () => {
+    useAppStore.setState({
+      conversations: [
+        { id: "visible-chat", title: "Visible chat", updatedAt: "2026-12-05T10:00:00Z" },
+        { id: "archived-chat", title: "Archived chat", updatedAt: "2026-12-05T10:00:00Z", archived: true },
+        { id: "side-chat", title: "Side chat", updatedAt: "2026-12-05T10:00:00Z", conversationType: "side_chat" },
+        { id: "attached-chat", title: "Attached chat", updatedAt: "2026-12-05T10:00:00Z", attachedToThreadId: "visible-chat" },
+        { id: "temporary-chat", title: "Temporary chat", updatedAt: "2026-12-05T10:00:00Z", ephemeral: true },
+        { id: "stale-local", title: "Stale local archive", updatedAt: "2026-12-05T10:00:00Z", archived: true },
+      ],
+    });
+    mocks.searchConversations.mockResolvedValue({ data: [
+      makeHit(1, { id: "active-hit", title: "Active hit" }),
+      makeHit(2, { id: "archived-hit", title: "Archived hit", archived: true }),
+      makeHit(3, { id: "side-hit", title: "Side hit", conversation_type: "side_chat" }),
+      makeHit(4, { id: "stale-local", title: "Stale local hit" }),
+      { ...makeHit(5, { id: "remote-ok", title: "Remote active" }), host_id: "ssh-lab" },
+      { ...makeHit(6, { id: "remote-archived", title: "Remote archived" }), host_id: "ssh-lab", conversation: { ...makeHit(6).conversation, archived: true } },
+    ], next_cursor: null });
+    render(<SpotlightPage standalone />);
+    expect(await screen.findByText("Visible chat")).toBeTruthy();
+    for (const hidden of ["Archived chat", "Side chat", "Attached chat", "Temporary chat", "Stale local archive"]) {
+      expect(screen.queryByText(hidden)).toBeNull();
+    }
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "needle" } });
+    expect(await screen.findByText("Active hit")).toBeTruthy();
+    expect(screen.getByText("Remote active")).toBeTruthy();
+    for (const hidden of ["Archived hit", "Side hit", "Stale local hit", "Remote archived"]) {
+      expect(screen.queryByText(hidden)).toBeNull();
+    }
+  });
+
+  it("F4: previous chat search starts on the last chat and cycles backwards while Spotlight stays open", async () => {
+    useAppStore.setState({
+      conversationId: "conv-current",
+      conversations: [
+        { id: "chat-a", title: "Chat A", updatedAt: "2026-12-05T10:03:00Z" },
+        { id: "chat-b", title: "Chat B", updatedAt: "2026-12-05T10:02:00Z" },
+        { id: "chat-c", title: "Chat C", updatedAt: "2026-12-05T10:01:00Z" },
+      ],
+    });
+    useSpotlightStore.setState({ open: true, initialScope: "chats", initialQuery: "", initialDirection: "previous", directionRequest: null, returnFocusTo: null });
+    render(<SpotlightPage standalone />);
+    const options = () => screen.getAllByRole("option");
+    await waitFor(() => expect(options()).toHaveLength(3));
+    expect(options()[2].getAttribute("aria-selected")).toBe("true");
+
+    act(() => { useSpotlightStore.getState().openSpotlight({ scope: "chats", direction: "previous" }); });
+    expect(options()[1].getAttribute("aria-selected")).toBe("true");
+    act(() => { useSpotlightStore.getState().openSpotlight({ scope: "chats", direction: "previous" }); });
+    expect(options()[0].getAttribute("aria-selected")).toBe("true");
+    act(() => { useSpotlightStore.getState().openSpotlight({ scope: "chats", direction: "previous" }); });
+    expect(options()[2].getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("F4: next chat search skips the active chat when it is the first result", async () => {
+    useAppStore.setState({
+      conversationId: "chat-a",
+      conversations: [
+        { id: "chat-a", title: "Chat A", updatedAt: "2026-12-05T10:03:00Z" },
+        { id: "chat-b", title: "Chat B", updatedAt: "2026-12-05T10:02:00Z" },
+      ],
+    });
+    useSpotlightStore.setState({ open: true, initialScope: "chats", initialQuery: "", initialDirection: "next", directionRequest: null, returnFocusTo: null });
+    render(<SpotlightPage standalone />);
+    const options = () => screen.getAllByRole("option");
+    await waitFor(() => expect(options()).toHaveLength(2));
+    expect(options()[1].getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("F10: F6 focuses the first search option control and Tab navigates options without switching scope", () => {
+    render(<SpotlightPage standalone />);
+    const main = screen.getByRole("main", { name: "全局 Spotlight 搜索" });
+    const input = within(main).getByRole("combobox");
+
+    // Text scope: first option control is the file-types mask input.
+    fireEvent.click(within(main).getByRole("tab", { name: "文本" }));
+    input.focus();
+    fireEvent.keyDown(input, { key: "F6" });
+    const mask = within(main).getByRole("textbox", { name: "文件类型掩码" });
+    expect(document.activeElement).toBe(mask);
+    // F6 again returns to the query input.
+    fireEvent.keyDown(mask, { key: "F6" });
+    expect(document.activeElement).toBe(input);
+
+    // F6 -> options, then F6 on an option control returns to the query input.
+    fireEvent.keyDown(input, { key: "F6" });
+    expect(document.activeElement).toBe(mask);
+    const caseToggle = within(main).getByRole("button", { name: "Aa" });
+    caseToggle.focus();
+    fireEvent.keyDown(caseToggle, { key: "F6" });
+    expect(document.activeElement).toBe(input);
+
+    // Tab inside the options bar must not be hijacked into scope switching.
+    input.focus();
+    fireEvent.keyDown(input, { key: "F6" });
+    expect(document.activeElement).toBe(mask);
+    const tabEvent = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    mask.dispatchEvent(tabEvent);
+    expect(tabEvent.defaultPrevented).toBe(false);
+    expect(within(main).getByRole("tab", { name: "文本" }).getAttribute("aria-selected")).toBe("true");
+
+    // Tab from the query input still cycles search scopes.
+    input.focus();
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(within(main).getByRole("tab", { name: "浏览器标签页" }).getAttribute("aria-selected")).toBe("true");
+
+    // Files scope: F6 focuses the folder picker option control.
+    fireEvent.click(within(main).getByRole("tab", { name: "文件" }));
+    input.focus();
+    fireEvent.keyDown(input, { key: "F6" });
+    const optionsBar = within(main).getByTestId("spotlight-search-options");
+    const folderButton = within(optionsBar).getByRole("button", { name: /repo/ });
+    expect(document.activeElement).toBe(folderButton);
+    fireEvent.keyDown(folderButton, { key: "F6" });
+    expect(document.activeElement).toBe(input);
+  });
+
 });

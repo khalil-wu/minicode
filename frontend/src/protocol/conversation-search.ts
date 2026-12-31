@@ -19,6 +19,26 @@ export interface ConversationSearchResult {
   host_kind?: string;
 }
 
+/**
+ * Codex sidebar/search visibility rule shared by CommandPalette and Spotlight:
+ * temporary chats, archived chats, side chats and attached sub-agent threads
+ * are never presented as top-level search results.
+ */
+export interface SearchableConversationLike {
+  ephemeral?: boolean | null;
+  archived?: boolean | null;
+  conversationType?: string | null;
+  conversation_type?: string | null;
+  attachedToThreadId?: string | null;
+}
+
+export function isSearchableConversation(conversation: SearchableConversationLike): boolean {
+  return !conversation.ephemeral
+    && !conversation.archived
+    && (conversation.conversationType ?? conversation.conversation_type) !== "side_chat"
+    && !conversation.attachedToThreadId;
+}
+
 export interface ConversationSearchPage {
   data: ConversationSearchResult[];
   next_cursor: string | null;
