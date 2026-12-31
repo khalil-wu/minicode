@@ -381,6 +381,14 @@ it("F158: MiniQuickChat exposes history, new chat, status, response preview, opt
   const hide = vi.fn(async () => {});
   const switchSpy = vi.fn();
   const markRead = vi.fn(async () => true);
+  const openInMain = vi.fn(async () => true).mockResolvedValueOnce(false);
+  const miniQuickChat = {
+    hide, markRead, openInMain: openInMain as typeof openInMain | undefined,
+    resize: vi.fn(async () => {}),
+    onFocus: () => () => {},
+    onVisibilityChanged: () => () => {},
+    onOverlayAction: () => () => {},
+  };
   const f = fixture();
   window.__MINICODE_RUNTIME__!.desktop!.appshots = f.api;
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ requirements: { allow_appshots: true } })));
@@ -403,13 +411,7 @@ it("F158: MiniQuickChat exposes history, new chat, status, response preview, opt
         preferences: { get: vi.fn(async () => ({}) as never), onChanged: () => () => {} },
         windowControls: { captureUnloadIntent: () => ({ id: "1", action: "close", ignoreCache: false }), resumeUnload: async () => true },
         appshots: f.api,
-        miniQuickChat: {
-          hide, markRead,
-          resize: vi.fn(async () => {}),
-          onFocus: () => () => {},
-          onVisibilityChanged: () => () => {},
-          onOverlayAction: () => () => {},
-        },
+        miniQuickChat,
       }}
     />,
   );
@@ -435,6 +437,9 @@ it("F158: MiniQuickChat exposes history, new chat, status, response preview, opt
     act(() => useAppStore.setState({ conversationStreaming: {} }));
     await waitFor(() => expect(screen.getByTestId("mini-quick-chat-response")).toBeTruthy());
 
+    markRead.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole("button", { name: "关闭并标记为已读" }));
+    expect(await screen.findByTestId("mini-quick-chat-response")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "关闭并标记为已读" }));
     expect(screen.queryByTestId("mini-quick-chat-response")).toBeNull();
     expect(markRead).toHaveBeenCalledWith("existing-a");
@@ -445,6 +450,25 @@ it("F158: MiniQuickChat exposes history, new chat, status, response preview, opt
       "existing-a": [{ id: "a2", role: "assistant", content: "New completion", timestamp: 2, artifacts: [] } as never],
     } }));
     expect(await screen.findByText("New completion")).toBeTruthy();
+
+    const dock = () => {
+      fireEvent.click(screen.getByRole("button", { name: "聊天选项" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "在右侧面板中打开聊天" }));
+    };
+    dock();
+    await act(async () => {});
+    expect(openInMain).toHaveBeenCalledWith({ conversationId: "existing-a", target: "right-panel" });
+    expect(hide).not.toHaveBeenCalled();
+    expect(screen.getByText("New completion")).toBeTruthy();
+    dock();
+    await act(async () => {});
+    expect(hide).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("mini-quick-chat-response")).toBeNull();
+    expect(markRead).toHaveBeenCalledTimes(3);
+    expect(switchSpy).not.toHaveBeenCalled();
+    // A renderer talking to an older preload still uses the full-view fallback.
+    miniQuickChat.openInMain = undefined;
+    hide.mockClear();
 
     fireEvent.click(screen.getByRole("button", { name: "聊天选项" }));
     expect(screen.getByRole("menuitem", { name: "在右侧面板中打开聊天" })).toBeTruthy();

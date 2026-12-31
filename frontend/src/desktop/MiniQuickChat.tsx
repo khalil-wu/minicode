@@ -33,12 +33,10 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
   const owner = useMemo(() => createMiniQuickChatOwner(api.appshots), [api]);
   const submission = useSyncExternalStore(owner.subscribe, owner.getSnapshot);
   const root = useRef<HTMLDivElement>(null);
-  const wasWorkingRef = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [responseStatus, setResponseStatus] = useState<"idle" | "working" | "ready">("idle");
   const [dismissed, setDismissed] = useState<Record<string, string>>({});
 
   const trackedId = submission.conversationId;
@@ -90,20 +88,6 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
     && !attachments.some(item => item.status === "error");
 
   useEffect(() => { owner.start(); return owner.stop; }, [owner]);
-  useEffect(() => {
-    if (!trackedId) {
-      wasWorkingRef.current = false;
-      setResponseStatus("idle");
-      return;
-    }
-    if (working) {
-      wasWorkingRef.current = true;
-      setResponseStatus("working");
-    } else if (wasWorkingRef.current || responseStatus === "working") {
-      wasWorkingRef.current = false;
-      setResponseStatus(responseText ? "ready" : "idle");
-    }
-  }, [trackedId, working, responseText, responseStatus]);
   useEffect(() => {
     const focus = () => window.dispatchEvent(new Event("composer:focus"));
     const stopFocus = api.miniQuickChat.onFocus(focus);
@@ -195,8 +179,6 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
     setHistoryOpen(false);
     setMenuOpen(false);
     setCollapsed(false);
-    setResponseStatus("idle");
-    wasWorkingRef.current = false;
     owner.selectConversation(null);
     for (const item of useAppStore.getState().attachments) owner.removeAttachment(item.id);
     useAppStore.getState().setDraft("");
@@ -204,8 +186,6 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
   const selectRecentConversation = (conversationId: string) => {
     owner.selectConversation(conversationId);
     setHistoryOpen(false);
-    setResponseStatus("idle");
-    wasWorkingRef.current = false;
   };
   const statusText = working
     ? formatMessage({ id: "quickChat.responseWorking", defaultMessage: "Working…" })
