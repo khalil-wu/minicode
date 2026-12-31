@@ -29,6 +29,7 @@ import { sendClientCommand } from "../protocol/ws-outbox";
 import { QueuedMessageList } from "./QueuedMessageList";
 import type { ChatMessage, DiffCommentContextRef } from "../stores/types";
 import { pushToast } from "../overlays/ToastContainer";
+import { showConfirm } from "../overlays/DialogService";
 import type { ClientCommand } from "../protocol/events";
 import { resetQueuedMessageHistoryForTests } from "./queued-message-undo";
 import { openAttachmentPreview, openLocalFilePreview } from "../chat/open-attachment-preview";
@@ -43,6 +44,7 @@ vi.mock("../protocol/ws-outbox", async load => {
   }) };
 });
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
+vi.mock("../overlays/DialogService", () => ({ showConfirm: vi.fn() }));
 vi.mock("../chat/open-attachment-preview", () => ({ openAttachmentPreview: vi.fn(), openLocalFilePreview: vi.fn() }));
 vi.mock("../lib/open-preferred-target", async load => ({
   ...await load<typeof import("../lib/open-preferred-target")>(),
@@ -53,6 +55,8 @@ describe("QueuedMessageList", () => {
   beforeEach(() => {
     vi.mocked(sendClientCommand).mockClear();
     vi.mocked(pushToast).mockClear();
+    vi.mocked(showConfirm).mockReset();
+    vi.mocked(showConfirm).mockResolvedValue(true);
     vi.mocked(openAttachmentPreview).mockClear();
     vi.mocked(openLocalFilePreview).mockClear();
     vi.mocked(openWebLinkFromClick).mockClear();
@@ -496,11 +500,95 @@ describe("QueuedMessageList", () => {
     // Steering once shows first-Steer inline tip with "默认使用排队"
     vi.mocked(sendClientCommand).mockReturnValueOnce(false);
     fireEvent.click(screen.getAllByRole("button", { name: "引导" })[0]);
-    expect(screen.getByText("投递未确认")).toBeTruthy();
+    expect(screen.getByText("尚未确认送达")).toBeTruthy();
     const tip = screen.getByTestId("follow-up-steer-tip");
     expect(tip).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "默认使用排队" }));
     expect(useAppStore.getState().followUpBehavior).toBe("queue");
     expect(screen.queryByTestId("follow-up-steer-tip")).toBeNull();
   });
+  it("confirms before retrying a failed queued message using Codex retryUnconfirmed copy", async () => {
+    useAppStore.setState({
+      conversationId: "conv-queue",
+      isStreaming: false,
+      isConnected: true,
+      messages: [
+        { id: "user-failed", role: "user", content: "Failed queued message", artifacts: [], timestamp: 2,
+          queueState: "queued", queuePosition: 1, queueMessageId: "assistant-failed",
+          deliveryStatus: "failed", failureMessage: "Socket dropped" },
+      ],
+    });
+    vi.mocked(showConfirm).mockResolvedValueOnce(false);
+    render(<QueuedMessageList />);
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(showConfirm).toHaveBeenCalledTimes(1));
+    expect(showConfirm).toHaveBeenCalledWith(expect.objectContaining({
+      title: "要重试发送这条消息吗？",
+      message: "原消息可能已经送达。请先查看聊天，因为再次发送可能导致同一请求执行两次。",
+      confirmLabel: "再次发送",
+      cancelLabel: "取消",
+    }));
+    expect(sendClientCommand).not.toHaveBeenCalledWith(expect.objectContaining({ type: "user_message.queue.start" }));
+
+    vi.mocked(showConfirm).mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(sendClientCommand).toHaveBeenCalledWith({
+      type: "user_message.queue.start", conversation_id: "conv-queue",
+      message_id: "assistant-failed", user_message_id: "user-failed",
+    }));
+  });
+
+  it("shows the Codex unconfirmed label with a retry action that asks for confirmation", async () => {
+    useAppStore.setState({
+      conversationId: "conv-queue",
+      isStreaming: true,
+      isConnected: true,
+      messages: [
+        { id: "assistant-active", turnId: "turn-active", role: "assistant", content: "working", artifacts: [], timestamp: 1, isStreaming: true },
+        { id: "user-pending", role: "user", content: "Pending request", artifacts: [], timestamp: 2,
+          queueState: "queued", queuePosition: 1, queueMessageId: "assistant-pending" },
+      ],
+    });
+    vi.mocked(sendClientCommand).mockReturnValueOnce(false);
+    render(<QueuedMessageList />);
+    fireEvent.click(screen.getByRole("button", { name: "引导" }));
+    const label = screen.getByText("尚未确认送达");
+    expect(label.closest(".queued-message-unconfirmed")?.getAttribute("title")).toBe("无法确认消息是否已送达。请先查看对话，再删除这条已保存的消息。");
+    const retry = screen.getByRole("button", { name: "重试" });
+    vi.mocked(showConfirm).mockResolvedValueOnce(true);
+    fireEvent.click(retry);
+    await waitFor(() => expect(showConfirm).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(sendClientCommand).toHaveBeenCalledWith({
+      type: "user_message.queue.steer", conversation_id: "conv-queue", message_id: "assistant-pending",
+      user_message_id: "user-pending", expected_turn_id: "turn-active",
+    }));
+  });
+
+  it("moves queued messages with menu Move up / Move down and disables boundary moves", async () => {
+    render(<QueuedMessageList />);
+    fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+    const up1 = screen.getByRole("menuitem", { name: "上移" }) as HTMLButtonElement;
+    const down1 = screen.getByRole("menuitem", { name: "下移" }) as HTMLButtonElement;
+    expect(up1.disabled).toBe(true);
+    expect(down1.disabled).toBe(false);
+    fireEvent.click(down1);
+    expect(screen.queryByRole("menu")).toBeNull();
+    await waitFor(() => expect(sendClientCommand).toHaveBeenCalledWith({
+      type: "user_message.queue.reorder", conversation_id: "conv-queue",
+      message_ids: ["assistant-three", "assistant-two"],
+    }));
+
+    vi.mocked(sendClientCommand).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "排队消息 2 的更多操作" }));
+    const up2 = screen.getByRole("menuitem", { name: "上移" }) as HTMLButtonElement;
+    const down2 = screen.getByRole("menuitem", { name: "下移" }) as HTMLButtonElement;
+    expect(up2.disabled).toBe(false);
+    expect(down2.disabled).toBe(true);
+    fireEvent.click(up2);
+    await waitFor(() => expect(sendClientCommand).toHaveBeenCalledWith({
+      type: "user_message.queue.reorder", conversation_id: "conv-queue",
+      message_ids: ["assistant-three", "assistant-two"],
+    }));
+  });
+
 });

@@ -7002,5 +7002,7 @@
   "composerTips.planMode.action": "Create plan",
   "composerTips.planMode.prompt": "Create a plan for this task before making changes.",
   "composerTips.steering.content": "Tell ChatGPT what to change while it’s working.",
-  "composerTips.steering.prompt": "Change the current approach by "
+  "composerTips.steering.prompt": "Change the current approach by ",
+  "chat-window.composer.queue.moveUp": "Move up",
+  "chat-window.composer.queue.moveDown": "Move down"
 }

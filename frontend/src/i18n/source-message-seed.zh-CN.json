@@ -6964,5 +6964,7 @@
   "composerTips.planMode.action": "创建套餐",
   "composerTips.planMode.prompt": "在进行更改前，先为此任务制定计划。",
   "composerTips.steering.content": "在 ChatGPT 工作时告诉它要改什么。",
-  "composerTips.steering.prompt": "按以下方式调整当前方法："
+  "composerTips.steering.prompt": "按以下方式调整当前方法：",
+  "chat-window.composer.queue.moveUp": "上移",
+  "chat-window.composer.queue.moveDown": "下移"
 }
