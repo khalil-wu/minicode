@@ -290,6 +290,8 @@ def tool_result_journal_payload(
             payload[field_name] = deepcopy(event_data[field_name])
     # These are model-history bodies added by the private journal recorder;
     # public tool events carry only their display summary.
+    if isinstance(item_id := event_data.get("model_item_id"), str) and item_id:
+        payload["model_item_id"] = item_id
     for field_name in ("model_content", "model_is_error", "mcp_output", "code_mode_output", "tool_search_output", "history_notes_output", "native_tool_output", "model_native_tool_output"):
         if field_name in event_data:
             payload[field_name] = deepcopy(event_data[field_name])
@@ -1222,10 +1224,12 @@ class ExecutionJournal:
                 call_id = str(payload.get("tool_call_id") or payload.get("call_id") or "").strip()
                 if not call_id or not consume_result(call_id, payload):
                     continue
+                item_id = payload.get("model_item_id")
                 history.append(
                     {
                         "role": "tool",
                         "content": str(payload.get("model_content", payload.get("content")) or ""),
+                        **({"content_metadata": {"model_item_id": item_id}} if isinstance(item_id, str) and item_id else {}),
                         **({"private_model_only": True} if payload.get("private_model_only") is True else {}),
                         "name": str(payload.get("tool_name") or payload.get("name") or "tool"),
                         "tool_call_id": call_id,

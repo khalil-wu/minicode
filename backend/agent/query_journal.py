@@ -245,11 +245,16 @@ class QueryJournalRecorder:
             return
         if event.type == "tool_result":
             call_id = str(data.get("id") or data.get("tool_call_id") or "").strip()
+            # Codex session/mod.rs assigns this identity when admitting the
+            # history item. A display event must never supply a replacement.
+            data.pop("model_item_id", None)
             message = next((item for item in reversed(self.context_builder._history)
                 if item.role == "tool" and item.tool_call_id == call_id), None)
             if message is not None:
                 data["model_content"] = message.content
                 data["model_is_error"] = message.is_error
+                if item_id := message.content_metadata.get("model_item_id"):
+                    data["model_item_id"] = item_id
                 for field in ("mcp_output", "code_mode_output", "tool_search_output", "history_notes_output", "native_tool_output"):
                     body = getattr(message, field)
                     if body is not None:

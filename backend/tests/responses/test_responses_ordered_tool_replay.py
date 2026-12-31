@@ -62,6 +62,58 @@ async def test_output_ids_belong_to_the_admitted_tool_variant_and_survive_snapsh
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("admitted_ids", [True, False])
+async def test_result_ids_survive_journal_recovery_before_next_snapshot(tmp_path, admitted_ids):
+    from backend.agent.query_journal import QueryJournalRecorder
+    from backend.agent.state import AgentState
+    from backend.agent.tool_execution import store_result
+
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content)["input"])
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+            content=f"data: {json.dumps(terminal('resumed'))}\n\n".encode())
+
+    settings = LLMSettings(api_key="fixture", wire_api="responses", base_url="https://fixture.invalid/v1",
+        supports_custom_tools=True)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        adapter = OpenAIAdapter(settings, http_client=client)
+        context = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        if admitted_ids:
+            context.bind_tool_context(ToolExecutionContext(PermissionContext(),
+                run_context=RunContext(response_item_id_generator=lambda prefix: prefix + "_original")))
+        items = [function_call(), {"type": "custom_tool_call", "id": "ctc_2", "call_id": "call-2",
+            "name": "apply_patch", "input": "patch"}, {"type": "tool_search_call", "id": "tsc_3",
+            "call_id": "call-3", "execution": "client", "arguments": {}}]
+        calls = [ToolCallEvent(item["call_id"], item.get("name", "tool_search"), {},
+            native_type="tool_search_call" if item["type"] == "tool_search_call" else "") for item in items]
+        context.append_assistant_tool_calls(calls, provider_items=items)
+        journal = ExecutionJournal("result-ids", base_dir=tmp_path)
+        journal.append_lifecycle("snapshot", {"context_snapshot": context.export_snapshot()})
+        state = AgentState(user_message="Check tool results")
+        recorder = QueryJournalRecorder(journal=journal, metadata={}, state=state, context_builder=context,
+            turn_kernel=None, conversation_id="", tool_names={call.id: call.name for call in calls})
+        for call in calls:
+            journal.append_tool_use({"id": call.id, "name": call.name, "args": {}, "native_type": call.native_type})
+            event = store_result(call, ToolResult("failure", is_error=True), context, state)
+            event.data["model_item_id"] = "untrusted-display-id"
+            recorder.record_event(event)
+            assert event.data["model_item_id"] == "untrusted-display-id"
+
+        # Simulate interruption after tool completion but before another full snapshot.
+        restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+        restored.load_snapshot(ExecutionJournal("result-ids", base_dir=tmp_path).reconstruct_context_snapshot())
+        for builder in (context, restored):
+            events = [event async for event in adapter.stream_chat(builder._history)]
+            assert any(event.type == StreamEventType.DONE for event in events)
+            outputs = [item for item in requests[-1] if item["type"].endswith("_output")]
+            expected = ["fco_original", "ctco_original", "tso_original"] if admitted_ids else [None] * 3
+            assert [item.get("id") for item in outputs] == expected
+        assert requests[0] == requests[1]
+
+
+@pytest.mark.asyncio
 async def test_repaired_outputs_stay_prompt_only_and_stable_across_snapshot_replay(tmp_path):
     adapter = OpenAIAdapter(LLMSettings(api_key="fixture", wire_api="responses", supports_custom_tools=True))
     try:
