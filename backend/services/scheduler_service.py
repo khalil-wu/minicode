@@ -57,11 +57,46 @@ def list_scheduled_tasks(scheduler: Any, *, workspace_root: str | None = None, t
         for task in extra:
             runs.extend(scheduler.list_runs(task_id=task["id"], workspace_root=task["workspace_root"]))
         runs.sort(key=lambda run: run["started_at"] or run["scheduled_at"], reverse=True)
-        return SchedulerOperationResult(visible, runs[:100])
+        return SchedulerOperationResult(visible, _attach_run_conversation_state(runs[:100]))
     return SchedulerOperationResult(
         tasks=list(scheduler.list_tasks(workspace_root=workspace_root)),
-        runs=list(scheduler.list_runs(workspace_root=workspace_root)),
+        runs=_attach_run_conversation_state(list(scheduler.list_runs(workspace_root=workspace_root))),
     )
+
+
+def _attach_run_conversation_state(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expose the persisted chat state that owns a run's archived/read status.
+
+    Run history is a view over each run's chat (Codex archive/mark-read act on
+    the chat), so the chat repository is the single source of truth instead of
+    renderer-local storage.
+    """
+    if not runs:
+        return runs
+    try:
+        from backend.conversations.repository import ConversationRepository
+
+        repository = ConversationRepository()
+    except Exception:
+        return runs
+    summaries: dict[str, Any] = {}
+    for run in runs:
+        conversation_id = str(run.get("conversation_id") or "").strip()
+        if not conversation_id:
+            continue
+        if conversation_id not in summaries:
+            try:
+                summaries[conversation_id] = repository.get_conversation_summary(conversation_id)
+            except Exception:
+                summaries[conversation_id] = None
+        summary = summaries[conversation_id]
+        if summary is None:
+            continue
+        run["conversation_archived"] = bool(getattr(summary, "archived", False))
+        run["conversation_unread"] = bool(getattr(summary, "has_unread_turn", False))
+        run["conversation_read_state"] = dict(getattr(summary, "read_state", None) or {})
+        run["conversation_revision"] = int(getattr(summary, "revision", 0) or 0)
+    return runs
 
 
 def _task_configuration(data: dict[str, Any], *, default_timezone: str = "UTC") -> dict[str, Any]:
@@ -98,6 +133,10 @@ def _task_configuration(data: dict[str, Any], *, default_timezone: str = "UTC") 
         if data["notification_policy"] not in {None, "failed_runs_only"}:
             raise SchedulerServiceError("Unknown scheduled task notification policy")
         configuration["notification_policy"] = data["notification_policy"]
+    if "auto_archive" in data:
+        if not isinstance(data["auto_archive"], bool):
+            raise SchedulerServiceError("Scheduled task auto_archive must be a boolean")
+        configuration["auto_archive"] = data["auto_archive"]
     for key in ("execution_workspace_root", "projectless_base", "provider", "model", "reasoning_effort"):
         if key in data:
             configuration[key] = data[key]
@@ -162,7 +201,9 @@ def scheduled_run_history(scheduler: Any, data: dict[str, Any], *, workspace_roo
         raise SchedulerServiceError("History offset must be non-negative and page size must be between 1 and 100")
     rows = scheduler.list_runs(task_id=str(data.get("task_id") or "") or None,
                                workspace_root=workspace_root, offset=offset, limit=limit + 1)
-    return {"runs": rows[:limit], "has_more": len(rows) > limit, "next_offset": offset + min(len(rows), limit)}
+    page = rows[:limit]
+    return {"runs": _attach_run_conversation_state(page), "has_more": len(rows) > limit,
+            "next_offset": offset + min(len(rows), limit)}
 
 
 def remove_scheduled_task(scheduler: Any, data: dict[str, Any], *, workspace_root: str | None = None) -> SchedulerOperationResult:

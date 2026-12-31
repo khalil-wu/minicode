@@ -718,7 +718,6 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["可见时使用 Mini", "Mini 未显示时，应用快照会使用你选择的目标位置", "appshot mini visible 快照 Mini 可见"],
     ["播放音效", "截取窗口时播放提示音", "appshot sound audio 快照 音效 声音"],
   ]),
-  ...options("scheduler", [["任务名称", "创建或编辑任务时间、提示词和工作区。", "定时 计划 cron 时区 自动"]]),
   // 905476.cfff78f9ec.js IgyW: "archived-chats" has no catalog entries.
   // Its own filter stays inside ArchivedTab, distinct from the storage row.
 ];

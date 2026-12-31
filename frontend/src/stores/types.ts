@@ -850,6 +850,7 @@ export interface ScheduledTaskEntry {
   conversation_id?: string;
   kind?: "cron" | "heartbeat";
   notification_policy?: "failed_runs_only" | null;
+  auto_archive?: boolean;
   permission_mode: string;
   enabled: boolean;
   last_run_at?: string | null;
@@ -876,6 +877,11 @@ export interface ScheduledTaskRunEntry {
   message_id?: string;
   completion_notification?: CompletionNotification | null;
   error?: string;
+  /** Persisted chat truth for this run, supplied by backend scheduler snapshots. */
+  conversation_archived?: boolean;
+  conversation_unread?: boolean;
+  conversation_read_state?: { firstUnread?: { type?: string; turnId?: string } | null; revision?: string } | null;
+  conversation_revision?: number;
 }
 
 export interface GitReviewRequest {

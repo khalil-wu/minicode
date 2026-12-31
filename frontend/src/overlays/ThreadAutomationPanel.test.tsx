@@ -524,7 +524,8 @@ describe("ThreadAutomationPanel", () => {
 
     change("说明…", "Run immediately");
     const primaryRows = document.querySelectorAll(".automation-create-form > .automation-section > .automation-detail-row");
-    expect(primaryRows).toHaveLength(2);
+    expect(primaryRows).toHaveLength(3);
+    expect(screen.getByTestId("automation-timezone-row")).toBeTruthy();
     const advancedBtn = screen.getByRole("button", { name: "高级" });
     expect(advancedBtn.lastElementChild?.tagName.toLowerCase()).toBe("svg");
     fireEvent.click(advancedBtn);
@@ -550,7 +551,7 @@ describe("ThreadAutomationPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: "创建" }));
     });
     expect(mocks.send).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "scheduler.add", schedule: expect.stringContaining("UNTIL=20261231T235959Z") }),
+      expect.objectContaining({ type: "scheduler.add", schedule: expect.stringContaining("UNTIL=20261231T235959Z"), auto_archive: true }),
       "scheduler.add",
     );
 
@@ -612,5 +613,61 @@ describe("ThreadAutomationPanel", () => {
     expect(banner.getAttribute("data-tone")).toBe(tone);
     expect(banner.textContent).toContain(snippet);
     expect(banner.textContent).not.toContain("<rulesDocsLink>");
+  });
+  it("shows the task timezone row and edits it through the searchable Codex timezone picker", async () => {
+    vi.useFakeTimers();
+    render(<ThreadAutomationPanel editor={editor(makeTask({ timezone: "Etc/GMT-8" }))} />);
+    const row = screen.getByTestId("automation-timezone-row");
+    expect(row.textContent).toContain("时区");
+    expect(row.textContent).toContain("中国 / 新加坡标准时间");
+    fireEvent.click(within(row).getByRole("button", { name: "时区" }));
+    const dialog = screen.getByRole("dialog", { name: "时区" });
+    const search = within(dialog).getByRole("textbox", { name: "搜索时区…" });
+    expect(search.getAttribute("placeholder")).toBe("搜索时区…");
+    expect(dialog.querySelector('[data-timezone="Etc/GMT-8"]')?.getAttribute("aria-selected")).toBe("true");
+    fireEvent.change(search, { target: { value: "zzzz-missing-zone" } });
+    expect(within(dialog).getByRole("status").textContent).toBe("未找到时区");
+    fireEvent.change(search, { target: { value: "New York" } });
+    const newYork = dialog.querySelector<HTMLButtonElement>('[data-timezone="America/New_York"]')!;
+    expect(newYork).toBeTruthy();
+    fireEvent.click(newYork);
+    expect(screen.queryByRole("dialog", { name: "时区" })).toBeNull();
+    expect(row.textContent).not.toContain("中国 / 新加坡标准时间");
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(mocks.send).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "scheduler.update", task_id: "pane-task", timezone: "America/New_York",
+    }), "scheduler.update");
+  });
+
+  it("offers the hourly interval in the create dialog and submits the chosen timezone", async () => {
+    render(<ThreadAutomationPanel editor={{ id: "draft-hourly", owner, open: true }} inSettings variant="create-dialog" />);
+    const repeat = screen.getByLabelText("重复计划") as HTMLSelectElement;
+    expect(Array.from(repeat.options).map(option => option.value)).toEqual(["hourly", "daily", "weekdays", "weekly", "custom"]);
+    change("重复计划", "hourly");
+    const interval = screen.getByLabelText("重复间隔") as HTMLInputElement;
+    fireEvent.change(interval, { target: { value: "15" } });
+    fireEvent.click(within(screen.getByTestId("automation-timezone-row")).getByRole("button", { name: "时区" }));
+    fireEvent.click(screen.getByRole("dialog", { name: "时区" }).querySelector('[data-timezone="UTC"]')!);
+    change("说明…", "Hourly check");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "创建" })); });
+    const [[request]] = mutations().filter(([command]) => command.type === "scheduler.add");
+    expect(request).toMatchObject({ type: "scheduler.add", auto_archive: false, timezone: "UTC" });
+    expect(request.schedule).toContain("FREQ=MINUTELY");
+    expect(request.schedule).toContain("INTERVAL=15");
+  });
+
+  it("saves the Codex Archive successful runs toggle as part of the task configuration", async () => {
+    vi.useFakeTimers();
+    const task = makeTask({ kind: "cron", conversation_id: "", auto_archive: false });
+    render(<ThreadAutomationPanel editor={editor(task)} />);
+    const toggle = screen.getByTestId("automation-auto-archive-toggle");
+    expect(toggle.getAttribute("aria-label")).toBe("归档成功运行记录");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(mocks.send).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "scheduler.update", task_id: "pane-task", kind: "cron", auto_archive: true,
+    }), "scheduler.update");
   });
 });

@@ -1,8 +1,8 @@
 import { useI18n } from "../i18n";
+import { openAutomations } from "../lib/automations-navigation";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   Bell,
-  CalendarCheck,
   Search,
   X,
 } from "../lib/icons";
@@ -66,7 +66,6 @@ const WorkspaceGitTab = lazy(() => import("./WorkspaceGitTab").then(m => ({ defa
 const ShortcutsTab = lazy(() => import("./ShortcutsTab").then(m => ({ default: memo(m.ShortcutsTab) })));
 const ConnectorsTab = lazy(() => import("./ConnectorsTab").then(m => ({ default: memo(m.ConnectorsTab) })));
 const ConnectionsTab = lazy(() => import("./ConnectionsTab").then(m => ({ default: memo(m.ConnectionsTab) })));
-const SchedulerTab = lazy(() => import("./SchedulerTab").then(m => ({ default: memo(m.SchedulerTab) })));
 const SourceEnvironmentsTab = lazy(() => import("./SourceEnvironmentsTab").then(m => ({ default: memo(m.SourceEnvironmentsTab) })));
 const SkillsTab = lazy(() => import("./SkillsTab").then(m => ({ default: memo(m.SkillsTab) })));
 const ConfigTab = lazy(() => import("./ConfigTab").then(m => ({ default: memo(m.ConfigTab) })));
@@ -103,7 +102,7 @@ const SETTINGS_NAV_GROUPS: { key: string; heading: { id: string }; slugs: Tab[] 
   },
   {
     key: "integrations", heading: { id: "settings.nav.heading.integrations" },
-    slugs: ["plugins", "fileTypeHandlers", "marketplace", "skills", "connectors", "computerUse", "appshots", "browser", "scheduler"],
+    slugs: ["plugins", "fileTypeHandlers", "marketplace", "skills", "connectors", "computerUse", "appshots", "browser"],
   },
   {
     key: "coding", heading: { id: "settings.nav.heading.coding" },
@@ -393,11 +392,18 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     | { kind: "mcp-extension"; server: string; toolName: string };
   const [extraSection, setExtraSection] = useState<ExtraSettingsSection>(null);
   useEffect(() => {
+    // Codex 26.1218 has no scheduler settings page; legacy
+    // /settings/scheduler destinations navigate to the Scheduled directory
+    // instead of mounting a second cron editor.
+    if (rawActiveTab === "scheduler") {
+      if (settingsOpen) openAutomations();
+      return;
+    }
     if (!resolvedActiveTab.normalized) return;
     if (rawActiveTab !== resolvedActiveTab.tab) {
       setActiveTab(resolvedActiveTab.tab);
     }
-  }, [rawActiveTab, resolvedActiveTab, setActiveTab]);
+  }, [rawActiveTab, resolvedActiveTab, setActiveTab, settingsOpen]);
   const effectiveExtraSection: ExtraSettingsSection = extraSection;
   const mcpExtensionOpen = effectiveExtraSection?.kind === "mcp-extension" ? effectiveExtraSection : null;
   const hasExtraSection = effectiveExtraSection !== null;
@@ -740,7 +746,6 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     { id: "computerUse" as const, label: formatMessage({ id: "settings.nav.computer-use" }), description: tr("管理 MiniCode 如何使用你电脑上的其他应用程序"), keywords: "computer use apps approvals permissions 电脑 应用 授权", icon: <ComputerUseSourceIcon /> },
     { id: "appshots" as const, label: formatMessage({ id: "settings.nav.appshots" }), description: formatMessage({ id: "settings.overview.appshots" }), keywords: "appshot screenshot snapshot application 应用 截图 快照", icon: <AppshotsSourceIcon /> },
     { id: "browser" as const, label: tr("浏览器"), description: tr("管理内置浏览器页面、下载与站点权限。"), keywords: tr("控制台 网络 下载 数据 网站"), icon: <SettingsSourceIcon icon="browser" /> },
-    { id: "scheduler" as const, label: tr("已安排"), description: tr("管理自动运行的任务与最近记录。"), keywords: tr("计划 Cron 时区 Worktree 自动"), icon: <CalendarCheck size={16} /> },
     { id: "hooks" as const, label: tr("钩子"), description: tr("通过配置和已启用的插件管理生命周期钩子。"), keywords: "hooks lifecycle command", icon: <SettingsSourceIcon icon="hooks" /> },
     { id: "connections" as const, label: tr("连接"), description: tr("连接到远程设备。"), keywords: tr("SSH WSL 远程 设备"), icon: <SettingsSourceIcon icon="connections" /> },
     { id: "codeReview" as const, label: formatMessage({ id: "settings.nav.codeReview" }), description: tr("选择 MiniCode 如何审查你的代码仓库中的变更"), keywords: "code review navigation lsp pyright clangd yaml definition references 代码审查 代码导航", icon: <SettingsSourceIcon icon="codeReview" /> },
@@ -835,7 +840,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     && (tab.id !== "appshots" || appshotsVisible)
     && (tab.id !== "fileTypeHandlers" || fileTypeHandlersVisible || activeTab === "fileTypeHandlers")
     && (!isRemoteSettingsHost || remoteSupportedTabs.has(tab.id)));
-  const navigationTabs = availableTabs.filter(tab => !["skills", "connectors", "marketplace", "provider", "features", "scheduler"].includes(tab.id));
+  const navigationTabs = availableTabs.filter(tab => !["skills", "connectors", "marketplace", "provider", "features"].includes(tab.id));
   const visibleTabs = normalizedSettingsQuery ? [] : navigationTabs;
   const visibleSelection = !hasExtraSection && visibleTabs.some(tab => tab.id === navigationTab) ? navigationTab : null;
   useLayoutEffect(() => {
@@ -879,7 +884,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   }, [searchPets, petApi]);
   const searchableOptions = useMemo(() => [...SETTINGS_OPTIONS
     .filter(option => {
-      if (!availableTabIds.has(settingsPanelTab(option.tab))) return false;
+      if (!(availableTabIds as Set<string>).has(settingsPanelTab(option.tab))) return false;
       // Codex hides skills and marketplace destinations when the host has none;
       // never keep a stale search entry that would open an empty integration page.
       if (option.tab === "skills" && skillCount === 0) return false;
@@ -1328,7 +1333,6 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
                 onEditorChange={onMcpEditorChange} />}
               {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} deepLinkIntent={connectionsDeepLink} onDeepLinkHandled={() => setConnectionsDeepLink(null)} />}
               {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} sitePage={sitePage} panelToolbar={panelToolbar} pluginLinks={pluginLinks} importPolicy={browserImportPolicy} />}
-              {tab === "scheduler" && <SchedulerTab active={settingsOpen && tab === activeTab} title={tr("定时任务")} description={tr("自动运行的任务和最近结果。")} />}
               {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} />}
               {tab === "features" && <FeatureFlagsTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "features" ? searchTarget.title : undefined} />}
               {tab === "plugins" && <PluginsTab managedToolbar search={integrationSearch} marketplaceRequest={marketplaceRequest} importRequest={pluginImportRequest}

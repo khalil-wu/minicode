@@ -14,7 +14,7 @@ vi.mock("../protocol/ws-outbox", () => ({ sendClientCommandAwaitResult: mocks.se
   commandResultSucceeded: (event: { level?: string }) => event.level !== "error" && event.level !== "failed" }));
 vi.mock("./ToastContainer", () => ({ pushToast: mocks.toast }));
 vi.mock("./DialogService", () => ({ showConfirm: mocks.confirm }));
-vi.mock("../desktop/runtime", () => ({ desktop: () => undefined, getDesktopPreferences: mocks.preferences }));
+vi.mock("../desktop/runtime", () => ({ desktop: () => undefined, runtime: () => null, isDesktop: () => false, getDesktopPreferences: mocks.preferences }));
 
 const task = (id: string, root: string, conversationId: string, enabled = true): ScheduledTaskEntry => ({ id, name: `${id} task`, prompt: `Inspect ${id}`,
   schedule: "RRULE:FREQ=MINUTELY;INTERVAL=2", kind: "heartbeat", conversation_id: conversationId, workspace_root: root,
@@ -26,7 +26,8 @@ const runA: ScheduledTaskRunEntry = { id: "run-A", task_id: "A", status: "comple
 const change = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
 const createDialog = () => screen.getByRole("dialog", { name: "设置定时任务" });
 const openCreate = () => {
-  fireEvent.click(within(screen.getByRole("navigation", { name: "已安排任务文件夹" })).getByRole("button", { name: "新建任务" }));
+  fireEvent.click(within(screen.getByRole("navigation", { name: "已安排任务文件夹" })).getByRole("button", { name: "新建" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "手动创建" }));
   return createDialog();
 };
 async function renderPage() { let view!: ReturnType<typeof render>; await act(async () => { view = render(<ScheduledTasksPage />); }); return view; }
@@ -72,23 +73,27 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, conversationId: "chat-A", workingDirectory: "C:/A", draft: "A main draft" });
     expect(screen.getByRole("navigation", { name: "已安排任务文件夹" })).toBeTruthy();
     const sidebar = screen.getByRole("navigation", { name: "已安排任务文件夹" });
-    expect(within(sidebar).getAllByRole("button", { name: "新建任务" })).toHaveLength(1);
-    expect(screen.queryByTestId("scheduled-welcome-actions")).toBeNull();
+    expect(within(sidebar).getAllByRole("button", { name: "新建" })).toHaveLength(1);
+    expect(screen.getByTestId("scheduled-welcome-actions")).toBeTruthy();
     expect(screen.getAllByTestId(/^scheduled-suggestion-/)).toHaveLength(5);
     expect(document.querySelector(".scheduled-tasks-calendar-icon")).toBeTruthy();
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "scheduler.list", scheduler_scope: "global" }, "scheduler.list");
-    expect(within(sidebar).getByRole("button", { name: "新建任务", exact: true }).closest(".scheduled-sidebar-heading")).toBeNull();
-    expect(document.querySelector('.scheduled-sidebar-heading [data-sidebar-source-icon="filter"]')).toBeTruthy();
-    expect(document.querySelector('.scheduled-sidebar-heading [data-sidebar-source-icon="sort"]')).toBeNull();
-    expect(document.querySelector('.scheduled-task-group-heading [data-sidebar-source-icon="filter"]')).toBeNull();
+    expect(within(sidebar).getByRole("button", { name: "新建", exact: true }).closest(".scheduled-sidebar-heading")).toBeNull();
+    expect(within(sidebar).getByRole("tablist", { name: "已安排的聊天" })).toBeTruthy();
+    expect(within(sidebar).getByRole("tab", { name: "全部" })).toBeTruthy();
+    expect(within(sidebar).getByRole("button", { name: "列表视图" })).toBeTruthy();
+    expect(within(sidebar).getByRole("button", { name: "日历视图" })).toBeTruthy();
+    expect(within(sidebar).getByRole("button", { name: "按重复周期分组" })).toBeTruthy();
+    expect(within(sidebar).getByText("由我创建")).toBeTruthy();
     expect(within(sidebar).getByText("已开启")).toBeTruthy();
     expect(screen.getByRole("button", { name: /A task/ })).toBeTruthy(); expect(screen.getByRole("button", { name: /B task/ })).toBeTruthy();
     expect(screen.queryByText("自定义 Cron")).toBeNull(); expect(screen.queryByLabelText("任务权限模式")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "搜索定时任务" })); change(screen.getByRole("textbox", { name: "搜索定时任务" }), "B task");
+    change(screen.getByRole("textbox", { name: "搜索任务" }), "B task");
     expect(screen.queryByRole("button", { name: /A task/ })).toBeNull(); expect(screen.getByRole("button", { name: /B task/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "筛选任务" })); fireEvent.click(screen.getByRole("menuitemradio", { name: "进行中" }));
+    change(screen.getByRole("textbox", { name: "搜索任务" }), "");
+    fireEvent.click(within(sidebar).getByRole("tab", { name: "已开启" }));
     expect(screen.queryByRole("button", { name: /B task/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "筛选任务" })); fireEvent.click(screen.getByRole("menuitemradio", { name: "已暂停" }));
+    fireEvent.click(within(sidebar).getByRole("tab", { name: "已暂停" }));
     expect(screen.getByRole("button", { name: /B task/ })).toBeTruthy();
     expect(useAppStore.getState().draft).toBe("A main draft");
   });
@@ -98,7 +103,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     const description = within(dialog).getByRole("textbox", { name: "说明…" });
     expect(within(dialog).queryByLabelText("任务名称")).toBeNull();
     expect(within(dialog).getByRole("button", { name: "创建" })).toHaveProperty("disabled", true);
-    expect(Array.from((within(dialog).getByLabelText("重复计划") as HTMLSelectElement).options).map(option => option.value)).toEqual(["daily", "weekdays", "weekly", "custom"]);
+    expect(Array.from((within(dialog).getByLabelText("重复计划") as HTMLSelectElement).options).map(option => option.value)).toEqual(["hourly", "daily", "weekdays", "weekly", "custom"]);
     change(description, "Inspect local task\nRetain all of these instructions"); change(within(dialog).getByLabelText("重复计划"), "custom");
     expect(within(dialog).getByLabelText("自定义重复单位")).toHaveProperty("value", "weekly");
     expect(within(dialog).getByLabelText("自定义重复间隔")).toHaveProperty("value", "1");
@@ -186,7 +191,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     const requestConversationSwitch = vi.fn(); useAppStore.setState({ requestConversationSwitch });
     await renderPage(); fireEvent.click(screen.getByRole("button", { name: /B task/ }));
     mocks.send.mockResolvedValue(ack("scheduler.history", { runs: [{ ...runA, id: "old-B-run", task_id: "B", workspace_root: "C:/B", conversation_id: "old-B-result", result_summary: "An older B result" }], next_offset: 1, has_more: false }));
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "显示更多运行记录" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "加载更多" })); });
     expect(mocks.send).toHaveBeenCalledWith({ type: "scheduler.history", task_id: "B", task_workspace_root: "C:/B", scheduler_scope: "global", offset: 0, limit: 50 }, "scheduler.history");
     fireEvent.click(screen.getByRole("button", { name: /An older B result/ }));
     expect(requestConversationSwitch).toHaveBeenCalledWith("old-B-result"); expect(getAutomationsPageState().open).toBe(false);
@@ -287,7 +292,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(historyRegion.querySelector("time")?.textContent).toBe(expectedLocalFormatted);
 
     // Paging older history and hiding/reopening active page both keep working.
-    await act(async () => { fireEvent.click(within(historyRegion).getByRole("button", { name: "显示更多运行记录" })); });
+    await act(async () => { fireEvent.click(within(historyRegion).getByRole("button", { name: "加载更多" })); });
     expect(within(historyRegion).getByText("Older local run")).toBeTruthy();
     view.rerender(<ScheduledTasksPage active={false} />);
     view.rerender(<ScheduledTasksPage active />);
@@ -441,11 +446,11 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
 
     // 1) Acceptance receipt transitions detail row to running before completion arrives.
     const history = () => screen.getByRole("region", { name: "运行历史" });
-    expect(within(history()).getByText("running")).toBeTruthy();
+    expect(within(history()).getByText("正在运行")).toBeTruthy();
     expect(history().querySelector('[data-run-status="running"]')).toBeTruthy();
 
     // Load an older paginated history page and ensure it survives live updates.
-    await act(async () => { fireEvent.click(within(history()).getByRole("button", { name: "显示更多运行记录" })); });
+    await act(async () => { fireEvent.click(within(history()).getByRole("button", { name: "加载更多" })); });
     expect(olderLoaded).toBe(true);
     expect(within(history()).getByText("Older paged A result")).toBeTruthy();
 
@@ -458,7 +463,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
       handlePeripheralEvent({ type: "scheduler.list", conversation_id: "other-chat", workspace_root: "C:/other", tasks: [], runs: [] } as ServerEvent);
     });
     expect(useAppStore.getState().scheduledTasks).toEqual(tasksA);
-    expect(within(history()).getByText("running")).toBeTruthy();
+    expect(within(history()).getByText("正在运行")).toBeTruthy();
 
     await act(async () => {
       handlePeripheralEvent({ type: "scheduler.changed" } as ServerEvent);
@@ -487,7 +492,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     await act(async () => {
       handlePeripheralEvent({ type: "scheduler.changed" } as ServerEvent);
     });
-    expect(within(history()).getByText("failed: Real failure exit 2")).toBeTruthy();
+    expect(within(history()).getByText("运行失败: Real failure exit 2")).toBeTruthy();
     expect(history().querySelector('[data-run-status="failed"]')).toBeTruthy();
     expect(useAppStore.getState()).toMatchObject({ conversationId: "chat-B", workingDirectory: "C:/B", scheduledTasks: tasksB, scheduledTaskRuns: [] });
 
@@ -505,7 +510,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     await act(async () => {
       handlePeripheralEvent({ type: "scheduler.changed" } as ServerEvent);
     });
-    expect(within(history()).getByText("cancelled")).toBeTruthy();
+    expect(within(history()).getByText("运行失败")).toBeTruthy();
     expect(history().querySelector('[data-run-status="cancelled"]')).toBeTruthy();
 
     // 4) Hidden page defers global reads on scheduler.changed, then reopening or reconnecting (cold recovery) fetches fresh terminal state.
@@ -564,19 +569,18 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     const skeleton = screen.getByTestId("scheduled-task-loading-skeleton");
     expect(skeleton.getAttribute("aria-busy")).toBe("true");
     expect(skeleton.querySelectorAll(".scheduled-task-skeleton-row").length).toBeGreaterThanOrEqual(3);
-    expect(screen.queryByText("暂无定时任务")).toBeNull();
+    expect(screen.queryByText("暂无已开启的任务")).toBeNull();
     await act(async () => { resolvePending(ack("scheduler.list", { tasks: [], runs: [] })); });
     expect(screen.queryByTestId("scheduled-task-loading-skeleton")).toBeNull();
-    expect(screen.getByText("暂无定时任务").getAttribute("role")).toBe("status");
+    expect(screen.getByText("暂无已开启的任务").getAttribute("role")).toBe("status");
 
     mode = "populated";
     view.unmount();
     await renderPage();
     expect(screen.getByText("Alpha task")).toBeTruthy();
-    expect(screen.queryByText("没有匹配的定时任务")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "搜索定时任务" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "搜索定时任务" }), { target: { value: "does-not-match" } });
-    expect(screen.getByText("没有匹配的定时任务").getAttribute("role")).toBe("status");
+    expect(screen.queryByText("没有匹配的任务")).toBeNull();
+    change(screen.getByRole("textbox", { name: "搜索任务" }), "does-not-match");
+    expect(screen.getByText("没有匹配的任务").getAttribute("role")).toBe("status");
   });
 
   it("keeps a paused task with future remaining runs out of Completed even after manual run_now", async () => {
@@ -621,14 +625,12 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(within(list).getByRole("button", { name: /Exhausted COUNT=2 Task/ }).textContent).toContain("已完成");
     expect(within(list).getByRole("button", { name: /Exhausted COUNT=2 Task/ }).textContent).not.toContain("已暂停");
 
-    fireEvent.click(screen.getByRole("button", { name: "筛选任务" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "已完成" }));
+    fireEvent.click(within(list).getByRole("tab", { name: "已完成" }));
     expect(within(list).queryByRole("button", { name: /Future COUNT=2 Task/ })).toBeNull();
     expect(within(list).queryByRole("button", { name: /Legacy Paused Without Flag/ })).toBeNull();
     expect(within(list).getByRole("button", { name: /Exhausted COUNT=2 Task/ })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "筛选任务" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "已暂停" }));
+    fireEvent.click(within(list).getByRole("tab", { name: "已暂停" }));
     expect(within(list).getByRole("button", { name: /Future COUNT=2 Task/ })).toBeTruthy();
     expect(within(list).getByRole("button", { name: /Legacy Paused Without Flag/ })).toBeTruthy();
     expect(within(list).queryByRole("button", { name: /Exhausted COUNT=2 Task/ })).toBeNull();
@@ -638,8 +640,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "恢复" })); });
     expect(within(list).queryByRole("button", { name: /Future COUNT=2 Task/ })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "筛选任务" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "进行中" }));
+    fireEvent.click(within(list).getByRole("tab", { name: "已开启" }));
     expect(within(list).getByRole("button", { name: /Future COUNT=2 Task/ })).toBeTruthy();
   });
 
@@ -671,29 +672,29 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     await renderPage();
     fireEvent.click(screen.getByRole("button", { name: /Never Run Task/ }));
     const historyRegion = screen.getByRole("region", { name: "运行历史" });
-    expect(within(historyRegion).queryByText("尚无运行记录")).toBeNull();
+    expect(within(historyRegion).queryByText("尚未运行")).toBeNull();
 
-    fireEvent.click(within(historyRegion).getByRole("button", { name: "显示更多运行记录" }));
-    const loadingBtn = within(historyRegion).getByRole("button", { name: "正在读取…" });
+    fireEvent.click(within(historyRegion).getByRole("button", { name: "加载更多" }));
+    const loadingBtn = within(historyRegion).getByRole("button", { name: "正在加载任务结果" });
     expect(loadingBtn).toHaveProperty("disabled", true);
-    expect(within(historyRegion).queryByText("尚无运行记录")).toBeNull();
+    expect(within(historyRegion).queryByText("尚未运行")).toBeNull();
 
     await act(async () => {
       resolveHistory({ type: "command.result", command: "scheduler.history", level: "error", message: "History backend failed", data: {} });
     });
     expect(within(historyRegion).getByRole("alert").textContent).toContain("History backend failed");
-    expect(within(historyRegion).queryByText("尚无运行记录")).toBeNull();
+    expect(within(historyRegion).queryByText("尚未运行")).toBeNull();
 
     await act(async () => {
-      fireEvent.click(within(historyRegion).getByRole("button", { name: "显示更多运行记录" }));
+      fireEvent.click(within(historyRegion).getByRole("button", { name: "加载更多" }));
     });
     expect(within(historyRegion).queryByRole("alert")).toBeNull();
-    expect(within(historyRegion).getByText("尚无运行记录").getAttribute("role")).toBe("status");
-    expect(within(historyRegion).queryByRole("button", { name: "显示更多运行记录" })).toBeNull();
+    expect(within(historyRegion).getByText("尚未运行").getAttribute("role")).toBe("status");
+    expect(within(historyRegion).queryByRole("button", { name: "加载更多" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /With Run Task/ }));
     const activeHistoryRegion = screen.getByRole("region", { name: "运行历史" });
-    expect(within(activeHistoryRegion).queryByText("尚无运行记录")).toBeNull();
+    expect(within(activeHistoryRegion).queryByText("尚未运行")).toBeNull();
     expect(within(activeHistoryRegion).getByRole("button", { name: /Real run output/ })).toBeTruthy();
   });
 
@@ -705,10 +706,10 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     });
 
     it.each([
-      ["zh-CN", "搜索定时任务", { isComposing: true }],
-      ["zh-CN", "搜索定时任务", { keyCode: 229, isComposing: false }],
-      ["en-US", "Search scheduled tasks", { isComposing: true }],
-      ["en-US", "Search scheduled tasks", { keyCode: 229, isComposing: false }],
+      ["zh-CN", "搜索任务", { isComposing: true }],
+      ["zh-CN", "搜索任务", { keyCode: 229, isComposing: false }],
+      ["en-US", "Search tasks", { isComposing: true }],
+      ["en-US", "Search tasks", { keyCode: 229, isComposing: false }],
     ] as const)("keeps scheduled task search visible with query and focus on composing Escape in %s (%j)", async (locale, searchLabel, flags) => {
       tasksA = [
         { ...task("zh-match", "C:/A", "chat-A"), name: "中文匹配任务" },
@@ -718,8 +719,6 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
         command.type === "scheduler.list" ? ack("scheduler.list", { tasks: tasksA, runs: [] }) : ack(String(command.type), {}));
 
       await act(async () => { render(<LanguageProvider locale={locale}><ScheduledTasksPage /></LanguageProvider>); });
-      const searchBtn = screen.getByRole("button", { name: searchLabel });
-      fireEvent.click(searchBtn);
       const searchInput = screen.getByRole("textbox", { name: searchLabel }) as HTMLInputElement;
       fireEvent.change(searchInput, { target: { value: "中文" } });
       searchInput.focus();
@@ -729,35 +728,28 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
 
       expect(fireEvent.keyDown(searchInput, { key: "Escape", ...flags })).toBe(true);
       expect(screen.getByRole("textbox", { name: searchLabel })).toBe(searchInput);
-      expect(searchBtn.getAttribute("aria-expanded")).toBe("true");
       expect(searchInput.value).toBe("中文");
       expect(document.activeElement).toBe(searchInput);
       expect(screen.getByRole("button", { name: /中文匹配任务/ })).toBeTruthy();
       expect(screen.queryByRole("button", { name: /Other task/ })).toBeNull();
       expect(mocks.send.mock.calls.filter(([cmd]) => cmd.type !== "scheduler.list")).toHaveLength(0);
 
-      // Plain Escape closes search and returns focus to search trigger; reopening keeps query until cleared.
+      // Plain Escape clears the always-visible Codex directory search.
       fireEvent.keyDown(searchInput, { key: "Escape" });
-      expect(screen.queryByRole("textbox", { name: searchLabel })).toBeNull();
-      expect(searchBtn.getAttribute("aria-expanded")).toBe("false");
-      expect(document.activeElement).toBe(searchBtn);
-
-      fireEvent.click(searchBtn);
-      const reopenedInput = screen.getByRole("textbox", { name: searchLabel }) as HTMLInputElement;
-      expect(reopenedInput.value).toBe("中文");
-      fireEvent.change(reopenedInput, { target: { value: "" } });
+      expect(searchInput.value).toBe("");
       expect(screen.getByRole("button", { name: /Other task/ })).toBeTruthy();
     });
 
     it.each([
-      ["zh-CN", "已安排任务文件夹", "新建任务", "设置定时任务", "说明…", "重复计划", "取消", { isComposing: true }],
-      ["zh-CN", "已安排任务文件夹", "新建任务", "设置定时任务", "说明…", "重复计划", "取消", { keyCode: 229, isComposing: false }],
-      ["en-US", "Scheduled task folders", "New task", "Schedule a task", "Instructions…", "Repeat schedule", "Cancel", { isComposing: true }],
-      ["en-US", "Scheduled task folders", "New task", "Schedule a task", "Instructions…", "Repeat schedule", "Cancel", { keyCode: 229, isComposing: false }],
+      ["zh-CN", "已安排任务文件夹", "新建", "手动创建", "设置定时任务", "说明…", "重复计划", "取消", { isComposing: true }],
+      ["zh-CN", "已安排任务文件夹", "新建", "手动创建", "设置定时任务", "说明…", "重复计划", "取消", { keyCode: 229, isComposing: false }],
+      ["en-US", "Scheduled task folders", "New", "Create manually", "Schedule a task", "Instructions…", "Repeat schedule", "Cancel", { isComposing: true }],
+      ["en-US", "Scheduled task folders", "New", "Create manually", "Schedule a task", "Instructions…", "Repeat schedule", "Cancel", { keyCode: 229, isComposing: false }],
     ] as const)("keeps create dialog open with draft instructions and custom interval on composing Escape in %s", async (
       locale,
       navLabel,
       createBtnLabel,
+      manualLabel,
       dialogTitle,
       descLabel,
       repeatLabel,
@@ -768,6 +760,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
       const newTaskBtn = within(screen.getByRole("navigation", { name: navLabel })).getByRole("button", { name: createBtnLabel });
       newTaskBtn.focus();
       fireEvent.click(newTaskBtn);
+      fireEvent.click(screen.getByRole("menuitem", { name: manualLabel }));
 
       const dialog = screen.getByRole("dialog", { name: dialogTitle });
       const desc = within(dialog).getByLabelText(descLabel) as HTMLTextAreaElement;
@@ -793,6 +786,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
       expect(document.activeElement).toBe(newTaskBtn);
 
       fireEvent.click(newTaskBtn);
+      fireEvent.click(screen.getByRole("menuitem", { name: manualLabel }));
       const reopened = screen.getByRole("dialog", { name: dialogTitle });
       expect((within(reopened).getByLabelText(descLabel) as HTMLTextAreaElement)).toBe(desc);
       expect(desc.value).toBe("第一行中文说明\n第二行未确认草稿");
@@ -843,7 +837,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(screen.getByTestId("scheduled-empty-suggestions")).toBeTruthy();
     expect(screen.getAllByTestId(/^scheduled-suggestion-/)).toHaveLength(5);
     expect(screen.queryByTestId("scheduled-create-with-ai")).toBeNull();
-    expect(screen.queryByTestId("scheduled-welcome-actions")).toBeNull();
+    expect(screen.getByTestId("scheduled-welcome-actions")).toBeTruthy();
     expect(await screen.findByTestId("scheduled-plugin-templates")).toBeTruthy();
     const hero = document.querySelector(".scheduled-tasks-welcome-hero");
     const pluginTemplates = screen.getByTestId("scheduled-plugin-templates");
@@ -868,10 +862,10 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     await waitFor(() => expect(enabledPluginCalls).toHaveLength(1));
 
     expect(screen.getByTestId("scheduled-history-toolbar")).toBeTruthy();
-    expect(within(screen.getByTestId("scheduled-history-toolbar")).getByText("运行记录")).toBeTruthy();
+    expect(within(screen.getByTestId("scheduled-history-toolbar")).getByText("运行历史记录")).toBeTruthy();
     expect(screen.getByTestId("scheduled-history-date-group-today")).toBeTruthy();
     fireEvent.click(screen.getByTestId("scheduled-history-actions"));
-    expect((screen.getByRole("menuitem", { name: "全部标为已读" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("menuitem", { name: "全部标记为已读" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("menuitem", { name: "全部归档" }));
     await waitFor(() => expect(screen.getByTestId("scheduled-history-toggle-archived").textContent).toContain("1"));
   });
@@ -906,15 +900,28 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     await waitFor(() => expect(screen.getByTestId("scheduled-history-toggle-archived").textContent).toContain("1"));
   });
 
-  it("renders centered welcome CTA buttons only when homepage suggestions are disabled", async () => {
+  it("keeps the Codex New split menu and conversational create entry available regardless of homepage suggestions", async () => {
     const prevPrefs = useAppStore.getState().workbenchPreferences;
-    useAppStore.setState({ workbenchPreferences: { ...prevPrefs, showHomepageSuggestions: false } });
     try {
       await renderPage();
-      expect(screen.queryByTestId("scheduled-empty-suggestions")).toBeNull();
+      expect(screen.getByTestId("scheduled-empty-suggestions")).toBeTruthy();
       const ctaRow = screen.getByTestId("scheduled-welcome-actions");
       expect(within(ctaRow).getByRole("button", { name: "新建任务" })).toBeTruthy();
       expect(within(ctaRow).getByTestId("scheduled-welcome-create-with-ai")).toBeTruthy();
+
+      const nav = screen.getByRole("navigation", { name: "已安排任务文件夹" });
+      fireEvent.click(within(nav).getByRole("button", { name: "新建" }));
+      expect(screen.getByRole("menuitem", { name: "在聊天中创建" })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "手动创建" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("menuitem", { name: "在聊天中创建" }));
+      expect(useAppStore.getState().draft).toContain("定时任务");
+      expect(useAppStore.getState().draft).toContain("ChatGPT");
+
+      cleanup(); closeAutomations(); openAutomations();
+      useAppStore.setState({ workbenchPreferences: { ...prevPrefs, showHomepageSuggestions: false } });
+      await renderPage();
+      expect(screen.queryByTestId("scheduled-empty-suggestions")).toBeNull();
+      expect(screen.getByTestId("scheduled-welcome-actions")).toBeTruthy();
     } finally {
       useAppStore.setState({ workbenchPreferences: prevPrefs });
     }
@@ -937,5 +944,139 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(page.getAttribute("data-has-selection")).toBeNull();
     expect(screen.getByText("安排任务")).toBeTruthy();
     expect(screen.getByRole("button", { name: /A task/ })).toBeTruthy();
+  });
+  it("uses the persisted run chat archive/read state, cleans legacy localStorage, and rolls back failed archive requests", async () => {
+    const cronTask: ScheduledTaskEntry = { ...task("C1", "C:/A", "", true), kind: "cron", name: "Cron report", schedule: "0 9 * * *" };
+    const archivedRun: ScheduledTaskRunEntry = {
+      id: "run-archived", task_id: "C1", status: "completed", scheduled_at: "2026-11-26T00:00:00Z", started_at: "2026-11-26T00:00:00Z",
+      conversation_id: "chat-archived", workspace_root: "C:/A", result_summary: "Archived result",
+      conversation_archived: true, conversation_unread: false, conversation_read_state: { firstUnread: null, revision: "rev-0" },
+    };
+    const unreadRun: ScheduledTaskRunEntry = {
+      id: "run-unread", task_id: "C1", status: "completed", scheduled_at: "2026-11-27T00:00:00Z", started_at: "2026-11-27T00:00:00Z",
+      conversation_id: "chat-active", workspace_root: "C:/A", result_summary: "Unread result",
+      conversation_archived: false, conversation_unread: true, conversation_read_state: { firstUnread: { type: "turn", turnId: "t1" }, revision: "rev-1" },
+    };
+    window.localStorage.setItem("minicode.automation.runInboxState", JSON.stringify({ readIds: ["run-unread"], unreadIds: [], archivedIds: [] }));
+    let archiveLevel: "success" | "error" = "error";
+    mocks.send.mockImplementation(async (command: { type: string; conversation_id?: string }) => {
+      if (command.type === "scheduler.list") return ack("scheduler.list", { tasks: [cronTask], runs: [archivedRun, unreadRun] });
+      if (command.type === "conversation.archive") {
+        return archiveLevel === "success"
+          ? ack("conversation.archive", { conversation_id: command.conversation_id, archived: true, revision: 4 })
+          : { type: "command.result", command: "conversation.archive", level: "error", message: "archive denied", data: {} };
+      }
+      if (command.type === "conversation.read_state.set") return ack("conversation.read_state.set", { conversation_id: command.conversation_id });
+      return ack(String(command.type), {});
+    });
+    await renderPage();
+    expect(window.localStorage.getItem("minicode.automation.runInboxState")).toBeNull();
+    const sidebar = screen.getByRole("navigation", { name: "已安排任务文件夹" });
+    expect(within(sidebar).getByText("由我创建")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Cron report/ }));
+    const historyRegion = await screen.findByRole("region", { name: "运行历史" });
+    // Only the non-archived run is listed; the archived run lives behind the archived toggle derived from backend state.
+    expect(within(historyRegion).getByText("Unread result")).toBeTruthy();
+    expect(within(historyRegion).queryByText("Archived result")).toBeNull();
+    expect(within(historyRegion).getByTestId("scheduled-history-toggle-archived").textContent).toContain("1");
+
+    // Legacy localStorage readIds must not override the persisted unread state.
+    const unreadButton = within(historyRegion).getByText("Unread result").closest("button")!;
+    expect(unreadButton.getAttribute("data-unread")).toBe("true");
+
+    // Marking read sends the persisted revision and clears unread only after the ACK.
+    fireEvent.click(within(historyRegion).getByTestId("scheduled-run-menu-run-unread"));
+    await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "标记为已读" })); });
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "conversation.read_state.set", conversation_id: "chat-active", has_unread_turn: false, expected_revision: "rev-1",
+    }), "conversation.read_state.set"));
+    await waitFor(() => expect(within(historyRegion).getByText("Unread result").closest("button")!.getAttribute("data-unread")).toBeNull());
+
+    // A failed archive reports the Codex archiveError toast and never flips the row locally.
+    fireEvent.click(within(historyRegion).getByTestId("scheduled-run-menu-run-unread"));
+    await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "归档" })); });
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("archive denied", "error"));
+    expect(within(historyRegion).getByText("Unread result")).toBeTruthy();
+    expect(within(historyRegion).getByTestId("scheduled-history-toggle-archived").textContent).toContain("1");
+  });
+
+  it("renders Codex run status labels, date groups, and archive-all confirmation copy", async () => {
+    const cronTask: ScheduledTaskEntry = { ...task("C2", "C:/A", "", true), kind: "cron", name: "Status task", schedule: "0 9 * * *" };
+    const today = new Date().toISOString();
+    const oldTimestamp = new Date(Date.now() - 40 * 86_400_000).toISOString();
+    const runs: ScheduledTaskRunEntry[] = [
+      { id: "run-no-update", task_id: "C2", status: "completed", scheduled_at: today, started_at: today, conversation_id: "chat-noupdate", workspace_root: "C:/A", result_summary: "", conversation_archived: false, conversation_unread: false },
+      { id: "run-failed", task_id: "C2", status: "failed", scheduled_at: today, started_at: today, conversation_id: "chat-failed", workspace_root: "C:/A", result_summary: "", error: "boom", conversation_archived: false, conversation_unread: false },
+      { id: "run-old", task_id: "C2", status: "completed", scheduled_at: oldTimestamp, started_at: oldTimestamp, conversation_id: "chat-old", workspace_root: "C:/A", result_summary: "Old summary", conversation_archived: false, conversation_unread: false },
+    ];
+    mocks.send.mockImplementation(async (command: { type: string; conversation_id?: string }) => {
+      if (command.type === "scheduler.list") return ack("scheduler.list", { tasks: [cronTask], runs });
+      if (command.type === "conversation.archive") return ack("conversation.archive", { conversation_id: command.conversation_id, archived: true, revision: 9 });
+      return ack(String(command.type), {});
+    });
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: /Status task/ }));
+    const historyRegion = await screen.findByRole("region", { name: "运行历史" });
+    expect(within(historyRegion).getByText("本次运行无更新")).toBeTruthy();
+    expect(within(historyRegion).getByText("运行失败: boom")).toBeTruthy();
+    expect(within(historyRegion).getByTestId("scheduled-history-date-group-today")).toBeTruthy();
+    expect(within(historyRegion).getByTestId("scheduled-history-date-group-today").querySelector(".scheduled-history-date-label")?.textContent).toBe("今天");
+    expect(within(historyRegion).getByText("Old summary")).toBeTruthy();
+    // Archive all uses the natural-count Codex confirmation copy.
+    fireEvent.click(within(historyRegion).getByTestId("scheduled-history-actions"));
+    await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "全部归档" })); });
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
+    expect(mocks.confirm.mock.calls.at(-1)?.[0]).toMatchObject({
+      title: "要归档 3 个运行吗？",
+      message: "稍后可在已归档的聊天中找到这些运行的聊天",
+      confirmLabel: "全部归档",
+      cancelLabel: "取消",
+      danger: true,
+    });
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("已归档 3"), "success"));
+    // Successfully archived runs move behind the archived toggle.
+    await waitFor(() => expect(within(historyRegion).getByTestId("scheduled-history-toggle-archived").textContent).toContain("3"));
+  });
+
+  it("switches between Codex list, calendar, and recurrence directory views with status-tab empty states", async () => {
+    const daily: ScheduledTaskEntry = { ...task("D1", "C:/A", "", true), kind: "cron", name: "Daily digest", schedule: "0 9 * * *", timezone: "Asia/Shanghai", next_run_at: new Date(Date.now() + 86_400_000).toISOString() };
+    const weekly: ScheduledTaskEntry = { ...task("W1", "C:/A", "", true), kind: "cron", name: "Weekly review", schedule: "0 10 * * 1", timezone: "Asia/Shanghai" };
+    const monthly: ScheduledTaskEntry = { ...task("M1", "C:/A", "", true), kind: "cron", name: "Monthly invoice", schedule: "RRULE:FREQ=MONTHLY;BYMONTHDAY=15;BYHOUR=8;BYMINUTE=0", timezone: "Asia/Shanghai" };
+    mocks.send.mockImplementation(async (command: { type: string }) => command.type === "scheduler.list"
+      ? ack("scheduler.list", { tasks: [daily, weekly, monthly], runs: [] })
+      : ack(String(command.type), {}));
+    await renderPage();
+    const sidebar = screen.getByRole("navigation", { name: "已安排任务文件夹" });
+    expect(within(sidebar).getByRole("heading", { name: "定时任务" })).toBeTruthy();
+    expect(within(sidebar).getByText("管理定时运行的聊天")).toBeTruthy();
+    expect(within(sidebar).getByRole("tablist", { name: "已安排的聊天" })).toBeTruthy();
+    expect(within(sidebar).getByRole("textbox", { name: "搜索任务" }).getAttribute("placeholder")).toBe("搜索");
+
+    // Calendar view: week navigation + Codex calendar heading.
+    fireEvent.click(within(sidebar).getByRole("button", { name: "日历视图" }));
+    const calendar = within(sidebar).getByTestId("scheduled-calendar-view");
+    expect(within(calendar).getByText("日历")).toBeTruthy();
+    expect(within(calendar).getByRole("button", { name: "上周" })).toBeTruthy();
+    expect(within(calendar).getByRole("button", { name: "下周" })).toBeTruthy();
+    fireEvent.click(within(calendar).getByRole("button", { name: "下周" }));
+    fireEvent.click(within(calendar).getByRole("button", { name: "今天" }));
+    expect(within(calendar).getByRole("grid").querySelectorAll('[role="gridcell"]')).toHaveLength(7);
+
+    // Recurrence view: tasks grouped by their cadence heading.
+    fireEvent.click(within(sidebar).getByRole("button", { name: "按重复周期分组" }));
+    const recurrence = within(sidebar).getByTestId("scheduled-recurrence-view");
+    expect(within(recurrence).getByText("每天")).toBeTruthy();
+    expect(within(recurrence).getByText("每周")).toBeTruthy();
+    expect(within(recurrence).getByText("每月")).toBeTruthy();
+    expect(within(recurrence).getByRole("button", { name: /Weekly review/ })).toBeTruthy();
+
+    // Back to list view and per-tab Codex empty states.
+    fireEvent.click(within(sidebar).getByRole("button", { name: "列表视图" }));
+    fireEvent.click(within(sidebar).getByRole("tab", { name: "已暂停" }));
+    expect(within(sidebar).getByText("暂无已暂停的任务").getAttribute("role")).toBe("status");
+    fireEvent.click(within(sidebar).getByRole("tab", { name: "已完成" }));
+    expect(within(sidebar).getByText("暂无已完成的任务").getAttribute("role")).toBe("status");
+    fireEvent.click(within(sidebar).getByRole("tab", { name: "已开启" }));
+    expect(within(sidebar).getByRole("button", { name: /Daily digest/ })).toBeTruthy();
   });
 });

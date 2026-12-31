@@ -21,6 +21,7 @@ import { SkillsMarketplace } from "./SkillsMarketplace";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
 import { installAppThemeTokens } from "../../tests/support/app-theme-tokens";
 import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
+import { closeAutomations, getAutomationsPageState } from "../lib/automations-navigation";
 import { navigatePageHistory, usePageHistory, visitNavigationRoot } from "../lib/page-navigation";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import { LanguageProvider } from "../i18n";
@@ -3423,7 +3424,8 @@ describe("SettingsCenter reasoning effort visibility", () => {
     }, { silent: true });
   });
 
-  it("honors a scheduler destination selected before settings is opened", async () => {
+  it("redirects a legacy scheduler settings destination to the Codex Scheduled page", async () => {
+    closeAutomations();
     useAppStore.setState({
       settingsOpen: false,
       settingsTab: "scheduler",
@@ -3437,14 +3439,15 @@ describe("SettingsCenter reasoning effort visibility", () => {
 
     act(() => useAppStore.setState({ settingsOpen: true }));
 
-    await waitFor(() => expect(screen.getByText("暂无定时任务")).toBeTruthy());
+    await waitFor(() => expect(getAutomationsPageState().open).toBe(true));
+    expect(useAppStore.getState().settingsOpen).toBe(false);
     expect(fetchLLMSettingsMock).not.toHaveBeenCalled();
-    expect(awaitCommandResultMock).toHaveBeenCalledWith({
+    expect(awaitCommandResultMock).not.toHaveBeenCalledWith(expect.objectContaining({
       type: "scheduler.list",
       owner_conversation_id: "conv-memory",
-      workspace_root: "C:/A",
-    });
+    }));
     await flushSettingsAct();
+    closeAutomations();
   });
 
   it("shows and saves feature flag overrides from the settings center", async () => {
@@ -5740,12 +5743,13 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     expect(petSvg?.getAttribute("width")).toBe("16");
     expect(petSvg?.getAttribute("height")).toBe("16");
 
-    // Search-only tabs (provider, scheduler) also render native Codex 16px source icons
+    // Search-only tabs (provider) also render native Codex 16px source icons;
+    // the retired scheduler settings page no longer has a search entry.
     const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
     fireEvent.change(searchInput, { target: { value: "模型与账号" } });
     expect(document.body.querySelector('.settings-search-results svg[data-source-icon="hard-drive-connector-light-16"]')).toBeTruthy();
     fireEvent.change(searchInput, { target: { value: "已安排" } });
-    expect(document.body.querySelector('.settings-search-results svg[data-source-icon="calendar-check-light-20"]')).toBeTruthy();
+    expect(document.body.querySelector('.settings-search-results svg[data-source-icon="calendar-check-light-20"]')).toBeNull();
     await flushSettingsAct();
     const { SettingsSourceIcon } = await import("./SettingsSourceIcon");
     const featuresIcon = render(<SettingsSourceIcon icon="features" />);

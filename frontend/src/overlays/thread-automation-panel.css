@@ -106,3 +106,13 @@
 .automation-dialog-actions button:focus-visible,
 .thread-automation-footer button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .automation-dialog-close > .automation-source-icon { width: 14px; height: 14px; }
+
+/* Codex automations.configuration.timeZone row and searchable timezone menu. */
+.automation-timezone-control { position: relative; min-width: 0; max-width: 72%; display: inline-flex; justify-content: flex-end; }
+.automation-timezone-trigger { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; padding: 3px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); font: inherit; cursor: pointer; }
+.automation-timezone-trigger > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.automation-timezone-trigger:hover:not(:disabled) { background: var(--surface-hover); }
+.automation-timezone-trigger svg { flex-shrink: 0; }
+.automation-timezone-menu { position: absolute; z-index: var(--z-dropdown); right: 0; top: calc(100% + 4px); width: min(320px, calc(100vw - 40px)); padding: 4px; text-align: left; }
+.automation-chat-options [role="option"] .automation-timezone-time { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.automation-chat-options [role="option"][aria-selected="true"] { font-weight: 500; }
