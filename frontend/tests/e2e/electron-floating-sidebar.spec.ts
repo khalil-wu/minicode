@@ -1,6 +1,6 @@
 import { expect, type ElectronApplication, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { test as desktopTest } from "./fixtures/desktop-session";
@@ -365,7 +365,40 @@ test("sidebar Git fork menu keeps an empty chat on its source after rejection", 
   }
 });
 
-test("sidebar thread menus retain native grouping, shortcuts and section placement", async ({ desktop: { app, page, profile }, nativeMenu }, info) => {
+// LocalAccessContext.readIdentity requires an execution-storage owner or a
+// signed-in account. Select the same offline provider shape used by the native
+// app-server tests. Restart before installing the native menu probe.
+const localThreadTest = test.extend({
+  desktop: async ({ desktop }, use) => {
+    const home = path.join(desktop.profile, "codex");
+    const runtime = await desktop.app.evaluate(({ app }) => ({
+      home: process.env.CODEX_HOME, userData: app.getPath("userData"), root: process.env.MINICODE_E2E_ISOLATION_ROOT,
+    }));
+    expect(runtime.home).toBe(home);
+    expect(runtime.userData).toBe(desktop.profile);
+    expect(await realpath(home)).toBe(home);
+    if (runtime.root) {
+      expect(home.startsWith(await realpath(runtime.root) + path.sep)).toBe(true);
+      expect((await stat(home)).dev).toBe((await stat(runtime.root)).dev);
+    }
+    await writeFile(path.join(home, "config.toml"), [
+      'model_provider = "paired_native_provider"',
+      '[model_providers.paired_native_provider]',
+      'name = "Paired native provider"',
+      'base_url = "http://127.0.0.1:1/v1"',
+      'wire_api = "responses"',
+      "requires_openai_auth = false",
+      "supports_websockets = false",
+      "",
+    ].join("\n"), { flag: "wx" });
+    await desktop.restart();
+    await expect.poll(() => desktop.page.evaluate(async () =>
+      (await (window as any).__MINICODE_RUNTIME__.desktop.threadReadState.read()).status)).toBe("ready");
+    await use(desktop);
+  },
+});
+
+localThreadTest("sidebar thread menus retain native grouping, shortcuts and section placement", async ({ desktop: { app, page, profile }, nativeMenu }, info) => {
   test.setTimeout(90_000);
   const owner = await app.browserWindow(page);
   try {
@@ -387,6 +420,8 @@ test("sidebar thread menus retain native grouping, shortcuts and section placeme
     await expect(rows.nth(0)).toHaveAccessibleName("置顶");
     await expect(rows.nth(1)).toHaveAccessibleName("重命名");
     await expect(rows.nth(2)).toHaveAccessibleName("复制");
+    await expect(rows.nth(3)).toHaveAccessibleName("标记为未读");
+    await expect(titleMenu.locator(".mc-menu-shortcut")).toHaveText(["P", "R", "U", "S", "W", "A"]);
     await expect(rows.nth((await rows.count()) - 2)).toHaveAccessibleName("归档");
     await expect(rows.last()).toHaveAccessibleName("删除");
     const copy = titleMenu.getByRole("menuitem", { name: "复制", exact: true });
@@ -394,6 +429,7 @@ test("sidebar thread menus retain native grouping, shortcuts and section placeme
     await copy.hover();
     const flyout = page.getByRole("menu", { name: "复制", exact: true });
     await expect(flyout.getByRole("menuitem", { name: "复制深度链接" })).toBeVisible();
+    await expect(flyout.locator(".mc-menu-shortcut")).toHaveText(["L", "M", "D"]);
     await capture("thread-title-copy");
     for (const dropdown of [titleMenu, flyout]) {
       await expect(dropdown).toHaveCSS("min-width", dropdown === titleMenu ? "220px" : "180px");
@@ -413,12 +449,32 @@ test("sidebar thread menus retain native grouping, shortcuts and section placeme
     await expect(flyout).toBeHidden();
     await expect(titleMenu).toBeHidden();
     await expect(title).toBeFocused();
+
+    const id = await row.getAttribute("data-session-thread-id");
+    expect(id).toBeTruthy();
+    const readProjection = () => page.evaluate(async id => {
+      const snapshot = await (window as any).__MINICODE_RUNTIME__.desktop.threadReadState.read();
+      const state = (window as any).__zustandStore.getState();
+      return { owner: state.conversationId, status: snapshot.status,
+        saved: snapshot.unreadThreadIds?.includes(id),
+        projected: state.conversations.find((thread: { id: string }) => thread.id === id)?.hasUnreadTurn };
+    }, id);
+    await title.press("ArrowDown");
+    await expect(rows.first()).toBeFocused();
+    await page.keyboard.press("u");
+    await expect(titleMenu).toBeHidden();
+    await expect.poll(readProjection).toEqual({ owner: id, status: "ready", saved: true, projected: true });
+    await title.click();
+    const markRead = titleMenu.getByRole("menuitem", { name: "标记为已读" });
+    await expect(markRead.locator(".mc-menu-shortcut")).toHaveText("U");
+    await capture("thread-title-mark-read");
+    await markRead.click();
+    await expect(titleMenu).toBeHidden();
+    await expect.poll(readProjection).toEqual({ owner: id, status: "ready", saved: false, projected: false });
     await thread.hover();
     await capture("thread-hover");
     await thread.click({ button: "right" });
     const menu = await nativeMenu.waitForMenu();
-    const id = await row.getAttribute("data-session-thread-id");
-    expect(id).toBeTruthy();
     const actions = ["置顶", "重命名", "复制", "-", "标记为未读", "移至项目", "移至分区", "-", "分叉", "-", "在新窗口中打开", "-", "归档", "删除"];
     expect(menu.items.map(item => item.label || "-")).toEqual(actions);
     expect(menu.items.flatMap(item => item.accelerator ?? [])).toEqual(["P", "R", "U", "W", "A"]);

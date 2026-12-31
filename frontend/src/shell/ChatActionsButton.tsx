@@ -17,10 +17,18 @@ import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { captureThreadActionOwner, executeThreadAction, type ThreadActionId, type ThreadActionOwner } from "../lib/thread-actions";
 import { loadThreadAutomations, openThreadAutomationEditor } from "../lib/automations-navigation";
 import { heartbeatRendererFactsForConversation, projectHeartbeatRendererEligibility } from "../chat/heartbeat-renderer-state";
+import { canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "../chat/thread-read-state";
 import type { ScheduledTaskEntry } from "../stores/types";
 import "./ShellMenus.css";
 
 type MenuOwner = ThreadActionOwner;
+// 49173 WflE.U (509236@14563700) and HklR.t (182679@1098758):
+// only the title uses menu-local letters, scoped to each open level.
+const titleShortcuts = {
+  archiveThread: "A", copyDeeplink: "L", copyConversationMarkdown: "M", copyWorkingDirectory: "D",
+  markThreadUnread: "U", openThreadInNewWindow: "W", openSideChat: "S", toggleThreadPin: "P", renameThread: "R",
+} as const;
+
 const sourceIcon = (name: "copy" | "fork" | "local" | "worktree" | "new-chat" | "rename" | "archive" | "new-window" | "pin" | "unpin" | "scheduled-task") => <span aria-hidden="true" style={{
   width: 16, height: 16, background: "currentColor", mask: `url(${import.meta.env.BASE_URL}apps/thread-${name}.svg) center / contain no-repeat`,
 }} />;
@@ -127,8 +135,11 @@ export function ChatActionsButton({ title, projectName, projectIcon }: { title?:
   const showAutomation = canLoadAutomations && (existingAutomation || canAddAutomation);
   const automationLoading = inventory?.state !== "ready" || (!existingAutomation && automationEligibility === "resuming");
   const workspaceItems = useWorkspaceOpenMenu(owner && (!owner.environment || owner.environment === "local") ? owner.workspaceRoot : undefined, Boolean(menu));
+  const shortcut = (action: keyof typeof titleShortcuts) => title === undefined
+    ? { shortcut: formatShortcutForDisplay(shortcutBindings[action]) }
+    : { shortcut: titleShortcuts[action], menuShortcut: titleShortcuts[action] };
   const windowItems = [
-    ...(owner && canOpenThreadWindow(owner) ? [{ id: "new-window", label: tr("在新窗口中打开"), icon: sourceIcon("new-window"), shortcut: formatShortcutForDisplay(shortcutBindings.openThreadInNewWindow), onClick: () => void openThreadWindow(owner.id) }] : []),
+    ...(owner && canOpenThreadWindow(owner) ? [{ id: "new-window", label: tr("在新窗口中打开"), icon: sourceIcon("new-window"), ...shortcut("openThreadInNewWindow"), onClick: () => void openThreadWindow(owner.id) }] : []),
     ...workspaceItems,
   ];
   // 49173, 663000@21543 → HklR.t → G6yb. The normal chat title
@@ -179,20 +190,31 @@ export function ChatActionsButton({ title, projectName, projectIcon }: { title?:
   // 49173 Z14h → Z3nV.j (509236.6d399853fc.js@14401579): a chat title
   // groups Pin, Rename and Copy ahead of the remaining commands.
   const rename = owner.archived ? [] : [{
-    id: "rename", label: tr("重命名"), icon: sourceIcon("rename"), shortcut: formatShortcutForDisplay(shortcutBindings.renameThread),
+    id: "rename", label: tr("重命名"), icon: sourceIcon("rename"), ...shortcut("renameThread"),
     onClick: () => void runThreadAction("renameThread", owner),
   }];
   const pin = owner.archived || owner.conversationType === "side_chat" ? [] : [{
     id: "pin", label: formatMessage({ id: owner.pinned ? "sidebarElectron.unpinThreadShort" : "sidebarElectron.pinThreadShort" }),
-    icon: sourceIcon(owner.pinned ? "unpin" : "pin"), shortcut: formatShortcutForDisplay(shortcutBindings.toggleThreadPin),
+    icon: sourceIcon(owner.pinned ? "unpin" : "pin"), ...shortcut("toggleThreadPin"),
     onClick: () => void runThreadAction("toggleThreadPin", owner),
   }];
   const copy = { id: "copy", label: tr("复制"), icon: sourceIcon("copy"), submenu: [
-    { id: "copy-deeplink", label: tr("复制深度链接"), icon: sourceIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyDeeplink), onClick: () => void runThreadAction("copyDeeplink", owner) },
-    { id: "copy-markdown", label: tr("复制为 Markdown"), icon: sourceIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyConversationMarkdown), onClick: () => void copyMarkdown(owner) },
-    { id: "copy-workdir", label: tr("复制工作目录"), icon: sourceIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyWorkingDirectory), disabled: !owner.workspaceRoot, onClick: () => void runThreadAction("copyWorkingDirectory", owner) },
+    { id: "copy-deeplink", label: tr("复制深度链接"), icon: sourceIcon("copy"), ...shortcut("copyDeeplink"), onClick: () => void runThreadAction("copyDeeplink", owner) },
+    { id: "copy-markdown", label: tr("复制为 Markdown"), icon: sourceIcon("copy"), ...shortcut("copyConversationMarkdown"), onClick: () => void copyMarkdown(owner) },
+    { id: "copy-workdir", label: tr("复制工作目录"), icon: sourceIcon("copy"), ...shortcut("copyWorkingDirectory"), disabled: !owner.workspaceRoot, onClick: () => void runThreadAction("copyWorkingDirectory", owner) },
   ] };
   const primary = title === undefined ? [...rename, ...pin] : [...pin, ...rename, copy];
+  // Z14h (509236@10335192) includes the read toggle on chat titles.
+  // Keep the revision of the item the user saw, as the sidebar row does.
+  const readActions = title !== undefined && conversation && !owner.archived && canUpdateThreadReadState(conversation) ? [{
+    id: "toggle-read", label: formatMessage({ id: conversation.hasUnreadTurn ? "sidebarElectron.markThreadRead" : "sidebarElectron.markThreadUnread" }),
+    icon: conversationMenuIcons.read, ...shortcut("markThreadUnread"),
+    onClick: () => {
+      void setThreadReadState(owner.id, !conversation.hasUnreadTurn, conversation.readState?.revision).then(result => {
+        if (!commandResultSucceeded(result)) pushToast(formatThreadReadStateError(result, tr), "error");
+      }).catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
+    },
+  }] : [];
 
   return <>
     {trigger}
@@ -202,7 +224,8 @@ export function ChatActionsButton({ title, projectName, projectIcon }: { title?:
       ...primary,
       ...(!owner.archived ? [
         { id: "sep-primary", label: "", separator: true },
-        { id: "side-chat", label: formatMessage({ id: "threadHeader.openSideChat" }), icon: sourceIcon("new-chat"), shortcut: formatShortcutForDisplay(shortcutBindings.openSideChat), onClick: () => void runThreadAction("openSideChat", owner) },
+        ...(readActions.length ? [...readActions, { id: "sep-read", label: "", separator: true }] : []),
+        { id: "side-chat", label: formatMessage({ id: "threadHeader.openSideChat" }), icon: sourceIcon("new-chat"), ...shortcut("openSideChat"), onClick: () => void runThreadAction("openSideChat", owner) },
         ...(owner.messages.length ? [{ id: "fork", label: appMode === "cowork" ? tr("继续") : tr("分叉"), icon: sourceIcon("fork"), submenu: [
           { id: "fork-same", label: appMode === "cowork" ? (owner.isWorktree ? tr("在同一工作树中继续") : tr("在新聊天中继续")) : (owner.isWorktree ? tr("在同一工作树中创建聊天分支") : tr("创建聊天分支")),
             icon: sourceIcon(owner.isWorktree ? "worktree" : "local"), onClick: () => void fork(owner, false) },
@@ -225,7 +248,7 @@ export function ChatActionsButton({ title, projectName, projectIcon }: { title?:
       ...(windowItems.length ? [{ id: "sep-window", label: "", separator: true }, ...windowItems] : []),
       ...(!owner.archived ? [
         { id: "sep-danger", label: "", separator: true },
-        { id: "archive", label: tr("归档"), icon: sourceIcon("archive"), shortcut: formatShortcutForDisplay(shortcutBindings.archiveThread), onClick: () => void runThreadAction("archiveThread", owner) },
+        { id: "archive", label: tr("归档"), icon: sourceIcon("archive"), ...shortcut("archiveThread"), onClick: () => void runThreadAction("archiveThread", owner) },
         { id: "delete", label: tr("删除"), icon: conversationMenuIcons.delete, danger: true, onClick: () => void runThreadAction("deleteChat", owner) },
       ] : []),
     ]} />

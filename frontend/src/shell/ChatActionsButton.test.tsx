@@ -6,6 +6,7 @@ import { ChatActionsButton } from "./ChatActionsButton";
 import { DEFAULT_SHORTCUT_BINDINGS, formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import type { ScheduledTaskEntry } from "../stores/types";
 import { handleSessionEvent } from "../chat/session-events";
+import { automaticReadHolds } from "../chat/thread-read-state";
 import type { ServerEvent } from "../protocol/events";
 
 const mocks = vi.hoisted(() => ({ send: vi.fn(), prompt: vi.fn(), confirm: vi.fn(), toast: vi.fn(), copy: vi.fn(), inventory: vi.fn() }));
@@ -35,7 +36,7 @@ beforeEach(() => {
     messages: [{ id: "a-user", role: "user", content: "Inspect project A", timestamp: 1 }],
   });
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { automaticReadHolds.delete("A"); cleanup(); vi.unstubAllGlobals(); });
 const open = () => fireEvent.click(screen.getByRole("button", { name: "聊天操作" }));
 
 it("renames the captured canonical conversation even if selection changes while its prompt is open", async () => {
@@ -196,6 +197,71 @@ it("cannot act on a pending title that has not become the canonical owner", () =
   render(<ChatActionsButton />);
   expect(screen.getByRole("button", { name: "聊天操作" })).toHaveProperty("disabled", true);
   expect(mocks.send).not.toHaveBeenCalled();
+});
+
+it("scopes title-menu letters to the active level and leaves global bindings intact", async () => {
+  const bindings = { ...structuredClone(DEFAULT_SHORTCUT_BINDINGS), renameThread: ["Mod+Alt+Digit8"], copyDeeplink: [] };
+  useAppStore.setState({ shortcutBindings: bindings, appMode: "cowork" });
+  render(<ChatActionsButton title="Chat A" />);
+  const trigger = screen.getByRole("button", { name: "Chat A" });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  const item = (name: string) => screen.getByRole("menuitem", { name, exact: true });
+  const letter = (name: string) => item(name).querySelector(".mc-menu-shortcut")?.textContent;
+  expect(["置顶", "重命名", "新建侧边聊天", "归档"].map(letter)).toEqual(["P", "R", "S", "A"]);
+  fireEvent.keyDown(item("置顶"), { key: "r", isComposing: true });
+  fireEvent.keyDown(item("置顶"), { key: "r", repeat: true });
+  fireEvent.keyDown(item("置顶"), { key: "r", ctrlKey: true });
+  expect(mocks.prompt).not.toHaveBeenCalled();
+  openSubmenu(item("复制"));
+  expect(["复制深度链接", "复制为 Markdown", "复制工作目录"].map(letter)).toEqual(["L", "M", "D"]);
+  fireEvent.keyDown(item("复制深度链接"), { key: "r" });
+  expect(mocks.prompt).not.toHaveBeenCalled();
+  fireEvent.keyDown(item("复制深度链接"), { key: "l" });
+  await waitFor(() => expect(mocks.copy).toHaveBeenCalledWith("minicode://conversation?conversation_id=A", "复制深度链接"));
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(useAppStore.getState().shortcutBindings).toEqual(bindings);
+});
+
+it("uses U and a click to change only the title owner's read state with the displayed revision", async () => {
+  useAppStore.setState(state => ({ conversations: state.conversations.map(thread => ({
+    ...thread, hasUnreadTurn: false, readState: { revision: "before", firstUnread: null },
+  })) }));
+  mocks.send.mockResolvedValueOnce({ level: "success", data: { readState: { revision: "marked", firstUnread: { type: "threadStart" } } } })
+    .mockResolvedValueOnce({ level: "success", data: { readState: { revision: "read", firstUnread: null } } });
+  render(<ChatActionsButton title="Chat A" />);
+  const trigger = screen.getByRole("button", { name: "Chat A" });
+  fireEvent.click(trigger);
+  const toggle = screen.getByRole("menuitem", { name: "标记为未读" });
+  expect(toggle.querySelector(".mc-menu-shortcut")?.textContent).toBe("U");
+  fireEvent.keyDown(toggle, { key: "u" });
+  await waitFor(() => expect(useAppStore.getState().conversations.map(item => item.hasUnreadTurn)).toEqual([true, false]));
+  expect(automaticReadHolds.has("A")).toBe(true);
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitem", { name: "标记为已读" }));
+  await waitFor(() => expect(useAppStore.getState().conversations.map(item => item.hasUnreadTurn)).toEqual([false, false]));
+  expect(automaticReadHolds.has("A")).toBe(false);
+  expect(mocks.send.mock.calls).toEqual([
+    [{ type: "conversation.read_state.set", conversation_id: "A", has_unread_turn: true, expected_revision: "before" }, "conversation.read_state.set"],
+    [{ type: "conversation.read_state.set", conversation_id: "A", has_unread_turn: false, expected_revision: "marked" }, "conversation.read_state.set"],
+  ]);
+});
+
+it("keeps a read conflict visible and excludes read controls from overflow and unavailable owners", async () => {
+  useAppStore.setState(state => ({ conversations: [{ ...state.conversations[0], readState: { revision: "old", firstUnread: null } }] }));
+  mocks.send.mockResolvedValueOnce({ level: "error", data: { reason: "readStateConflict" } });
+  const view = render(<ChatActionsButton title="Chat A" />);
+  fireEvent.click(screen.getByRole("button", { name: "Chat A" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "标记为未读" }));
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("已读状态已变更，请先查看最新结果后再重试。", "error"));
+  view.rerender(<ChatActionsButton />);
+  open();
+  expect(screen.queryByRole("menuitem", { name: /标记为/ })).toBeNull();
+  open();
+  view.rerender(<ChatActionsButton title="Chat A" />);
+  act(() => useAppStore.setState(state => ({ conversations: [{ ...state.conversations[0], ephemeral: true }] })));
+  fireEvent.click(screen.getByRole("button", { name: "Chat A" }));
+  expect(screen.queryByRole("menuitem", { name: /标记为/ })).toBeNull();
+  expect(mocks.send).toHaveBeenCalledTimes(1);
 });
 
 it("shows configured bindings and removes a cleared binding without changing the menu labels", () => {
