@@ -14,54 +14,59 @@ import type { PermissionMode } from "../stores/types";
 
 const PERMISSION_MODES: ReadonlyArray<{
   id: "confirm" | "auto" | "bypass";
-  labelZh: string;
-  labelEn: string;
+  labelId: string;
+  labelDefault: string;
+  descId: string;
+  descDefault: string;
   icon: React.ReactNode;
-  descZh: string;
-  descEn: string;
 }> = [
   {
     id: "confirm",
-    labelZh: "请求批准",
-    labelEn: "Ask for approval",
+    labelId: "composer.permissionsDropdown.default.approvalOptionLabel",
+    labelDefault: "Ask for approval",
+    descId: "composer.permissionsDropdown.default.description",
+    descDefault: "Always ask to edit external files and use the internet",
     icon: <PromptSourceIcon icon="approval-hand" size={18} />,
-    descZh: "编辑外部文件和使用互联网时始终询问",
-    descEn: "Always ask to edit external files and use the internet",
   },
   {
     id: "auto",
-    labelZh: "帮我批准",
-    labelEn: "Approve for me",
+    labelId: "composer.permissionsDropdown.guardianApproval.optionLabel",
+    labelDefault: "Approve for me",
+    descId: "composer.permissionsDropdown.guardianApproval.description",
+    descDefault: "Only ask for actions detected as potentially unsafe",
     icon: <PromptSourceIcon icon="guardian-shield" size={18} />,
-    descZh: "仅对检测到的风险操作请求批准",
-    descEn: "Only ask for actions detected as potentially unsafe",
   },
   {
     id: "bypass",
-    labelZh: "完全访问权限",
-    labelEn: "Full access",
+    labelId: "composer.permissionsDropdown.fullAccess.optionLabel",
+    labelDefault: "Full access",
+    descId: "composer.permissionsDropdown.fullAccess.description",
+    descDefault: "Unrestricted access to the internet and any file on your computer",
     icon: <PromptSourceIcon icon="full-access-shield" size={18} />,
-    descZh: "可不受限制地访问互联网和你电脑上的任何文件",
-    descEn: "Unrestricted access to the internet and any file on your computer",
   },
 ];
 const PERMISSIONS_HELP_URL = "https://developers.openai.com/codex/concepts/sandboxing#how-you-control-it";
 const openPermissionsHelp = () => isDesktop() ? openExternal(PERMISSIONS_HELP_URL) : window.open(PERMISSIONS_HELP_URL, "_blank", "noopener,noreferrer");
 
-export function ComposerPermissionPicker({ refEl, surfaceRef, open, setOpen, mode, availableModes, showFullAccess, disabled = false, title, onSelect }: {
+export function ComposerPermissionPicker({ refEl, surfaceRef, open, setOpen, mode, availableModes, disabledReasons, showFullAccess, disabled = false, title, onSelect }: {
   refEl: React.RefObject<HTMLDivElement>;
   surfaceRef?: React.RefObject<HTMLDivElement>;
   open: boolean;
   setOpen: (open: boolean) => void;
   mode: PermissionMode;
   availableModes?: readonly string[];
+  disabledReasons?: Partial<Record<string, string>>;
   showFullAccess: boolean;
   disabled?: boolean;
   title?: string;
   onSelect: (mode: PermissionMode) => void;
 }) {
-  const { t: tr, locale } = useI18n();
-  const pick = (zh: string, en: string) => locale === "en-US" ? en : zh;
+  const { t: tr, formatMessage } = useI18n();
+  const loading = availableModes === undefined;
+  const triggerTitle = title ?? formatMessage({
+    id: "composer.permissionsDropdown.trigger.tooltip",
+    defaultMessage: "Change permissions",
+  });
   const panelVisible = usePanelVisible();
   const portal = open && refEl.current?.closest('[data-source-code-chat="true"]') ? surfaceRef : undefined;
   useEffect(() => {
@@ -119,15 +124,23 @@ export function ComposerPermissionPicker({ refEl, surfaceRef, open, setOpen, mod
   }, [open, refEl, portal, setOpen]);
 
   return <Picker refEl={refEl} portal={portal} open={open && (!portal || panelVisible)} setOpen={setOpen}
-    label={permissionLabel(mode, tr, locale === "en-US")} title={title ?? tr("更改权限")}
+    label={loading
+      ? formatMessage({ id: "composer.permissionsDropdown.loading.shortLabel", defaultMessage: "Permissions" })
+      : permissionLabel(mode, formatMessage)}
+    title={triggerTitle}
     icon={mode === "bypass" ? <PromptSourceIcon icon="full-access-shield" size={16} /> : mode === "auto" ? <PromptSourceIcon icon="guardian-shield" size={16} /> : <PromptSourceIcon icon="hand-light-16" />}
-    disabled={availableModes === undefined || disabled} warning={mode === "bypass"}>
+    disabled={loading || disabled} loading={loading} warning={mode === "bypass"}>
     <div className="composer-permission-heading"><span>{tr("应如何批准操作？")}</span><button type="button" onClick={openPermissionsHelp}>{tr("了解更多")}</button></div>
     {PERMISSION_MODES.filter(item => item.id !== "bypass" || showFullAccess).map(item => {
       const allowed = Boolean(availableModes?.includes(item.id));
+      const reason = item.id === "auto"
+        ? formatMessage({ id: "composer.permissionsDropdown.guardianApproval.disabledDescription", defaultMessage: "Requires default sandboxed permissions in this workspace" })
+        : disabledReasons?.[item.id] === "disabled-by-config"
+          ? formatMessage({ id: "composer.permissionsDropdown.disabledByConfig.tooltip", defaultMessage: "Disabled in config.toml" })
+          : formatMessage({ id: "composer.permissionsDropdown.disabledByRequirements.tooltip", defaultMessage: "Disabled by requirements.toml" });
       return <MenuChoice key={item.id} active={item.id === "confirm" ? mode === "confirm" || mode === "plan" : mode === item.id}
-        label={pick(item.labelZh, item.labelEn)} icon={item.icon}
-        description={!allowed ? item.id === "bypass" ? tr("被 requirements.toml 禁用") : item.id === "auto" ? pick("需要此工作区的默认沙箱权限", "Requires default sandboxed permissions in this workspace") : pick("当前策略未启用此模式", "Disabled by current policy") : pick(item.descZh, item.descEn)}
+        label={formatMessage({ id: item.labelId, defaultMessage: item.labelDefault })} icon={item.icon}
+        description={!allowed ? reason : formatMessage({ id: item.descId, defaultMessage: item.descDefault })}
         disabled={!allowed} warning={item.id === "bypass"} onClick={() => onSelect(item.id)} />;
     })}
   </Picker>;
@@ -146,6 +159,7 @@ const Picker = ({
   children,
   menuRole = "listbox",
   disabled = false,
+  loading = false,
   warning = false,
 }: {
   refEl: React.RefObject<HTMLDivElement>;
@@ -160,6 +174,7 @@ const Picker = ({
   children: React.ReactNode;
   menuRole?: "listbox" | "dialog";
   disabled?: boolean;
+  loading?: boolean;
   warning?: boolean;
 }) => (
   <div
@@ -177,6 +192,7 @@ const Picker = ({
       className="composer-permission-btn"
       disabled={disabled}
       data-warning={warning || undefined}
+      aria-busy={loading || undefined}
       aria-expanded={open}
       aria-haspopup={menuRole}
       aria-label={title}
@@ -255,10 +271,10 @@ const MenuChoice = ({
   </button>
 );
 
-const permissionLabel = (mode: PermissionMode, tr: Translate, isEn = false): string => {
-  if (mode === "bypass") return isEn ? "Full access" : "完全访问";
-  if (mode === "auto") return isEn ? "Approve for me" : "帮我批准";
-  return tr("请求批准");
+const permissionLabel = (mode: PermissionMode, formatMessage: ReturnType<typeof useI18n>["formatMessage"]): string => {
+  if (mode === "bypass") return formatMessage({ id: "composer.permissionsDropdown.fullAccess.shortLabel", defaultMessage: "Full access" });
+  if (mode === "auto") return formatMessage({ id: "composer.permissionsDropdown.guardianApproval.triggerLabel", defaultMessage: "Approve for me" });
+  return formatMessage({ id: "composer.permissionsDropdown.default.shortLabel", defaultMessage: "Ask for approval" });
 };
 
 // NZV7's standard Full Access confirmation is independent of reasoning effort.

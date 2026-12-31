@@ -1556,6 +1556,7 @@ export interface ChatMessage {
   queueState?: "queued" | "cancelled";
   queuePosition?: number;
   queuePaused?: boolean;
+  canSendNow?: boolean;
   queueMessageId?: string;
   steeredIntoMessageId?: string;
   /** Verified workspace deliverables produced by tools during this reply.

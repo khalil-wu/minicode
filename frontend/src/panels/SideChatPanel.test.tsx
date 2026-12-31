@@ -105,7 +105,7 @@ describe("SideChatPanel server lifecycle", () => {
       selectedContext: { text: "selected", source: "source.ts", range, workspaceRoot: "C:/workspace/primary" },
       attachments: [{ id: "side-att", name: "note.txt", type: "text/plain", size: 4, status: "ready", conversationId: sideId, artifactId: "side-file", attachment: { id: "side-file", file_name: "note.txt", artifact_id: "side-file", media_type: "text/plain", kind: "document" } }],
     } } })));
-    fireEvent.click(screen.getByRole("button", { name: "将消息加入队列" }));
+    fireEvent.click(screen.getByRole("button", { name: "排队" }));
     await waitFor(() => expect(mocks.sendChatMessage).toHaveBeenCalledWith(expect.objectContaining({ conversationId: sideId, allowWhileStreaming: true,
       contextRefs: [expect.objectContaining({ range, path: "source.ts" })], attachments: [expect.objectContaining({ artifact_id: "side-file" })],
     })));
@@ -793,7 +793,7 @@ describe("SideChatPanel server lifecycle", () => {
 
     const closing = discardSideChatThread(firstId);
     // Submissions while closing must be ignored before deletion completes.
-    fireEvent.click(screen.getByRole("button", { name: "将消息加入队列" }));
+    fireEvent.click(screen.getByRole("button", { name: "排队" }));
     expect(mocks.sendChatMessage).not.toHaveBeenCalled();
 
     await waitFor(() => expect(mocks.deleteConversation).toHaveBeenCalledWith({

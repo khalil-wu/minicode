@@ -112,7 +112,7 @@ describe("composer permission mode", () => {
     await vi.waitFor(() => expect(pushToast).toHaveBeenCalled());
 
     expect(pushToast).toHaveBeenCalledWith(
-      "切换权限模式失败：工作区不可信，禁止完全访问",
+      "无法更新权限：工作区不可信，禁止完全访问",
       "error",
       6000,
     );
@@ -125,7 +125,7 @@ describe("composer permission mode", () => {
     useAppStore.getState().setPermissionMode("bypass");
     await vi.waitFor(() => expect(pushToast).toHaveBeenCalled());
 
-    expect(pushToast).toHaveBeenCalledWith("切换权限模式失败：操作超时", "error", 6000);
+    expect(pushToast).toHaveBeenCalledWith("无法更新权限：操作超时", "error", 6000);
   });
 
   it("stays silent when the backend accepts a permission mode change", async () => {
@@ -153,5 +153,21 @@ describe("composer permission mode", () => {
       "error",
       6000,
     );
+  });
+
+  it("uses the localized permission update error in English", async () => {
+    const { createElement } = await import("react");
+    const { cleanup, render } = await import("@testing-library/react");
+    const { LanguageProvider } = await import("../i18n");
+    render(createElement(LanguageProvider, { locale: "en-US" }, createElement("span")));
+    try {
+      vi.mocked(sendClientCommandAwaitResult).mockRejectedValueOnce(new Error("timed out"));
+      useAppStore.getState().setPermissionMode("bypass");
+      await vi.waitFor(() => expect(pushToast).toHaveBeenCalled());
+      expect(pushToast).toHaveBeenCalledWith("Could not update permissions: timed out", "error", 6000);
+    } finally {
+      cleanup();
+      render(createElement(LanguageProvider, { locale: "zh-CN" }, createElement("span")));
+    }
   });
 });

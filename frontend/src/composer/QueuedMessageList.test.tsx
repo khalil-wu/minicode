@@ -157,8 +157,8 @@ describe("QueuedMessageList", () => {
       "second request",
       "third request",
     ]);
-    expect(screen.getByLabelText("队列第 1 项")).toBeTruthy();
-    expect(screen.getByLabelText("队列第 2 项")).toBeTruthy();
+    expect(screen.getByLabelText("调整队列中第 1 条消息的顺序：second request")).toBeTruthy();
+    expect(screen.getByLabelText("调整队列中第 2 条消息的顺序：third request")).toBeTruthy();
 
     fireEvent.click(screen.getAllByText("引导")[1]);
     expect(sendClientCommand).toHaveBeenCalledWith({
@@ -210,7 +210,7 @@ describe("QueuedMessageList", () => {
       const beforeMessages = useAppStore.getState().messages;
       const view = render(<QueuedMessageList />);
 
-      fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+      fireEvent.click(screen.getAllByRole("button", { name: "排队消息操作" })[0]);
       expect(screen.getByRole("menuitem", { name: "关闭排队" })).toBeTruthy();
       fireEvent.click(screen.getByRole("menuitem", { name: "关闭排队" }));
       expect(screen.queryByRole("menu")).toBeNull();
@@ -221,13 +221,13 @@ describe("QueuedMessageList", () => {
       expect(useAppStore.getState().draft).toBe("keep composer draft");
 
       view.rerender(<LanguageProvider locale="en-US"><QueuedMessageList /></LanguageProvider>);
-      fireEvent.click(screen.getByRole("button", { name: "More actions for queued message 1" }));
+      fireEvent.click(screen.getAllByRole("button", { name: "Queued message actions" })[0]);
       expect(screen.getByRole("menuitem", { name: "Turn on queueing" })).toBeTruthy();
       fireEvent.click(screen.getByRole("menuitem", { name: "Turn on queueing" }));
       expect(useAppStore.getState().followUpBehavior).toBe("queue");
       expect(localStorage.getItem(LS.followUpBehavior)).toBe("queue");
 
-      fireEvent.click(screen.getByRole("button", { name: "More actions for queued message 1" }));
+      fireEvent.click(screen.getAllByRole("button", { name: "Queued message actions" })[0]);
       expect(screen.getByRole("menuitem", { name: "Turn off queueing" })).toBeTruthy();
     } finally {
       localStorage.removeItem(LS.followUpBehavior);
@@ -243,12 +243,11 @@ describe("QueuedMessageList", () => {
       ),
     }));
     render(<QueuedMessageList />);
-    expect(screen.getByRole("button", { name: "队列第 1 项" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "队列第 2 项" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "调整队列中第 1 条消息的顺序：third request" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "调整队列中第 2 条消息的顺序：second request" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "删除队列中第 1 条消息" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "删除队列中第 2 条消息" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "排队消息 1 的更多操作" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "排队消息 2 的更多操作" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "排队消息操作" })).toHaveLength(2);
 
     // After reorder/removal, remaining item renumbers to 1 while retaining its message identity and draft.
     act(() => {
@@ -260,8 +259,8 @@ describe("QueuedMessageList", () => {
         ],
       });
     });
-    expect(screen.getByRole("button", { name: "队列第 1 项" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "队列第 2 项" })).toBeNull();
+    expect(screen.getByRole("button", { name: "调整队列中第 1 条消息的顺序：third request" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /调整队列中第 2 条消息的顺序/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "删除队列中第 1 条消息" }));
     expect(sendClientCommand).toHaveBeenCalledWith({
       type: "user_message.queue.cancel",
@@ -378,7 +377,7 @@ describe("QueuedMessageList", () => {
       act(() => { vi.advanceTimersByTime(1); });
       expect(screen.getByRole("dialog").textContent).toBe(code);
 
-      const handle = screen.getByRole("button", { name: "队列第 1 项" });
+      const handle = screen.getByRole("button", { name: /^调整队列中第 1 条消息的顺序：/ });
       act(() => handle.focus());
       fireEvent.keyDown(handle, { key: " ", code: "Space" });
       expect(handle.getAttribute("aria-pressed")).toBe("true");
@@ -473,7 +472,7 @@ describe("QueuedMessageList", () => {
     // Paused queue banner + one-click Resume button
     expect(screen.getByTestId("queued-paused-banner")).toBeTruthy();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "恢复队列" }));
+      fireEvent.click(screen.getByRole("button", { name: "继续" }));
     });
     expect(sendClientCommand).toHaveBeenCalledWith({
       type: "user_message.queue.start",
@@ -481,6 +480,11 @@ describe("QueuedMessageList", () => {
       message_id: "assistant-paused",
       user_message_id: "user-paused",
     });
+
+    const pausedBadge = container.querySelector(".queued-message-paused")!;
+    expect(pausedBadge.getAttribute("title")).toBe("这条排队中的消息未能发送 重试、编辑或删除该消息以继续发送排队的消息");
+    const steerButton = container.querySelector(".queued-message-steer")!;
+    expect(steerButton.getAttribute("title")).toBe("提交，但不中断模型运行");
 
     // Failed row exposes Retry button
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
@@ -503,7 +507,11 @@ describe("QueuedMessageList", () => {
     expect(screen.getByText("尚未确认送达")).toBeTruthy();
     const tip = screen.getByTestId("follow-up-steer-tip");
     expect(tip).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "默认使用排队" }));
+    const tipCopy = tip.textContent ?? "";
+    expect(tipCopy).toContain("后续消息现在可以引导正在进行的对话。");
+    expect(tipCopy).toContain("可将消息加入队列。");
+    expect(tip.querySelector("button[aria-label='关闭提示']")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "默认使用“排队”" }));
     expect(useAppStore.getState().followUpBehavior).toBe("queue");
     expect(screen.queryByTestId("follow-up-steer-tip")).toBeNull();
   });
@@ -566,7 +574,7 @@ describe("QueuedMessageList", () => {
 
   it("moves queued messages with menu Move up / Move down and disables boundary moves", async () => {
     render(<QueuedMessageList />);
-    fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "排队消息操作" })[0]);
     const up1 = screen.getByRole("menuitem", { name: "上移" }) as HTMLButtonElement;
     const down1 = screen.getByRole("menuitem", { name: "下移" }) as HTMLButtonElement;
     expect(up1.disabled).toBe(true);
@@ -579,7 +587,7 @@ describe("QueuedMessageList", () => {
     }));
 
     vi.mocked(sendClientCommand).mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "排队消息 2 的更多操作" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "排队消息操作" })[1]);
     const up2 = screen.getByRole("menuitem", { name: "上移" }) as HTMLButtonElement;
     const down2 = screen.getByRole("menuitem", { name: "下移" }) as HTMLButtonElement;
     expect(up2.disabled).toBe(false);
@@ -591,4 +599,29 @@ describe("QueuedMessageList", () => {
     }));
   });
 
+
+  it("hides the paused-queue Resume action when the first paused message cannot be sent now", () => {
+    useAppStore.setState((state) => ({
+      isStreaming: false,
+      messages: state.messages.map((message) => ({ ...message,
+        queuePaused: message.queueState === "queued",
+        ...(message.id === "user-two" ? { canSendNow: false } : {}),
+      })),
+    }));
+    render(<QueuedMessageList />);
+    const banner = screen.getByTestId("queued-paused-banner");
+    expect(banner.textContent).toContain("由于你中断了当前响应，队列已暂停");
+    expect(within(banner).queryByRole("button", { name: "继续" })).toBeNull();
+  });
+
+  it("announces localized reorder instructions and keyboard drag activity for screen readers", async () => {
+    render(<QueuedMessageList />);
+    expect(screen.getByText("按空格键拾起消息，使用方向键移动，然后按空格键放下消息，或按 Esc 键取消")).toBeTruthy();
+    const handle = screen.getByRole("button", { name: "调整队列中第 1 条消息的顺序：second request" });
+    act(() => handle.focus());
+    fireEvent.keyDown(handle, { key: " ", code: "Space" });
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("已拾起消息"));
+    fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("已取消调整顺序"));
+  });
 });

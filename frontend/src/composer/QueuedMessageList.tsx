@@ -24,6 +24,7 @@ import { openNewSideChat } from "../chat/open-side-chat";
 import { isDesktop } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { QueuedMessagePreview } from "./QueuedMessagePreview";
+import { formatShortcut } from "../lib/keyboard-shortcuts";
 
 const NO_MESSAGES: ChatMessage[] = [];
 const STEER_TIP_DISMISSED_KEY = "minicode.composer.followUpSteerTipDismissed";
@@ -52,6 +53,11 @@ type QueuedDeliveryState = {
   reason?: string;
 };
 
+const reorderPreview = (text: string): string => {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  return collapsed.length > 80 ? `${collapsed.slice(0, 79)}…` : collapsed;
+};
+
 export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { wide?: boolean; minimal?: boolean; ownerId?: string }) => {
   const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
@@ -63,9 +69,11 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
   const isConnected = useAppStore((state) => state.isConnected);
   const localFollowUpBehavior = useAppStore((state) => state.followUpBehavior);
   const setFollowUpBehavior = useAppStore((state) => state.setFollowUpBehavior);
+  const sendShortcut = useAppStore((state) => state.sendShortcut);
   const { preferences: desktopPreferences, update: updateDesktopPreferences } = useDesktopPreferences();
   const followUpBehavior = desktopPreferences?.followUpBehavior ?? localFollowUpBehavior;
   const isQueueingEnabled = followUpBehavior === "queue";
+  const queueShortcut = formatShortcut(sendShortcut === "enter" ? "Mod+Enter" : "Mod+Shift+Enter");
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [previewMessageId, setPreviewMessageId] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -338,22 +346,28 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
       {hasPausedQueue && (
         <div className="queued-message-paused-banner" role="status" data-testid="queued-paused-banner">
           <span className="queued-message-paused-banner-copy">
-            {isEn ? "Queue paused because you interrupted" : "因你中断当前轮次，队列已暂停"}
+            {formatMessage({ id: "composer.queuedMessage.interruptedQueue", defaultMessage: "Queue paused because you interrupted" })}
           </span>
-          <button
-            type="button"
-            className="queued-message-resume-btn"
-            disabled={resumingQueue}
-            onClick={() => void resumePausedQueue()}
-          >
-            <Play size={12} aria-hidden="true" />
-            <span>{isEn ? "Resume" : "恢复队列"}</span>
-          </button>
+          {pausedMessages[0]?.canSendNow !== false && (
+            <button
+              type="button"
+              className="queued-message-resume-btn"
+              disabled={resumingQueue}
+              onClick={() => void resumePausedQueue()}
+            >
+              <Play size={12} aria-hidden="true" />
+              <span>{formatMessage({ id: "composer.queuedMessage.resumeInterruptedQueue", defaultMessage: "Resume" })}</span>
+            </button>
+          )}
         </div>
       )}
       {steerTipVisible && !isQueueingEnabled && (
         <div className="queued-message-steer-tip" role="note" data-testid="follow-up-steer-tip">
-          <span>{isEn ? "Follow-ups steer the active turn by default." : "追问默认直接引导当前轮次。"}</span>
+          <span title={minimal ? undefined : formatMessage({ id: "composer.followUpSteerTip.content", defaultMessage: "Follow-ups now steer the running turn. Press {shortcut} to queue a message." }, { shortcut: queueShortcut })}>
+            {minimal
+              ? formatMessage({ id: "composer.followUpSteerTip.compactContent", defaultMessage: "Follow-ups steer. Press {shortcut} to queue." }, { shortcut: queueShortcut })
+              : formatMessage({ id: "composer.followUpSteerTip.content", defaultMessage: "Follow-ups now steer the running turn. Press {shortcut} to queue a message." }, { shortcut: queueShortcut })}
+          </span>
           <button
             type="button"
             className="queued-message-steer-tip-action"
@@ -362,19 +376,42 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
               toggleQueueing();
             }}
           >
-            {isEn ? "Use Queue by default" : "默认使用排队"}
+            {formatMessage({ id: "composer.followUpSteerTip.useQueue", defaultMessage: "Use Queue by default" })}
           </button>
           <button
             type="button"
             className="queued-message-icon"
-            aria-label={isEn ? "Dismiss steer tip" : "关闭引导提示"}
+            aria-label={formatMessage({ id: "composerTips.dismiss", defaultMessage: "Dismiss tip" })}
             onClick={dismissSteerTip}
           >
             <X size={13} aria-hidden="true" />
           </button>
         </div>
       )}
-      <DndContext sensors={sensors} onDragStart={() => {
+      <DndContext sensors={sensors} accessibility={{
+        container: typeof document !== "undefined" ? document.body : undefined,
+        screenReaderInstructions: {
+          draggable: formatMessage({ id: "composer.queuedMessage.reorderInstructions", defaultMessage: "Press Space to pick up the message, use the arrow keys to move it, then press Space to drop it or Escape to cancel" }),
+        },
+        announcements: {
+          onDragStart: () => formatMessage({ id: "composer.queuedMessage.pickedUp", defaultMessage: "Message picked up" }),
+          onDragOver: ({ over }) => {
+            const index = over ? queuedIds.indexOf(String(over.id)) : -1;
+            return index < 0 ? undefined : formatMessage(
+              { id: "composer.queuedMessage.reorderPosition", defaultMessage: "Position {position, number} of {count, number}" },
+              { position: index + 1, count: queuedIds.length },
+            );
+          },
+          onDragEnd: ({ active, over }) => {
+            const from = queuedIds.indexOf(String(active.id));
+            const to = over ? queuedIds.indexOf(String(over.id)) : -1;
+            return from >= 0 && to >= 0
+              ? formatMessage({ id: "composer.queuedMessage.dropped", defaultMessage: "Message dropped" })
+              : formatMessage({ id: "composer.queuedMessage.reorderCancelled", defaultMessage: "Reordering cancelled" });
+          },
+          onDragCancel: () => formatMessage({ id: "composer.queuedMessage.reorderCancelled", defaultMessage: "Reordering cancelled" }),
+        },
+      }} onDragStart={() => {
           dragging.current = { ownerId: conversationId, ids: queued.map(message => message.queueMessageId!) };
           setDragActive(true);
           setPreviewMessageId(null);
@@ -397,13 +434,20 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
         const label = hasText ? message.content : attachmentNames.join(", ") || (commentCount ? commentLabel : "");
         const displayNumber = message.queuePosition ?? index + 1;
         const deleteLabel = formatMessage({ id: "composer.queuedMessage.deleteAtPosition" }, { position: displayNumber });
+        const reorderLabel = formatMessage(
+          { id: "composer.queuedMessage.reorder", defaultMessage: "Reorder queued message {position, number}: {preview}" },
+          { position: displayNumber, preview: reorderPreview(label) },
+        );
+        const pausedTitle = `${formatMessage({ id: "composer.queuedMessage.pausedTooltip", defaultMessage: "This queued message could not be sent" })} ${formatMessage({ id: "composer.queuedMessage.pausedTooltipRemedy", defaultMessage: "Retry, edit, or delete it to continue the queue" })}`;
+        const sendNowLabel = formatMessage({ id: "composer.queuedMessage.sendNow", defaultMessage: "Steer" });
+        const moreLabel = formatMessage({ id: "composer.queuedMessage.more", defaultMessage: "Queued message actions" });
         const delivery = deliveryStateById[message.id]
           ?? (message.deliveryStatus === "failed" || Boolean(message.failureMessage)
             ? { kind: "error" as const, reason: message.failureMessage || (isEn ? "Failed to send" : "发送失败") }
             : undefined);
         return (
           <SortableQueuedRow key={message.id} id={message.queueMessageId!}
-            numberLabel={tr("队列第 {count} 项", { count: displayNumber })} dragLabel={tr("拖动以重新排序排队消息")}>
+            numberLabel={reorderLabel} dragLabel={tr("拖动以重新排序排队消息")}>
             {Boolean(message.attachmentRefs?.length) && <span className="queued-message-attachments" aria-label={tr("附件")}>
               {message.attachmentRefs!.map(attachment => {
                 const imageUrl = attachment.kind === "image" ? artifactResourceUrl({ artifactId: attachment.artifactId,
@@ -430,7 +474,7 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
               dragging={dragActive}
               onOpenChange={setPreviewOpen}
             /> : <div className="queued-message-text" />}
-            {message.queuePaused ? <span className="queued-message-paused">{tr("已暂停")}</span> : null}
+            {message.queuePaused ? <span className="queued-message-paused" title={pausedTitle} aria-label={pausedTitle}>{tr("已暂停")}</span> : null}
             {delivery?.kind === "unconfirmed" ? (
               <span
                 className="queued-message-unconfirmed"
@@ -455,11 +499,14 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
             <button
               type="button"
               className="queued-message-steer"
+              disabled={message.canSendNow === false}
               onClick={() => sendQueueAction("send", message)}
-              title={isStreaming ? tr("下一步用这条消息引导当前任务") : tr("发送这条消息并继续队列")}
+              title={isStreaming
+                ? formatMessage({ id: "composer.queuedMessage.sendNowTooltip", defaultMessage: "Submit without interrupting the model" })
+                : tr("发送这条消息并继续队列")}
             >
               <CornerDownLeft size={14} aria-hidden="true" />
-              <span>{isStreaming ? tr("引导") : tr("发送")}</span>
+              <span>{isStreaming ? sendNowLabel : tr("发送")}</span>
             </button>
             <button
               type="button"
@@ -476,8 +523,8 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
                 className="queued-message-icon"
                 ref={(node) => { if (node) menuTriggerRefs.current.set(message.id, node); else menuTriggerRefs.current.delete(message.id); }}
                 onClick={() => setMenuFor((current) => current === message.id ? null : message.id)}
-                title={tr("更多排队消息操作")}
-                aria-label={tr("排队消息 {count} 的更多操作", { count: displayNumber })}
+                title={moreLabel}
+                aria-label={moreLabel}
                 aria-expanded={menuFor === message.id}
               >
                 <MoreHorizontal size={15} />
@@ -486,7 +533,7 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
                 <div className="queued-message-menu" role="menu">
                   <button type="button" role="menuitem" onClick={() => {
                     setMenuFor(null); void beginQueuedMessageEdit(conversationId, message);
-                  }}><Pencil size={14} aria-hidden="true" />{tr("编辑")}</button>
+                  }}><Pencil size={14} aria-hidden="true" />{formatMessage({ id: "composer.queuedMessage.edit", defaultMessage: "Edit message" })}</button>
                   <button
                     type="button"
                     role="menuitem"
@@ -548,7 +595,7 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
                       }}
                     >
                       <MessageCirclePlus size={14} aria-hidden="true" />
-                      {isEn ? "Open in side chat" : "在侧边聊天中打开"}
+                      {formatMessage({ id: "composer.queuedMessage.openInSideChat", defaultMessage: "Open in side chat" })}
                     </button>
                   )}
                   <button

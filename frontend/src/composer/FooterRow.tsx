@@ -65,7 +65,7 @@ import { getWebSocket } from "../hooks/useWebSocket";
 import { isOfficialAccountReady, type OfficialAgentConnection, type OfficialAgentQuota } from "../protocol/official-agents";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { addPickedComposerAttachments, uploadComposerFiles, uploadComposerRemoteFiles } from "./uploads";
-import type { EffortLevel, PermissionMode } from "../stores/types";
+import type { EffortLevel, FollowUpBehavior, PermissionMode } from "../stores/types";
 import { formatModelLabel, resolveModelDisplayLabel } from "../lib/model-label";
 import { orderReasoningEfforts, reasoningEffortEnabled, reasoningEffortLabel } from "../lib/reasoning-effort-label";
 import { ContextUsageGlyph, UsageRing } from "../shell/UsageRing";
@@ -117,6 +117,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const { preferences } = useDesktopPreferences();
   const permissionMode = useAppStore((s) => s.permissionMode);
+  const followUpBehavior = useAppStore((s) => s.followUpBehavior);
   const agentMode = useAppStore((s) => s.agentMode);
   const goalMode = useAppStore((s) => s.goalMode && capabilityFeatureEnabled(s.runtimeCapabilities, "goals"));
   const setAgentMode = useAppStore((s) => s.setAgentMode);
@@ -1032,6 +1033,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             }}
             mode={permissionMode}
             availableModes={availablePermissionModes}
+            disabledReasons={runtimeCapabilities?.permission?.disabled_reasons}
             showFullAccess={preferences?.showFullAccess === true}
             disabled={Boolean(pendingConversationSwitchId) || draftControlsBusy}
             onSelect={(mode) => { void switchPermissionMode(mode); }}
@@ -1150,14 +1152,14 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             loading={isStopping}
             aria-disabled={isStopping || undefined}
             onClick={onStop}
-             title={tr("停止当前回复")}
-             aria-label={tr("停止当前回复")}
+            title={`${formatMessage({ id: "composer.submitButtonTooltip.stop", defaultMessage: "Stop" })} (Esc)`}
+            aria-label={formatMessage({ id: "composer.submitButtonTooltip.stop", defaultMessage: "Stop" })}
             className="composer-stop-current-btn w-7 h-7 border-0 inline-flex items-center justify-center"
             style={{ padding: 0 }}
             icon={<StopFill size={14} className="anim-icon-swap" />}
           />
         ) : null}
-         <RealtimeComposerActions sendButton={<SendIconBtn sendState={sendState} isStopping={isStopping} onSend={onSend} disabledReason={disabledReason} />} />
+         <RealtimeComposerActions sendButton={<SendIconBtn sendState={sendState} followUpBehavior={followUpBehavior} isStopping={isStopping} onSend={onSend} disabledReason={disabledReason} />} />
       </div>
     </div>
   );
@@ -1286,20 +1288,23 @@ const iconBtn: React.CSSProperties = {
   borderRadius: "var(--radius-full)",
 };
 
-const SendIconBtn = memo(({ sendState, isStopping, onSend, disabledReason }: { sendState: SendButtonState; isStopping: boolean; onSend: () => void; disabledReason?: string }) => {
-  const { t: tr } = useI18n();
+const SendIconBtn = memo(({ sendState, followUpBehavior, isStopping, onSend, disabledReason }: { sendState: SendButtonState; followUpBehavior: FollowUpBehavior; isStopping: boolean; onSend: () => void; disabledReason?: string }) => {
+  const { t: tr, formatMessage } = useI18n();
   const disabled = sendState === "disabled";
   const loading = sendState === "sending" || sendState === "stop" && isStopping;
   const label = sendState === "stop"
-    ? tr("停止当前回复")
+    ? formatMessage({ id: "composer.submitButtonTooltip.stop", defaultMessage: "Stop" })
     : sendState === "queue"
-      ? tr("将消息加入队列")
+      ? followUpBehavior === "steer"
+        ? formatMessage({ id: "composer.submitButtonTooltip.steer", defaultMessage: "Steer" })
+        : formatMessage({ id: "composer.submitButtonTooltip.queue", defaultMessage: "Queue" })
       : sendState === "offline-queue"
          ? tr("连接恢复后发送")
-         : tr("发送");
+         : formatMessage({ id: "composer.submitButtonTooltip.send", defaultMessage: "Send" });
+  const title = disabledReason || (sendState === "stop" ? `${label} (Esc)` : label);
   return (
     <Button variant="ghost" onClick={onSend} disabled={disabled} loading={loading} aria-disabled={disabled || loading || undefined}
-      title={disabledReason || label} aria-label={label} className="btn-send composer-send-btn border-0 inline-flex items-center justify-center" style={sendIconButtonStyle(sendState, disabled)}
+      title={title} aria-label={label} className="btn-send composer-send-btn border-0 inline-flex items-center justify-center" style={sendIconButtonStyle(sendState, disabled)}
       icon={sendState === "stop" ? <StopFill size={13} className="anim-icon-swap" /> : <ArrowUp size={15} strokeWidth={2} className="anim-icon-swap" />} />
   );
 });

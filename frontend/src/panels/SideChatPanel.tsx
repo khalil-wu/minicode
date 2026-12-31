@@ -193,6 +193,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const [settingsBusy, setSettingsBusy] = useState<"model" | "effort" | "permission" | null>(null);
   const { preferences } = useDesktopPreferences();
   const runtimeCapabilities = useAppStore(state => state.runtimeCapabilities);
+  const followUpBehavior = useAppStore(state => state.followUpBehavior);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelView, setModelView] = useState<ModelPickerView>("simple");
   const modelRef = useRef<HTMLDivElement>(null);
@@ -847,7 +848,8 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         "conversation.permission_mode.set",
       );
       if (!commandResultSucceeded(result)) {
-        pushToast(result.message || tr("更新侧边对话权限模式失败。"), "error");
+        const failureTitle = formatMessage({ id: "composer.permissionSelection.updateError", defaultMessage: "Could not update permissions" });
+        pushToast(result.message ? `${failureTitle}: ${result.message}` : failureTitle, "error");
         return;
       }
       useAppStore.setState((state) => {
@@ -858,7 +860,8 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       setPermissionOpen(false);
       queueMicrotask(() => permissionRef.current?.querySelector<HTMLButtonElement>(":scope > button")?.focus({ preventScroll: true }));
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : tr("更新侧边对话权限模式失败。"), "error");
+      const failureTitle = formatMessage({ id: "composer.permissionSelection.updateError", defaultMessage: "Could not update permissions" });
+      pushToast(error instanceof Error ? `${failureTitle}: ${error.message}` : failureTitle, "error");
     } finally {
       if (mountedRef.current) setSettingsBusy(null);
     }
@@ -1145,6 +1148,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
             <ComposerPermissionPicker refEl={permissionRef} open={permissionOpen}
               setOpen={(open) => { setPermissionOpen(open); if (open) setModelOpen(false); }}
               mode={effectivePermissionMode} availableModes={runtimeCapabilities?.permission?.available_modes}
+              disabledReasons={runtimeCapabilities?.permission?.disabled_reasons}
               showFullAccess={preferences?.showFullAccess === true}
               title={tr("侧边对话权限模式")}
               disabled={!isConnected || !serverReady || settingsBusy !== null || submitting}
@@ -1175,8 +1179,16 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
               type="button"
               onClick={submit}
               disabled={sendDisabled}
-              aria-label={thread.isStreaming ? tr("将消息加入队列") : tr("发送")}
-              title={thread.isStreaming ? tr("将消息加入队列") : tr("发送")}
+              aria-label={!thread.isStreaming
+                ? formatMessage({ id: "composer.submitButtonTooltip.send", defaultMessage: "Send" })
+                : followUpBehavior === "steer"
+                  ? formatMessage({ id: "composer.submitButtonTooltip.steer", defaultMessage: "Steer" })
+                  : formatMessage({ id: "composer.submitButtonTooltip.queue", defaultMessage: "Queue" })}
+              title={!thread.isStreaming
+                ? formatMessage({ id: "composer.submitButtonTooltip.send", defaultMessage: "Send" })
+                : followUpBehavior === "steer"
+                  ? formatMessage({ id: "composer.submitButtonTooltip.steer", defaultMessage: "Steer" })
+                  : formatMessage({ id: "composer.submitButtonTooltip.queue", defaultMessage: "Queue" })}
               className="composer-send-btn"
             >
               {submitting ? <LoaderCircle size={15} className="animate-spin" /> : <ArrowUp size={16} />}
