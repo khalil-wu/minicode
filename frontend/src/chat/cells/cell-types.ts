@@ -58,7 +58,7 @@ export interface StatusNoticeCellState {
   title: string;
   message?: string;
   tooltip?: string;
-  noticeKind?: "model_changed" | "personality_changed";
+  noticeKind?: "model_changed" | "personality_changed" | "model_rerouted" | "reasoning_effort_changed" | "strict_review" | "forked_from_conversation";
   createdAt: number;
   processing?: boolean;
 }

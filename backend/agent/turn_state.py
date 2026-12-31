@@ -29,6 +29,7 @@ _GUARDIAN_ASSESSMENT_KEYS = (
     'rationale',
     'decision_source',
     'review_reason',
+    'strict_auto_review',
 )
 
 

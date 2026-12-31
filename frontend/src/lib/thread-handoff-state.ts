@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from "react";
-import { getAppLocale } from "../i18n";
+import { formatSourceMessage, getAppLocale, translateApp } from "../i18n";
+
+const sourceMessage = (id: string, defaultMessage: string, values?: Record<string, string>): string =>
+  formatSourceMessage(getAppLocale(), { id, defaultMessage }, values);
 
 export interface HandoffStoreSnapshot {
   conversationId?: string | null;
@@ -90,14 +93,13 @@ export function validateHandoffBranchName(
     allowExisting?: boolean;
   },
 ): HandoffBranchValidation {
-  const isEn = getAppLocale() === "en-US";
   const branch = rawName.trim();
   if (!branch) {
     return {
       valid: false,
       level: "error",
       code: "empty",
-      message: isEn ? "Branch name is required." : "分支名不能为空。",
+      message: translateApp("分支名不能为空。"),
     };
   }
   if (
@@ -113,9 +115,7 @@ export function validateHandoffBranchName(
       valid: false,
       level: "error",
       code: "leading_or_trailing",
-      message: isEn
-        ? "Branch name cannot start/end with '/', '.', or '-' or contain '//'."
-        : "分支名不能以 '/'、'.' 或 '-' 开头/结尾，也不能包含 '//'。",
+      message: translateApp("分支名不能以 '/'、'.' 或 '-' 开头/结尾，也不能包含 '//'。"),
     };
   }
   if (branch.includes("..") || branch.includes("@{")) {
@@ -123,7 +123,7 @@ export function validateHandoffBranchName(
       valid: false,
       level: "error",
       code: "double_dot",
-      message: isEn ? "Branch name cannot contain '..' or '@{'." : "分支名不能包含 '..' 或 '@{'。",
+      message: translateApp("分支名不能包含 '..' 或 '@{'。"),
     };
   }
   if (/[\s~^:?*[\]\\]/.test(branch) || /[\u0000-\u001f\u007f]/.test(branch)) {
@@ -131,9 +131,7 @@ export function validateHandoffBranchName(
       valid: false,
       level: "error",
       code: "invalid_chars",
-      message: isEn
-        ? "Branch name contains invalid Git ref characters."
-        : "分支名包含非法的 Git 引用字符或空格。",
+      message: translateApp("分支名包含非法的 Git 引用字符或空格。"),
     };
   }
   if (branch.endsWith(".lock")) {
@@ -141,7 +139,7 @@ export function validateHandoffBranchName(
       valid: false,
       level: "error",
       code: "lock_suffix",
-      message: isEn ? "Branch name cannot end with '.lock'." : "分支名不能以 '.lock' 结尾。",
+      message: translateApp("分支名不能以 '.lock' 结尾。"),
     };
   }
   if (options?.checkedOutBranches?.includes(branch)) {
@@ -149,9 +147,7 @@ export function validateHandoffBranchName(
       valid: false,
       level: "error",
       code: "checked_out",
-      message: isEn
-        ? `Branch '${branch}' is already checked out in another worktree.`
-        : `分支 “${branch}” 已被其他 Worktree 检出。`,
+      message: translateApp("分支 “{branch}” 已被其他 Worktree 检出。", { branch }),
     };
   }
   if (!options?.allowExisting && options?.existingBranches?.includes(branch)) {
@@ -159,9 +155,7 @@ export function validateHandoffBranchName(
       valid: false,
       level: "error",
       code: "exists",
-      message: isEn
-        ? `Branch '${branch}' already exists.`
-        : `同名分支 “${branch}” 已存在，请更换名称或选择复用。`,
+      message: translateApp("同名分支 “{branch}” 已存在，请更换名称或选择复用。", { branch }),
     };
   }
   if (DEFAULT_PROTECTED_BRANCHES.has(branch)) {
@@ -169,9 +163,7 @@ export function validateHandoffBranchName(
       valid: true,
       level: "warning",
       code: "default_branch",
-      message: isEn
-        ? `Targeting default branch '${branch}'. Consider using a dedicated task branch.`
-        : `当前指向默认分支 “${branch}”，建议使用独立任务分支以隔离改动。`,
+      message: translateApp("当前指向默认分支 “{branch}”，建议使用独立任务分支以隔离改动。", { branch }),
     };
   }
   return { valid: true, level: "ok" };
@@ -181,7 +173,6 @@ export function collectClientHandoffGuards(
   conversationId: string,
   explicitSnapshot?: HandoffStoreSnapshot | null,
 ): ClientHandoffGuard[] {
-  const isEn = getAppLocale() === "en-US";
   const state = explicitSnapshot !== undefined ? explicitSnapshot : storeSnapshotGetter?.() ?? null;
   if (!state) return [];
   const guards: ClientHandoffGuard[] = [];
@@ -195,10 +186,11 @@ export function collectClientHandoffGuards(
     guards.push({
       code: "client.queued_messages",
       severity: "blocking",
-      // Codex fw1C.O/usht.g6 blocks queued follow-ups before handing off.
-      message: isEn
-        ? "Send or remove queued messages before handing off this chat"
-        : "发送或移除排队消息后再移交此会话。",
+      // Codex threadHandoff.disabled.queuedFollowUps blocks queued follow-ups before handing off.
+      message: sourceMessage(
+        "localConversation.threadHandoff.disabled.queuedFollowUps",
+        "Send or remove queued messages before handing off this chat",
+      ),
     });
   }
 
@@ -210,9 +202,10 @@ export function collectClientHandoffGuards(
     guards.push({
       code: "client.uploading_attachments",
       severity: "blocking",
-      message: isEn
-        ? `${uploadingCount} pasted/attached file(s) are still uploading. Wait for upload completion before moving this thread.`
-        : `当前仍有 ${uploadingCount} 个粘贴/上传中的附件未完成，请等待上传完成后再移交。`,
+      message: sourceMessage(
+        "localConversation.threadHandoff.disabled.pendingPastedTextAttachments",
+        "Wait for pasted text attachments to finish before handing off this chat",
+      ),
     });
   }
 
@@ -220,48 +213,64 @@ export function collectClientHandoffGuards(
     ? Boolean(state.isStreaming)
     : Boolean(state.conversationStreaming?.[conversationId]);
   if (streaming) {
+    // Codex permits handing off a running chat after the user confirms the
+    // warning that the current response will be interrupted.
     guards.push({
       code: "client.streaming",
-      severity: "blocking",
-      message: isEn
-        ? "This conversation currently has an active turn running. Wait for it to finish before moving."
-        : "当前会话正在执行回复回合，请等待完成后再移交工作区。",
+      severity: "warning",
+      message: sourceMessage(
+        "localConversation.threadHandoff.runningWarning",
+        "This chat is running, so handing it off will interrupt the current response",
+      ),
     });
   }
 
   return guards;
 }
 
-export function createInitialHandoffSteps(includeStash: boolean, target: "local" | "worktree"): HandoffStepState[] {
-  const isEn = getAppLocale() === "en-US";
+export function createInitialHandoffSteps(
+  includeStash: boolean,
+  target: "local" | "worktree",
+  options?: { reuseExistingWorktree?: boolean; branch?: string },
+): HandoffStepState[] {
+  const branch = options?.branch ?? "";
+  const checkoutLabel = includeStash
+    ? (target === "worktree"
+      ? sourceMessage("localConversation.threadHandoff.step.applyChangesToWorktree", "Applying uncommitted changes to worktree")
+      : sourceMessage("localConversation.threadHandoff.step.applyChangesToLocal", "Applying uncommitted changes locally"))
+    : (target === "worktree"
+      ? sourceMessage("localConversation.threadHandoff.step.checkoutWorktreeBranch", "Checking out {branch} in worktree", { branch })
+      : sourceMessage("localConversation.threadHandoff.step.checkoutLocalBranch", "Checking out {branch} locally", { branch }));
   return [
     {
       id: "preflight",
-      label: isEn ? "Verify Git status & workspace fingerprint" : "校验 Git 状态与工作区指纹",
+      label: translateApp("校验 Git 状态与工作区指纹"),
       status: "done",
     },
     {
       id: "stash",
-      label: isEn ? "Stash tracked & untracked local changes" : "暂存未提交改动与未跟踪文件",
+      label: sourceMessage("localConversation.threadHandoff.step.stashSourceChanges", "Stashing uncommitted changes"),
       status: includeStash ? "pending" : "skipped",
     },
     {
       id: "prepare",
       label: target === "worktree"
-        ? (isEn ? "Create / prepare isolated worktree" : "创建或准备隔离 Worktree")
-        : (isEn ? "Prepare main local checkout" : "准备本地主工作区"),
+        ? (options?.reuseExistingWorktree
+          ? sourceMessage("localConversation.threadHandoff.step.reuseExistingWorktree", "Reusing the existing worktree")
+          : sourceMessage("localConversation.threadHandoff.step.createNewWorktree", "Creating a new worktree"))
+        : translateApp("准备本地主工作区"),
       status: "pending",
     },
     {
       id: "checkout",
-      label: includeStash
-        ? (isEn ? "Checkout target branch & restore patch" : "检出目标分支并恢复暂存补丁")
-        : (isEn ? "Checkout target branch" : "检出目标分支"),
+      label: checkoutLabel,
       status: "pending",
     },
     {
       id: "bind",
-      label: isEn ? "Migrate thread binding & refresh workspace" : "迁移会话绑定并切换上下文",
+      label: target === "worktree"
+        ? sourceMessage("localConversation.threadHandoff.step.moveThreadToWorktree", "Moving chat to worktree")
+        : sourceMessage("localConversation.threadHandoff.step.moveThreadToLocal", "Moving chat to local"),
       status: "pending",
     },
   ];

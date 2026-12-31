@@ -29,6 +29,7 @@ import { applyAuthoritativeTurnDiff } from "../lib/turn-diff";
 import type { ChatTurnState } from "./cells/cell-types";
 import { clearRevealMessageLocator, loadRevealMessage, resolveRevealedMessage } from "./reveal-conversation-message";
 import { useReplyViewport } from "./useReplyViewport";
+import { ForkedFromConversationNotice } from "./ForkedFromConversationNotice";
 import { conversationReadingState } from "./transcript-reading-state";
 import { ProjectScopePicker } from "../composer/ProjectScopePicker";
 import { selectPendingDraftUserMessage } from "../stores/conversation-drafts";
@@ -1565,6 +1566,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
             temporaryChat ? <TemporaryChatHero /> : <EmptyState />
           ) : (
             <>
+            {!previewConversationId && <ForkedFromConversationNotice />}
             {!previewConversationId && conversationId && (historyError || historyPage?.loading || historyPage?.hasMore) && (
               <div
                 className="message-list-history-controls"

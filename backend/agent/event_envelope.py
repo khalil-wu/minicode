@@ -50,6 +50,7 @@ _TURN_SCOPED: frozenset[str] = frozenset({
     "agent.item.delta",
     "guardian_assessment",
     "guardian_warning",
+    "model_rerouted",
     "network_approval_resolved",
     "elicitation_abandoned",
     "patch_apply_updated",

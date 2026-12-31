@@ -69,7 +69,7 @@ it("coalesces repeated owner actions through preflight, confirmation and executi
     fingerprint: "initial", local_branch: "main" });
   expect(handoffConversationWorktree("owner-a", "Task A", "worktree")).toBe(operation);
   await act(async () => { answer(commands[1], { completed: true }, "moved"); await operation; });
-  expect(pushToast).toHaveBeenCalledExactlyOnceWith("moved", "success", 5000);
+  expect(pushToast).toHaveBeenCalledExactlyOnceWith("已将聊天移至工作树", "success", 5000);
   const retry = await start();
   expect(commands).toHaveLength(3);
   await openConfirmation();
@@ -171,7 +171,7 @@ it("keeps dirty return-local on the existing stash and confirmation chain for it
       answer(commands[2], { completed: true }, "Other task moved");
       expect(await operation).toBe(true);
     });
-    expect(pushToast).toHaveBeenCalledExactlyOnceWith("Other task moved", "success", 5000);
+    expect(pushToast).toHaveBeenCalledExactlyOnceWith("已将聊天移至本地工作空间", "success", 5000);
     const after = useAppStore.getState();
     expect(after).toMatchObject(reader);
     expect(after.messages).toBe(messages);
@@ -274,7 +274,10 @@ it("W11UI-20: collects client-side preflight guards for streaming, uploading att
     "client.uploading_attachments",
     "client.streaming",
   ]);
-  expect(guards.find((g) => g.code === "client.streaming")?.severity).toBe("blocking");
+  expect(guards.find((g) => g.code === "client.streaming")?.severity).toBe("warning");
+  expect(guards.find((g) => g.code === "client.streaming")?.message).toBe("此聊天正在运行，移交将中断当前回复");
+  expect(guards.find((g) => g.code === "client.uploading_attachments")?.message).toBe("请等待粘贴的文本附件处理完成，再移交当前聊天");
+  expect(guards.find((g) => g.code === "client.queued_messages")?.message).toBe("移交当前聊天前，请先发送或移除队列中的消息");
   expect(guards.find((g) => g.code === "client.uploading_attachments")?.severity).toBe("blocking");
   expect(guards.find((g) => g.code === "client.queued_messages")?.severity).toBe("blocking");
   expect(collectClientHandoffGuards("conv-1", {
@@ -294,11 +297,11 @@ it("updates handoff availability when the captured thread starts or finishes str
     const uploading = [{ id: "upload", name: "pending.txt", type: "text/plain", size: 1, status: "uploading" as const }];
     act(() => useAppStore.setState({ isStreaming: true, attachments: uploading }));
     await waitFor(() => expect(moveBtn.disabled).toBe(true));
-    expect(screen.getByText(/当前会话正在执行回复回合/)).toBeTruthy();
-    expect(screen.getByText(/仍有 1 个粘贴\/上传中的附件未完成/)).toBeTruthy();
+    expect(screen.getByText("此聊天正在运行，移交将中断当前回复")).toBeTruthy();
+    expect(screen.getByText("请等待粘贴的文本附件处理完成，再移交当前聊天")).toBeTruthy();
 
     act(() => useAppStore.setState({ isStreaming: false }));
-    await waitFor(() => expect(screen.queryByText(/当前会话正在执行回复回合/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText("此聊天正在运行，移交将中断当前回复")).toBeNull());
     expect(moveBtn.disabled).toBe(true);
     act(() => useAppStore.setState({ attachments: [] }));
     await waitFor(() => expect(moveBtn.disabled).toBe(false));
@@ -307,7 +310,7 @@ it("updates handoff availability when the captured thread starts or finishes str
     const cancelled = { ...queued, id: "cancelled", queueState: "cancelled" as const };
     act(() => useAppStore.setState({ messages: [queued, cancelled] }));
     await waitFor(() => expect(moveBtn.disabled).toBe(true));
-    expect(screen.getByText(/发送或移除排队消息后再移交/)).toBeTruthy();
+    expect(screen.getByText("移交当前聊天前，请先发送或移除队列中的消息")).toBeTruthy();
     act(() => useAppStore.setState({ messages: [cancelled] }));
     await waitFor(() => expect(moveBtn.disabled).toBe(false));
 
@@ -344,7 +347,7 @@ it("W11UI-20: renders multi-step execution timeline and supports continuing hand
   expect(screen.getByTestId("handoff-step-timeline")).toBeTruthy();
 
   // Continue in background closes modal while execute completes asynchronously
-  fireEvent.click(screen.getByRole("button", { name: "在后台继续" }));
+  fireEvent.click(screen.getByTestId("handoff-background-close"));
   await waitFor(() => expect(screen.queryByTestId("thread-handoff-modal")).toBeNull());
   expect(getBackgroundHandoffTasks()["owner-bg"]?.status).toBe("running");
 
@@ -352,7 +355,7 @@ it("W11UI-20: renders multi-step execution timeline and supports continuing hand
     answer(commands[1], { completed: true }, "后台移交已完成");
     await operation;
   });
-  expect(pushToast).toHaveBeenCalledWith("后台移交已完成", "success", 5000);
+  expect(pushToast).toHaveBeenCalledWith("已将聊天移至工作树", "success", 5000);
   clearBackgroundHandoffTask("owner-bg");
 });
 
@@ -487,7 +490,7 @@ it("W11UI-20: enables reuse-worktree when backend advertises supports_reuse_work
       answer(commands[2], { completed: true }, "Reused managed worktree.");
       await operation;
     });
-    expect(pushToast).toHaveBeenCalledWith("Reused managed worktree.", "success", 5000);
+    expect(pushToast).toHaveBeenCalledWith("已将聊天移至工作树", "success", 5000);
   } finally {
     vi.unstubAllGlobals();
   }
@@ -526,4 +529,77 @@ it("W7FE5-08: aborts compound dirty + non-dirty handoff blockers without stash c
   });
   expect(screen.queryByTestId("thread-handoff-modal")).toBeNull();
   expect(pushToast).toHaveBeenCalledWith(expect.stringContaining("Target branch missing"), "warning", 6000);
+});
+
+it("confirms a running turn with the Codex running warning, interrupts it, refreshes preflight, then executes", async () => {
+  const { operation } = await start("owner-run", "worktree");
+  await act(async () => answer(commands[0], {
+    allowed: false,
+    checks: [{ code: "turn.running", severity: "blocking", message: "Wait for the running turn to finish before moving this task." }],
+    fingerprint: "fp-run",
+    dirty_action: "block",
+    reuse_branch: false,
+    destination: { branch: "codex/run" },
+  }, "blocked", "warning"));
+  const dialog = await screen.findByTestId("thread-handoff-modal");
+  expect(within(dialog).getByText("此聊天正在运行，移交将中断当前回复")).toBeTruthy();
+  const moveBtn = within(dialog).getByRole("button", { name: "移动任务" }) as HTMLButtonElement;
+  expect(moveBtn.disabled).toBe(false);
+  fireEvent.click(moveBtn);
+  await waitFor(() => expect(commands).toHaveLength(2));
+  expect(commands[1]).toMatchObject({ type: "interrupt", conversation_id: "owner-run" });
+  await act(async () => answer(commands[1], {}, "", "success"));
+  await waitFor(() => expect(commands).toHaveLength(3));
+  expect(commands[2]).toMatchObject({ type: "conversation.worktree.handoff.preflight", conversation_id: "owner-run", target: "worktree" });
+  await act(async () => answer(commands[2], {
+    allowed: true,
+    checks: [],
+    fingerprint: "fp-after",
+    dirty_action: "block",
+    reuse_branch: false,
+    destination: { branch: "codex/run" },
+  }));
+  await waitFor(() => expect(commands).toHaveLength(4));
+  expect(commands[3]).toMatchObject({ type: "conversation.worktree.handoff.execute", conversation_id: "owner-run", fingerprint: "fp-after" });
+  await act(async () => { answer(commands[3], { completed: true }, "moved"); await operation; });
+  expect(pushToast).toHaveBeenCalledWith("已将聊天移至工作树", "success", 5000);
+});
+
+it("warns for a streaming store without blocking, then sends a turn-fenced interrupt on confirm", async () => {
+  const before = useAppStore.getState();
+  useAppStore.setState({
+    conversationId: "owner-stream",
+    isStreaming: true,
+    attachments: [],
+    messages: [{ id: "assistant-1", role: "assistant", content: "", isStreaming: true, turnId: "turn-1", timestamp: 1, artifacts: [] }],
+  });
+  try {
+    const { operation } = await start("owner-stream", "worktree");
+    await openConfirmation();
+    expect(screen.getByText("此聊天正在运行，移交将中断当前回复")).toBeTruthy();
+    const moveBtn = screen.getByRole("button", { name: "移动任务" }) as HTMLButtonElement;
+    expect(moveBtn.disabled).toBe(false);
+    fireEvent.click(moveBtn);
+    await waitFor(() => expect(commands).toHaveLength(2));
+    expect(commands[1]).toMatchObject({
+      type: "interrupt",
+      conversation_id: "owner-stream",
+      turn_id: "turn-1",
+      message_id: "assistant-1",
+    });
+    await act(async () => answer(commands[1], {}, "", "success"));
+    await waitFor(() => expect(commands).toHaveLength(3));
+    expect(commands[2]).toMatchObject({ type: "conversation.worktree.handoff.preflight", conversation_id: "owner-stream" });
+    await act(async () => answer(commands[2], { ...preflight, fingerprint: "fp-stream" }));
+    await waitFor(() => expect(commands).toHaveLength(4));
+    expect(commands[3]).toMatchObject({ type: "conversation.worktree.handoff.execute", fingerprint: "fp-stream" });
+    await act(async () => { answer(commands[3], { completed: true }, "moved"); await operation; });
+  } finally {
+    useAppStore.setState({
+      conversationId: before.conversationId,
+      isStreaming: before.isStreaming,
+      messages: before.messages,
+      attachments: before.attachments,
+    });
+  }
 });

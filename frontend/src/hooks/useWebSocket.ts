@@ -1455,7 +1455,7 @@ const CONTROL_EVENT_TYPES = new Set<string>([
   "control_request", "approval.file_diff", "approval.cancelled",
 ]);
 const SESSION_EVENT_TYPES = new Set<string>([
-  "user_message.queue.updated", "llm.model.updated", "llm.provider.oauth.auth",
+  "user_message.queue.updated", "llm.model.updated", "model_rerouted", "llm.provider.oauth.auth",
   "llm.provider.oauth.device_code", "llm.provider.oauth.info",
   "llm.provider.oauth.progress", "session.restored", "session.synced",
   "conversation.list", "goal.updated", "conversation.switched",

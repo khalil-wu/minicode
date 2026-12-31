@@ -73,6 +73,7 @@ import { openSettings } from "../lib/settings-navigation";
 import { selectableModelsForProvider } from "../lib/provider-models";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { pushToast } from "../overlays/ToastContainer";
+import { useBackgroundHandoffTask } from "../lib/thread-handoff-state";
 import { Button } from "../components/Button";
 import { PromptSourceIcon } from "../lib/prompt-source-icons";
 import { desktop, isDesktop } from "../desktop/runtime";
@@ -121,6 +122,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const setAgentMode = useAppStore((s) => s.setAgentMode);
   const effortLevel = useAppStore((s) => s.effortLevel);
   const conversationId = useAppStore((s) => s.conversationId);
+  const backgroundHandoff = useBackgroundHandoffTask(conversationId);
   const activeDraftId = useAppStore(s => s.activeConversationDraftId);
   const serviceTier = useServiceTier(conversationId, activeDraftId);
   const composerDraftsReady = useAppStore(s => s.composerDraftsReady);
@@ -784,7 +786,9 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     modelsSource,
   );
   const unavailableMessage = officialUnavailableReason ? officialAgentUnavailableMessage(officialUnavailableReason) : "";
-  const disabledReason = sendState === "disabled" && !currentModel.trim() && !activeOfficialBinding ? tr("请先选择模型再发送") : undefined;
+  const disabledReason = backgroundHandoff?.status === "running"
+    ? formatMessage({ id: "composer.submit.threadHandoff", defaultMessage: "Sending messages is disabled during chat handoff" })
+    : sendState === "disabled" && !currentModel.trim() && !activeOfficialBinding ? tr("请先选择模型再发送") : undefined;
 
   const availablePermissionModes = runtimeCapabilities?.permission?.available_modes;
   const providerCapabilities = runtimeCapabilities?.provider_capabilities;

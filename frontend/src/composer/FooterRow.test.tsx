@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { useAppStore } from "../stores";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { FooterRow, loadComposerAddMenu, loadModelPickerMenu } from "./FooterRow";
+import { clearBackgroundHandoffTask, setBackgroundHandoffTask } from "../lib/thread-handoff-state";
 
 beforeAll(async () => {
   await Promise.all([loadModelPickerMenu(), loadComposerAddMenu()]);
@@ -352,6 +353,25 @@ describe("FooterRow permission picker", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "配置模型…" }));
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, modelsOpen: true });
     expect(useAppStore.getState().pageNavigation.activeRoot).toBe("models");
+  });
+
+  it("shows the Codex handoff disabled reason while a handoff is running", () => {
+    setBackgroundHandoffTask({
+      conversationId: "conv-footer",
+      taskName: "Task A",
+      target: "worktree",
+      status: "running",
+      steps: [],
+      updatedAt: 1,
+    });
+    try {
+      render(<FooterRow sendState="disabled" onSend={() => {}} />);
+      const send = screen.getByRole("button", { name: "发送" });
+      expect(send.getAttribute("title")).toBe("聊天交接期间消息发送功能被禁用");
+      expect(send.getAttribute("aria-disabled")).toBe("true");
+    } finally {
+      clearBackgroundHandoffTask("conv-footer");
+    }
   });
 
   it("keeps stop and queue as separate accessible controls", () => {

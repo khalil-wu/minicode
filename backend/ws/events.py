@@ -38,6 +38,16 @@ class GuardianAssessmentEvent(TypedDict):
     review_reason: NotRequired[str]
 
 
+class ModelReroutedEvent(TypedDict):
+    type: Literal["model_rerouted"]
+    conversation_id: str
+    message_id: NotRequired[str]
+    turn_id: NotRequired[str]
+    from_model: str
+    to_model: str
+    reason: NotRequired[str]
+
+
 class GuardianWarningEvent(TypedDict):
     type: Literal["guardian_warning"]
     conversation_id: str
@@ -183,6 +193,7 @@ ServerEventType = Literal[
     "conversation.switched",
     # LLM settings
     "llm.model.updated",
+    "model_rerouted",
     # Workspace
     "workspace.imported",
     "workspace.recent.list",

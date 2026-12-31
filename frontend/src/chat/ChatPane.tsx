@@ -13,6 +13,7 @@ import { ComposerErrorFallback } from "../components/ComposerErrorFallback";
 import { ChatErrorFallback } from "../components/ChatErrorFallback";
 import { ChatContextCard } from "./ChatContextCard";
 import { TurnChangeSummary } from "./TurnChangeSummary";
+import { ThreadHandoffInlineProgress } from "./ThreadHandoffInlineProgress";
 import { WorktreeRestoreBanner } from "./WorktreeRestoreBanner";
 import { SelectedTextOverlay } from "./SelectedTextOverlay";
 import { buildParentDiffContextSnippet, openOrReuseSideChatWithPrompt } from "./open-side-chat";
@@ -578,6 +579,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
               </div>
             ) : (
               <>
+                <ThreadHandoffInlineProgress conversationId={conversationId} />
                 <TurnChangeSummary />
                 <SafeBoundary fallback={<ComposerErrorFallback />}>
                   <Composer />

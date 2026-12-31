@@ -2,8 +2,10 @@ import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientComma
 import type { ClientCommand } from "../protocol/events";
 import { pushToast } from "../overlays/ToastContainer";
 import { desktop, isDesktop } from "../desktop/runtime";
-import { getAppLocale } from "../i18n";
+import { formatSourceMessage, getAppLocale } from "../i18n";
 import type { HandoffPreflightPayload } from "../overlays/ThreadHandoffModal";
+import { useAppStore } from "../stores";
+import { buildInterruptCommand } from "./interrupt-command";
 import { clearBackgroundHandoffTask, setBackgroundHandoffTask } from "./thread-handoff-state";
 
 export interface HandoffWorktreeResult {
@@ -12,22 +14,31 @@ export interface HandoffWorktreeResult {
   error?: string;
 }
 
+const sourceMessage = (id: string, defaultMessage: string, values?: Record<string, string>): string =>
+  formatSourceMessage(getAppLocale(), { id, defaultMessage }, values);
+
 export async function runHandoff(id: string, taskName: string, target: "local" | "worktree"): Promise<HandoffWorktreeResult> {
   const request = async (command: ClientCommand) => {
     const result = await sendClientCommandAwaitResult(command, command.type, { silent: true, timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS });
     if (!commandResultSucceeded(result)) throw new Error(result.message);
     return result;
   };
+  const successToast = (target === "worktree"
+    ? sourceMessage("localConversation.threadHandoff.toast.success.worktree", "Moved chat to worktree")
+    : sourceMessage("localConversation.threadHandoff.toast.success.local", "Moved chat to local workspace"));
+  const failureToast = sourceMessage("localConversation.threadHandoff.toast.error", "Chat handoff failed");
 
   const initial = await request({ type: "conversation.worktree.handoff.preflight", conversation_id: id, target });
   const initialData = (initial.data ?? {}) as HandoffPreflightPayload;
   const initialChecks = Array.isArray(initialData.checks) ? initialData.checks : [];
   const blockingChecks = initialChecks.filter((check) => check.severity === "blocking");
-  const hasOnlyDirtyBlock = !initialData.allowed
+  // Codex lets the user confirm a running chat with runningWarning; the turn
+  // is interrupted after confirmation. Keep the modal reachable for turn.running.
+  const hasOnlyConfirmableBlock = !initialData.allowed
     && blockingChecks.length > 0
-    && blockingChecks.every((check) => check.code === "source.dirty");
+    && blockingChecks.every((check) => check.code === "source.dirty" || check.code === "turn.running");
 
-  if (!initialData.allowed && !hasOnlyDirtyBlock) {
+  if (!initialData.allowed && !hasOnlyConfirmableBlock) {
     const nonDirtyBlocking = blockingChecks.filter((check) => check.code !== "source.dirty");
     const blockingMessage = (nonDirtyBlocking.length > 0 ? nonDirtyBlocking : blockingChecks)
       .map((check) => check.message)
@@ -60,6 +71,15 @@ export async function runHandoff(id: string, taskName: string, target: "local" |
         message: response.message,
       };
     },
+    onInterruptRunningTurn: async () => {
+      const command = buildInterruptCommand(useAppStore.getState(), id);
+      try {
+        const result = await sendClientCommandAwaitResult(command, "interrupt", { silent: true });
+        return { ok: commandResultSucceeded(result), message: result.message };
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : String(error) };
+      }
+    },
     onExecute: async ({ target: nextTarget, fingerprint, dirtyAction, localBranch, reuseBranch, branchName, existingWorktreePath }) => {
       executeRef.current = (async () => {
         const completed = await request({
@@ -73,7 +93,7 @@ export async function runHandoff(id: string, taskName: string, target: "local" |
           ...(existingWorktreePath ? { existing_worktree_path: existingWorktreePath } : {}),
         } as ClientCommand);
         const ok = Boolean(completed.data?.completed && completed.level !== "warning");
-        const message = completed.message || (getAppLocale() === "en-US" ? "Worktree handoff did not complete." : "工作树移交未完成");
+        const message = completed.message || failureToast;
         return {
           ok,
           message,
@@ -86,11 +106,11 @@ export async function runHandoff(id: string, taskName: string, target: "local" |
 
   if (outcome.backgrounded && executeRef.current) {
     const finalResult = await executeRef.current;
-    pushToast(finalResult.message, finalResult.ok ? "success" : "warning", 5000);
+    pushToast(finalResult.ok ? successToast : (finalResult.message || failureToast), finalResult.ok ? "success" : "warning", 5000);
     if (isDesktop() && typeof desktop()?.notify === "function") {
       void desktop()!.notify({
         kind: "completion",
-        title: getAppLocale() === "en-US" ? "Workspace handoff finished" : "工作区移交完成",
+        title: finalResult.ok ? successToast : failureToast,
         body: finalResult.message,
         target: { kind: "conversation", conversationId: id },
       }).catch(() => {});
@@ -112,7 +132,7 @@ export async function runHandoff(id: string, taskName: string, target: "local" |
     return { ok: false, cancelled: true };
   }
   if (outcome.ok) {
-    pushToast(outcome.message || "", "success", 5000);
+    pushToast(successToast, "success", 5000);
     return { ok: true };
   }
   if (outcome.message) {
@@ -120,6 +140,6 @@ export async function runHandoff(id: string, taskName: string, target: "local" |
   }
   return {
     ok: false,
-    error: outcome.error || outcome.message || (getAppLocale() === "en-US" ? "Worktree handoff did not complete." : "工作树移交未完成"),
+    error: outcome.error || outcome.message || failureToast,
   };
 }

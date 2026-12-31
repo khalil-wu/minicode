@@ -1667,7 +1667,15 @@ const statusNotice = (message: ChatMessage): StatusNoticeCellState | ContextComp
     ? "model_changed"
     : message.id.startsWith("personality-changed-")
       ? "personality_changed"
-      : undefined;
+      : message.id.startsWith("model-rerouted-")
+        ? "model_rerouted"
+        : message.id.startsWith("reasoning-effort-changed-")
+          ? "reasoning_effort_changed"
+          : message.id.startsWith("strict-review-")
+            ? "strict_review"
+            : message.id.startsWith("forked-from-")
+              ? "forked_from_conversation"
+              : undefined;
   const noticeTooltip = noticeKind === "model_changed"
     ? formatSourceMessage(getAppLocale(), {
         id: "localConversation.modelChanged.warning.tooltip",

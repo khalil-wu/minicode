@@ -661,7 +661,8 @@ def apply_stream_event(
         blocks = _stream_content_blocks(state)
         review = {key: value for key, value in payload.items() if key in {
             "id", "target_item_id", "turn_id", "started_at_ms", "completed_at_ms", "status", "action",
-            "risk_level", "user_authorization", "rationale", "decision_source", "review_reason"}}
+            "risk_level", "user_authorization", "rationale", "decision_source", "review_reason",
+            "strict_auto_review"}}
         index = next((i for i, block in enumerate(blocks)
             if block.get("type") == "guardian_assessment" and block["review"]["id"] == review["id"]), None)
         block = {"type": "guardian_assessment", "review": review}
