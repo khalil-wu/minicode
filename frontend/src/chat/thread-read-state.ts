@@ -98,6 +98,9 @@ export function formatThreadReadStateError(
     return t("已读状态已变更，请先查看最新结果后再重试。");
   }
   if (typeof fallback === "string") return result.message || fallback;
+  // Preserve actionable server errors. The generic native unavailable
+  // response and missing diagnostics use the localized menu message.
+  if (result.message?.trim() && result.message !== "Thread read state unavailable") return result.message;
   // 49173, 509236.6d399853fc.js iNmZ → UkDD.m / sidebarElectron.markReadError.
   // The menu reports the requested action even if the native reply is empty.
   const { unread, locale = getAppLocale() } = fallback;

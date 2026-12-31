@@ -67,6 +67,7 @@ it("uses the requested menu action for native failures, rejected requests and em
   expect(formatThreadReadStateError({}, tr, { unread: true, locale: "en-US" })).toBe("Could not mark chat unread");
   expect(formatThreadReadStateError(failure, tr, { unread: false, locale: "en-US" })).toBe("Failed to mark chat as read");
   expect(formatThreadReadStateError({ data: { reason: "readStateConflict" } }, tr, { unread: true })).toBe("Conflict");
+  expect(formatThreadReadStateError({ message: "Unexpected server error" }, tr, { unread: false })).toBe("Unexpected server error");
   expect(formatThreadReadStateError({}, tr, "Legacy fallback")).toBe("Legacy fallback");
 });
 
