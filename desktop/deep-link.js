@@ -895,6 +895,8 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
       } else if (segments.length > 0 || sp.size > 0) {
         return null;
       }
+      // Desktop 49173 early-bootstrap-53 does not register project selection as a Codex URL.
+      if (parsed.protocol === "codex:" && step === "select-workspace") return null;
       return { kind: "onboarding", step };
     }
     if (host === "pets") {
