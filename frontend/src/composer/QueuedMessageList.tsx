@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { AlertTriangle, CornerDownLeft, Copy, ListEnd, MessageCirclePlus, MoreHorizontal, Pencil, Play, RotateCcw, Trash2, X } from "../lib/icons";
+import { AlertTriangle, ArrowDown, ArrowUp, CornerDownLeft, Copy, ListEnd, MessageCirclePlus, MoreHorizontal, Pencil, Play, RotateCcw, Trash2, X } from "../lib/icons";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -10,6 +10,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { ChatMessage } from "../stores/types";
 import { captureSteerTurnId } from "../lib/steer-command";
 import { pushToast } from "../overlays/ToastContainer";
+import { showConfirm } from "../overlays/DialogService";
 import { beginQueuedMessageEdit, deleteQueuedMessage } from "./queued-message-edit";
 import { userMessageAttachmentsForTransport } from "../chat/user-message-input";
 import { userMessageRows } from "../chat/user-message-rows";
@@ -122,7 +123,7 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
     };
     const navigateMenu = (event: KeyboardEvent) => {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
-      const items = Array.from(menuRoot?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+      const items = Array.from(menuRoot?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
       if (!items.length) return;
       event.preventDefault();
       const current = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -155,6 +156,24 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
   const dismissSteerTip = () => {
     writeStorageFlag(STEER_TIP_DISMISSED_KEY, true);
     setSteerTipVisible(false);
+  };
+
+  const submitQueueReorder = (ownerId: string, messageIds: string[]) => {
+    void sendClientCommandAwaitResult({ type: "user_message.queue.reorder", conversation_id: ownerId,
+      message_ids: messageIds }, "user_message.queue.reorder", { silent: true }).then(result => {
+        if (!commandResultSucceeded(result)) pushToast(result.message, "error");
+      }, error => pushToast(error instanceof Error ? error.message : String(error), "error"));
+  };
+
+  const moveQueuedMessage = (fromIndex: number, delta: -1 | 1) => {
+    const toIndex = fromIndex + delta;
+    if (fromIndex < 0 || toIndex < 0 || toIndex >= queued.length) return;
+    const ids = queued.map(item => item.queueMessageId);
+    if (ids.some(id => !id)) return;
+    const next = ids.filter((id): id is string => Boolean(id));
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    submitQueueReorder(conversationId, next);
   };
 
   const sendQueueAction = (action: "cancel" | "send" | "retry", message: typeof queued[number]) => {
@@ -213,7 +232,7 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
             if (!commandResultSucceeded(result)) {
               setDeliveryStateById((prev) => ({
                 ...prev,
-                [message.id]: { kind: "error", reason: result.message || (isEn ? "Failed to send" : "发送失败") },
+                [message.id]: { kind: "error", reason: result.message || formatMessage({ id: "composer.queuedMessage.retryUnconfirmed.failed", defaultMessage: "Couldn’t retry this message. Check the chat before trying again." }) },
               }));
             }
           })
@@ -239,6 +258,18 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
         setDeliveryStateById((prev) => ({ ...prev, [message.id]: { kind: "unconfirmed" } }));
       }
     }
+  };
+
+  const confirmRetryMessage = async (message: typeof queued[number]) => {
+    const confirmed = await showConfirm({
+      title: formatMessage({ id: "composer.queuedMessage.retryUnconfirmed.title", defaultMessage: "Retry this message?" }),
+      message: formatMessage({ id: "composer.queuedMessage.retryUnconfirmed.description", defaultMessage: "The original message may already have arrived. Check the chat first, since sending again could run the same request twice." }),
+      confirmLabel: formatMessage({ id: "composer.queuedMessage.retryUnconfirmed.send", defaultMessage: "Send again" }),
+      cancelLabel: formatMessage({ id: "composer.queuedMessage.retryUnconfirmed.cancel", defaultMessage: "Cancel" }),
+      initialFocus: "cancel",
+    });
+    if (!confirmed) return;
+    sendQueueAction("retry", message);
   };
 
   const resumePausedQueue = async () => {
@@ -355,10 +386,7 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
           const from = ids.indexOf(String(active.id)); const to = ids.indexOf(String(over.id));
           if (from < 0 || to < 0) return;
           ids.splice(to, 0, ids.splice(from, 1)[0]);
-          void sendClientCommandAwaitResult({ type: "user_message.queue.reorder", conversation_id: captured.ownerId,
-            message_ids: ids }, "user_message.queue.reorder", { silent: true }).then(result => {
-              if (!commandResultSucceeded(result)) pushToast(result.message, "error");
-            }, error => pushToast(error instanceof Error ? error.message : String(error), "error"));
+          submitQueueReorder(captured.ownerId, ids);
         }}>
       <SortableContext items={queuedIds} strategy={verticalListSortingStrategy}>
       {queued.map((message, index) => {
@@ -404,20 +432,24 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
             /> : <div className="queued-message-text" />}
             {message.queuePaused ? <span className="queued-message-paused">{tr("已暂停")}</span> : null}
             {delivery?.kind === "unconfirmed" ? (
-              <span className="queued-message-unconfirmed" role="status" title={delivery.reason || undefined}>
+              <span
+                className="queued-message-unconfirmed"
+                role="status"
+                title={formatMessage({ id: "composer.queuedMessage.deliveryUnconfirmed", defaultMessage: "Delivery could not be confirmed. Check the conversation before deleting this saved message." })}
+              >
                 <AlertTriangle size={12} aria-hidden="true" />
-                <span>{isEn ? "Delivery unconfirmed" : "投递未确认"}</span>
+                <span>{formatMessage({ id: "composer.queuedMessage.unconfirmedLabel", defaultMessage: "Delivery unconfirmed" })}</span>
               </span>
             ) : null}
-            {delivery?.kind === "error" ? (
+            {delivery?.kind === "error" || delivery?.kind === "unconfirmed" ? (
               <button
                 type="button"
                 className="queued-message-retry"
-                title={delivery.reason || (isEn ? "Retry sending message" : "重试发送")}
-                onClick={() => sendQueueAction("retry", message)}
+                title={delivery.reason || formatMessage({ id: "composer.queuedMessage.retryTooltip", defaultMessage: "Try sending this queued message again" })}
+                onClick={() => void confirmRetryMessage(message)}
               >
                 <RotateCcw size={12} aria-hidden="true" />
-                <span>{isEn ? "Retry" : "重试"}</span>
+                <span>{formatMessage({ id: "composer.queuedMessage.retry", defaultMessage: "Retry" })}</span>
               </button>
             ) : null}
             <button
@@ -455,6 +487,18 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
                   <button type="button" role="menuitem" onClick={() => {
                     setMenuFor(null); void beginQueuedMessageEdit(conversationId, message);
                   }}><Pencil size={14} aria-hidden="true" />{tr("编辑")}</button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={index <= 0}
+                    onClick={() => { setMenuFor(null); moveQueuedMessage(index, -1); }}
+                  ><ArrowUp size={14} aria-hidden="true" />{formatMessage({ id: "chat-window.composer.queue.moveUp", defaultMessage: "Move up" })}</button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={index >= queued.length - 1}
+                    onClick={() => { setMenuFor(null); moveQueuedMessage(index, 1); }}
+                  ><ArrowDown size={14} aria-hidden="true" />{formatMessage({ id: "chat-window.composer.queue.moveDown", defaultMessage: "Move down" })}</button>
                   {!ownerId && (
                     <button
                       type="button"
@@ -526,7 +570,9 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
                     }}
                   >
                     <ListEnd size={14} aria-hidden="true" />
-                    {isQueueingEnabled ? tr("关闭排队") : tr("开启排队")}
+                    {isQueueingEnabled
+                      ? formatMessage({ id: "composer.queuedMessage.turnOff", defaultMessage: "Turn off queueing" })
+                      : formatMessage({ id: "composer.queuedMessage.turnOn", defaultMessage: "Turn on queueing" })}
                   </button>
                 </div>
               ) : null}
