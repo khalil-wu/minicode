@@ -50,7 +50,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); closeArchivedConversationPreview(); });
 
-it("retains both menu layers, hides only chat sorting and leaves archived mode transient", async () => {
+it("retains both menu layers, hides recents-only options and leaves archived mode transient", async () => {
   useAppStore.setState({ conversations: [owner, { id: "private", archived: true, ephemeral: true, title: "Temporary", updatedAt: "today" }] });
   const { unmount } = renderTab();
   expect(api).not.toHaveBeenCalled();
@@ -60,6 +60,8 @@ it("retains both menu layers, hides only chat sorting and leaves archived mode t
   expect(check().getAttribute("aria-checked")).toBe("true");
   expect(document.activeElement).toBe(check());
   expect(screen.queryByRole("menuitem", { name: "排序方式" })).toBeNull();
+  expect(screen.queryByRole("menuitemcheckbox", { name: "已安排的运行" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "显示板块" })).toBeNull();
   const archivedHeading = archive().getByRole("heading", { name: "已归档", level: 2 });
   expect(archivedHeading.closest("section")?.getAttribute("data-app-action-sidebar-section-heading")).toBe("Archived");
   expect(archive().queryByText(owner.title)).toBeNull();

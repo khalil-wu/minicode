@@ -106,8 +106,9 @@ export const SidebarSortMenu = ({
     });
   }
 
-  // 509236 O9OD.j: Scheduled runs sits before Archived chats.
-  if (section === "chats" && onToggleScheduledRuns) {
+  // 49173: 946952.es clears artifact filters and visible sections for the
+  // archived view. Keep Show open so the same checkbox can restore recents.
+  if (section === "chats" && !showArchivedChats && onToggleScheduledRuns) {
     showItems.push({
       id: "recents-scheduled-runs", label: formatMessage({ id: "sidebar.recents.scheduledRuns", defaultMessage: "Scheduled runs" }),
       checkType: "checkbox", checked: showScheduledRuns, closeOnSelect: false, onClick: onToggleScheduledRuns,
@@ -124,7 +125,7 @@ export const SidebarSortMenu = ({
   // 509236 O9OD.j: Show sections is a sibling submenu of Show with Pinned,
   // Projects and one checkbox per custom section.
   const showSectionsItems: ContextMenuItem[] = [];
-  if (section === "chats" && visibleSections && onToggleSection) {
+  if (section === "chats" && !showArchivedChats && visibleSections && onToggleSection) {
     showSectionsItems.push(
       { id: "section-pinned", label: formatMessage({ id: "sidebar.recents.sections.pinned" }), icon: <Pin size={16} aria-hidden="true" />,
         checkType: "checkbox", checked: visibleSections.pinned, closeOnSelect: false, onClick: () => onToggleSection("pinned") },
