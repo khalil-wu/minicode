@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, ArrowLeft, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, Layers, List, MoreHorizontal, Plus, Search, Sparkles, X } from "../lib/icons";
+import { ActivityFilter, XmarkCircleFill } from "../lib/codex-source-icons";
 import { useI18n, type Translate } from "../i18n";
 import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
@@ -25,7 +26,10 @@ import "./ScheduledTasksPage.css";
 
 interface ScheduledTaskRow { task: ScheduledTaskEntry; owner: ThreadAutomationOwner }
 interface PageEditor { editor: ThreadAutomationEditor; creating: boolean; template?: AutomationTemplateSeed | null }
-type StatusFilter = "all" | "active" | "paused" | "completed";
+const STATUS_OPTIONS = ["all", "active", "paused", "completed"] as const;
+const SORT_OPTIONS = ["automatic", "next_run_asc", "updated_at_desc", "title_asc", "relevance"] as const;
+type StatusFilter = typeof STATUS_OPTIONS[number];
+type TaskSort = typeof SORT_OPTIONS[number];
 type InstalledPluginSummary = {
   id?: string;
   name: string;
@@ -40,15 +44,6 @@ type DirectoryView = "list" | "calendar" | "recurrence";
 const WEEKDAY_CODES = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"] as const;
 const RECURRENCE_GROUPS = ["daily", "weekdays", "weekly", "monthly", "other"] as const;
 type RecurrenceGroup = typeof RECURRENCE_GROUPS[number];
-const STATUS_OPTION_MESSAGE = "{status, select, active {Active} paused {Paused} finished {Completed} other {All}}";
-
-/** Codex scheduled.directory status tabs use automations.scheduled.table.statusOption. */
-const statusLabels = (formatMessage: (descriptor: { id: string; defaultMessage?: string }, values?: Record<string, string | number>) => string) => ({
-  all: formatMessage({ id: "automations.scheduled.table.statusOption", defaultMessage: STATUS_OPTION_MESSAGE }, { status: "other" }),
-  active: formatMessage({ id: "automations.scheduled.table.statusOption", defaultMessage: STATUS_OPTION_MESSAGE }, { status: "active" }),
-  paused: formatMessage({ id: "automations.scheduled.table.statusOption", defaultMessage: STATUS_OPTION_MESSAGE }, { status: "paused" }),
-  completed: formatMessage({ id: "automations.scheduled.table.statusOption", defaultMessage: STATUS_OPTION_MESSAGE }, { status: "finished" }),
-});
 
 const getRunDateBucket = (
   timestamp: string,
@@ -212,14 +207,15 @@ const buildEmptySuggestions = (tr: Translate): Array<AutomationTemplateSeed & { 
 
 const SKELETON_ROW_WIDTHS = ["56%", "42%", "64%", "36%"] as const;
 
-const findDisabledSourcePlugin = (
+const findSourcePlugin = (
   task: ScheduledTaskEntry,
   plugins: InstalledPluginSummary[],
+  disabledOnly = false,
 ): InstalledPluginSummary | null => {
   const haystack = `${task.name || ""}\n${task.prompt || ""}`.toLocaleLowerCase();
   if (!haystack.trim()) return null;
   for (const plugin of plugins) {
-    if (plugin.enabled) continue;
+    if (disabledOnly && plugin.enabled) continue;
     const id = (plugin.id || plugin.name).toLocaleLowerCase();
     const name = plugin.name.toLocaleLowerCase();
     if (
@@ -245,6 +241,35 @@ function scheduledTaskStatus(task: ScheduledTaskEntry): Exclude<StatusFilter, "a
   if (task.schedule_exhausted === undefined && Boolean(task.last_run_at) && !task.next_run_at) return "completed";
   return "active";
 }
+
+// Desktop 49173, INTo.d and 157364.tu. A local search preserves the scheduler's
+// order unless an explicit chronological or alphabetical sort is selected.
+const normalizeTaskSearch = (value: string) =>
+  value.toLocaleLowerCase().normalize().replaceAll("\u03C2", "\u03C3").replace(/\s+/g, " ").trim();
+
+function taskTimestamp(value?: string | null, fallback = 0) {
+  const time = value ? Date.parse(value) : NaN;
+  return Number.isFinite(time) ? time : fallback;
+}
+
+function nextRunTime(task: ScheduledTaskEntry) {
+  return scheduledTaskStatus(task) === "active" ? taskTimestamp(task.next_run_at, Infinity) : Infinity;
+}
+
+function orderTaskRows(rows: ScheduledTaskRow[], sort: TaskSort, searching: boolean) {
+  if (sort === "next_run_asc") {
+    return rows.sort(({ task: a }, { task: b }) => nextRunTime(a) - nextRunTime(b) || a.name.localeCompare(b.name));
+  }
+  if (sort === "title_asc") return rows.sort(({ task: a }, { task: b }) => a.name.localeCompare(b.name));
+  if (sort === "updated_at_desc") {
+    const updated = (task: ScheduledTaskEntry) => taskTimestamp(task.updated_at, taskTimestamp(task.created_at));
+    return rows.sort(({ task: a }, { task: b }) => updated(b) - updated(a));
+  }
+  if (searching) return rows;
+  return rows.sort(({ task: a }, { task: b }) =>
+    Number(scheduledTaskStatus(b) === "active") - Number(scheduledTaskStatus(a) === "active")
+    || taskTimestamp(b.created_at) - taskTimestamp(a.created_at));
+}
 const taskOwner = (task: ScheduledTaskEntry): ThreadAutomationOwner => ({ id: task.conversation_id ?? "", title: task.name,
   workspaceRoot: task.workspace_root!, permissionMode: task.permission_mode as ThreadAutomationOwner["permissionMode"], schedulerScope: "global" });
 
@@ -262,7 +287,6 @@ function scheduleLabel(tr: Translate, value: string) {
 export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
-  const labels = useMemo(() => statusLabels(formatMessage), [formatMessage]);
   const { sidebarOpen, navigationId } = useAutomationsPageState();
   const settingsIntent = useAutomationSettingsIntent();
   const deepLinkIntent = useAutomationDeepLinkIntent();
@@ -298,6 +322,15 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState<StatusFilter>("all");
+  const [sort, setSort] = useState<TaskSort>("automatic");
+  const [filterMenu, setFilterMenu] = useState<{ anchor: HTMLButtonElement; gesture: "pointer" | "keyboard" } | null>(null);
+  const changeQuery = (value: string) => {
+    setQuery(value);
+    if (!value.trim() && sort === "relevance") setSort("automatic");
+  };
+  useEffect(() => {
+    if (!active || !sidebarOpen) setFilterMenu(null);
+  }, [active, sidebarOpen]);
   const [view, setView] = useState<DirectoryView>("list");
   const [newMenuAnchor, setNewMenuAnchor] = useState<HTMLButtonElement | null>(null);
   const [calendarWeekOffset, setCalendarWeekOffset] = useState(0);
@@ -509,10 +542,18 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     } catch (error) { pushToast(errorMessage(error), "error"); }
     finally { setPendingTaskId(null); }
   };
-  const visibleRows = rows.filter(({ task, owner }) => (filter === "all" || scheduledTaskStatus(task) === filter)
-    && [task.name, task.prompt, workspaceDisplayName(owner.workspaceRoot), scheduleLabel(tr, task.schedule)].join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
-    .sort((left, right) => Number(scheduledTaskStatus(right.task) === "active") - Number(scheduledTaskStatus(left.task) === "active")
-      || (left.task.next_run_at ?? "9999").localeCompare(right.task.next_run_at ?? "9999") || left.task.name.localeCompare(right.task.name));
+  const filterLabel = formatMessage({ id: "automations.scheduled.table.filters", defaultMessage: "Filter and sort tasks" });
+  const search = normalizeTaskSearch(query);
+  const visibleRows = useMemo(() => {
+    const matching = rows.filter(({ task, owner }) => {
+      if (filter !== "all" && scheduledTaskStatus(task) !== filter) return false;
+      if (!search) return true;
+      const fields = [task.name, task.prompt, findSourcePlugin(task, installedPlugins)?.displayName,
+        workspaceDisplayName(owner.workspaceRoot), scheduleLabel(tr, task.schedule)];
+      return normalizeTaskSearch(fields.join(" ")).includes(search);
+    });
+    return orderTaskRows(matching, sort, Boolean(search));
+  }, [rows, filter, search, installedPlugins, tr, sort]);
   const canCreate = Boolean(isConnected && currentOwner);
   const isTrulyEmpty = !loading && !listError && isConnected && loaded && visibleRows.length === 0 && !query.trim() && filter === "all";
   const showTaskGroupHeading = visibleRows.length > 0 || loading || Boolean(listError) || Boolean(query.trim()) || filter !== "all" || !isConnected;
@@ -564,9 +605,88 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
       <div className="scheduled-toolbar-row">
         <div className="scheduled-sidebar-heading">
           <h1>{formatMessage({ id: "automations.scheduled.page.title", defaultMessage: "Scheduled" })}</h1>
-          <p className="scheduled-directory-subtitle">{formatMessage({ id: "scheduled.directory.subtitle", defaultMessage: "Manage chats that run on a schedule" })}</p>
         </div>
         <div className="scheduled-heading-actions">
+          <button
+            type="button"
+            className="mc-icon-button scheduled-filter-trigger"
+            aria-label={filterLabel}
+            aria-haspopup="menu"
+            aria-expanded={Boolean(filterMenu)}
+            onClick={event => setFilterMenu(filterMenu ? null : {
+              anchor: event.currentTarget, gesture: event.detail === 0 ? "keyboard" : "pointer",
+            })}
+            onKeyDown={event => {
+              if (isImeComposing(event) || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+              event.preventDefault();
+              setFilterMenu({ anchor: event.currentTarget, gesture: "keyboard" });
+            }}
+          >
+            <ActivityFilter size={16} aria-hidden="true" />
+          </button>
+          {filterMenu && <ContextMenu
+            anchor={filterMenu.anchor}
+            align="end"
+            position={{ x: filterMenu.anchor.getBoundingClientRect().right, y: filterMenu.anchor.getBoundingClientRect().bottom }}
+            className="scheduled-filter-menu"
+            ariaLabel={filterLabel}
+            compactDropdown={filterMenu.gesture}
+            menuFlyouts
+            focusFirst={filterMenu.gesture === "keyboard"}
+            escapeBehavior="back"
+            onClose={() => setFilterMenu(null)}
+            items={[
+              { sectionHeader: true, label: formatMessage({ id: "automations.scheduled.table.filterBy", defaultMessage: "Filter by" }) },
+              {
+                label: formatMessage({ id: "automations.scheduled.table.status", defaultMessage: "Status" }),
+                submenu: STATUS_OPTIONS.map(value => ({
+                  id: value,
+                  label: formatMessage({ id: "automations.scheduled.table.statusOption" }, { status: value === "completed" ? "finished" : value }),
+                  checked: value === filter, checkType: "radio" as const, onClick: () => setFilter(value),
+                })),
+              },
+              { separator: true, label: "" },
+              {
+                label: formatMessage({ id: "automations.scheduled.table.sort", defaultMessage: "Sort by" }),
+                submenu: SORT_OPTIONS.filter(value => value !== "relevance" || search).map(value => ({
+                  id: value,
+                  label: formatMessage({ id: "automations.scheduled.table.sortOption" }, { sort: value }),
+                  checked: value === sort, checkType: "radio" as const, onClick: () => setSort(value),
+                })),
+              },
+            ]}
+          />}
+          <div className="scheduled-task-search">
+            <Search size={16} aria-hidden="true" />
+            <input
+              id="scheduled-table-search"
+              ref={searchRef}
+              type="text"
+              role="searchbox"
+              autoComplete="off"
+              maxLength={256}
+              value={query}
+              aria-label={formatMessage({ id: "automations.scheduled.table.searchLabel", defaultMessage: "Search scheduled tasks" })}
+              placeholder={formatMessage({ id: "automations.scheduled.table.searchPlaceholder", defaultMessage: "Search" })}
+              onChange={event => changeQuery(event.target.value)}
+              onKeyDown={event => {
+                if (event.key !== "Escape") return;
+                event.stopPropagation();
+                if (isImeComposing(event)) return;
+                event.preventDefault();
+                if (query) changeQuery("");
+                else searchRef.current?.blur();
+              }}
+            />
+            {query.length > 0 && <button
+              type="button"
+              className="scheduled-task-search-clear"
+              aria-label={formatMessage({ id: "skills.pageSearchInput.clear", defaultMessage: "Clear search" })}
+              onClick={() => { searchRef.current?.focus(); changeQuery(""); }}
+            >
+              <XmarkCircleFill size={16} aria-hidden="true" />
+            </button>}
+          </div>
           <button
             type="button"
             className="scheduled-sidebar-create"
@@ -580,48 +700,8 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
           </button>
         </div>
       </div>
-      <label className="scheduled-task-search">
-        <Search size={15} aria-hidden="true" />
-        <input
-          ref={searchRef}
-          value={query}
-          aria-label={formatMessage({ id: "scheduled.directory.search", defaultMessage: "Search tasks" })}
-          placeholder={formatMessage({ id: "scheduled.directory.placeholder", defaultMessage: "Search" })}
-          onChange={event => setQuery(event.target.value)}
-          onKeyDown={event => {
-            if (isImeComposing(event)) {
-              if (event.key === "Escape") event.stopPropagation();
-              return;
-            }
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              if (query) setQuery("");
-              else searchRef.current?.blur();
-            }
-          }}
-        />
-      </label>
       <div className="scheduled-directory-toolbar">
-        <div
-          className="scheduled-status-tabs"
-          role="tablist"
-          aria-label={formatMessage({ id: "scheduled.directory.tabs", defaultMessage: "Scheduled chats" })}
-        >
-          {(["all", "active", "paused", "completed"] as StatusFilter[]).map(value => (
-            <button
-              key={value}
-              type="button"
-              role="tab"
-              aria-selected={filter === value}
-              data-active={filter === value}
-              className="scheduled-status-tab"
-              onClick={() => setFilter(value)}
-            >
-              {labels[value]}
-            </button>
-          ))}
-        </div>
+        <p className="scheduled-directory-subtitle">{formatMessage({ id: "scheduled.directory.subtitle", defaultMessage: "Manage chats that run on a schedule" })}</p>
         <div className="scheduled-view-switch" role="group" aria-label={formatMessage({ id: "scheduled.directory.tabs", defaultMessage: "Scheduled chats" })}>
           {(["list", "calendar", "recurrence"] as DirectoryView[]).map(mode => (
             <button
@@ -810,7 +890,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
         const currentTask = rows.find(row => row.task.id === editor.task?.id)?.task
           ?? threadEditors.find(item => item.task?.id === editor.task?.id)?.task
           ?? editor.task!;
-        const disabledPlugin = findDisabledSourcePlugin(currentTask, installedPlugins);
+        const disabledPlugin = findSourcePlugin(currentTask, installedPlugins, true);
         return <div className="scheduled-task-detail" key={editor.id} hidden={selectedId !== editor.task?.id}>
           <div className="scheduled-task-detail-header">
             <button
