@@ -7229,6 +7229,7 @@
   "automations.configuration.noTimeZones": "未找到时区",
   "automations.scheduled.page.title": "定时任务",
   "automations.scheduled.table.empty": "没有符合筛选条件的任务",
+  "automations.scheduled.table.add": "添加",
   "automations.scheduled.table.filterBy": "筛选条件",
   "automations.scheduled.table.filters": "筛选和排序任务",
   "automations.scheduled.table.inactive": "{status, select, paused {已暂停} other {已完成}}",

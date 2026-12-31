@@ -1,7 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, ArrowLeft, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, Layers, List, MoreHorizontal, Plus, Search, Sparkles, X } from "../lib/icons";
-import { ActivityFilter, XmarkCircleFill } from "../lib/codex-source-icons";
+import { AlertTriangle, ArrowLeft, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, Layers, List, MoreHorizontal, Sparkles, X } from "../lib/icons";
+import { SourceNavigationAddProject as Plus, SourceNavigationButton } from "../components/SourceNavigationButton";
+import { ActivityFilter, Search, XmarkCircleFill } from "../lib/codex-source-icons";
 import { useI18n, type Translate } from "../i18n";
 import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
@@ -635,9 +636,8 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
           <h1>{formatMessage({ id: "automations.scheduled.page.title", defaultMessage: "Scheduled" })}</h1>
         </div>
         <div className="scheduled-heading-actions">
-          <button
-            type="button"
-            className="mc-icon-button scheduled-filter-trigger"
+          <SourceNavigationButton
+            className="scheduled-filter-trigger"
             aria-label={filterLabel}
             aria-haspopup="menu"
             aria-expanded={Boolean(filterMenu)}
@@ -651,7 +651,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
             }}
           >
             <ActivityFilter size={16} aria-hidden="true" />
-          </button>
+          </SourceNavigationButton>
           {filterMenu && <ContextMenu
             anchor={filterMenu.anchor}
             align="end"
@@ -715,7 +715,18 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
               <XmarkCircleFill size={16} aria-hidden="true" />
             </button>}
           </div>
-          <button
+          {/* 49173, 157364.tj -> reset opens creation directly. The
+              directory views use the two actions from 918332.th. */}
+          {view === "list" ? <button
+            type="button"
+            className="scheduled-sidebar-create"
+            disabled={!canCreate}
+            aria-haspopup="dialog"
+            onClick={() => createTask()}
+          >
+            <Plus size={16} aria-hidden="true" />
+            <span>{formatMessage({ id: "automations.scheduled.table.add", defaultMessage: "Add" })}</span>
+          </button> : <button
             type="button"
             className="scheduled-sidebar-create"
             title={canCreate ? newLabel : tr("请先打开项目任务。")}
@@ -724,8 +735,8 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
             aria-expanded={Boolean(newMenuAnchor)}
             onClick={event => { const anchor = event.currentTarget; setNewMenuAnchor(current => current ? null : anchor); }}
           >
-            <Plus size={16} /><span>{newLabel}</span><ChevronDown size={14} aria-hidden="true" />
-          </button>
+            <span>{newLabel}</span><ChevronDown size={16} aria-hidden="true" />
+          </button>}
         </div>
       </div>
       <div className="scheduled-directory-toolbar">

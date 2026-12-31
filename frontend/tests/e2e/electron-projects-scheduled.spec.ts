@@ -2,6 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "./fixtures/desktop-session";
+import { requestFolderConsent } from "./fixtures/project-consent";
 import { openSidebarDestination as navigate } from "./fixtures/sidebar-destination";
 
 test.describe.configure({ timeout: 90_000 });
@@ -60,13 +61,7 @@ test("existing folder project persists changes and removal preserves its files",
   // trust lookup must still report an untrusted folder after cancellation.
   const consent = page.getByRole("dialog", { name: "信任此文件夹吗？", exact: true });
   const requestConsent = async () => {
-    const state = page.waitForResponse(response => {
-      const url = new URL(response.url());
-      return response.request().method() === "GET" && url.pathname === "/api/workspace/trust-state" && url.searchParams.get("path") === folder;
-    });
-    await create.click();
-    expect(await (await state).json()).toMatchObject({ path: folder, trusted: false, trustLevel: null });
-    await expect(consent.getByRole("listitem")).toHaveText(folder);
+    await requestFolderConsent(page, create, folder);
     await expect(create).toBeDisabled();
     await expect(name).toBeDisabled();
     expect(requests.filter(method => method !== "GET")).toEqual([]);
@@ -206,8 +201,24 @@ test("Scheduled filters, prompt validation, pause, resume, rename and confirmed 
   const welcome = page.getByTestId("scheduled-welcome-actions");
   await expect(welcome).toBeVisible();
   await expect(table).toHaveCount(0);
-  await click("新建任务");
   const setup = page.getByRole("dialog", { name: "设置定时任务", exact: true });
+  const cancel = setup.getByRole("button", { name: "取消", exact: true });
+  await directory.getByRole("button", { name: "添加", exact: true }).click();
+  await expect(setup).toBeVisible();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await cancel.click();
+  await expect(setup).toBeHidden();
+
+  await click("日历视图");
+  await directory.getByRole("button", { name: "新建", exact: true }).click();
+  await expect(page.getByRole("menuitem")).toHaveText(["在聊天中创建", "手动创建"]);
+  await page.getByRole("menuitem", { name: "手动创建", exact: true }).click();
+  await expect(setup).toBeVisible();
+  await cancel.click();
+  await expect(setup).toBeHidden();
+  await click("列表视图");
+  await expect(welcome).toBeVisible();
+  await click("新建任务");
   const prompt = setup.getByPlaceholder("说明…");
   const create = setup.getByRole("button", { name: "创建", exact: true });
   await expect(create).toBeDisabled();

@@ -7268,6 +7268,7 @@
   "automations.configuration.noTimeZones": "No time zones found",
   "automations.scheduled.page.title": "Scheduled",
   "automations.scheduled.table.empty": "No tasks match your filters",
+  "automations.scheduled.table.add": "Add",
   "automations.scheduled.table.filterBy": "Filter by",
   "automations.scheduled.table.filters": "Filter and sort tasks",
   "automations.scheduled.table.inactive": "{status, select, paused {Paused} other {Completed}}",

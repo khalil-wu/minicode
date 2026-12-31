@@ -45,8 +45,8 @@ const chooseSort = (name: string) => {
 };
 const createDialog = () => screen.getByRole("dialog", { name: "设置定时任务" });
 const openCreate = () => {
-  fireEvent.click(within(screen.getByRole("navigation", { name: "已安排任务文件夹" })).getByRole("button", { name: "新建" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "手动创建" }));
+  fireEvent.click(within(screen.getByRole("navigation", { name: "已安排任务文件夹" })).getByRole("button", { name: "添加" }));
+  expect(screen.queryByRole("menu")).toBeNull();
   return createDialog();
 };
 async function renderPage() { let view!: ReturnType<typeof render>; await act(async () => { view = render(<ScheduledTasksPage />); }); return view; }
@@ -92,7 +92,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, conversationId: "chat-A", workingDirectory: "C:/A", draft: "A main draft" });
     expect(screen.getByRole("navigation", { name: "已安排任务文件夹" })).toBeTruthy();
     const sidebar = screen.getByRole("navigation", { name: "已安排任务文件夹" });
-    expect(within(sidebar).getAllByRole("button", { name: "新建" })).toHaveLength(1);
+    expect(within(sidebar).getAllByRole("button", { name: "添加" })).toHaveLength(1);
     expect(screen.queryByTestId("scheduled-welcome-actions")).toBeNull();
     expect(screen.queryByTestId("scheduled-empty-suggestions")).toBeNull();
     const table = within(sidebar).getByRole("table", { name: "定时任务" });
@@ -100,7 +100,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(within(table).getAllByRole("row")).toHaveLength(3);
     expect(within(table).getByRole("cell", { name: "—" })).toBeTruthy();
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "scheduler.list", scheduler_scope: "global" }, "scheduler.list");
-    expect(within(sidebar).getByRole("button", { name: "新建", exact: true }).closest(".scheduled-sidebar-heading")).toBeNull();
+    expect(within(sidebar).getByRole("button", { name: "添加", exact: true }).closest(".scheduled-sidebar-heading")).toBeNull();
     expect(within(sidebar).getByRole("group", { name: "已安排的聊天" })).toBeTruthy();
     expect(filterButton().querySelector('[data-source-icon="filter-light-16"]')).toBeTruthy();
     const statuses = openTaskSubmenu("状态");
@@ -876,6 +876,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
       flags,
     ) => {
       await act(async () => { render(<LanguageProvider locale={locale}><ScheduledTasksPage /></LanguageProvider>); });
+      fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? "日历视图" : "Calendar view" }));
       const newTaskBtn = within(screen.getByRole("navigation", { name: navLabel })).getByRole("button", { name: createBtnLabel });
       newTaskBtn.focus();
       fireEvent.click(newTaskBtn);
@@ -1040,6 +1041,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
       expect(within(ctaRow).getByTestId("scheduled-welcome-create-with-ai")).toBeTruthy();
 
       const nav = screen.getByRole("navigation", { name: "已安排任务文件夹" });
+      fireEvent.click(within(nav).getByRole("button", { name: "按重复周期分组" }));
       fireEvent.click(within(nav).getByRole("button", { name: "新建" }));
       expect(screen.getByRole("menuitem", { name: "在聊天中创建" })).toBeTruthy();
       expect(screen.getByRole("menuitem", { name: "手动创建" })).toBeTruthy();
