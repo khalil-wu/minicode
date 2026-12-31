@@ -7,6 +7,7 @@ import {
   findShortcutConflicts,
   formatShortcut,
   formatShortcutForDisplay,
+  canShortcutsCoexist,
   hasNumberShortcutConflicts,
   matchesShortcut,
   nativeMenuBindings,
@@ -276,5 +277,23 @@ describe("platform modifiers and the native shortcut contract", () => {
     expect(matchesShortcut(new KeyboardEvent("keydown", { key: "P", code: "KeyP", shiftKey: true, ...(mac ? { metaKey: true } : { ctrlKey: true }) }), bindings.commandPalette)).toBe(true);
     expect(matchesShortcut(new KeyboardEvent("keydown", { key: "M", code: "KeyM", ctrlKey: true, shiftKey: true }), bindings.openModelPicker)).toBe(true);
     expect(matchesShortcut(new KeyboardEvent("keydown", { key: "E", code: "KeyE", altKey: true, shiftKey: true, ...(mac ? { metaKey: true } : { ctrlKey: true }) }), bindings.openEnvironmentPicker)).toBe(true);
+  });
+
+  it.each(["MacIntel", "Win32", "Linux x86_64"])("F150: exposes the remaining Codex command catalog defaults on %s", value => {
+    platform(value);
+    const bindings = getDefaultShortcutBindings();
+    expect(bindings["approval.approve"]).toEqual(["Enter"]);
+    expect(bindings["approval.decline"]).toEqual(["Escape"]);
+    expect(bindings["file.goToDefinition"]).toEqual(["F12"]);
+    expect(bindings["file.findReferences"]).toEqual(["Shift+F12"]);
+    expect(bindings.closeWindow).toEqual(["Mod+W"]);
+    expect(bindings.keyboardShortcuts).toEqual([]);
+    expect(bindings["composer.queue"]).toEqual([]);
+    expect(bindings["composer.steer"]).toEqual([]);
+    expect(bindings.copyConversationMarkdown).toEqual([]);
+    expect(canShortcutsCoexist("closeTab", "closeWindow")).toBe(true);
+    expect(canShortcutsCoexist("file.goToDefinition", "navigateForward")).toBe(true);
+    expect(findShortcutConflicts(bindings, "closeWindow", "Mod+W").filter(conflict => conflict.definition.id !== "closeWindow")).toEqual([]);
+    expect(findShortcutConflicts(bindings, "approval.approve", "Enter").filter(conflict => conflict.definition.id !== "approval.approve")).toEqual([]);
   });
 });

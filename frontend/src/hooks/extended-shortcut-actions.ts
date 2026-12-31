@@ -14,6 +14,7 @@ import { createElement, type ChangeEvent } from "react";
 import { showConfirm } from "../overlays/DialogService";
 import { desktop, openExternal } from "../desktop/runtime";
 import { copyText } from "../lib/clipboard";
+import { captureThreadActionOwner } from "../lib/thread-actions";
 import { appendOutputLog } from "../lib/output-channels";
 import { getActiveComposerPromptInput } from "../composer/composer-prompt-input";
 import { getAppLocale } from "../i18n";
@@ -274,6 +275,21 @@ export function runExtendedShortcutAction(
     const ids = recentlyUpdatedThreadIds(s.conversations);
     const targetId = ids[Number(recentMatch[1]) - 1];
     if (targetId) s.requestConversationSwitch(targetId);
+    return true;
+  }
+  if (action === "copyConversationMarkdown") {
+    const owner = captureThreadActionOwner();
+    if (!owner) return true;
+    void import("../chat/conversation-markdown")
+      .then(({ loadConversationMarkdown }) => loadConversationMarkdown(owner))
+      .then((markdown) => {
+        if (markdown !== null) void copyText(markdown, isEn ? "Copy as Markdown" : "复制为 Markdown");
+      })
+      .catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+    return true;
+  }
+  if (action === "composer.queue" || action === "composer.steer") {
+    window.dispatchEvent(new CustomEvent(action === "composer.queue" ? "composer:submit-queue" : "composer:submit-steer"));
     return true;
   }
   if (action === "copyConversationPath") {

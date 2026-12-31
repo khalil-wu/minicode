@@ -5,6 +5,16 @@ import { SHORTCUT_DEFINITIONS, translateShortcutDescription, translateShortcutLa
 // Codex 26.1209.32027, webview/assets/async/323384.df36200833.js, fwVb.
 // Settings and the keyboard shortcut dialog order native command IDs, independent
 // of their placement in the command menu. Preserve local IDs for keymap writes.
+// Codex registry commands intentionally excluded from MiniCode's settings catalog
+// because MiniCode has no UI owner for them: Dots/Orbit (openOrbit,
+// toggleOmniDot, deleteOrbit), documents/artifacts (artifact.sendAnnotations,
+// focusPageBlockControls, newPrivatePage, copyPageLink, page.format*),
+// realtime voice/notch hotkeys (realtimeVoice*, notchVoice), Prism import
+// (importPrismToLocal), host cycling (composer.cycleHost), section removal
+// (removeChatFromSection) and the searchChats alias (MiniCode owns
+// spotlightSearch and commandPalette). Global dictation hold/single-tap stay in
+// VoiceSettings' dictation hotkey capture (desktop/dictation-hotkeys.js) instead
+// of being duplicated as renderer keymap rows.
 export const SHORTCUT_SECTIONS = [
   { key: "thread", titleId: "keyboardShortcutsDialog.section.thread" },
   { key: "voice", titleId: "settings.keyboardShortcuts.section.voice" },
@@ -24,7 +34,7 @@ const priorities: Partial<Record<ShortcutSection, string[]>> = {
     "newTask", "temporaryChat", "newProjectlessTask", "openSideChat", "forkThread",
     "composer.submitInBackground", "composer.submit", "composer.queue", "composer.steer", "composer.addFiles",
     "composer.addPhotos", "composer.clear", "copyConversationMarkdown", "copyLastCodeBlock", "copyDeeplink",
-    "renameThread", "toggleThreadPin", "removeChatFromSection", "markThreadUnread", "clearAllUnreads",
+    "renameThread", "toggleThreadPin", "markThreadUnread", "clearAllUnreads",
     "archiveThread", "deleteChat", "composer.openModelPicker", "composer.cycleReasoningEffort",
     "composer.increaseReasoningEffort", "composer.decreaseReasoningEffort", "composer.openRecentModels",
     "composer.toggleFastMode", "composer.togglePlanMode", "composer.openEnvironmentPicker", "composer.openProjectPicker",
@@ -35,30 +45,21 @@ const priorities: Partial<Record<ShortcutSection, string[]>> = {
     "closeWindow", "toggleSidePanel", "focusMainChat", "focusSideChat", "toggleChatFocus",
     "openThreadInNewWindow", "reopenClosedTab", "showWorkspaceTabView", "stepWorkspaceLayout",
     "togglePinnedSummary", "nextThreadNeedingAttention", "togglePriorityFilter", "nextRecentThread",
-    "previousRecentThread", "searchChats", "searchChatsPrevious",
+    "previousRecentThread", "searchChatsPrevious",
   ],
   browser: [
     "focusBrowserAddressBar", "navigateBrowserBack", "navigateBrowserForward", "reloadBrowserPage",
     "hardReloadBrowserPage", "browser.bookmarkPage", "browser.toggleAnnotationMode",
   ],
   voice: [
-    "globalDictationHold", "globalDictationSingleTap", "composer.toggleDictation", "composer.startVoiceMode",
-    "realtimeVoice", "realtimeVoice.endCall", "realtimeVoice.toggleMicrophoneMute",
-    "realtimeVoice.toggleOutputMute", "notchVoice",
-  ],
-  dots: [
-    "openOrbit", "toggleOmniDot", "deleteOrbit",
-  ],
-  editing: [
-    "artifact.sendAnnotations", "focusPageBlockControls", "newPrivatePage", "copyPageLink",
-    "page.formatBulletedList", "page.formatNumberedList", "page.formatChecklist",
+    "composer.toggleDictation", "composer.startVoiceMode",
   ],
   coding: [
     "toggleTerminal", "openReviewTab", "toggleReviewTab", "searchFiles", "toggleFileTreePanel",
     "file.navigateBack", "file.navigateForward", "file.goToDefinition", "file.findReferences", "goToLine",
     "git.toggleBlame", "git.commit", "git.createBranch", "git.createDraftPullRequest", "git.createPullRequest",
-    "git.openPullRequest", "git.mergePullRequest", "composer.cycleHost", "composer.toggleWorktreeMode",
-    "copyWorkingDirectory", "importPrismToLocal",
+    "git.openPullRequest", "git.mergePullRequest", "composer.toggleWorktreeMode",
+    "copyWorkingDirectory",
   ],
   other: [
     "undoAppAction", "redoAppAction", "newProject", "openFolder", "openSkills", "forceReloadSkills",

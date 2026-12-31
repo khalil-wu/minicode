@@ -1953,8 +1953,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       const binding = service.lookupKeybinding(commandId);
       next[action] = binding?.getLabel?.() || "";
     }
+    // Codex file.goToDefinition / file.findReferences own these chords; keep the
+    // editor toolbar labels in sync with the user's rebindable shortcut catalog.
+    next.definition = formatShortcutForDisplay(shortcutBindings["file.goToDefinition"]);
+    next.references = formatShortcutForDisplay(shortcutBindings["file.findReferences"]);
     return next;
-  }, [canRenderMarkdown, editorEpoch, activeTabPath, activeTab?.id, workingDirectory, supportedActionsKey, markdownActionShortcuts]);
+  }, [canRenderMarkdown, editorEpoch, activeTabPath, activeTab?.id, workingDirectory, supportedActionsKey, markdownActionShortcuts, shortcutBindings]);
   const gotoLineShortcut = editorActionShortcuts.gotoLine ?? formatShortcutForDisplay("Ctrl+G");
   const askSelectionShortcut = formatShortcutForDisplay(canRenderMarkdown ? "Mod+K" : EDITOR_ASK_SELECTION_SHORTCUT);
   const outlineShortcut = formatShortcutForDisplay("Mod+Shift+O");
@@ -4703,6 +4707,13 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         && matchesShortcut(event.nativeEvent, EDITOR_ASK_SELECTION_SHORTCUT)
         && !isCodeWorkbench && !canRenderMarkdown && hasActiveSelection && editorRef.current) {
         event.preventDefault(); event.stopPropagation(); askAboutSelection(editorRef.current);
+      } else if (!event.defaultPrevented && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
+        && supportedEditorActions.includes("definition")
+        && (matchesShortcut(event.nativeEvent, shortcutBindings["file.goToDefinition"])
+          || matchesShortcut(event.nativeEvent, shortcutBindings["file.findReferences"]))) {
+        event.preventDefault();
+        event.stopPropagation();
+        runEditorAction(matchesShortcut(event.nativeEvent, shortcutBindings["file.goToDefinition"]) ? "definition" : "references");
       } else if (
         !event.defaultPrevented && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
         && (

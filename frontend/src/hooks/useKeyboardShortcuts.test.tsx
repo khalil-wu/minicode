@@ -962,3 +962,67 @@ describe("useKeyboardShortcuts modal routing", () => {
     }
   });
 });
+
+describe("F150 configurable Codex command bindings", () => {
+  const clearOverlays = () => ({
+    appMode: "cowork" as const, settingsOpen: false, settingsTab: "general" as const, shortcutsHelpOpen: false,
+    skillsMarketplaceOpen: false, liveArtifactsOpen: false, commandPaletteOpen: false, modelsOpen: false,
+    quickOpenVisible: false, pendingConversationSwitchId: null, projectsOpen: false, agentEditorOpen: false,
+    pullRequestsOpen: false, taskRunnerOpen: false, testExplorerOpen: false, projectEditTarget: null, automationsOpen: false,
+    conversationId: "conv-f150", workingDirectory: "/repo",
+  });
+  const press = (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+    window.dispatchEvent(event);
+    return event;
+  };
+
+  it("opens the keyboard shortcuts settings page through the keyboardShortcuts command", () => {
+    window.__MINICODE_RUNTIME__ = undefined;
+    useAppStore.setState({ ...clearOverlays(),
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, keyboardShortcuts: ["Ctrl+Alt+K"] } });
+    render(<ShortcutHarness />);
+    try {
+      const event = press({ key: "k", code: "KeyK", ctrlKey: true, altKey: true });
+      expect(event.defaultPrevented).toBe(true);
+      expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "shortcuts" });
+    } finally {
+      useAppStore.setState({ settingsOpen: false });
+    }
+  });
+
+  it("closes the active desktop window through closeWindow and leaves the closeTab chord to tabs", () => {
+    const close = vi.fn(async () => {});
+    window.__MINICODE_RUNTIME__ = { desktop: { windowControls: { close } } } as never;
+    useAppStore.setState({ ...clearOverlays(),
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, closeTab: [], closeWindow: ["Ctrl+Alt+W"] } });
+    render(<ShortcutHarness />);
+    try {
+      const event = press({ key: "w", code: "KeyW", ctrlKey: true, altKey: true });
+      expect(event.defaultPrevented).toBe(true);
+      expect(close).toHaveBeenCalledExactlyOnceWith("keyboard");
+    } finally {
+      window.__MINICODE_RUNTIME__ = undefined;
+    }
+  });
+
+  it("dispatches composer.queue and composer.steer to the composer owner", async () => {
+    window.__MINICODE_RUNTIME__ = undefined;
+    const queue = vi.fn();
+    const steer = vi.fn();
+    window.addEventListener("composer:submit-queue", queue);
+    window.addEventListener("composer:submit-steer", steer);
+    useAppStore.setState({ ...clearOverlays(),
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, "composer.queue": ["Alt+F7"], "composer.steer": ["Alt+F8"] } });
+    render(<ShortcutHarness />);
+    try {
+      expect(press({ key: "F7", code: "F7", altKey: true }).defaultPrevented).toBe(true);
+      expect(press({ key: "F8", code: "F8", altKey: true }).defaultPrevented).toBe(true);
+      await waitFor(() => expect(queue).toHaveBeenCalledOnce());
+      await waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    } finally {
+      window.removeEventListener("composer:submit-queue", queue);
+      window.removeEventListener("composer:submit-steer", steer);
+    }
+  });
+});
