@@ -20,13 +20,16 @@ async function detachWorkspaceFileTab(tab: WorkspaceFileTab, closeTab: () => voi
 export function workspaceFileTabMenuItems(tab: WorkspaceFileTab, t: Translate, actions: {
   close: () => void; closeOthers: () => void; closeRight: () => void; otherCount: number; rightCount: number;
   move?: (pane: "left" | "right") => void;
+  /** The shared right strip owns its own pin state/menu item, so it suppresses this one. */
+  includePin?: boolean;
 }): ContextMenuItem[] {
   const move = actions.move ?? ((pane: "left" | "right") => useAppStore.getState().moveWorkspaceFileTab(tab.id, pane));
   const canDetach = isDesktop() && Boolean(desktop()?.windowControls?.detachTarget);
+  const includePin = actions.includePin !== false;
   return [
-    { label: t(tab.pinned ? "取消置顶到侧边栏" : "置顶到侧边栏"), onClick: () => useAppStore.getState().pinWorkspaceFileTab(tab.id, !tab.pinned) },
+    ...(includePin ? [{ label: t(tab.pinned ? "取消置顶到侧边栏" : "置顶到侧边栏"), onClick: () => useAppStore.getState().pinWorkspaceFileTab(tab.id, !tab.pinned) }] : []),
     ...(canDetach ? [{ label: t("在新窗口中打开"), onClick: () => { void detachWorkspaceFileTab(tab, actions.close); } }] : []),
-    { label: "", separator: true },
+    ...(includePin || canDetach ? [{ label: "", separator: true } as const] : []),
     { label: t("移至左侧面板"), disabled: useAppStore.getState().appMode === "cowork", onClick: () => move("left") },
     { label: t("移至右侧面板"), onClick: () => move("right") },
     { label: "", separator: true },

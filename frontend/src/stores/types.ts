@@ -944,6 +944,7 @@ export interface WorkspaceSlice {
   reconcileWorkspaceFileTabs: () => void;
   openWorkspaceFileTab: (owner: WorkspaceFileOwner, path: string, title?: string, line?: number, options?: WorkspaceFileOpenOptions) => string;
   activateWorkspaceFileTab: (id: string) => void;
+  reopenWorkspaceFileTab: (id: string) => void;
   closeWorkspaceFileTab: (id: string) => void;
   pinWorkspaceFileTab: (id: string, pinned: boolean) => void;
   setWorkspaceFileTabShowChanges: (id: string, showChanges: boolean) => void;

@@ -202,6 +202,7 @@ describe("terminal lifecycle", () => {
   let removeThemeTokens: () => void;
   let clipboardDescriptor: PropertyDescriptor | undefined;
   beforeEach(() => {
+    localStorage.removeItem("minicode:right-panel-tabs:v1");
     removeThemeTokens = installAppThemeTokens();
     vi.resetAllMocks();
     mocks.native = true;

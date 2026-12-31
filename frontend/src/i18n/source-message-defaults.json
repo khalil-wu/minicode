@@ -6951,5 +6951,6 @@
   "settings.computerUse.messages.sendAccess.title": "Send access",
   "codeReview.menu.copy": "Copy link",
   "codeReview.originalLinkCopied": "Original link copied",
-  "codeReview.siteLinkCopied": "{site} link copied"
+  "codeReview.siteLinkCopied": "{site} link copied",
+  "codex.pinnedContentTabs.unavailable": "This source tab is unavailable. You can keep it pinned or unpin it."
 }

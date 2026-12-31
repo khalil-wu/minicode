@@ -24,6 +24,7 @@ const flushFrames = () => act(() => { for (const frame of frames.splice(0)) fram
 const Harness = () => { useKeyboardShortcuts(); const mode = useAppStore((state) => state.appMode); return <MainSlots mode="tabs" forceChat={mode !== "code"} />; };
 const key = (key: string, shiftKey = false) => fireEvent.keyDown(window, { key, ctrlKey: true, shiftKey });
 beforeEach(() => {
+  localStorage.removeItem("minicode:right-panel-tabs:v1");
   useAppStore.setState({ ...initial, conversationId: "A", workingDirectory: "C:/A", appMode: "code",
     panelSlots: [{ id: "chat", kind: "chat", focused: false, size: 1 }, { id: "editor", kind: "editor", focused: true, size: 1 }],
     editorTabs: [{ id: "file", path: "main.ts", content: "dirty", original: "base", loading: false }],
