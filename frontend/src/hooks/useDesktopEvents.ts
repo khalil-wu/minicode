@@ -5,7 +5,7 @@ import { uploadComposerFiles } from "../composer/uploads";
 import { claimBrowserComment } from "../chat/browser-comment-submit";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/open-web-in-browser";
 import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/open-workspace-folder";
-import { browserSettingsSectionForPath, openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishSettingsDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
+import { browserSettingsSectionForPath, openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
 import { CODEX_SETTINGS_SLUG_TABS } from "../lib/settings-route-slugs";
 import { openFeedbackDiagnosticsModal, type FeedbackCategory } from "../lib/feedback-diagnostics-navigation";
 import { openMcpAppPanel, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
@@ -991,24 +991,15 @@ export const useDesktopEvents = () => {
         const rawSection = String(target.section || "general").trim().toLowerCase();
         if (rawSection === "feedback") {
           window.dispatchEvent(new CustomEvent("send-feedback", { detail: { params: target.params } }));
-        } else if (rawSection === "open-source-licenses") {
-          publishSettingsDeepLink({
-            section: "general",
-            subpath: "licenses",
-            sectionPath: rawSection,
-            params: target.params,
-            hash: target.hash,
+        } else if (["open-source-licenses", "gateways", "debug", "extension", "chronicle"].includes(rawSection)) {
+          openSettings(rawSection === "extension" ? "browser" : "general", {
+            deepLink: {
+              subpath: rawSection === "open-source-licenses" ? "licenses" : rawSection,
+              sectionPath: rawSection,
+              params: target.params,
+              hash: target.hash,
+            },
           });
-          openSettings("general");
-        } else if (rawSection === "gateways" || rawSection === "debug" || rawSection === "extension" || rawSection === "chronicle") {
-          publishSettingsDeepLink({
-            section: rawSection === "extension" ? "browser" : "general",
-            subpath: rawSection,
-            sectionPath: rawSection,
-            params: target.params,
-            hash: target.hash,
-          });
-          openSettings(rawSection === "extension" ? "browser" : "general");
         } else {
           const rawSubpath = String(target.subpath || "").trim().replace(/^\/+|\/+$/g, "");
           const subpathFirst = rawSubpath.split("/")[0]?.toLowerCase() || "";
@@ -1019,22 +1010,20 @@ export const useDesktopEvents = () => {
               : (SETTINGS_SECTION_MAP[rawSection]
                 || (subpathFirst ? SETTINGS_SECTION_MAP[subpathFirst] : undefined)
                 || "general");
-          if (mappedTab === "browser") {
-            const section = browserSettingsSectionForPath(subpathFirst || "general");
-            if (section) useAppStore.getState().setBrowserSettingsSection(section);
-          }
           const searchQuery = target.params?.search || target.params?.q || target.params?.query || "";
-          openSettings(mappedTab, searchQuery ? { integrationSearch: searchQuery } : undefined);
-          if (rawSubpath || target.sectionPath || target.app || target.params || target.hash) {
-            publishSettingsDeepLink({
-              section: mappedTab,
+          // Commit the subpage, search and anchor only after the active
+          // settings editor accepts this destination.
+          openSettings(mappedTab, {
+            integrationSearch: searchQuery || undefined,
+            browserSection: mappedTab === "browser" ? browserSettingsSectionForPath(subpathFirst || "general") : undefined,
+            deepLink: rawSubpath || target.sectionPath || target.app || target.params || target.hash ? {
               subpath: rawSubpath || undefined,
               sectionPath: target.sectionPath || undefined,
               app: target.app || undefined,
               params: target.params,
               hash: target.hash,
-            });
-          }
+            } : undefined,
+          });
         }
       } else if (target.kind === "plugins") {
         const store = useAppStore.getState();

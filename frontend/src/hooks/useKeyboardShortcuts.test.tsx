@@ -21,6 +21,7 @@ vi.hoisted(() => {
 });
 
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
+import { registerSettingsNavigationGuard } from "../lib/settings-navigation";
 import { useAppStore } from "../stores";
 // These cases exercise the supported literal-input mode. Rich editing has its own document/IME suite.
 beforeEach(() => useAppStore.setState({ composerPlainTextMode: true }));
@@ -75,6 +76,33 @@ describe("useKeyboardShortcuts modal routing", () => {
   });
 
   describe("settings page history", () => {
+    it.each([
+      ["keyboardShortcuts", "shortcuts"], ["openGeneralSettings", "general"], ["settings", null],
+    ] as const)("defers the %s shortcut to the mounted settings page", (action, tab) => {
+      window.__MINICODE_RUNTIME__ = undefined;
+      const { appMode, settingsTab } = useAppStore.getState();
+      const guard = vi.fn((_navigate: () => void) => {});
+      const unregister = registerSettingsNavigationGuard(guard);
+      try {
+        useAppStore.setState({
+          appMode: "code", settingsTab: "personalization", settingsOpen: true,
+          shortcutsHelpOpen: false, skillsMarketplaceOpen: false, liveArtifactsOpen: false,
+          shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, [action]: ["Ctrl+Alt+K"] },
+        });
+        render(<><ShortcutHarness /><textarea aria-label="Instructions" /></>);
+        const editor = screen.getByRole("textbox");
+        editor.focus();
+        expect(fireEvent.keyDown(editor, { key: "k", code: "KeyK", ctrlKey: true, altKey: true })).toBe(false);
+        expect(guard).toHaveBeenCalledOnce();
+        expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "personalization" });
+        guard.mock.calls[0][0]();
+        expect(useAppStore.getState()).toMatchObject({ settingsOpen: tab !== null, settingsTab: tab ?? "personalization" });
+      } finally {
+        unregister();
+        useAppStore.setState({ appMode, settingsTab });
+      }
+    });
+
     it("leaves IME Process and AltGraph input alone even when the physical sidebar key matches", () => {
       const execute = vi.fn(async () => true);
       window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;

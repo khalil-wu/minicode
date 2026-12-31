@@ -135,6 +135,50 @@ describe("useDesktopEvents open actions", () => {
     expect(useAppStore.getState().settingsOpen).toBe(true);
   });
 
+  it("defers the entire native settings destination while preserving an idempotent menu open", async () => {
+    const { registerSettingsNavigationGuard, consumePendingSettingsDeepLink, consumePendingIntegrationSearch } = await import("../lib/settings-navigation");
+    const guard = vi.fn((_navigate: () => void) => {});
+    const unregister = registerSettingsNavigationGuard(guard);
+    const ackDeepLink = vi.fn(async () => true);
+    let emit!: (payload: { id: string; target: Record<string, unknown> }) => Promise<void>;
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        menu: { setState: vi.fn(async () => {}) },
+        windowControls: { getState: async () => ({ isMaximized: false, isFocused: false }), onStateChanged: () => () => {} },
+        hideNotifications: vi.fn(async () => 0),
+        onDeepLink: (callback: typeof emit) => { emit = callback; return () => {}; },
+        ackDeepLink,
+      } as never,
+    };
+    const { settingsTab, browserSettingsSection } = useAppStore.getState();
+    useAppStore.setState({ settingsOpen: true, settingsTab: "personalization", browserSettingsSection: "history" });
+    try {
+      render(<Harness />);
+      fireEvent(window, new Event("open-settings"));
+      expect(guard).not.toHaveBeenCalled();
+      await act(async () => {
+        await emit({ id: "cancelled", target: { kind: "settings", section: "open-source-licenses" } });
+      });
+      expect(guard).toHaveBeenCalledOnce();
+      expect(consumePendingSettingsDeepLink()).toBeNull();
+      await act(async () => {
+        await emit({ id: "accepted", target: { kind: "settings", section: "browser-use", subpath: "bookmarks", params: { q: "example" }, hash: "saved" } });
+      });
+      expect(guard).toHaveBeenCalledTimes(2);
+      expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "personalization", browserSettingsSection: "history" });
+      expect(consumePendingSettingsDeepLink()).toBeNull();
+      expect(consumePendingIntegrationSearch()).toBeNull();
+      act(() => guard.mock.calls[1][0]());
+      expect(useAppStore.getState()).toMatchObject({ settingsTab: "browser", browserSettingsSection: "bookmarks" });
+      expect(consumePendingSettingsDeepLink()).toMatchObject({ section: "browser", subpath: "bookmarks", hash: "saved" });
+      expect(consumePendingIntegrationSearch()).toBe("example");
+      expect(ackDeepLink.mock.calls).toEqual([["cancelled"], ["accepted"]]);
+    } finally {
+      unregister();
+      useAppStore.setState({ settingsOpen: false, settingsTab, browserSettingsSection });
+    }
+  });
+
   it("routes native Find to the visible settings scope and keeps hidden chat/editor search idle", () => {
     const settings = vi.fn(), chat = vi.fn(), editor = vi.fn();
     window.addEventListener("settings:request-search", settings);

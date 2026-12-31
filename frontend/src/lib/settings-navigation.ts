@@ -14,6 +14,8 @@ export interface OpenSettingsOptions {
   query?: string;
   integrationSearch?: string;
   returnFocus?: SettingsReturnFocus;
+  deepLink?: Omit<SettingsDeepLinkIntent, "section">;
+  browserSection?: UISlice["browserSettingsSection"];
 }
 
 export interface SettingsDeepLinkIntent {
@@ -199,7 +201,22 @@ export function handleInstructionsHistory(root: ParentNode, delta: -1 | 1): bool
   return true;
 }
 
-export const openSettings = (tab?: Tab, options?: OpenSettingsOptions) => {
+// 49173 EwNp exposes the settings page's own navigation guard to its
+// host. Keep it scoped to the mounted page and never queue a second intent.
+type SettingsNavigationGuard = (navigate: () => void) => void;
+let settingsGuard: SettingsNavigationGuard | null = null;
+
+export const registerSettingsNavigationGuard = (guard: SettingsNavigationGuard) => {
+  settingsGuard = guard;
+  return () => { if (settingsGuard === guard) settingsGuard = null; };
+};
+
+export const requestSettingsNavigation = (navigate: () => void) => {
+  if (settingsGuard && useAppStore.getState().settingsOpen) settingsGuard(navigate);
+  else navigate();
+};
+
+const applySettingsNavigation = (tab?: Tab, options?: OpenSettingsOptions) => {
   if (tab === "provider") { openModelsAccounts(); return; }
   if (options?.query !== undefined) {
     pendingSettingsQuery = options.query;
@@ -213,10 +230,21 @@ export const openSettings = (tab?: Tab, options?: OpenSettingsOptions) => {
   }
   pendingReturnFocus = options?.returnFocus ?? null;
   const state = useAppStore.getState();
+  if (tab === "browser" && options?.browserSection) state.setBrowserSettingsSection(options.browserSection);
   if (tab) state.setSettingsTab(tab);
   if (!state.settingsOpen) state.toggleSettings();
 };
 
+export const openSettings = (tab?: Tab, options?: OpenSettingsOptions) => {
+  const navigate = () => {
+    applySettingsNavigation(tab, options);
+    if (tab && options?.deepLink) publishSettingsDeepLink({ ...options.deepLink, section: tab });
+  };
+  // The native Settings menu opens the current page. A same-page link
+  // leaves its editor in place unless the page's own anchor changes it.
+  if (!tab || tab === useAppStore.getState().settingsTab) return navigate();
+  requestSettingsNavigation(navigate);
+};
 
 export const openRightPanelFromSettings = (tab: RightStackTab) => {
   const state = useAppStore.getState();

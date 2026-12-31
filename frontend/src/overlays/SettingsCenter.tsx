@@ -14,7 +14,7 @@ import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useBrowserProfileImportPolicy } from "./useBrowserProfileImportPolicy";
 import { openDictationProviderSettings } from "../lib/dictation-preferences";
-import { browserSettingsSectionForPath, openModelsAccounts, consumePendingIntegrationSearch, consumePendingSettingsQuery, consumePendingReturnFocus, consumePendingSettingsDeepLink, captureMarketplaceReturnFocus, handleInstructionsHistory, type SettingsDeepLinkIntent, type SettingsReturnFocus } from "../lib/settings-navigation";
+import { browserSettingsSectionForPath, openModelsAccounts, consumePendingIntegrationSearch, consumePendingSettingsQuery, consumePendingReturnFocus, consumePendingSettingsDeepLink, captureMarketplaceReturnFocus, handleInstructionsHistory, registerSettingsNavigationGuard, type SettingsDeepLinkIntent, type SettingsReturnFocus } from "../lib/settings-navigation";
 import { CODEX_SETTINGS_SLUG_TABS } from "../lib/settings-route-slugs";
 import { pushToast } from "./ToastContainer";
 import { sendClientCommand } from "../protocol/ws-outbox";
@@ -317,6 +317,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     if (editor) editor.request(navigate, destination);
     else navigate();
   }, []);
+  useLayoutEffect(() => {
+    if (settingsOpen) return registerSettingsNavigationGuard(requestSettingsNavigation);
+  }, [settingsOpen, requestSettingsNavigation]);
   const { hosts: settingsHosts = [], selectedHost, hostId: settingsHostId, selectHost, loadHosts: loadSettingsHosts } = useSettingsHost(settingsOpen);
   const selectSettingsHost = (id: string) => {
     if (id !== settingsHostId) requestSettingsNavigation(() => selectHost(id), "host");

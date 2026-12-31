@@ -1256,6 +1256,49 @@ describe("SettingsCenter reasoning effort visibility", () => {
     } finally { settingsNativeOverride.api = null; }
   });
 
+  it("uses the live instructions dialog for global routes and accepts only its original destination", async () => {
+    const request = vi.fn(async (_host: string, action: string) => {
+      if (action === "read-memory") return memoryFixture.value;
+      if (action === "read-instructions") return { instructions: "original", path: "/fixture/AGENTS.md", exists: true };
+      throw new Error("Unexpected instruction mutation");
+    });
+    settingsNativeOverride.api = { listHosts: async () => [{ id: "local", displayName: "Local", kind: "local" }], request };
+    useAppStore.setState({ settingsTab: "personalization" });
+    try {
+      const view = render(<SettingsCenter />);
+      fireEvent.click(await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" }));
+      const editor = await screen.findByRole("textbox", { name: "自定义指令" });
+      fireEvent.change(editor, { target: { value: "keep my draft" } });
+      act(() => {
+        openSettings();
+        openSettings("personalization", { deepLink: { params: { instructions: "codex" } } });
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      act(() => openSettings("general", { query: "cancelled" }));
+      const dialog = await screen.findByRole("dialog", { name: "放弃更改？" });
+      expect(useAppStore.getState().settingsTab).toBe("personalization");
+      fireEvent.click(within(dialog).getByRole("button", { name: "继续编辑" }));
+      await waitFor(() => expect(dialog.isConnected).toBe(false));
+      expect(screen.getByRole("searchbox", { name: "搜索设置" })).toHaveProperty("value", "");
+      expect(editor).toHaveProperty("value", "keep my draft");
+      act(() => {
+        openSettings("shortcuts");
+        openSettings("general");
+      });
+      const discard = await screen.findByRole("dialog", { name: "放弃更改？" });
+      expect(screen.getAllByRole("dialog")).toHaveLength(1);
+      fireEvent.click(within(discard).getByRole("button", { name: "放弃更改" }));
+      await waitFor(() => expect(useAppStore.getState().settingsTab).toBe("shortcuts"));
+      expect(editor.isConnected).toBe(false);
+      act(() => openSettings("personalization"));
+      expect(await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" })).toBeTruthy();
+      expect(request.mock.calls.some(([, action]) => action === "update-instructions")).toBe(false);
+      view.unmount();
+      act(() => openSettings("general"));
+      expect(useAppStore.getState().settingsTab).toBe("general");
+    } finally { settingsNativeOverride.api = null; }
+  });
+
   it("saves instructions from settings search without consuming modified Enter or navigating during the write", async () => {
     let finish!: () => void;
     const pending = new Promise<void>(resolve => { finish = resolve; });

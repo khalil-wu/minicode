@@ -6,7 +6,7 @@ import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { translateApp } from "../i18n";
-import { openSettings } from "../lib/settings-navigation";
+import { openSettings, requestSettingsNavigation } from "../lib/settings-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { NATIVE_MENU_SHORTCUT_ACTIONS, allowsShortcutSequences, isCodeShortcut, isModifierOnlyShortcutEvent, matchesShortcut, shortcutChords, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { dispatchSidebarAction, isSidebarAction } from "../lib/sidebar-navigation";
@@ -211,7 +211,7 @@ export const useKeyboardShortcuts = () => {
         if (settingsHistory) return dispatchHistory(e, nativeAction);
         if (match("commandPalette")) { e.preventDefault(); s.toggleCommandPalette(); return; }
         if (match("spotlightSearch")) { e.preventDefault(); useSpotlightStore.getState().toggleSpotlight(); return; }
-        if (match("settings")) { e.preventDefault(); s.toggleSettings(); return; }
+        if (match("settings")) { e.preventDefault(); requestSettingsNavigation(s.toggleSettings); return; }
         if (match("shortcutHelp")) { e.preventDefault(); s.toggleShortcutsHelp(); return; }
         if (match("globalSearch")) {
           e.preventDefault();
@@ -389,7 +389,7 @@ export const useKeyboardShortcuts = () => {
       if (match("spotlightSearch")) { e.preventDefault(); useSpotlightStore.getState().toggleSpotlight(); return; }
       if (match("newConversation")) { e.preventDefault(); s.startConversationDraft(currentNewConversationOptions(s)); return; }
       if (match("newProjectlessTask")) { e.preventDefault(); s.startConversationDraft({ appMode: "cowork", bindWorkspace: false }); return; }
-      if (match("settings")) { e.preventDefault(); s.toggleSettings(); return; }
+      if (match("settings")) { e.preventDefault(); requestSettingsNavigation(s.toggleSettings); return; }
       if (match("shortcutHelp")) { e.preventDefault(); s.toggleShortcutsHelp(); return; }
       if (match("terminal")) {
         e.preventDefault();
