@@ -299,7 +299,7 @@ it("both actual Source options menus share the same sort action and expose real 
   expect(screen.getAllByRole("menuitemradio").map(item => item.textContent?.trim())).toEqual(["最近更新", "手动排序"]);
   expect(screen.getByRole("menuitemradio", { name: "最近更新" }).getAttribute("aria-checked")).toBe("true");
   fireEvent.click(screen.getByRole("menuitemradio", { name: "手动排序" }));
-  await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ type: "sidebar.sort.set", mode: "manual", project_thread_seeds: {
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ type: "sidebar.sort.set", scope: "projects", mode: "manual", project_thread_seeds: {
     "C:/Alpha": ["charlie", "bravo", "alpha"], "C:/Other": ["other"],
   } }, "sidebar.sort.set", expect.anything()));
   const { trigger, root, sort } = openSort("聊天");

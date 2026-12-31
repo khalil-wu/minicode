@@ -7,6 +7,7 @@ import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { useI18n } from "../i18n";
 import { Sliders } from "../lib/codex-source-icons";
+import { FoldVertical, Pin, UnfoldVertical } from "../lib/icons";
 import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
 import "./SidebarSortMenu.css";
 
@@ -36,11 +37,20 @@ type SidebarSortMenuProps = {
   onToggleProjectChats?: () => void;
   showArchivedChats?: boolean;
   onToggleArchivedChats?: () => void;
+  showScheduledRuns?: boolean;
+  onToggleScheduledRuns?: () => void;
+  visibleSections?: { pinned: boolean; projects: boolean; hiddenSections: readonly string[] } | null;
+  customSections?: readonly { id: string; name: string }[];
+  onToggleSection?: (key: "pinned" | "projects") => void;
+  onToggleCustomSection?: (id: string) => void;
+  collapseAction?: { label: string; expanded: boolean; onClick: () => void } | null;
 };
 
 export const SidebarSortMenu = ({
   section, mode, onSelect, contextRef, triggerRef, organizeOnly = false, organizeMode, onSelectOrganize, onNewSection,
   showProjectChats, onToggleProjectChats, showArchivedChats = false, onToggleArchivedChats,
+  showScheduledRuns = true, onToggleScheduledRuns, visibleSections, customSections, onToggleSection, onToggleCustomSection,
+  collapseAction,
 }: SidebarSortMenuProps) => {
   const { formatMessage, locale } = useI18n();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -96,12 +106,47 @@ export const SidebarSortMenu = ({
     });
   }
 
+  // 509236 O9OD.j: Scheduled runs sits before Archived chats.
+  if (section === "chats" && onToggleScheduledRuns) {
+    showItems.push({
+      id: "recents-scheduled-runs", label: formatMessage({ id: "sidebar.recents.scheduledRuns", defaultMessage: "Scheduled runs" }),
+      checkType: "checkbox", checked: showScheduledRuns, closeOnSelect: false, onClick: onToggleScheduledRuns,
+    });
+  }
+
   if (section === "chats" && onToggleArchivedChats) {
     showItems.push({
       id: "recents-show-archived", label: formatMessage({ id: "sidebar.recents.showArchivedChats" }),
       checkType: "checkbox", checked: showArchivedChats, closeOnSelect: false, onClick: onToggleArchivedChats,
     });
   }
+
+  // 509236 O9OD.j: Show sections is a sibling submenu of Show with Pinned,
+  // Projects and one checkbox per custom section.
+  const showSectionsItems: ContextMenuItem[] = [];
+  if (section === "chats" && visibleSections && onToggleSection) {
+    showSectionsItems.push(
+      { id: "section-pinned", label: formatMessage({ id: "sidebar.recents.sections.pinned" }), icon: <Pin size={16} aria-hidden="true" />,
+        checkType: "checkbox", checked: visibleSections.pinned, closeOnSelect: false, onClick: () => onToggleSection("pinned") },
+      { id: "section-projects", label: formatMessage({ id: "sidebar.recents.sections.projects", defaultMessage: "Projects" }), icon: <SidebarSortSourceIcon kind="project" />,
+        checkType: "checkbox", checked: visibleSections.projects, closeOnSelect: false, onClick: () => onToggleSection("projects") },
+    );
+    if (customSections && customSections.length > 0 && onToggleCustomSection) {
+      showSectionsItems.push({ id: "custom-sections-separator", label: "", separator: true });
+      for (const customSection of customSections) {
+        showSectionsItems.push({
+          id: `section-custom-${customSection.id}`, label: customSection.name, icon: <SidebarSortSourceIcon kind="list" />,
+          checkType: "checkbox", checked: !visibleSections.hiddenSections.includes(customSection.id), closeOnSelect: false,
+          onClick: () => onToggleCustomSection(customSection.id),
+        });
+      }
+    }
+  }
+  const collapseItems: ContextMenuItem[] = section !== "chats" && collapseAction ? [{
+    id: `collapse-all-${section}`, label: collapseAction.label,
+    icon: collapseAction.expanded ? <FoldVertical size={16} aria-hidden="true" /> : <UnfoldVertical size={16} aria-hidden="true" />,
+    onClick: collapseAction.onClick,
+  }] : [];
 
   const button = <button ref={trigger} type="button" className="mc-icon-button mc-sidebar-sort-trigger" aria-label={label}
     aria-haspopup="menu" aria-expanded={opening !== null && (!context || context.anchor === trigger.current)}
@@ -161,9 +206,14 @@ export const SidebarSortMenu = ({
           submenu: organizeItems,
         }] : []),
         ...(section === "chats" && showArchivedChats ? [] : [{ id: "sort-sidebar", label: formatMessage({ id: section === "chats" ? "sidebar.recents.sort" : "sidebarElectron.chatsSortMenu.title" }), icon: <SidebarSortSourceIcon kind="sort" />, submenu: sortItems }]),
+        ...collapseItems,
         ...(showItems.length ? [{
           id: "recents-show", label: formatMessage({ id: "sidebar.recents.show" }),
           icon: <SidebarSortSourceIcon kind="show" />, submenu: showItems,
+        }] : []),
+        ...(showSectionsItems.length ? [{
+          id: "show-sections", label: formatMessage({ id: "sidebar.recents.showSections", defaultMessage: "Show sections" }),
+          icon: <SidebarSortSourceIcon kind="show" />, submenu: showSectionsItems,
         }] : []),
         ...(section === "chats" && onNewSection ? [{ id: "section-separator", label: "", separator: true }, { id: "new-section", label: formatMessage({ id: "sidebarCustomSections.createSection" }), icon: <SidebarSortSourceIcon kind="new-section" />, onClick: onNewSection }] : []),
       ]} />}

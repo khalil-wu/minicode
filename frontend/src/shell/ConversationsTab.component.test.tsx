@@ -87,6 +87,8 @@ describe('ConversationsTab project navigation', () => {
         { path: 'C:\\Represented', name: 'Represented workspace', projectType: 'node', lastOpened: 1_787_000_000 },
         { path: 'D:\\External\\Tools', name: 'External Tools', projectType: 'python', lastOpened: 1_787_100_000 },
       ],
+      recentWorkspacesStatus: 'loaded', recentWorkspacesError: null,
+      connectionPhase: 'connected', connectionError: null,
       isConnected: false, isStreaming: false,
       pendingApproval: null, approvalQueue: [], pendingDiffReview: null, diffReviewQueue: [],
       pendingAskUser: null, askUserQueue: [], runtimeSession: null,
@@ -1368,6 +1370,31 @@ describe('ConversationsTab project navigation', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '添加新项目' })) })
     expect(onNavigate).toHaveBeenCalledTimes(1)
     expect(openWorkspaceFolderMock).not.toHaveBeenCalled()
+  })
+
+  it('shows a project list error with Retry instead of the empty placeholder', () => {
+    useAppStore.setState({ conversations: [], recentWorkspaces: [], recentWorkspacesStatus: 'error', recentWorkspacesError: 'boom', isConnected: true })
+    render(<ConversationsTab conversationId="" onSetConfirmDialog={vi.fn()} />)
+    const status = screen.getByTestId('sidebar-projects-error')
+    expect(status.getAttribute('role')).toBe('status')
+    expect(status.getAttribute('aria-busy')).toBe('false')
+    expect(status.textContent).toContain('未能加载项目')
+    expect(screen.queryByText('暂无项目')).toBeNull()
+    sendClientCommandMock.mockClear()
+    fireEvent.click(screen.getByTestId('sidebar-projects-retry'))
+    expect(useAppStore.getState().recentWorkspacesStatus).toBe('loading')
+    expect(sendClientCommandMock).toHaveBeenCalledWith({ type: 'workspace.recent' }, { silent: true })
+    expect(screen.getByTestId('sidebar-projects-loading').getAttribute('aria-busy')).toBe('true')
+  })
+
+  it('marks the project list busy while loading instead of showing No projects', () => {
+    useAppStore.setState({ conversations: [], recentWorkspaces: [], recentWorkspacesStatus: 'loading', isConnected: true })
+    render(<ConversationsTab conversationId="" onSetConfirmDialog={vi.fn()} />)
+    const status = screen.getByTestId('sidebar-projects-loading')
+    expect(status.getAttribute('role')).toBe('status')
+    expect(status.getAttribute('aria-busy')).toBe('true')
+    expect(screen.queryByText('暂无项目')).toBeNull()
+    expect(screen.queryByTestId('sidebar-projects-error')).toBeNull()
   })
 
   it('shows five chats per project and retains the chosen expansion through modes and activity', () => {

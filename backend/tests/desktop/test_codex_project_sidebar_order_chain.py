@@ -114,6 +114,9 @@ def test_source_legacy_sort_read_keeps_manual_slots_and_revision_until_next_expl
     repository.set_conversation_pinned(pinned, True)
     saved = repository._read_sidebar_order()
     persisted = {**saved}
+    # Simulate a file written before chat/project/section sort modes existed.
+    for new_key in ("chat_sort_mode", "project_sort_mode", "section_sort_modes"):
+        persisted.pop(new_key, None)
     if legacy_mode == "missing":
         persisted.pop("sort_mode")
     else:
@@ -124,13 +127,16 @@ def test_source_legacy_sort_read_keeps_manual_slots_and_revision_until_next_expl
     original_records = {item.id: repository.get_conversation(item.id).to_dict() for item in repository.list_conversations()}
     cold = ConversationRepository(repository.storage_root)
     projected = order(cold)
-    assert projected == {**saved, "sort_mode": "updated_at"}
+    assert projected == {**persisted, "sort_mode": "updated_at",
+        "chat_sort_mode": "updated_at", "project_sort_mode": "updated_at", "section_sort_modes": {}}
     assert cold._sidebar_order_path.read_bytes() == original_bytes
     assert cold.list_conversations_with_revision()[1] == original_inventory_revision
     assert {identifier: cold.get_conversation(identifier).to_dict() for identifier in original_records} == original_records
     cold.set_sidebar_sort_mode(selected_mode, {str(project): [alpha, bravo]})
     restored = order(ConversationRepository(repository.storage_root))
     assert restored["sort_mode"] == selected_mode
+    assert restored["chat_sort_mode"] == selected_mode
+    assert restored["project_sort_mode"] == selected_mode
     assert json.loads(cold._sidebar_order_path.read_bytes())["sort_mode"] == selected_mode
     assert restored["revision"] == saved["revision"] + 1
     assert restored["project_order"] == saved["project_order"]
@@ -402,3 +408,108 @@ def test_binding_in_updated_mode_does_not_require_a_project_snapshot(tmp_path, m
     root = str(tmp_path / "Bound")
     assert repo.update_workspace_binding(chat.id, workspace_root=root).workspace_root == root
     assert not repo._sidebar_order_path.exists()
+
+
+def test_chat_and_project_sort_modes_are_independent(tmp_path):
+    repository = ConversationRepository(tmp_path / "conversations")
+    project = tmp_path / "Project"
+    alpha, bravo = seed(repository, project, ["alpha", "bravo"])
+    recent = repository.create_conversation(conversation_id="conv-sort-recent", title="recent", transcript=[{"id": "user-r", "role": "user", "content": "r"}])
+    initial = order(repository)
+    assert initial["chat_sort_mode"] == "updated_at"
+    assert initial["project_sort_mode"] == "updated_at"
+    assert initial["sort_mode"] == "updated_at"
+
+    # Project sorting to manual seeds project thread slots but leaves Recents alone.
+    repository.set_sidebar_project_sort_mode("manual", {str(project): [alpha, bravo]})
+    state = order(repository)
+    assert state["project_sort_mode"] == "manual"
+    assert state["chat_sort_mode"] == "updated_at"
+    assert state["project_thread_orders"][project_key(str(project))] == [alpha, bravo]
+    with pytest.raises(ValueError):
+        repository.reorder_sidebar_threads(None, initial["recent_thread_ids"][-1], initial["recent_thread_ids"][0], initial["recent_thread_ids"])
+    repository.reorder_sidebar_threads(str(project), bravo, alpha, [alpha, bravo])
+    assert order(repository)["project_thread_orders"][project_key(str(project))] == [bravo, alpha]
+    assert order(repository)["recent_thread_ids"] == initial["recent_thread_ids"]
+
+    # Chat sorting to manual enables recent reordering without touching project slots.
+    repository.set_sidebar_chat_sort_mode("manual")
+    state = order(repository)
+    assert state["chat_sort_mode"] == "manual"
+    assert state["sort_mode"] == "manual"
+    assert state["project_sort_mode"] == "manual"
+    recent_ids = state["recent_thread_ids"]
+    repository.reorder_sidebar_threads(None, recent_ids[-1], recent_ids[0], recent_ids)
+    assert order(repository)["recent_thread_ids"][0] == recent_ids[-1]
+    assert order(repository)["project_thread_orders"][project_key(str(project))] == [bravo, alpha]
+
+    # Switching project sorting back to recency leaves Recents manual.
+    repository.set_sidebar_project_sort_mode("updated_at", {})
+    state = order(repository)
+    assert state["project_sort_mode"] == "updated_at"
+    assert state["chat_sort_mode"] == "manual"
+    with pytest.raises(ValueError):
+        repository.reorder_sidebar_threads(str(project), bravo, alpha, [alpha, bravo])
+    recent_ids = state["recent_thread_ids"]
+    repository.reorder_sidebar_threads(None, recent_ids[-1], recent_ids[0], recent_ids)
+    assert order(repository)["chat_sort_mode"] == "manual"
+    assert recent.id in order(repository)["recent_thread_ids"]
+
+
+def test_section_sort_modes_persist_per_section(tmp_path):
+    repository = ConversationRepository(tmp_path / "conversations")
+    assert order(repository)["section_sort_modes"] == {}
+    repository.set_section_sort_mode("section-a", "updated_at")
+    repository.set_section_sort_mode("section-b", "manual")
+    state = order(repository)
+    # Default per-section sorting is manual; explicit manual is a no-op and
+    # does not write a redundant preference.
+    assert state["section_sort_modes"] == {"section-a": "updated_at"}
+    assert state["section_sort_modes"].get("section-b", "manual") == "manual"
+    revision = state["revision"]
+    repository.set_section_sort_mode("section-c", "manual")
+    assert order(repository)["revision"] == revision
+    cold = ConversationRepository(repository.storage_root)
+    cold.set_section_sort_mode("section-a", "manual")
+    assert order(cold)["section_sort_modes"] == {"section-a": "manual"}
+    with pytest.raises(ValueError):
+        cold.set_section_sort_mode("", "manual")
+    with pytest.raises(ValueError):
+        cold.set_section_sort_mode("section-a", "priority")
+
+
+@pytest.mark.asyncio
+async def test_sidebar_handler_scopes_split_chat_project_and_section_modes(tmp_path):
+    repository = ConversationRepository(tmp_path / "conversations")
+    project = tmp_path / "Project"
+    alpha, bravo = seed(repository, project, ["alpha", "bravo"])
+    origin, peer = Session(repository, "sort-origin"), Session(repository, "sort-peer")
+    origin.ws_manager = peer.ws_manager = SimpleNamespace(iter_sessions=lambda: [origin, peer])
+
+    await handle_sort_mode(origin, {"scope": "projects", "mode": "manual", "project_thread_seeds": {str(project): [alpha, bravo]}})
+    assert origin.results[-1]["level"] == "success"
+    assert origin.events[-1]["sidebar_order"]["project_sort_mode"] == "manual"
+    state = order(repository)
+    assert state["project_sort_mode"] == "manual" and state["chat_sort_mode"] == "updated_at"
+    assert state["project_thread_orders"][project_key(str(project))] == [alpha, bravo]
+
+    await handle_sort_mode(origin, {"scope": "chats", "mode": "manual"})
+    state = order(repository)
+    assert state["chat_sort_mode"] == "manual" and state["project_sort_mode"] == "manual"
+    assert state["project_thread_orders"][project_key(str(project))] == [alpha, bravo]
+
+    await handle_sort_mode(origin, {"scope": "section", "section_id": "sec-1", "mode": "updated_at"})
+    assert order(repository)["section_sort_modes"] == {"sec-1": "updated_at"}
+    assert origin.results[-1]["level"] == "success"
+
+    before = repository._sidebar_order_path.read_bytes()
+    for invalid in (
+        {"scope": "projects", "mode": "manual"},
+        {"scope": "chats", "mode": "manual", "project_thread_seeds": {}},
+        {"scope": "section", "mode": "manual"},
+        {"scope": "unknown", "mode": "manual"},
+    ):
+        await handle_sort_mode(origin, invalid)
+        assert origin.events[-1]["command"] == "sidebar.sort.set"
+        assert origin.events[-1]["level"] == "error"
+    assert repository._sidebar_order_path.read_bytes() == before

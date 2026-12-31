@@ -16,8 +16,10 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { archivePaths, newSectionPath, renamePath } from "./SessionRowActionIcons";
 import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
+import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
+import type { SidebarSortMode } from "./SidebarSortMenu";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
-import { desktop } from "../desktop/runtime";
+import { desktop, type DesktopContextMenuItem } from "../desktop/runtime";
 import type { SidebarSection } from "../protocol/thread-metadata";
 import { useI18n } from "../i18n";
 import { moveSidebarBefore, type SidebarDragBinding } from "./SidebarSortableList";
@@ -230,6 +232,7 @@ const SortableSectionItemRow = ({
   index,
   count,
   dragging,
+  reorderDisabled = false,
   renderRow,
   onMove,
 }: {
@@ -238,12 +241,14 @@ const SortableSectionItemRow = ({
   index: number;
   count: number;
   dragging: boolean;
+  reorderDisabled?: boolean;
   renderRow: (binding: SidebarDragBinding) => ReactNode;
   onMove: (offset: number) => void;
 }) => {
   const dndId = sectionItemDndId(sectionId, itemKey);
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
     id: dndId,
+    disabled: reorderDisabled,
     data: { kind: "section-item", sectionId, itemKey },
   });
   return (
@@ -257,9 +262,10 @@ const SortableSectionItemRow = ({
       data-section-id={sectionId}
       data-sidebar-sort-dragging={isDragging || undefined}
       style={{ transform: dragging ? undefined : CSS.Translate.toString(transform), transition: dragging ? undefined : transition }}
-      {...listeners}
+      {...(reorderDisabled ? {} : listeners)}
       onKeyDown={undefined}
       onPointerDown={event => {
+        if (reorderDisabled) return;
         const target = event.target as HTMLElement;
         if (itemKey.startsWith("project:")
           && target.closest(".mc-workspace-group-toggle, .mc-sidebar-section-toggle") !== event.currentTarget.querySelector("button")) return;
@@ -268,7 +274,7 @@ const SortableSectionItemRow = ({
         }
       }}
       onKeyDownCapture={event => {
-        if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.target !== event.currentTarget.querySelector("button")) return;
+        if (reorderDisabled || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.target !== event.currentTarget.querySelector("button")) return;
         if (event.key === "ArrowUp" || event.key === "ArrowDown") {
           event.preventDefault();
           event.stopPropagation();
@@ -297,6 +303,7 @@ const SortableSectionBlock = ({
   onNewChat,
   onMoveSection,
   onMoveItem,
+  reorderDisabled,
   renderItem,
   menuAriaLabel,
   newChatAriaLabel,
@@ -316,6 +323,7 @@ const SortableSectionBlock = ({
   onNewChat: () => void;
   onMoveSection: (offset: number) => void;
   onMoveItem: (itemKey: string, offset: number) => void;
+  reorderDisabled: boolean;
   renderItem: (section: SidebarSection, key: string, binding?: SidebarDragBinding) => ReactElement | null;
   menuAriaLabel: string;
   newChatAriaLabel: string;
@@ -447,6 +455,7 @@ const SortableSectionBlock = ({
                   index={itemIndex}
                   count={keys.length}
                   dragging={draggingItem}
+                  reorderDisabled={reorderDisabled}
                   renderRow={itemBinding => renderItem(section, key, itemBinding)}
                   onMove={offset => onMoveItem(key, offset)}
                 />
@@ -463,6 +472,8 @@ const SortableSectionBlock = ({
 type Props = {
   sections: SidebarSection[];
   visibleItemKeys: (section: SidebarSection) => string[];
+  sectionSortMode: (sectionId: string) => SidebarSortMode;
+  onSortChange: (section: SidebarSection, mode: SidebarSortMode) => void;
   renderItem: (section: SidebarSection, key: string, binding?: SidebarDragBinding) => ReactElement | null;
   collapsed: Set<string>;
   onToggle: (id: string) => void;
@@ -524,8 +535,20 @@ export function SidebarSections(props: Props) {
     // rmk3 uses aria-disabled alone in the title context menu. Its anchored
     // dropdown skips disabled items, including when opened by right-click.
     const chatAction = { disabled: !hasChats, focusableWhenDisabled: titleContext };
+    const sortMode = props.sectionSortMode(section.id);
     return [
       { id: "edit-section", label: t("重命名"), icon: <SidebarSectionMenuIcon kind="rename" />, onClick: () => props.onEdit(section) },
+      // 946952 ma.getMenuItems → fm.k(gTtB.k): per-section "Sort by" radios,
+      // persisted at 509236 bQS8's sidebar-custom-section-sort:<id>.
+      { id: "sort-section-chats", label: formatMessage({ id: "sidebar.recents.sort", defaultMessage: "Sort by" }),
+        icon: <SidebarSortSourceIcon kind="sort" />, submenu: [
+          { id: "sort-section-updated_at", label: formatMessage({ id: "sidebarElectron.sortMenu.updated", defaultMessage: "Last updated" }),
+            icon: <SidebarSortSourceIcon kind="updated" />, checkType: "radio", checked: sortMode === "updated_at",
+            onClick: () => props.onSortChange(section, "updated_at") },
+          { id: "sort-section-manual", label: formatMessage({ id: "sidebarElectron.sortMenu.manual", defaultMessage: "Manual order" }),
+            icon: <SidebarSortSourceIcon kind="manual" />, checkType: "radio", checked: sortMode === "manual",
+            onClick: () => props.onSortChange(section, "manual") },
+        ] },
       { id: "section-chat-actions-separator", label: "", separator: true },
       { id: "mark-section-chats-read", label: t("全部标为已读"), icon: <SidebarSectionMenuIcon kind="read" />, ...chatAction, onClick: () => props.onRead(section) },
       { id: "archive-section-chats", label: t("归档聊天"), icon: <SidebarSectionMenuIcon kind="archive" />, ...chatAction, onClick: () => props.onArchive(section) },
@@ -555,10 +578,23 @@ export function SidebarSections(props: Props) {
       const previous = document.activeElement;
       setMenu({ section, anchor, native: true, ...contextPoint });
       let id: string | null;
+      const toNative = (item: ContextMenuItem): DesktopContextMenuItem => ({
+        id: item.id, label: item.label, enabled: !item.disabled,
+        type: item.separator ? "separator" : item.submenu ? "submenu"
+          : item.checkType === "radio" ? "radio" : item.checkType === "checkbox" ? "checkbox" : undefined,
+        ...(item.checkType ? { checked: Boolean(item.checked) } : {}),
+        ...(item.submenu ? { submenu: item.submenu.map(toNative) } : {}),
+      });
+      const findItem = (entries: ContextMenuItem[], target: string | null): ContextMenuItem | undefined => {
+        for (const entry of entries) {
+          if (entry.id === target) return entry;
+          const nested = entry.submenu ? findItem(entry.submenu, target) : undefined;
+          if (nested) return nested;
+        }
+        return undefined;
+      };
       try {
-        id = await host.showContextMenu(items.map(item => ({
-          id: item.id, label: item.label, enabled: !item.disabled, type: item.separator ? "separator" : undefined,
-        })), contextPoint);
+        id = await host.showContextMenu(items.map(toNative), contextPoint);
       } catch (error) {
         if (!request.signal.aborted) console.error("Context menu preparation failed", error);
         return;
@@ -570,7 +606,8 @@ export function SidebarSections(props: Props) {
       }
       if (request.signal.aborted || !trigger.isConnected) return;
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
-      items.find(item => item.id === id && !item.disabled)?.onClick?.();
+      const chosen = findItem(items, id);
+      if (chosen && !chosen.disabled) chosen.onClick?.();
       return;
     }
     const rect = trigger.getBoundingClientRect();
@@ -665,7 +702,7 @@ export function SidebarSections(props: Props) {
   const commitItemReorder = async (sectionId: string, movedKey: string, beforeKey: string | null) => {
     const section = sectionsById.get(sectionId);
     const currentKeys = visibleKeysBySection.get(sectionId) ?? [];
-    if (!section) return;
+    if (!section || props.sectionSortMode(section.id) !== "manual") return;
     const next = moveSidebarBefore(currentKeys, movedKey, beforeKey);
     if (next.every((key, index) => key === currentKeys[index])) return;
     setPendingItemOrders(previous => ({ ...previous, [sectionId]: next }));
@@ -791,11 +828,13 @@ export function SidebarSections(props: Props) {
                     void commitSectionReorder(section.id, offset < 0 ? orderedSectionIds[target] : orderedSectionIds[target + 1] ?? null);
                   }}
                   onMoveItem={(itemKey, offset) => {
+                    if (props.sectionSortMode(section.id) !== "manual") return;
                     const current = keys.indexOf(itemKey);
                     const target = current + offset;
                     if (current < 0 || target < 0 || target >= keys.length) return;
                     void commitItemReorder(section.id, itemKey, offset < 0 ? keys[target] : keys[target + 1] ?? null);
                   }}
+                  reorderDisabled={props.sectionSortMode(section.id) !== "manual"}
                   renderItem={props.renderItem}
                   menuAriaLabel={sectionMenuLabel(section.name)}
                   newChatAriaLabel={t("在 {name} 中新建聊天", { name: section.name })}
