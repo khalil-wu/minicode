@@ -4,21 +4,14 @@ import { useI18n } from "../i18n";
 import { desktop, type RemoteDesktopConnection } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
 import { openSettings } from "../lib/settings-navigation";
+import { LaptopArtwork } from "../lib/SourceFolderIcon";
 import "./WorkLocationMenu.css";
 
 // Local-only MDxK.ep → zx49.P/ACoE.m + ZgGf.Ab/ms + MDxK.er/ev port.
 // Source artwork, locale indexes and CSS assets are recorded in NOTICE.source-work-location.
-const laptopPath = "M12.6625 2.475c1.025 0 1.8625 0.8375 1.8625 1.8625v5.8125c0.5 0.0375 0.85 0.4625 0.85 0.9375v0.85c0 0.9625-0.75 1.8-1.7375 1.8h-11.2875c-0.9875 0-1.7375-0.8375-1.7375-1.8v-0.85c0-0.475 0.3625-0.9125 0.8625-0.9375v-5.8125c0-1.025 0.8375-1.8625 1.8625-1.8625h9.325zM1.6625 11.9375c0 0.4375 0.3375 0.75 0.6875 0.75h11.2875c0.3625 0 0.6875-0.3125 0.6875-0.75v-0.75h-12.6625v0.75zM3.3375 3.525c-0.45 0-0.8125 0.3625-0.8125 0.8125v5.8h10.95v-5.8c0-0.45-0.3625-0.8125-0.8125-0.8125h-9.325z";
 const chevronPath = "M11.625 6.3c0.2125-0.2125 0.5375-0.2125 0.75 0 0.2 0.2 0.2 0.5375 0 0.7375l-3.7625 3.7625c-0.3375 0.3375-0.8875 0.3375-1.225 0l-3.7625-3.7625c-0.2-0.2-0.2-0.5375 0-0.7375 0.2125-0.2125 0.5375-0.2125 0.75 0l3.625 3.625 3.625-3.625z";
 const checkPath = "M11.5625 4.0375c0.1625-0.2375 0.4875-0.3125 0.725-0.1375 0.25 0.1625 0.3 0.4875 0.1375 0.725l-4.8875 7.1875c-0.2375 0.35-0.7375 0.4-1.0375 0.1l-2.875-2.875c-0.2-0.2125-0.2-0.5375 0-0.75 0.2125-0.2 0.5375-0.2 0.75 0l2.55 2.5625 4.6375-6.8125z";
 const searchPath = "M7.33057 1.98535C10.2484 1.98535 12.6136 4.3508 12.6138 7.26855C12.6138 8.58031 12.1346 9.77942 11.3433 10.7031L13.9897 13.3496C14.1655 13.5253 14.1655 13.8106 13.9897 13.9863C13.814 14.1621 13.5288 14.1621 13.353 13.9863L10.7017 11.335C9.78678 12.0942 8.61243 12.5518 7.33057 12.5518C4.41281 12.5516 2.04736 10.1864 2.04736 7.26855C2.04754 4.35091 4.41292 1.98553 7.33057 1.98535ZM7.33057 2.88574C4.90998 2.88592 2.94793 4.84796 2.94775 7.26855C2.94775 9.68929 4.90987 11.6522 7.33057 11.6523C9.75141 11.6523 11.7144 9.6894 11.7144 7.26855C11.7142 4.84786 9.75131 2.88574 7.33057 2.88574Z";
-
-function LaptopArtwork({ primary = false }: { primary?: boolean }) {
-  const path = <path d={laptopPath} fillRule="evenodd" clipRule="evenodd" fill="currentColor" />;
-  return <svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16" xmlns="http://www.w3.org/2000/svg" data-source-icon="laptop-light-16">
-    {primary ? <g transform="translate(0.005127 -0.105957)">{path}</g> : path}
-  </svg>;
-}
 
 // Original scu5.useFocusGuards/createFocusGuard, owned only while this source
 // menu content is mounted. The shared pair is never borrowed from other menus.

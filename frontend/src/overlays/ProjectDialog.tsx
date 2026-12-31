@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type DragEvent } from "react";
 import { createPortal } from "react-dom";
-import { Folder, Laptop, Plus, Server, X } from "../lib/icons";
-import { SourceFolderIcon } from "../lib/SourceFolderIcon";
+import { Plus, Server, X } from "../lib/icons";
+import { SourceFolderIcon, SourceFolderPlusIcon, LaptopArtwork } from "../lib/SourceFolderIcon";
+import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { AppearanceDisclosureDown } from "../lib/appearance-disclosure-source-icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import { useI18n } from "../i18n";
@@ -86,7 +87,7 @@ function ProjectDevice({ host, disabled, onOpenRemote, onAddRemote }: {
   if (host || !api) return <span className="mc-project-device">{prompt}</span>;
 
   const items: ContextMenuItem[] = [
-    { label: formatMessage({ id: "projectSetup.device.thisComputer" }), icon: <Laptop size={16} />, checkType: "radio", checked: true, onClick: () => setAnchor(null) },
+    { label: formatMessage({ id: "projectSetup.device.thisComputer" }), icon: <LaptopArtwork />, checkType: "radio", checked: true, onClick: () => setAnchor(null) },
     { label: formatMessage({ id: "projectSetup.device.remoteDevices" }), sectionHeader: true },
     ...connections.map((connection): ContextMenuItem => ({
       id: connection.id, label: connection.displayName, icon: <Server size={16} />, checked: false, checkType: "radio",
@@ -129,7 +130,7 @@ function SourceFolderRow({ path, index, count, onRemove, onMakePrimary }: {
   const name = basename(path);
   return <div className="mc-project-source-folder">
     <Tip content={path}>
-      <div className="mc-project-source-title"><Folder size={16} aria-hidden="true" /><span>{name}</span></div>
+      <div className="mc-project-source-title"><SettingsSourceIcon icon="storage" size={20} /><span>{name}</span></div>
     </Tip>
     {index === 0 && count > 1 && <Tip content={formatMessage({ id: "projectSetup.createLocalProject.primarySourceCodexTooltip" })}>
       <span className="mc-project-source-primary">{formatMessage({ id: "projectSetup.createLocalProject.primarySource" })}</span>
@@ -353,7 +354,7 @@ export function ProjectDialog({ project, onClose, onSaved }: ProjectDialogProps)
               <div className="mc-project-source-heading">
                 <span>{formatMessage({ id: "projectSetup.createLocalProject.sourceFoldersLabel" })}</span>
                 {!project && folders.length > 0 && <span className="mc-project-device">
-                  {host ? <Server size={16} /> : <Laptop size={16} />}{device}
+                  {host ? <Server size={16} /> : <LaptopArtwork />}{device}
                 </span>}
               </div>
               <div className="mc-project-source-list" data-drag-over={dragOver || undefined}
@@ -380,7 +381,7 @@ export function ProjectDialog({ project, onClose, onSaved }: ProjectDialogProps)
                   : !host && <button type="button" className="mc-project-source-add-btn" data-empty={!folders.length || undefined}
                     aria-label={folders.length ? undefined : formatMessage({ id: "projectSetup.createLocalProject.sourcesAriaLabel" })}
                     onClick={() => { void addFolder().catch(reportError); }}>
-                    <Plus size={16} aria-hidden="true" />
+                    <SourceFolderPlusIcon size={18} />
                     {formatMessage({ id: folders.length ? "projectSetup.createLocalProject.addSource" : "projectSetup.createLocalProject.sourcesEmptyCodex" })}
                   </button>}
               </div>
