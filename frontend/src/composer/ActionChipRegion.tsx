@@ -4,6 +4,8 @@ import { MessageSquareText, MoreHorizontal, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import type { BrowserAnnotationContextRef } from "../stores/types";
 import { openContextReference } from "../chat/context-reference-actions";
+import { browserSnapshot } from "../chat/browser-comment-preview";
+import { BrowserSelectionDetails } from "../chat/components/BrowserCommentAttachments";
 import { dismissBrowserComment } from "../chat/browser-comment-link";
 
 export const ContextChipRegion = () => {
@@ -101,6 +103,7 @@ export const ContextChipRegion = () => {
         >
           {separateMentions.map((item, index) => {
             const label = getAnnotationLabel(item, index);
+            const thumbnail = browserSnapshot(item)?.dataUrl;
             return (
               <div key={item.path} className="composer-annotation-item">
                 <button
@@ -111,7 +114,7 @@ export const ContextChipRegion = () => {
                   title={`${item.url}\n${item.note}`}
                   onClick={() => openContextReference(item)}
                 >
-                  <MessageSquareText size={14} aria-hidden="true" className="composer-annotation-icon" />
+                  {thumbnail ? <img alt="" src={thumbnail} /> : <MessageSquareText size={14} aria-hidden="true" className="composer-annotation-icon" />}
                   <span className="composer-annotation-label">{label}</span>
                 </button>
                 <button
@@ -159,7 +162,9 @@ export const ContextChipRegion = () => {
                               openContextReference(item);
                             }}
                           >
-                            <MessageSquareText size={14} aria-hidden="true" className="composer-annotation-icon" />
+                            {item.browserSelections?.length
+                              ? <BrowserSelectionDetails item={item} src={browserSnapshot(item)?.dataUrl} />
+                              : <MessageSquareText size={14} aria-hidden="true" className="composer-annotation-icon" />}
                             <span className="composer-annotation-label">{label}</span>
                           </button>
                           <button

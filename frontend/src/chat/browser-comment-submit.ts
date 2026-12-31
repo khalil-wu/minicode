@@ -8,6 +8,8 @@ import type { BrowserAnnotationContextRef } from "../stores/types";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 import { browserCommentPath } from "./browser-comment-link";
 import { sendChatMessage } from "./send-chat-message";
+import { browserSelections, browserSnapshot, rememberBrowserScreenshot } from "./browser-comment-preview";
+import { getWebSocket } from "../hooks/useWebSocket";
 
 export async function claimBrowserComment(event: EmbeddedBrowserState) {
   const transferId = event.commentTransferId;
@@ -30,24 +32,29 @@ export async function claimBrowserComment(event: EmbeddedBrowserState) {
 // cannot replace typed text, rich editor history or pending uploads.
 export type BrowserCommentDelivery = "attach" | "send" | "sync" | "remove";
 
-function syncBrowserComment(owner: string, tabId: string, comment: BrowserSavedComment, remove: boolean) {
+function anchorLocation({ rect, viewportSize }: BrowserSavedComment["primaryAnchor"]) {
+  if (!rect || !viewportSize || viewportSize.width <= 0 || viewportSize.height <= 0) return {};
+  return {
+    xPercent: (rect.x + rect.width / 2) / viewportSize.width, yPercent: (rect.y + rect.height / 2) / viewportSize.height,
+    widthPercent: rect.width / viewportSize.width, heightPercent: rect.height / viewportSize.height,
+    viewportWidth: viewportSize.width, viewportHeight: viewportSize.height,
+  };
+}
+
+function syncBrowserComment(owner: string, tabId: string, comment: BrowserSavedComment, remove: boolean, includeElementScreenshot: boolean) {
   if (comment.annotationFlow !== "batch" || !tabId || !comment.id) return;
   owner = currentBrowserOwnerId(owner);
   const path = browserCommentPath(tabId, comment.id);
   const anchor = comment.primaryAnchor;
-  const { rect, viewportSize } = anchor;
   const selector = [anchor, ...comment.additionalAnchors].map(item => item.selector).filter(Boolean).join(", ");
   const ref: BrowserAnnotationContextRef = {
     kind: "browser_annotation", path, targetId: tabId, url: comment.url, note: comment.text,
     name: anchor.text || selector || translateApp("页面评论"), selector: selector || undefined,
-    ...(rect && viewportSize && viewportSize.width > 0 && viewportSize.height > 0 ? {
-      xPercent: (rect.x + rect.width / 2) / viewportSize.width,
-      yPercent: (rect.y + rect.height / 2) / viewportSize.height,
-      widthPercent: rect.width / viewportSize.width, heightPercent: rect.height / viewportSize.height,
-      viewportWidth: viewportSize.width, viewportHeight: viewportSize.height,
-    } : {}),
+    browserSelections: browserSelections([anchor, ...comment.additionalAnchors]),
+    ...anchorLocation(anchor),
   };
   if (!owner || isComposerConversationDeleted(owner)) return;
+  if (!remove) rememberBrowserScreenshot(ref, comment, () => currentBrowserOwnerId(owner), includeElementScreenshot);
   useAppStore.setState(state => {
     const current = browserOwnerId(state) === owner;
     const local = !current && owner.startsWith("client-draft:");
@@ -79,15 +86,16 @@ interface BrowserCommentSubmission {
   tabId?: string;
   busyBehavior?: "queue" | "steer";
   pageActive?: () => boolean;
+  includeElementScreenshot?: boolean;
 }
 
 // Codex 49173, 444252 direct-comment listener and kH63.q. If admission
 // fails, an annotation belongs in the source draft without a live tab target.
 export async function submitBrowserComment({
-  owner, comment, mode, tabId, busyBehavior = "queue", pageActive,
+  owner, comment, mode, tabId, busyBehavior = "queue", pageActive, includeElementScreenshot = false,
 }: BrowserCommentSubmission) {
   if (!owner || !comment.id || !comment.text.trim() || isComposerConversationDeleted(owner)) return;
-  if (mode === "sync" || mode === "remove") return syncBrowserComment(owner, tabId ?? "", comment, mode === "remove");
+  if (mode === "sync" || mode === "remove") return syncBrowserComment(owner, tabId ?? "", comment, mode === "remove", includeElementScreenshot);
   const anchors = comment.anchors?.length ? comment.anchors : [comment.primaryAnchor, ...(comment.additionalAnchors ?? [])].filter(Boolean);
   const selectors = anchors.map(anchor => anchor.selector).filter(Boolean).join(", ");
   const content = selectors ? `[${selectors}] ${comment.text}` : comment.text;
@@ -95,7 +103,9 @@ export async function submitBrowserComment({
     kind: "browser_annotation", path: `browser-comment:${comment.id}:${index}`,
     name: anchor.text || anchor.selector || translateApp("页面评论"),
     url: comment.url, selector: anchor.selector, note: comment.text,
+    browserSelections: browserSelections([anchor]), ...anchorLocation(anchor),
   }));
+  if (refs[0]) rememberBrowserScreenshot(refs[0], comment, () => currentBrowserOwnerId(owner), includeElementScreenshot);
   const contextRefs = tabId ? refs.map(item => ({ ...item, targetId: tabId })) : refs;
   const active = () => {
     const state = useAppStore.getState();
@@ -141,7 +151,19 @@ export async function submitBrowserComment({
     if (restored.length) updateDraft("admitted");
   };
   try {
-    if (active() && await sendChatMessage({
+    const state = useAppStore.getState();
+    const capture = refs[0] && browserSnapshot(refs[0]) && active();
+    const session = capture ? getWebSocket()?.sessionId : undefined;
+    const context = capture ? await import("../composer/context-payload") : null;
+    const prepared = context && active() && session === getWebSocket()?.sessionId
+      ? await context.buildContextNativeAttachments(
+        contextRefs, session, owner, state.workingDirectory, { browserScreenshotModel: {
+          model: state.currentModel, providerCapabilities: state.runtimeCapabilities?.provider_capabilities,
+          availableModelOptions: state.availableModelOptions,
+        } })
+      : undefined;
+    if (active() && (!capture || (prepared && getWebSocket()?.sessionId === session)) && await sendChatMessage({
+      ...(prepared && { attachments: prepared.attachments, attachmentRefs: prepared.attachmentRefs }),
       displayContent: content, backendContent: content, conversationId: owner,
       contextRefs, allowWhileStreaming: true, busyBehavior, awaitAdmission: true, active,
       expectedTurnId: busyBehavior === "steer" ? captureSteerTurnId(useAppStore.getState(), owner) : undefined,

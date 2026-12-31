@@ -8,6 +8,7 @@ import { resetPendingUserMessagesForTests, sendChatMessage } from "./send-chat-m
 import { hydrateMessages } from "./transcript-hydration";
 import { handleSessionEvent } from "./session-events";
 import { projectMessagesToTurns } from "./chat-surface-state";
+import * as contextActions from "./context-reference-actions";
 import { UserMessageCell } from "./cells/UserMessageCell";
 import { AssistantMarkdownCell } from "./cells/AssistantMarkdownCell";
 import { formatDiffCommentsPrompt, type DiffComment } from "../lib/diff-comments";
@@ -141,6 +142,43 @@ describe("user input, model context and durable display", () => {
     const [restored] = hydrateMessages([{ ...persistedInput(), id: command.user_message_id }]);
     expect(restored).toMatchObject({ content: input, backendContent: modelInput, contextRefs: refs, quotedMessage: quote });
     expect(restored.attachmentRefs?.[0]).toMatchObject({ inputSource: "pasted_text", sourceCharCount: 12 });
+  });
+
+  it("restores a browser annotation preview and opens only the selected page from a multi-page message", async () => {
+    const open = vi.spyOn(contextActions, "openContextReference").mockImplementation(() => {});
+    const screenshotId = "browser-screenshot-test";
+    const first = { ...refs[5], browserScreenshotId: screenshotId,
+      browserSelections: [{ kind: "region" }], previewDataUrl: "data:image/png;base64,UNTRUSTED" };
+    const second = { ...refs[5], url: "https://other.test/", path: "browser-comment:direct:0", targetId: "tab-B", note: "Other comment",
+      browserSelections: [{ kind: "element", elementType: "button", immediateText: "Submit" }] };
+    const extraAnchor = { ...second, path: "browser-comment:direct:1", browserSelections: [{ kind: "region" }] };
+    const [message] = hydrateMessages([{ id: "annotation-input", role: "user", content: "Review this",
+      context_refs: [first, second, extraAnchor], attachments: [{ id: screenshotId, kind: "image", file_name: "crop.png",
+        media_type: "image/png", size_bytes: 32, artifact_id: "area-crop" }] }]);
+    expect(message.contextRefs?.[0]).not.toHaveProperty("previewDataUrl");
+    const { container } = render(<UserMessageCell cell={projectMessagesToTurns([message], false)[0].userCell!}
+      conversationId="A" isTranscriptMode />);
+    const trigger = await screen.findByRole("button", { name: /this exact target/ });
+    expect(container.querySelectorAll("[data-annotation-attachment]")).toHaveLength(1);
+    fireEvent.mouseEnter(trigger);
+    const preview = screen.getByRole("dialog");
+    expect(preview.textContent).toContain("所选区域截图已添加");
+    expect(preview.querySelectorAll("button")).toHaveLength(2);
+    expect(preview.textContent).toContain("已选择 2 项");
+    expect(preview.textContent).toContain("区域 1");
+    expect(preview.textContent).toContain("Submit");
+    expect(preview.querySelector("img")).toBeNull();
+    expect(container.querySelectorAll(".user-cell-attachment-image")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "crop.png" })).toBeTruthy();
+    expect(preview.innerHTML).not.toContain("UNTRUSTED");
+    fireEvent.keyDown(preview, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger);
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Other comment/ }));
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ targetId: "tab-B" }), "A", expect.anything());
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("keeps an explicit empty display for reference-only input", async () => {

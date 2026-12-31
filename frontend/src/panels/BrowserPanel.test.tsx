@@ -2459,6 +2459,50 @@ describe("BrowserPanel", () => {
     expect(screen.queryByRole("region", { name: "页内评论气泡" })).toBeNull();
   });
 
+  it("sends one captured area on direct submit with selection metadata and no composer uploads", async ({ onTestFinished }) => {
+    const original = runtimeMocks.commentOverlay.getMockImplementation()!;
+    onTestFinished(() => { runtimeMocks.commentOverlay.mockImplementation(original); });
+    const socket = await import("../hooks/useWebSocket");
+    vi.spyOn(socket, "getWebSocket").mockReturnValue({ sessionId: "annotating" } as ReturnType<typeof socket.getWebSocket>);
+    const api = await import("../protocol/api");
+    const upload = vi.spyOn(api, "uploadAttachment").mockResolvedValue({
+      conversation_id: "conv-browser", file_name: "crop.png", artifact_id: "image", doc_id: "doc",
+      attachment: { id: "image", kind: "image", media_type: "image/png", artifact_id: "image" },
+    } as Awaited<ReturnType<typeof api.uploadAttachment>>);
+    const pageInfo = { ...page("direct-region", "Area", "https://example.com/", true), navigationGeneration: 4 };
+    const region = { ...testSelection("").value, id: "region", viewportSize: { width: 800, height: 600 } };
+    const button = { id: "cta", selector: "#submit", tagName: "BUTTON", text: "Submit" };
+    const previewDataUrl = "data:image/png;base64,cG5n";
+    runtimeMocks.commentOverlay.mockImplementation(async payload => {
+      if (payload.action !== "submit-direct") return original(payload);
+      return { ok: true, comment: { id: "comment-region", text: String(payload.text), primaryAnchor: region,
+        additionalAnchors: [button], anchors: [region, button], url: pageInfo.url, previewDataUrl, createdAt: 1, updatedAt: 1 },
+        comments: [] };
+    });
+    useAppStore.setState({ isConnected: true, currentModel: "visual", availableModelOptions: [], draft: "Do not send" });
+    runtimeMocks.list.mockResolvedValueOnce([pageInfo]);
+    runtimeMocks.inspect.mockResolvedValueOnce(testSelection(""));
+    render(<BrowserPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "询问 ChatGPT" }));
+    const input = await screen.findByRole("textbox", { name: "添加评论…" });
+    fireEvent.change(input, { target: { value: "Inspect both" } });
+    expect(upload).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true, metaKey: true });
+    await waitFor(() => expect(feedbackMocks.send).toHaveBeenCalledTimes(1));
+    expect(upload).toHaveBeenCalledExactlyOnceWith("annotating", "conv-browser", expect.objectContaining({
+      type: "image/png", size: 3,
+    }), { workspaceRoot: "C:/browser" });
+    const [sent] = feedbackMocks.send.mock.calls[0];
+    expect(sent).toMatchObject({
+      attachments: [{ artifact_id: "image" }], attachmentRefs: [{ artifactId: "image", dataUrl: previewDataUrl }],
+      contextRefs: [{ viewportWidth: 800, browserSelections: [{ kind: "region" }] },
+        { browserSelections: [{ kind: "element", elementType: "button", immediateText: "Submit" }] }],
+    });
+    expect(JSON.stringify(sent.contextRefs)).not.toContain(previewDataUrl);
+    expect(useAppStore.getState().draft).toBe("Do not send");
+    expect(useAppStore.getState().selectedMentions).toEqual([]);
+  });
+
   it("opens annotation mode from the toolbar toggle, supports region capture, and previews saved screenshots via openAttachmentPreview", async () => {
     useAppStore.setState({ isConnected: true });
     const { captureBrowserAnnotationAttachments } = await import("./browser-annotation-capture");

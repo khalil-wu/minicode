@@ -264,12 +264,17 @@ const buildOutgoingContext = async (requestedConversationId: string, tr: Transla
     conversationId: targetConversationId || undefined,
   };
   try {
-    nativeContext = await buildContextNativeAttachments(
-      contextRefs,
-      getWebSocket()?.sessionId,
-      targetConversationId,
-      stateAtSend.workingDirectory,
-    );
+    const args: Parameters<typeof buildContextNativeAttachments> = [
+      contextRefs, getWebSocket()?.sessionId, targetConversationId, stateAtSend.workingDirectory,
+    ];
+    if (contextRefs.some(ref => ref.kind === "browser_annotation" && ref.browserScreenshotId)) {
+      args[4] = { browserScreenshotModel: {
+        model: stateAtSend.currentModel,
+        providerCapabilities: stateAtSend.runtimeCapabilities?.provider_capabilities,
+        availableModelOptions: stateAtSend.availableModelOptions,
+      } };
+    }
+    nativeContext = await buildContextNativeAttachments(...args);
   } catch (error) {
     onFailure?.(error instanceof Error ? error.message : String(error));
     console.warn("Failed to build native context attachments:", error);

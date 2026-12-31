@@ -63,6 +63,15 @@ export function BrowserCommentOverlay({
   const [busy, setBusy] = useState<string | null>("opening");
   const [error, setError] = useState("");
   const finalizing = useRef(false);
+  // zaJQ.K (49173, 88952:10859) warns once per failed capture without
+  // disabling the editor or treating a text-only comment as a failed send.
+  const warnedScreenshot = useRef<string>();
+  useEffect(() => {
+    if (!inline || !session || session.editCommentId || session.previewDataUrl !== null
+      || !session.primaryAnchor.rect || warnedScreenshot.current === session.sessionId) return;
+    warnedScreenshot.current = session.sessionId;
+    pushToast(formatMessage({ id: "browserSidebarCommentOverlay.snapshotFailed" }), "error");
+  }, [formatMessage, inline, session]);
 
   const callOverlay = useCallback(async (payload: Omit<Parameters<NonNullable<NonNullable<ReturnType<typeof desktop>>["embeddedBrowser"]["commentOverlay"]>>[0], "id" | "conversationId" | "expectedUrl">) => {
     const fn = desktop()?.embeddedBrowser?.commentOverlay;

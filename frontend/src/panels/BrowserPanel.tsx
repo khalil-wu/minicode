@@ -2692,9 +2692,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     submitBrowserComment({
       owner: mode === "sync" || mode === "remove" ? conversationId : serverConversationId,
       tabId: activeTab.id, comment, mode, busyBehavior: feedbackBusyBehavior,
+      includeElementScreenshot: preferences?.annotationScreenshotsMode === "always",
       pageActive: () => ownerRef.current === serverConversationId && activeIdRef.current === activeTab.id
         && tabsRef.current.some(tab => tab.id === activeTab.id && tab.url === comment.url),
-    }), [activeTab.id, conversationId, feedbackBusyBehavior, serverConversationId]);
+    }), [activeTab.id, conversationId, feedbackBusyBehavior, preferences?.annotationScreenshotsMode, serverConversationId]);
 
   const handleSendDesignDiff = useCallback((snippet: string) => {
     const owner = serverConversationId;

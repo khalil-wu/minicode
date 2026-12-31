@@ -2,6 +2,8 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildContextNativeAttachments, buildContextPayload } from "./context-payload";
+import { browserSelections, rememberBrowserScreenshot } from "../chat/browser-comment-preview";
+import type { BrowserAnnotationContextRef } from "../stores/types";
 
 const mocks = vi.hoisted(() => ({
   uploadAttachment: vi.fn(),
@@ -33,6 +35,39 @@ describe("contextPayload native attachments", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
+  });
+
+  it("uploads the captured region only on an explicit visual send and keeps the same crop on retry", async () => {
+    const primaryAnchor = { id: "anchor", selector: "", rect: { x: 10, y: 20, width: 32, height: 20 } };
+    const comment = { id: "note", text: "Fix this", url: "https://example.test", primaryAnchor, additionalAnchors: [],
+      anchors: [primaryAnchor], createdAt: 1, updatedAt: 2, previewDataUrl: "data:image/png;base64,cG5n" };
+    const ref: BrowserAnnotationContextRef = { kind: "browser_annotation", name: "Area", note: comment.text, url: comment.url,
+      path: "browser-comment:note:0", browserSelections: browserSelections(comment.anchors) };
+    rememberBrowserScreenshot(ref, comment, () => "owner", false);
+    const vision = { browserScreenshotModel: { model: "test", availableModelOptions: [{ model: "test", vision: true }] } };
+    expect(JSON.stringify(ref)).not.toContain("cG5n");
+    expect(await buildContextPayload([ref])).not.toContain("cG5n");
+    await buildContextNativeAttachments([ref], "session", "owner", "/root");
+    await buildContextNativeAttachments([ref], "session", "owner", "/root", {
+      browserScreenshotModel: { model: "text", availableModelOptions: [{ model: "text", vision: false }] },
+    });
+    await buildContextNativeAttachments([JSON.parse(JSON.stringify(ref))], "session", "owner", "/root", vision);
+    await expect(buildContextNativeAttachments([ref], "session", "other", "/root", vision)).rejects.toThrow("附件所属会话");
+    expect(mocks.uploadAttachment).not.toHaveBeenCalled();
+    mocks.uploadAttachment.mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ conversation_id: "other" })
+      .mockResolvedValueOnce({ conversation_id: "owner", artifact_id: "image", file_name: "selected.png",
+        attachment: { id: "image", media_type: "image/png", kind: "image", artifact_id: "image" } });
+    const send = () => buildContextNativeAttachments([{ ...ref }], "session", "owner", "/root", vision);
+    await expect(send()).rejects.toThrow("offline");
+    await expect(send()).rejects.toThrow("截图所属对话");
+    const result = await send();
+    expect(result.attachments).toEqual([expect.objectContaining({ id: ref.browserScreenshotId, artifact_id: "image" })]);
+    expect(result.attachmentRefs).toMatchObject([{ id: ref.browserScreenshotId, artifactId: "image", dataUrl: comment.previewDataUrl }]);
+    expect(mocks.uploadAttachment).toHaveBeenCalledWith("session", "owner", expect.objectContaining({
+      name: ref.browserScreenshotId + ".png", size: 3, type: "image/png",
+    }), { workspaceRoot: "/root" });
+    expect(mocks.uploadAttachment).toHaveBeenCalledTimes(3);
   });
 
   it("keeps image file context as a native attachment marker instead of text extraction", async () => {

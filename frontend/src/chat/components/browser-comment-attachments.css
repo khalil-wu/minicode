@@ -1,0 +1,29 @@
+/* 49173 PN4W.e (w-96, max-h-80) and ON7n.x. */
+.mc-browser-comment-preview {
+  position: fixed; z-index: var(--z-popover, 1000); width: min(24rem, calc(100vw - 16px));
+  max-height: 20rem; overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid var(--codex-border-default); border-radius: 12px;
+  background: var(--surface-raised); box-shadow: var(--shadow-popover); color: var(--text-primary);
+  font: 400 var(--text-sm) / 20px var(--font-ui);
+}
+.mc-browser-comment-preview > button {
+  display: flex; flex-direction: column; align-items: stretch; width: 100%; padding: 8px 10px; gap: 4px;
+  border: none; background: transparent; font: inherit; color: inherit; text-align: start;
+  cursor: var(--cursor-interaction, pointer); user-select: text;
+}
+.mc-browser-comment-preview > button + button { border-top: 1px solid var(--codex-border-default); }
+.mc-browser-comment-preview > button:hover { background: var(--codex-background-secondary-ghost-hover); }
+.mc-browser-comment-preview > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.mc-browser-comment-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mc-browser-selection-details { display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  font-size: var(--text-xs); line-height: 16px; color: var(--text-secondary); }
+.mc-browser-selection-details > span { display: flex; min-width: 0; align-items: center; gap: 6px; }
+.mc-browser-selection-details > span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-browser-selection-details img, .composer-annotation-pill > img {
+  width: 28px; height: 20px; flex-shrink: 0; object-fit: cover;
+  border-radius: 4px; border: 1px solid var(--codex-border-default);
+}
+.mc-browser-selection-details code {
+  flex-shrink: 0; border-radius: 4px; border: 1px solid var(--codex-border-default); padding: 1px 6px;
+  background: color-mix(in srgb, currentColor 5%, transparent); font: 500 11px / 14px var(--font-mono);
+}

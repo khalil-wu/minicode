@@ -1,5 +1,7 @@
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { uploadAttachment } from "../protocol/api";
+import { browserSnapshot } from "../chat/browser-comment-preview";
+import { modelSupportsImageInputs, type ImageInputSupportContext } from "./image-input-support";
 import type { MessageAttachmentRef, MessageContextRef } from "../stores/types";
 import { MAX_IMAGE_SOURCE_BYTES, prepareNativeImageFile } from "./image-preparation";
 import { workspaceFilePathComparisonKey, workspaceRootsEqual } from "../lib/workspace-path";
@@ -32,6 +34,8 @@ export const buildContextPayload = async (
 };
 
 export interface BuildNativeContextOptions {
+  /** Explicitly supplied by the owning message composer or direct comment send only. */
+  browserScreenshotModel?: ImageInputSupportContext & { model: string };
   /**
    * Explicit workspace-read owner (e.g. main window active conversation for SideChat)
    * when the attachment upload owner (`conversationId`) differs from `session.active_conversation_id`.
@@ -49,10 +53,18 @@ export const buildContextNativeAttachments = async (
   options?: BuildNativeContextOptions,
 ): Promise<NativeContextAttachments> => {
   const initialOwner = conversationId.trim();
+  const model = options?.browserScreenshotModel;
+  const snapshots = model && modelSupportsImageInputs(model.model, model) ? refs.flatMap(ref => {
+    const snapshot = ref.kind === "browser_annotation" && browserSnapshot(ref);
+    return snapshot ? [snapshot] : [];
+  }) : [];
+  if (snapshots.length && (!sessionId || !initialOwner)) {
+    throw new Error("后端尚未连接，暂时无法上传批注截图，请重连后再试。");
+  }
   if (!sessionId) return emptyNativeContextAttachments(initialOwner);
 
   const candidates = collectNativeContextCandidates(refs);
-  if (candidates.length === 0) return emptyNativeContextAttachments(initialOwner);
+  if (!snapshots.length && !candidates.length) return emptyNativeContextAttachments(initialOwner);
 
   const attachments: Record<string, unknown>[] = [];
   const attachmentRefs: MessageAttachmentRef[] = [];
@@ -60,6 +72,26 @@ export const buildContextNativeAttachments = async (
   const seen = new Set<string>();
   let ownerConversationId = initialOwner;
   const hasExplicitWorkspaceOwner = Boolean(options && "workspaceOwner" in options);
+
+  // 49173 zaJQ.K → browserHost.submitComment. Upload only the selected,
+  // already captured image. A failed upload leaves the comment retryable.
+  for (const snapshot of snapshots) {
+    if (snapshot.owner() !== initialOwner || initialOwner.startsWith("client-draft:")) {
+      throw new Error("附件所属会话已变化，请切回原会话后重试。");
+    }
+    if (seen.has(snapshot.id)) continue;
+    seen.add(snapshot.id);
+    if (attachments.length >= MAX_NATIVE_CONTEXT_ATTACHMENTS) throw new Error("批注截图过多，请减少批注后重试。");
+    const bytes = Uint8Array.from(atob(snapshot.dataUrl.split(",")[1]), character => character.charCodeAt(0));
+    const file = await prepareNativeImageFile(new File([bytes], snapshot.id + ".png", { type: "image/png" }));
+    const uploaded = await uploadAttachment(sessionId, initialOwner, file, { workspaceRoot });
+    if (uploaded.conversation_id !== initialOwner) throw new Error("批注截图所属对话已变化，请重新上传。");
+    attachments.push({ ...uploaded.attachment, id: snapshot.id });
+    attachmentRefs.push({
+      id: snapshot.id, name: uploaded.file_name, kind: "image", mediaType: file.type, sizeBytes: file.size,
+      artifactId: uploaded.artifact_id, docId: uploaded.doc_id, dataUrl: snapshot.dataUrl,
+    });
+  }
 
   for (const candidate of candidates) {
     if (attachments.length >= MAX_NATIVE_CONTEXT_ATTACHMENTS) {

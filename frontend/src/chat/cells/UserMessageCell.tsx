@@ -17,6 +17,8 @@ import { useTranscriptSearch } from "../TranscriptSearchContext";
 import { DiffCommentAttachments } from "../../composer/DiffCommentAttachments";
 import { restoreRetainedComposerInput } from "../../composer/retained-composer-inputs";
 import { composerReferenceTextParts, type InlineComposerReference } from "../../composer/composer-references";
+import { browserCommentGroups } from "../browser-comment-preview";
+import { BrowserCommentAttachments } from "../components/BrowserCommentAttachments";
 import { UserImageAttachments } from "../components/UserImageAttachments";
 import { userAttachmentFileIcon } from "../components/user-attachment-icons";
 import { DelegatedUserMessageContent, DelegatedUserMessageSource } from "./DelegatedUserMessage";
@@ -180,7 +182,8 @@ export function UserMessageCell({
   const isPlanImplementation = isPlanImplementationMessage(rawDisplayContent);
   const displayContent = isPlanImplementation ? tr("是的，执行这个计划") : rawDisplayContent;
   const visibleContent = displayContent.trim();
-  const ordinaryRefs = cell.contextRefs?.filter(ref => ref.kind !== "diff_comment") ?? [];
+  const ordinaryRefs = cell.contextRefs?.filter(ref => ref.kind !== "diff_comment" && ref.kind !== "browser_annotation") ?? [];
+  const browserComments = cell.contextRefs?.flatMap(ref => ref.kind === "browser_annotation" ? [ref] : []) ?? [];
   const diffComments = cell.contextRefs?.flatMap(ref => ref.kind === "diff_comment" ? [ref.comment] : []) ?? [];
   const imageAttachments = cell.attachments?.filter(attachment => !attachment.unavailable && attachment.type.startsWith("image/") && (attachment.artifactId || attachment.dataUrl)) ?? [];
   const fileAttachments = cell.attachments?.flatMap((attachment, index) => !attachment.unavailable && !attachment.type.startsWith("image/") && (attachment.artifactId || attachment.dataUrl) ? [{ attachment, index }] : []) ?? [];
@@ -229,16 +232,18 @@ export function UserMessageCell({
           ))}
         </div>
       )}
-      {Boolean(ordinaryRefs.length || unavailableAttachments.length) && (
+      {Boolean(ordinaryRefs.length || browserComments.length || unavailableAttachments.length) && (
         <div className={`user-cell-attachments user-cell-references${visibleContent ? "" : " user-cell-attachments-only"}`} aria-label={tr("消息上下文")}>
           <div className="user-cell-attachment-track">
+          {browserComments.length > 0 && <BrowserCommentAttachments key={cell.id} comments={browserCommentGroups(browserComments)}
+            images={imageAttachments} conversationId={ownerConversationId} />}
           {ordinaryRefs.map((ref, index) => (
             <button type="button" key={ref.kind + ":" + ref.path + ":" + index} className="user-cell-attachment-chip" data-composer-attachment-pill
-              onClick={["file", "folder", "url", "browser_annotation"].includes(ref.kind) ? () => openContextReference(ref, ownerConversationId) : undefined}
-              tabIndex={["file", "folder", "url", "browser_annotation"].includes(ref.kind) ? undefined : -1}
-              data-interactive={["file", "folder", "url", "browser_annotation"].includes(ref.kind) || undefined}
+              onClick={["file", "folder", "url"].includes(ref.kind) ? () => openContextReference(ref, ownerConversationId) : undefined}
+              tabIndex={["file", "folder", "url"].includes(ref.kind) ? undefined : -1}
+              data-interactive={["file", "folder", "url"].includes(ref.kind) || undefined}
               aria-label={tr("打开引用 {v0}", { v0: contextReferenceLabel(ref) })}
-              title={ref.kind === "browser_annotation" ? ref.url + "\n" + ref.note : ref.path}>
+              title={ref.path}>
               {ref.kind === "folder" ? <Folder size={14} className="user-cell-attachment-file-icon" aria-hidden="true" />
                 : userAttachmentFileIcon(ref.kind === "skill" ? "SKILL.md" : ref.name, { size: 14, className: "user-cell-attachment-file-icon" })}
               <span>{contextReferenceLabel(ref)}</span>

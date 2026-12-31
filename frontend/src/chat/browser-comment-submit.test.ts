@@ -7,6 +7,7 @@ import { emptyComposerDraft } from "../stores/composer-drafts";
 import type { ConversationDraftContext } from "../stores/types";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 import { dismissBrowserComment } from "./browser-comment-link";
+import { browserSnapshot } from "./browser-comment-preview";
 import { submitBrowserComment } from "./browser-comment-submit";
 import { sendChatMessage } from "./send-chat-message";
 
@@ -114,6 +115,36 @@ describe("linked browser annotations", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("preserves selection order and the local crop without uploading it on add, edit, or discard", async () => {
+    const region = { ...anchor, selector: "", text: "Selected area" };
+    const button = { ...anchor, tagName: "BUTTON", id: "b" };
+    const previewDataUrl = "data:image/png;base64,cG5n";
+    const saved = { ...comment, primaryAnchor: region, additionalAnchors: [button], anchors: [region, button], previewDataUrl };
+    const request = { owner: "live", tabId: "tab", comment: saved };
+    await submitBrowserComment({ ...request, mode: "sync" });
+    const ref = state().selectedMentions[0];
+    if (ref.kind !== "browser_annotation") throw new Error("Annotation expected");
+    expect(ref.browserSelections).toMatchObject([{ kind: "region" }, { kind: "element", elementType: "button", immediateText: anchor.text }]);
+    expect(browserSnapshot(ref)?.dataUrl).toBe(previewDataUrl);
+    expect(JSON.stringify(ref)).not.toContain(previewDataUrl);
+    await submitBrowserComment({ ...request, mode: "sync", comment: { ...saved, text: "Revised" } });
+    expect(state().selectedMentions).toMatchObject([{ note: "Revised" }]);
+    await submitBrowserComment({ ...request, mode: "remove", comment: { ...saved, text: "Revised" } });
+    expect(state().selectedMentions).toEqual([]);
+    expect(sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("does not include element crops by default or recover pixels removed by a detached owner", async () => {
+    const request = { owner: "live", tabId: "tab", mode: "sync" as const,
+      comment: { ...comment, previewDataUrl: "data:image/png;base64,cG5n" } };
+    await submitBrowserComment(request);
+    expect(state().selectedMentions[0]).not.toHaveProperty("browserScreenshotId");
+    await submitBrowserComment({ ...request, includeElementScreenshot: true });
+    expect(state().selectedMentions[0]).toHaveProperty("browserScreenshotId");
+    await submitBrowserComment({ ...request, includeElementScreenshot: true, comment: { ...request.comment, previewDataUrl: null } });
+    expect(state().selectedMentions[0]).not.toHaveProperty("browserScreenshotId");
   });
 
   it("ignores non-batch and unlinked input to the passive delivery path", async () => {

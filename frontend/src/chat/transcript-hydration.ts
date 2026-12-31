@@ -1,4 +1,5 @@
 import { isNativeWebSearchDetails } from "../protocol/native-web-search";
+import { restoreBrowserSelections } from "./browser-comment-preview";
 import { normalizeUserMessageFormat } from "./local-user-message-formats";
 import { normalizeSourceImageMetadata } from "../components/image-preview/image-preview-source-metadata";
 import { isGuardianAssessment } from "../protocol/guardian-types";
@@ -932,6 +933,8 @@ export const normalizeMessageContextRefs = (value: unknown): MessageContextRef[]
       && typeof item.url === "string" && typeof item.note === "string") {
       refs.push({
         kind, name, path, url: item.url, note: item.note,
+        browserSelections: restoreBrowserSelections(item.browserSelections),
+        browserScreenshotId: stringValue(item.browserScreenshotId),
         selector: stringValue(item.selector),
         targetId: stringValue(item.targetId ?? item.target_id),
         xPercent: numberValue(item.xPercent ?? item.x_percent),
