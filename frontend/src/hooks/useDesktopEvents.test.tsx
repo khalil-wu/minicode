@@ -8,7 +8,7 @@ import { getDraftExtendedOptions } from "../stores/conversation-drafts";
 import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/open-workspace-folder";
 import { __resetOpenWebInBrowserForTests, isBackgroundBrowserPage, openWebInBrowser, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 import { readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
-import type { EmbeddedBrowserState } from "../desktop/runtime";
+import type { EmbeddedBrowserState, RegionScreenshotSelectionPayload } from "../desktop/runtime";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
 import { registerImagePreviewZoomHandler, retainImagePreviewContext } from "../lib/image-preview-zoom";
 import { bindWorkspaceOwnerRuntime, workspaceRequestOwner } from "../protocol/workspace-owner";
@@ -638,6 +638,73 @@ describe("useDesktopEvents open actions", () => {
       window.removeEventListener("chat:request-search", chatSearch);
       window.removeEventListener("chat:find-next", chatFindNext);
       window.removeEventListener("chat:find-previous", chatFindPrev);
+    }
+  });
+
+  it("routes both region commands to the native selector and changes the draft only for a returned image", async () => {
+    const { runExtendedShortcutAction } = await import("./extended-shortcut-actions");
+    const runtime = await import("../desktop/runtime");
+    const uploads = await import("../composer/uploads");
+    const triggerSelection = vi.fn().mockResolvedValue({ ok: true, cancelled: true });
+    const appshot = vi.fn();
+    let deliver!: (payload: RegionScreenshotSelectionPayload) => void;
+    window.__MINICODE_RUNTIME__ = { desktop: {
+      platformInfo: { platform: "darwin" },
+      appshots: { frontmostWindow: appshot, capture: appshot },
+      regionScreenshot: {
+        triggerSelection,
+        onSelectionShortcut: (listener: typeof deliver) => { deliver = listener; return () => {}; },
+      },
+      menu: { setState: vi.fn(async () => {}) },
+      windowControls: { getState: async () => ({ isFocused: false }), onStateChanged: () => () => {} },
+      onDeepLink: () => () => {}, hideNotifications: vi.fn(async () => 0),
+    } } as never;
+    const original = useAppStore.getState();
+    const draft = vi.fn(() => "new-region-draft");
+    useAppStore.setState({ startConversationDraft: draft });
+    const upload = vi.spyOn(uploads, "uploadComposerFiles").mockImplementation(() => {});
+    const host = vi.spyOn(runtime, "desktop").mockReturnValue(window.__MINICODE_RUNTIME__!.desktop);
+    const legacy = vi.fn();
+    window.addEventListener("composer:capture-region-screenshot", legacy);
+    const view = render(<Harness />);
+    try {
+      await act(async () => {
+        runExtendedShortcutAction("screenshotToCurrentChat", () => []);
+        runExtendedShortcutAction("screenshotToNewChat", () => []);
+      });
+      expect(triggerSelection.mock.calls).toEqual([[{ destination: "current" }], [{ destination: "new" }]]);
+      expect(legacy).not.toHaveBeenCalled();
+      expect(appshot).not.toHaveBeenCalled();
+      expect(settingsMocks.toast).not.toHaveBeenCalled();
+      act(() => deliver({ id: "empty", destination: "new" }));
+      act(() => deliver({ id: "invalid", destination: "new", imageDataUrl: "broken" }));
+      expect(settingsMocks.toast).toHaveBeenCalledExactlyOnceWith("未成功附加截图", "error");
+      expect(draft).not.toHaveBeenCalled();
+      expect(upload).not.toHaveBeenCalled();
+      expect(useAppStore.getState().draft).toBe(original.draft);
+      const imageDataUrl = "data:image/png;base64,AQID";
+      act(() => deliver({ id: "first", destination: "current", imageDataUrl }));
+      expect(draft).not.toHaveBeenCalled();
+      expect(upload).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ size: 3, type: "image/png" })]);
+      act(() => {
+        deliver({ id: "second", destination: "new", imageDataUrl });
+        deliver({ id: "second", destination: "new", imageDataUrl });
+      });
+      expect(draft).toHaveBeenCalledOnce();
+      expect(upload).toHaveBeenCalledTimes(2);
+      expect(draft.mock.invocationCallOrder[0]).toBeLessThan(upload.mock.invocationCallOrder[1]);
+      triggerSelection.mockRejectedValueOnce(new Error("native failure"));
+      await act(async () => { runExtendedShortcutAction("screenshotToNewChat", () => []); });
+      expect(settingsMocks.toast).toHaveBeenCalledTimes(2);
+      expect(draft).toHaveBeenCalledOnce();
+      expect(upload).toHaveBeenCalledTimes(2);
+      expect(appshot).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      window.removeEventListener("composer:capture-region-screenshot", legacy);
+      upload.mockRestore();
+      host.mockRestore();
+      useAppStore.setState(original, true);
     }
   });
 

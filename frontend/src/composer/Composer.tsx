@@ -2718,7 +2718,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   };
 
   useEffect(() => {
-    const isEn = locale === "en-US";
     const onOpenSlashCard = (event: Event) => {
       if (minimal) return;
       const kind = (event as CustomEvent<{ kind?: ComposerSlashCardKind }>).detail?.kind;
@@ -2756,17 +2755,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       if (minimal) return;
       void dictationController.start();
     };
-    const onCaptureRegion = () => {
-      if (minimal) return;
-      const api = desktop()?.appshots;
-      if (!api) {
-        pushToast(isEn ? "Screen capture is available in MiniCode Desktop." : "区域截屏功能仅可在 MiniCode 桌面端使用。", "info");
-        return;
-      }
-      void import("../desktop/AppshotsBridge")
-        .then(({ attachFrontmostAppshotWithOutcome }) => attachFrontmostAppshotWithOutcome(api, tr))
-        .catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
-    };
     window.addEventListener("composer:open-slash-card", onOpenSlashCard);
     window.addEventListener("composer:dictation-submit", onDictationSubmit);
     window.addEventListener("composer:add-photos", onAddPhotos);
@@ -2780,7 +2768,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     window.addEventListener("toggle-dictation", onToggleDictation);
     window.addEventListener("composer:start-voice-mode", onStartVoiceMode);
     window.addEventListener("start-voice", onStartVoiceMode);
-    window.addEventListener("composer:capture-region-screenshot", onCaptureRegion);
     return () => {
       window.clearTimeout(dictationSubmitTimer);
       window.removeEventListener("composer:open-slash-card", onOpenSlashCard);
@@ -2796,9 +2783,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       window.removeEventListener("toggle-dictation", onToggleDictation);
       window.removeEventListener("composer:start-voice-mode", onStartVoiceMode);
       window.removeEventListener("start-voice", onStartVoiceMode);
-      window.removeEventListener("composer:capture-region-screenshot", onCaptureRegion);
     };
-  }, [locale, minimal, openSketch, startOrStopAudioRecording, tr]);
+  }, [minimal, openSketch, startOrStopAudioRecording]);
 
   const activeRemoteHost = window.__MINICODE_RUNTIME__?.remoteHost;
   const matchedRemoteConnection = useMemo(() => {

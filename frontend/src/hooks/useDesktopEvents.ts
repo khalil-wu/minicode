@@ -9,7 +9,7 @@ import { browserSettingsSectionForPath, openSettings, publishConnectorOAuthCallb
 import { CODEX_SETTINGS_SLUG_TABS } from "../lib/settings-route-slugs";
 import { openFeedbackDiagnosticsModal, type FeedbackCategory } from "../lib/feedback-diagnostics-navigation";
 import { openMcpAppPanel, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
-import { getAppLocale } from "../i18n";
+import { formatSourceMessage, getAppLocale } from "../i18n";
 import { closeAutomations, openAutomationById, openAutomations } from "../lib/automations-navigation";
 import { useDesktopTerminalMirror } from "./useDesktopTerminalMirror";
 import { useDesktopPreferences } from "./useDesktopPreferences";
@@ -731,32 +731,24 @@ export const useDesktopEvents = () => {
       return true;
     };
     const handleRegionScreenshot = (payload: RegionScreenshotSelectionPayload | null | undefined) => {
-      if (!payload) return;
+      if (!payload || typeof payload.imageDataUrl !== "string" || !payload.imageDataUrl) return;
+      if (payload.destination !== "current" && payload.destination !== "new") return;
       const dedupeKey = payload.id
         || (payload.capturedAt !== undefined
           ? `${payload.capturedAt}:${payload.destination}:${(payload.imageDataUrl ?? "").slice(-24)}`
           : "");
       if (dedupeKey && !rememberSelectionId(dedupeKey)) return;
-      const store = useAppStore.getState();
-      if (store.settingsOpen) store.toggleSettings();
-      if (payload.destination === "new") {
-        store.startConversationDraft(currentNewConversationOptions(store));
+      try {
+        const file = decodeDataUrlImageFile(payload.imageDataUrl, payload.mimeType, `region-screenshot-${Date.now()}`);
+        if (!file || !file.size || !file.type.startsWith("image/")) throw new Error("Invalid screenshot");
+        const store = useAppStore.getState();
+        if (store.settingsOpen) store.toggleSettings();
+        if (payload.destination === "new") store.startConversationDraft(currentNewConversationOptions(store));
+        uploadComposerFiles([file]);
+        window.dispatchEvent(new Event("composer:focus"));
+      } catch {
+        pushToast(formatSourceMessage(getAppLocale(), { id: "composer.screenshotSelection.error" }), "error");
       }
-      if (payload.imageDataUrl && typeof payload.imageDataUrl === "string") {
-        try {
-          const file = decodeDataUrlImageFile(
-            payload.imageDataUrl,
-            payload.mimeType,
-            `region-screenshot-${Date.now()}`,
-          );
-          if (file) {
-            uploadComposerFiles([file]);
-          }
-        } catch (reason) {
-          pushToast(reason instanceof Error ? reason.message : String(reason), "error");
-        }
-      }
-      window.dispatchEvent(new Event("composer:focus"));
     };
     const removeRegionScreenshotListener = desktopRuntime?.regionScreenshot?.onSelectionShortcut?.(handleRegionScreenshot);
     let regionScreenshotAlive = true;

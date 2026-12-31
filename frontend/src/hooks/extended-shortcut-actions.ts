@@ -18,7 +18,7 @@ import { copyText } from "../lib/clipboard";
 import { captureThreadActionOwner } from "../lib/thread-actions";
 import { appendOutputLog } from "../lib/output-channels";
 import { getActiveComposerPromptInput } from "../composer/composer-prompt-input";
-import { getAppLocale } from "../i18n";
+import { formatSourceMessage, getAppLocale } from "../i18n";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { useSpotlightStore } from "../overlays/spotlight-store";
 import { useStandaloneRouteStore } from "../lib/standalone-routes";
@@ -478,10 +478,18 @@ export function runExtendedShortcutAction(
     return true;
   }
   if (action === "screenshotToCurrentChat" || action === "screenshotToNewChat") {
-    if (action === "screenshotToNewChat") {
-      s.startConversationDraft(currentNewConversationOptions(s));
+    // 49173 eVo.capture / JxAa.j: the native selector owns the interaction.
+    // Only the selected image event may create a draft or add an attachment.
+    const host = desktop();
+    if (!host?.regionScreenshot?.triggerSelection || host.platformInfo?.platform !== "darwin") {
+      pushToast(isEn ? "Screen capture is available in MiniCode Desktop on macOS." : "区域截屏功能仅可在 macOS 版 MiniCode 桌面端使用。", "info");
+      return true;
     }
-    window.dispatchEvent(new CustomEvent("composer:capture-region-screenshot", { detail: { target: action === "screenshotToNewChat" ? "new" : "current" } }));
+    const destination = action === "screenshotToNewChat" ? "new" : "current";
+    const failed = () => pushToast(formatSourceMessage(getAppLocale(), { id: "composer.screenshotSelection.error" }), "error");
+    void host.regionScreenshot.triggerSelection({ destination }).then(result => {
+      if (!result?.cancelled && (!result?.ok || result.hasImage === false)) failed();
+    }, failed);
     return true;
   }
   if (action === "browserToggleAnnotationMode") {
