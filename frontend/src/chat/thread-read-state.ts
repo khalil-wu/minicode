@@ -1,6 +1,8 @@
 import { useAppStore } from "../stores";
+import { formatSourceMessage, getAppLocale, type Locale } from "../i18n";
 import type { ThreadReadState } from "../protocol/conversation-types";
-import { sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import type { ConversationMeta } from "../stores/types";
+import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { desktop, runtime } from "../desktop/runtime";
 import { hasNativeLocalThreadReadState, nativeLocalThreadUnread } from "../desktop/native-thread-read-state";
 
@@ -14,6 +16,12 @@ export function canUpdateThreadReadState(conversation: { readState?: ThreadReadS
 // An explicit unread mark or a conflicting acknowledgement requires a new
 // reader action before automatic acknowledgement can resume in this window.
 export const automaticReadHolds = new Set<string>();
+const pendingReadUpdates = new Map<string, { previouslyHeld: boolean }>();
+
+function holdAutomaticRead(conversationId: string) {
+  pendingReadUpdates.delete(conversationId);
+  automaticReadHolds.add(conversationId);
+}
 
 export function applyThreadReadState(conversationId: string, readState: ThreadReadState, expectedRevision?: string, metadataRevision?: number) {
   const target = useAppStore.getState().conversations.find(conversation => conversation.id === conversationId);
@@ -30,7 +38,7 @@ export function applyThreadReadState(conversationId: string, readState: ThreadRe
           || metadataRevision !== undefined && conversation.revision !== undefined && metadataRevision < conversation.revision) return conversation;
       if (conversation.readState?.revision === readState.revision) return conversation;
       saveAttention = nativeLocal && readState.firstUnread?.type === "turn";
-      if (!nativeLocal && readState.firstUnread?.type === "threadStart") automaticReadHolds.add(conversationId);
+      if (!nativeLocal && readState.firstUnread?.type === "threadStart") holdAutomaticRead(conversationId);
       changed = true;
       return { ...conversation, readState, hasUnreadTurn: nativeLocal ? nativeLocalThreadUnread(conversationId) ?? false : readState.firstUnread !== null,
         ...(metadataRevision !== undefined ? { revision: metadataRevision } : {}) };
@@ -43,8 +51,25 @@ export function applyThreadReadState(conversationId: string, readState: ThreadRe
 export async function setThreadReadState(conversationId: string, unread: boolean, expectedRevision?: string) {
   const target = useAppStore.getState().conversations.find(conversation => conversation.id === conversationId);
   if (target?.ephemeral) throw new Error("Thread read state unavailable");
+  // 49173 iNmZ: only the action that installed a temporary unread mark
+  // can discard it. A later peer update or conflict owns a separate hold.
+  const token = { previouslyHeld: pendingReadUpdates.get(conversationId)?.previouslyHeld ?? automaticReadHolds.has(conversationId) };
+  pendingReadUpdates.set(conversationId, token);
   if (unread) automaticReadHolds.add(conversationId);
-  else automaticReadHolds.delete(conversationId);
+  let succeeded = false;
+  try {
+    const result = await writeThreadReadState(conversationId, unread, target, expectedRevision);
+    succeeded = commandResultSucceeded(result);
+    return result;
+  } finally {
+    if (pendingReadUpdates.get(conversationId) === token) {
+      pendingReadUpdates.delete(conversationId);
+      if (succeeded ? !unread : !token.previouslyHeld) automaticReadHolds.delete(conversationId);
+    }
+  }
+}
+
+async function writeThreadReadState(conversationId: string, unread: boolean, target: ConversationMeta | undefined, expectedRevision?: string) {
   if (hasNativeLocalThreadReadState()) {
     if (target && !canUpdateThreadReadState(target)) throw new Error("Thread read state unavailable");
     const result = await desktop()!.threadReadState!.set(conversationId, unread);
@@ -58,7 +83,7 @@ export async function setThreadReadState(conversationId: string, unread: boolean
     : await sendClientCommandAwaitResult({ type: "conversation.read_state.set", conversation_id: conversationId,
       has_unread_turn: unread, expected_revision: expectedRevision }, "conversation.read_state.set");
   const data = result.data as { reason?: string; readState?: ThreadReadState; revision?: number } | undefined;
-  if (data?.reason === "readStateConflict") automaticReadHolds.add(conversationId);
+  if (data?.reason === "readStateConflict") holdAutomaticRead(conversationId);
   if (data?.readState) applyThreadReadState(conversationId, data.readState, expectedRevision, data.revision);
   return result;
 }
@@ -66,11 +91,15 @@ export async function setThreadReadState(conversationId: string, unread: boolean
 export function formatThreadReadStateError(
   result: { message?: string; data?: unknown },
   t: (key: "已读状态已变更，请先查看最新结果后再重试。") => string,
-  fallback = "",
+  fallback: string | { unread: boolean; locale?: Locale } = "",
 ): string {
   const reason = (result.data as { reason?: string } | undefined)?.reason;
   if (reason === "readStateConflict") {
     return t("已读状态已变更，请先查看最新结果后再重试。");
   }
-  return result.message || fallback;
+  if (typeof fallback === "string") return result.message || fallback;
+  // 49173, 509236.6d399853fc.js iNmZ → UkDD.m / sidebarElectron.markReadError.
+  // The menu reports the requested action even if the native reply is empty.
+  const { unread, locale = getAppLocale() } = fallback;
+  return formatSourceMessage(locale, { id: unread ? "chatgptConversations.sidebar.markUnreadError" : "sidebarElectron.markReadError" });
 }

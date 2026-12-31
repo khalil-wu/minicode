@@ -48,7 +48,7 @@ function ThreadTitleLabel({ title, menuOpen }: { title: string; menuOpen: boolea
 export function ChatActionsButton({ title, projectName, projectIcon }: { title?: string; projectName?: string; projectIcon?: ReactNode }) {
   const menuId = useId();
   const organization = useThreadOrganization();
-  const { t: tr, formatMessage } = useI18n();
+  const { t: tr, formatMessage, locale } = useI18n();
   const conversationId = useAppStore((state) => state.conversationId);
   const conversation = useAppStore((state) => state.conversations.find((item) => item.id === state.conversationId));
   const pendingOwner = useAppStore((state) => state.pendingConversationSwitchId);
@@ -221,9 +221,10 @@ export function ChatActionsButton({ title, projectName, projectIcon }: { title?:
     id: "toggle-read", label: formatMessage({ id: conversation.hasUnreadTurn ? "sidebarElectron.markThreadRead" : "sidebarElectron.markThreadUnread" }),
     icon: conversationMenuIcons.read, ...shortcut("markThreadUnread"),
     onClick: () => {
-      void setThreadReadState(owner.id, !conversation.hasUnreadTurn, conversation.readState?.revision).then(result => {
-        if (!commandResultSucceeded(result)) pushToast(formatThreadReadStateError(result, tr), "error");
-      }).catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
+      const unread = !conversation.hasUnreadTurn;
+      void setThreadReadState(owner.id, unread, conversation.readState?.revision).then(result => {
+        if (!commandResultSucceeded(result)) pushToast(formatThreadReadStateError(result, tr, { unread, locale }), "error");
+      }).catch(() => pushToast(formatThreadReadStateError({}, tr, { unread, locale }), "error"));
     },
   }] : [];
 

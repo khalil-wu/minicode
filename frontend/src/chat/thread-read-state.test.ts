@@ -4,7 +4,7 @@ import { useAppStore } from "../stores";
 import { applyThreadReadState, automaticReadHolds, canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "./thread-read-state";
 
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
-vi.mock("../protocol/ws-outbox", () => ({ sendClientCommandAwaitResult: send }));
+vi.mock("../protocol/ws-outbox", async original => ({ ...await original<object>(), sendClientCommandAwaitResult: send }));
 const unread = { firstUnread: { type: "turn" as const, turnId: "first-turn" }, revision: "unread-1" };
 beforeEach(() => {
   send.mockReset(); automaticReadHolds.clear();
@@ -59,6 +59,17 @@ it("maps readStateConflict using the provided translator while preserving non-co
   expect(formatThreadReadStateError({ message: "Network failed", data: {} }, translator)).toBe("Network failed");
 });
 
+it("uses the requested menu action for native failures, rejected requests and empty replies", () => {
+  const tr = () => "Conflict";
+  const failure = { message: "Thread read state unavailable", data: { status: "unavailable" } };
+  expect(formatThreadReadStateError(failure, tr, { unread: true })).toBe("无法将聊天标记为未读");
+  expect(formatThreadReadStateError({}, tr, { unread: false })).toBe("聊天未成功标记为已读");
+  expect(formatThreadReadStateError({}, tr, { unread: true, locale: "en-US" })).toBe("Could not mark chat unread");
+  expect(formatThreadReadStateError(failure, tr, { unread: false, locale: "en-US" })).toBe("Failed to mark chat as read");
+  expect(formatThreadReadStateError({ data: { reason: "readStateConflict" } }, tr, { unread: true })).toBe("Conflict");
+  expect(formatThreadReadStateError({}, tr, "Legacy fallback")).toBe("Legacy fallback");
+});
+
 it("does not persist or acknowledge a temporary thread's attention state", async () => {
   const owner = { ...useAppStore.getState().conversations[0], ephemeral: true };
   useAppStore.setState({ conversations: [owner] });
@@ -67,5 +78,35 @@ it("does not persist or acknowledge a temporary thread's attention state", async
   expect(send).not.toHaveBeenCalled();
   applyThreadReadState("owner", { firstUnread: null, revision: "peer" });
   expect(useAppStore.getState().conversations[0]).toBe(owner);
+  expect(automaticReadHolds.has("owner")).toBe(false);
+});
+
+it("releases only the rejected unread action, including a transport error or an invalid revision", async () => {
+  send.mockResolvedValueOnce({ level: "error", data: {} }).mockRejectedValueOnce(new Error("offline"));
+  await setThreadReadState("owner", true, unread.revision);
+  expect(automaticReadHolds.has("owner")).toBe(false);
+  await expect(setThreadReadState("owner", true, unread.revision)).rejects.toThrow("offline");
+  expect(automaticReadHolds.has("owner")).toBe(false);
+  await expect(setThreadReadState("owner", true)).rejects.toThrow("unavailable");
+  expect(automaticReadHolds.has("owner")).toBe(false);
+});
+
+it("does not release a newer hold when an earlier unread action fails", async () => {
+  let finish!: (value: unknown) => void;
+  send.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const first = setThreadReadState("owner", true, unread.revision);
+  expect(automaticReadHolds.has("owner")).toBe(true);
+  applyThreadReadState("owner", { revision: "peer", firstUnread: { type: "threadStart" } });
+  finish({ level: "error" });
+  await first;
+  expect(automaticReadHolds.has("owner")).toBe(true);
+});
+
+it("keeps a confirmed hold until an explicit read succeeds", async () => {
+  automaticReadHolds.add("owner");
+  send.mockResolvedValueOnce({ level: "error" }).mockResolvedValueOnce({ level: "success" });
+  await setThreadReadState("owner", false, unread.revision);
+  expect(automaticReadHolds.has("owner")).toBe(true);
+  await setThreadReadState("owner", false, unread.revision);
   expect(automaticReadHolds.has("owner")).toBe(false);
 });

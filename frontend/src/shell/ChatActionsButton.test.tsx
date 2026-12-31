@@ -474,3 +474,13 @@ it("blocks stationary click on shifted archive item when dynamic item inserts ab
   expect(mocks.send).not.toHaveBeenCalled();
   expect(mocks.confirm).not.toHaveBeenCalled();
 });
+
+it("reports the title's failed unread request and releases automatic acknowledgement", async () => {
+  useAppStore.setState(state => ({ conversations: [{ ...state.conversations[0], readState: { revision: "owned", firstUnread: null } }] }));
+  mocks.send.mockResolvedValueOnce({ level: "error", message: "Thread read state unavailable" });
+  render(<ChatActionsButton title="Chat A" />);
+  fireEvent.click(screen.getByRole("button", { name: "Chat A" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "标记为未读" }));
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("无法将聊天标记为未读", "error"));
+  expect(automaticReadHolds.has("A")).toBe(false);
+});

@@ -2,13 +2,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { nativeLocalThreadUnread, startNativeThreadReadState } from "./native-thread-read-state";
-import { canUpdateThreadReadState, setThreadReadState } from "../chat/thread-read-state";
+import { automaticReadHolds, canUpdateThreadReadState, setThreadReadState } from "../chat/thread-read-state";
 import { canExecuteThreadAction, captureThreadActionOwner } from "../lib/thread-actions";
 import type { DesktopThreadReadStateEvent } from "../protocol/desktop-thread-read-state";
 const { api, send, callbacks, host } = vi.hoisted(() => ({ api: { read: vi.fn(), set: vi.fn(), onEvent: vi.fn() }, send: vi.fn(), callbacks: new Set<(event: DesktopThreadReadStateEvent) => void>(), host: { remote: false, enabled: false } }));
 vi.mock("./runtime", async importOriginal => ({ ...await importOriginal<object>(), desktop: () => host.enabled ? { threadReadState: api } : undefined, runtime: () => !host.enabled ? undefined : host.remote ? { remoteHost: { id: "owned-remote" } } : {} }));
 vi.mock("../protocol/ws-outbox", async importOriginal => ({ ...await importOriginal<object>(), sendClientCommandAwaitResult: send }));
 beforeEach(() => {
+  automaticReadHolds.clear();
   host.enabled = true; host.remote = false; callbacks.clear(); api.read.mockReset(); api.set.mockReset(); send.mockReset();
   api.onEvent.mockImplementation(callback => { callbacks.add(callback); return () => callbacks.delete(callback); });
   useAppStore.setState({ conversations: [{ id: "owned", title: "Owned", updatedAt: "same", hasUnreadTurn: true }], draft: "KEEP", conversationId: "reader", messages: [] });
@@ -69,4 +70,11 @@ it("ignores desktop read markers and menu requests for the active temporary chat
     expect(api.set).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   } finally { stop(); }
+});
+
+it("does not leave an automatic read hold behind if native storage is unavailable", async () => {
+  api.set.mockResolvedValueOnce({ status: "unavailable" });
+  expect((await setThreadReadState("owned", true)).level).toBe("error");
+  expect(automaticReadHolds.has("owned")).toBe(false);
+  expect(send).not.toHaveBeenCalled();
 });

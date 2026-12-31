@@ -1679,9 +1679,9 @@ const ConversationList = memo(function ConversationList({
   }, []);
   const setReadState = useCallback((id: string, hasUnreadTurn: boolean, expectedRevision?: string) => {
     void setThreadReadState(id, hasUnreadTurn, expectedRevision).then(result => {
-      if (!wsOutbox.commandResultSucceeded(result)) pushToast(formatThreadReadStateError(result, tr), "error");
-    }).catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
-  }, [tr]);
+      if (!wsOutbox.commandResultSucceeded(result)) pushToast(formatThreadReadStateError(result, tr, { unread: hasUnreadTurn, locale }), "error");
+    }).catch(() => pushToast(formatThreadReadStateError({}, tr, { unread: hasUnreadTurn, locale }), "error"));
+  }, [tr, locale]);
   const setProject = useCallback((id: string, projectId: string) => {
     const thread = useAppStore.getState().conversations.find(item => item.id === id);
     if (thread) void moveToProject([thread], projectId);
