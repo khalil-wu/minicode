@@ -967,21 +967,17 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     const skipNext = { current: false };
     const confirmed = await showConfirm({
       title: unsentDraft
-        ? (isEn ? "Discard side chat draft?" : "关闭并丢弃侧边聊天草稿？")
+        ? tr("关闭并丢弃侧边聊天草稿？")
         : hasActiveTurn
-          ? (isEn ? "Stop and close side chat?" : "停止并关闭侧边聊天？")
-          : (isEn ? "Close side chat?" : "关闭侧边聊天？"),
+          ? tr("停止并关闭侧边聊天？")
+          : formatMessage({ id: "localConversation.sideChat.closeConfirmation.title", defaultMessage: "Close side chat?" }),
       message: (
         <div>
           <p style={{ margin: 0 }}>
             {unsentDraft
-              ? (isEn
-                ? "Closing this tab permanently discards its unsent draft. Collapse the right sidebar to keep it."
-                : "关闭此侧边聊天标签页将永久丢弃未发送的草稿。如需暂时隐藏并保留，可收起右侧栏。")
+              ? tr("关闭此侧边聊天标签页将永久丢弃未发送的草稿。如需暂时隐藏并保留，可收起右侧栏。")
               : hasActiveTurn
-                ? (isEn
-                  ? "This side chat has an active response or pending action. Closing it interrupts the run and permanently deletes this side chat. Collapse the right sidebar to keep it."
-                  : "此侧边聊天仍有正在进行的回复或待处理确认。关闭标签页会立即中断并永久删除聊天记录；如需保留，可收起右侧栏。")
+                ? tr("此侧边聊天仍有正在进行的回复或待处理确认。关闭标签页会立即中断并永久删除聊天记录；如需保留，可收起右侧栏。")
                 : formatMessage({ id: "localConversation.sideChat.closeConfirmation.description", defaultMessage: "This side chat will be gone and can’t be recovered. Are you sure?" })}
           </p>
           {!hasActiveTurn && !unsentDraft && (
@@ -990,13 +986,13 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
                 type="checkbox"
                 onChange={(event) => { skipNext.current = event.target.checked; }}
               />
-              <span>{isEn ? "Don't ask again" : "不再询问"}</span>
+              <span>{formatMessage({ id: "localConversation.sideChat.closeConfirmation.dontAskAgain", defaultMessage: "Don’t ask again" })}</span>
             </label>
           )}
         </div>
       ),
-      confirmLabel: isEn ? "Close side chat" : "关闭侧边聊天",
-      cancelLabel: isEn ? "Cancel" : "取消",
+      confirmLabel: formatMessage({ id: "localConversation.sideChat.closeConfirmation.confirm", defaultMessage: "Close side chat" }),
+      cancelLabel: formatMessage({ id: "localConversation.sideChat.closeConfirmation.cancel", defaultMessage: "Cancel" }),
       danger: true,
       initialFocus: "cancel",
     });
@@ -1004,7 +1000,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       setSkipSideChatCloseConfirm(true);
     }
     return confirmed;
-  }, [isEn]);
+  }, [formatMessage, tr]);
   const closeOpenTabRef = useRef<(tab: StackTab, dispose?: boolean) => void>(() => {});
   const closeSideChatTab = useCallback(async (targetId?: string, options?: { fromBatch?: boolean }): Promise<boolean> => {
     setTabMenu(null);

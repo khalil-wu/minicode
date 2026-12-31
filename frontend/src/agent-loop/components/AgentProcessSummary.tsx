@@ -32,7 +32,6 @@ export function AgentProcessSummary({
 }: AgentProcessSummaryProps) {
   const { t, formatMessage, locale } = useI18n();
   const statusId = useId();
-  const isEn = locale === "en-US";
   const isZh = locale === "zh-CN";
   const running = status === "running";
   const liveStart = running && typeof startedAt === "number" && Number.isFinite(startedAt) ? startedAt : null;
@@ -44,7 +43,7 @@ export function AgentProcessSummary({
     locale,
     !running && status !== "partial" && status !== "interrupted" && status !== "paused" && status !== "unknown",
   );
-  const failedFallback = failureMessage?.trim() || (isEn ? "Failed" : "处理失败");
+  const failedFallback = failureMessage?.trim() || t("处理失败");
   const workedForText = durationLabel
     ? formatMessage({
         id: UNTH_MESSAGES.workedFor.id,
@@ -73,15 +72,15 @@ export function AgentProcessSummary({
           })
       : status === "interrupted"
         ? durationLabel
-          ? (isEn ? `Interrupted after ${durationLabel}` : `已中断（用时 ${durationLabel}）`)
-          : (isEn ? "Interrupted" : "处理已中断")
+          ? t("已中断（用时 {duration}）", { duration: durationLabel })
+          : t("处理已中断")
         : status === "partial"
           ? durationLabel
             ? t("处理未完成（用时 {duration}）", { duration: durationLabel })
             : t("处理未完成")
           : status === "paused"
             ? durationLabel
-              ? (isEn ? `Paused after ${durationLabel}` : `已暂停（用时 ${durationLabel}）`)
+              ? t("已暂停（用时 {duration}）", { duration: durationLabel })
               : formatMessage({
                   id: UNTH_MESSAGES.paused.id,
                   defaultMessage: isZh ? "已暂停" : UNTH_MESSAGES.paused.defaultMessage,

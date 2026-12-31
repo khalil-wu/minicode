@@ -371,7 +371,7 @@ const timelineGroupTitle = (group: TimelineGroup, t: Translate, locale: Locale):
     if (review) return guardianActionSummary(review, t);
     const patchFiles = operations.flatMap(cell => cell.kind === "activity" ? cell.guardianPatchFiles ?? [] : []);
     if (patchFiles.length && statuses.some(status => ["pending", "pending_approval"].includes(status))) return patchFiles.map(fileLabel).join(", ");
-    const actionLabel = locale === "en-US" ? t(action).toLowerCase() : t(action);
+    const actionLabel = locale.startsWith("en") ? t(action).toLowerCase() : t(action);
     if (statuses.includes("pending_approval")) return t("等待批准{action}", { action: actionLabel });
     if (statuses.includes("pending")) return t("准备{action}", { action: actionLabel });
     let completed: TranslationKey = index === 0 ? first : following;
@@ -384,7 +384,7 @@ const timelineGroupTitle = (group: TimelineGroup, t: Translate, locale: Locale):
       if (commands.size === 1) completed = "运行了一条命令";
     }
     const caption = t(completed);
-    return locale === "en-US" && index > 0 ? caption.toLowerCase() : caption;
+    return locale.startsWith("en") && index > 0 ? caption.toLowerCase() : caption;
   });
   const statusBoundary = group.cells.some((cell) => "status" in cell
     && ["pending", "pending_approval"].includes(cell.status));
@@ -490,7 +490,7 @@ const WorkGroup = memo(function WorkGroup({ group, renderCell, expandWorkGroups,
   && previous.group.cells.length === next.group.cells.length && previous.group.cells.every((cell, index) => cell === next.group.cells[index]));
 
 function CollapsibleThinkingCell({ cell, renderCell }: { cell: Extract<AgentLoopProcessCell, { kind: "thinking" }>; renderCell: RenderAgentCell }) {
-  const { formatMessage, locale } = useI18n();
+  const { t, formatMessage, locale } = useI18n();
   const isZh = locale === "zh-CN";
   const [expansionPreference, setExpanded, userToggled] = useTranscriptReadingPreference(`thinking:${cell.id}`, false);
   const expanded = useTranscriptSearch() || expansionPreference;
@@ -509,7 +509,7 @@ function CollapsibleThinkingCell({ cell, renderCell }: { cell: Extract<AgentLoop
     : (!cell.isStreaming && elapsedMs != null && elapsedMs > 0 ? "<1s" : "");
   const elapsedLabel = formattedElapsed
     ? (cell.isStreaming
-      ? (isZh ? `正在思考 · ${formattedElapsed}` : `Thinking · ${formattedElapsed}`)
+      ? t("正在思考 · {elapsed}", { elapsed: formattedElapsed })
       : formatMessage({
           id: REASONING_MESSAGES.thoughtWithElapsed.id,
           defaultMessage: isZh ? "已思考 {elapsed}" : REASONING_MESSAGES.thoughtWithElapsed.defaultMessage,
@@ -549,7 +549,7 @@ function CollapsibleThinkingCell({ cell, renderCell }: { cell: Extract<AgentLoop
 }
 
 function completionSuffixForStatus(status: CollaborationCellState["status"], count: number, t: Translate, locale: Locale): string {
-  if (locale === "en-US") {
+  if (!locale.startsWith("zh")) {
     if (status === "failed") return " finished with errors";
     if (status === "partial") return " made progress";
     if (status === "cancelled") return count === 1 ? " was interrupted" : " were interrupted";
@@ -635,8 +635,8 @@ const SubagentCompletionGroup = memo(function SubagentCompletionGroup({
   const status = cells[0]?.status ?? "success";
   const suffix = completionSuffixForStatus(status, items.length, t, locale);
   const namedCount = items.length > 3 ? 2 : items.length;
-  const joinPair = locale === "en-US" ? " and " : "和";
-  const joinComma = locale === "en-US" ? ", " : "、";
+  const joinPair = locale.startsWith("zh") ? "和" : " and ";
+  const joinComma = locale.startsWith("zh") ? "、" : ", ";
   // Codex subagentGroup.subject: {count, plural, =0 {Agent activity} one {# agent} other {# agents}}.
   const moreLabel = formatMessage(
     { id: "localConversation.subagentGroup.subject", defaultMessage: "{count, plural, =0 {Agent activity} one {# agent} other {# agents}}" },
@@ -646,7 +646,7 @@ const SubagentCompletionGroup = memo(function SubagentCompletionGroup({
     { id: "localConversation.subagentActivity.openSubagent", defaultMessage: "Open {displayName} subagent" },
     { displayName: name },
   );
-  const openSubagentTitle = (name: string) => (locale === "en-US" ? `View ${name} work log` : `查看 ${name} 的工作记录`);
+  const openSubagentTitle = (name: string) => t("查看 {name} 的工作记录", { name });
   const renderName = (item: typeof items[number], key: string) => item.canOpen ? (
     <span
       key={key}

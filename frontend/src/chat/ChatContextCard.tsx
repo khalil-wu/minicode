@@ -327,8 +327,7 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
   const activeSideChatId = useAppStore(state => state.activeSideChatId);
   const sideChatUnreadIds = useSideChatMetaStore(state => state.unreadIds);
   const [sideChatsExpanded, setSideChatsExpanded] = useState(true);
-  const isEn = locale === "en-US";
-  const currentConversationMeta = useMemo(
+    const currentConversationMeta = useMemo(
     () => (conversationId ? allConversations.find((conv) => conv.id === conversationId) ?? null : null),
     [allConversations, conversationId],
   );
@@ -393,7 +392,7 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
     if (!conversationId) return;
     const parsed = parsePullRequestInput(prInput);
     if (!parsed) {
-      setPrInputError(isEn ? "Enter a PR number (e.g. #123) or PR URL." : "请输入有效的 PR 编号（如 #123）或链接。");
+      setPrInputError(tr("请输入有效的 PR 编号（如 #123）或链接。"));
       return;
     }
     const matched = workspacePrCandidates.find((item) => item.number === parsed.number);
@@ -674,7 +673,7 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
             className="mc-chat-context-card-section"
             data-expanded={pullRequestsExpanded}
             data-testid="context-card-pull-requests"
-            aria-label={isEn ? "Pull Requests" : "拉取请求"}
+            aria-label={tr("拉取请求")}
           >
             <header className="mc-chat-context-section-header">
               <button
@@ -683,7 +682,7 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                 aria-expanded={pullRequestsExpanded}
                 onClick={() => setPullRequestsExpanded((value) => !value)}
               >
-                <span>{isEn ? "Pull Requests" : "拉取请求"}</span>
+                <span>{tr("拉取请求")}</span>
                 {linkedPullRequests.length > 0 && (
                   <span className="mc-chat-context-section-count">
                     <span aria-hidden="true">·</span>
@@ -700,15 +699,15 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                   onClick={() => setHideMergedPrs(!hideMergedPrs)}
                 >
                   {hideMergedPrs
-                    ? (isEn ? "Show merged" : "显示已合并")
-                    : (isEn ? "Hide merged" : "隐藏已合并")}
+                    ? tr("显示已合并")
+                    : tr("隐藏已合并")}
                 </button>
               )}
               <button
                 type="button"
                 className="mc-chat-context-source-add"
-                aria-label={isEn ? "Attach existing pull request" : "关联已有拉取请求"}
-                title={isEn ? "Attach existing pull request" : "关联已有拉取请求"}
+                aria-label={tr("关联已有拉取请求")}
+                title={tr("关联已有拉取请求")}
                 aria-expanded={prAttachOpen}
                 onClick={() => {
                   setPullRequestsExpanded(true);
@@ -731,8 +730,8 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                           type="text"
                           className="mc-chat-context-pr-input"
                           value={prInput}
-                          aria-label={isEn ? "Pull request number or URL" : "拉取请求编号或链接"}
-                          placeholder={isEn ? "PR #123 or URL…" : "输入 PR #123 或链接…"}
+                          aria-label={tr("拉取请求编号或链接")}
+                          placeholder={tr("输入 PR #123 或链接…")}
                           onChange={(event) => {
                             setPrInput(event.target.value);
                             if (prInputError) setPrInputError("");
@@ -752,7 +751,7 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                           className="mc-chat-context-pr-submit"
                           onClick={handleAttachPrInput}
                         >
-                          {isEn ? "Attach" : "关联"}
+                          {tr("关联")}
                         </button>
                       </div>
                       {prInputError && (
@@ -760,7 +759,7 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                       )}
                       {workspacePrsLoading ? (
                         <div className="mc-chat-context-pr-hint">
-                          {isEn ? "Loading workspace pull requests…" : "正在加载工作区拉取请求…"}
+                          {tr("正在加载工作区拉取请求…")}
                         </div>
                       ) : workspacePrCandidates.length > 0 ? (
                         <div className="mc-chat-context-pr-candidates">
@@ -791,18 +790,18 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                           ? GitPullRequestDraft
                           : GitPullRequest;
                     const stateLabel = pr.state === "MERGED"
-                      ? (isEn ? "Merged" : "已合并")
+                      ? tr("PR 已合并")
                       : pr.state === "CLOSED"
-                        ? (isEn ? "Closed" : "已关闭")
+                        ? tr("PR 已关闭")
                         : pr.isDraft
-                          ? (isEn ? "Draft" : "草稿")
-                          : (isEn ? "Open" : "开放");
+                          ? tr("PR 草稿")
+                          : tr("PR 开放");
                     return (
                       <div key={pr.number} className="mc-chat-context-pr-row" data-pr-state={pr.state.toLowerCase()}>
                         <button
                           type="button"
                           className="mc-chat-context-pr-link"
-                          aria-label={isEn ? `Open pull request #${pr.number}: ${pr.title}` : `打开拉取请求 #${pr.number}：${pr.title}`}
+                          aria-label={tr("打开拉取请求 #{number}：{title}", { number: pr.number, title: pr.title })}
                           title={pr.url || `#${pr.number} ${pr.title}`}
                           onClick={() => handleOpenPr(pr)}
                         >
@@ -815,8 +814,8 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                         <button
                           type="button"
                           className="mc-chat-context-pr-remove"
-                          aria-label={isEn ? `Remove pull request #${pr.number}` : `移除关联 PR #${pr.number}`}
-                          title={isEn ? "Remove pull request association" : "取消关联此拉取请求"}
+                          aria-label={tr("移除关联 PR #{number}", { number: pr.number })}
+                          title={tr("取消关联此拉取请求")}
                           onClick={() => handleDetachPr(pr)}
                         >
                           <X size={12} aria-hidden="true" />
@@ -827,28 +826,26 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                   {visiblePullRequests.length === 0 && !prAttachOpen && (
                     <div className="mc-chat-context-pr-hint">
                       {linkedPullRequests.length > 0 && hideMergedPrs
-                        ? (isEn ? `${mergedPullRequestCount} merged PR hidden` : `已隐藏 ${mergedPullRequestCount} 个已合并 PR`)
-                        : (isEn ? "No linked pull requests" : "暂无关联的拉取请求")}
+                        ? tr("已隐藏 {count} 个已合并 PR", { count: mergedPullRequestCount })
+                        : tr("暂无关联的拉取请求")}
                     </div>
                   )}
                   {lastDetachedPr && (
                     <div className="mc-chat-context-pr-undo" data-testid="context-card-pr-undo" role="status">
                       <span>
-                        {isEn
-                          ? `Removed PR #${lastDetachedPr.number}`
-                          : `已取消关联 PR #${lastDetachedPr.number}`}
+                        {tr("已取消关联 PR #{number}", { number: lastDetachedPr.number })}
                       </span>
                       <button
                         type="button"
                         className="mc-chat-context-pr-undo-btn"
                         onClick={handleUndoDetachPr}
                       >
-                        {isEn ? "Undo" : "撤销"}
+                        {tr("撤销")}
                       </button>
                       <button
                         type="button"
                         className="mc-chat-context-pr-remove"
-                        aria-label={isEn ? "Dismiss undo notice" : "关闭撤销提示"}
+                        aria-label={tr("关闭撤销提示")}
                         onClick={() => conversationId && clearLastDetachedConversationPr(conversationId)}
                       >
                         <X size={11} aria-hidden="true" />
