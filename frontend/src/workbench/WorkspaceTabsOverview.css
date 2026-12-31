@@ -196,6 +196,14 @@
   white-space: nowrap;
 }
 
+.mc-wtabs-card-subtitle {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .mc-wtabs-unsaved-dot {
   width: 7px;
   height: 7px;
