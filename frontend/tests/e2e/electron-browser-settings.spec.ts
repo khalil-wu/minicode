@@ -328,9 +328,21 @@ test("link destinations, local URLs, address display and the external shortcut p
   const search = sidebar.getByRole("searchbox");
   await search.fill("网页 URL 和链接打开位置");
   await sidebar.locator(".settings-search-result").filter({ hasText: "网页 URL 和链接打开位置" }).click();
-  await expect(child.getByRole("heading", { name: "Link open destinations" })).toBeFocused();
+  // 49173 CBcf.sA passes openLinks.id to T0yn.I in the breadcrumb.
+  const breadcrumb = page.getByRole("navigation", { name: "面包屑导航" });
+  const current = breadcrumb.locator('[aria-current="page"] #browser-default-link-target');
+  await expect(current).toBeFocused();
+  await expect(current).toHaveText("Link open destinations");
+  await expect(current).toHaveAttribute("data-settings-search-entry", "browser-default-link-target");
+  await expect(child.getByRole("heading", { name: "Link open destinations", level: 1 })).toBeVisible();
   await expect(web).toHaveText("MiniCode");
-  await page.getByRole("navigation", { name: "面包屑导航" }).getByRole("button", { name: "浏览器" }).click();
+  await web.click();
+  await page.keyboard.press("Escape");
+  await expect(web).toBeFocused();
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(current).toBeFocused();
+  await breadcrumb.getByRole("button", { name: "浏览器" }).click();
   await expect(local).toHaveText("默认浏览器");
   await search.fill("在默认浏览器中打开网页链接");
   await sidebar.locator(".settings-search-result").filter({ hasText: "在默认浏览器中打开网页链接" }).click();

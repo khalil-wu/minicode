@@ -972,7 +972,6 @@
   "settings.browserUse.extensions.description": "安装、移除和配置浏览器扩展程序",
   "settings.browserUse.extensions.label": "扩展程序管理器",
   "settings.browserUse.fullCdp.label": "启用完整 CDP 访问权限",
-  "settings.browserUse.linkDestinations.description": "选择网页链接、拉取请求和扩展链接的打开方式。",
   "settings.browserUse.localUrlOpenTarget.description": "本地开发站点默认打开位置",
   "settings.browserUse.localUrlOpenTarget.externalBrowser.label": "默认浏览器",
   "settings.browserUse.localUrlOpenTarget.label": "本地 URL 打开位置",

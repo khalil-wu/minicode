@@ -319,7 +319,8 @@ describe("Native Settings search destinations", () => {
     expect(translate("en-US", "录音已中断")).toBe("Recording interrupted");
 
     const openLinks = catalog.find(entry => entry.settingId === "browser-default-link-target")!;
-    expect(translateSettingsOptionDescription(openLinks, makeLanguage("zh-CN"))).toBe("选择网页链接、拉取请求和扩展链接的打开方式。");
+    expect(translateSettingsOptionTitle(openLinks, makeLanguage("zh-CN"))).toBe("网页 URL 和链接打开位置");
+    expect(translateSettingsOptionDescription(openLinks, makeLanguage("zh-CN"))).toBe("Choose where web links, pull requests, and extension links open.");
     expect(translateSettingsOptionDescription(openLinks, makeLanguage("en-US"))).toBe("Choose where web links, pull requests, and extension links open.");
 
     const enableMemory = catalog.find(entry => entry.settingId === PERSONALIZATION_SETTING_IDS.enable);

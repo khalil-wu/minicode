@@ -730,7 +730,10 @@ it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: localizes all 4 browser prefe
     await screen.findByRole("button", { name: "更改" });
 
     // 1. urlOpenTarget (zh-CN)
+    expect(screen.getByText("Choose where web links, pull requests, and extension links open.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^网页 URL 和链接打开位置/ }));
+    expect(screen.getByRole("heading", { name: "Link open destinations", level: 1 })).toBeTruthy();
+    expect(screen.getByText("Where web links open by default")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^Default/ }));
     fireEvent.click(screen.getByRole("menuitem", { name: "MiniCode" }));
     await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存网页链接的打开位置设置", "error"));

@@ -4519,6 +4519,36 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     await flushSettingsAct();
   });
 
+  it("focuses the link destinations breadcrumb on each search, keeping the heading and default row distinct", async () => {
+    const view = render(<SettingsCenter />);
+    const search = screen.getByRole("searchbox", { name: "搜索设置" });
+    fireEvent.change(search, { target: { value: "网页 URL 和链接打开位置" } });
+    const result = screen.getByRole("button", { name: "网页 URL 和链接打开位置，浏览器" });
+    fireEvent.click(result);
+    const heading = await screen.findByRole("heading", { name: "Link open destinations", level: 1 });
+    const anchor = view.container.querySelector<HTMLElement>('.settings-panel-toolbar [aria-current="page"] #browser-default-link-target')!;
+    expect(anchor).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(anchor));
+    expect(anchor.textContent).toBe(heading.textContent);
+    expect(anchor.getAttribute("data-settings-search-entry")).toBe(anchor.id);
+    expect(anchor.tabIndex).toBe(-1);
+    expect(view.container.querySelectorAll("#browser-default-link-target")).toHaveLength(1);
+    expect(anchor.classList.contains("settings-search-highlight")).toBe(false);
+    const webDefault = screen.getByRole("button", { name: /^Default/ });
+    webDefault.focus();
+    expect(document.activeElement).toBe(webDefault);
+    search.focus();
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(result.getAttribute("data-highlighted")).toBe("true");
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(document.activeElement).toBe(anchor));
+    act(() => publishSettingsDeepLink({ section: "browser", subpath: "link-destinations", hash: "browser-web-default" }));
+    await waitFor(() => expect(document.activeElement?.id).toBe("browser-web-default"));
+    expect(document.activeElement?.contains(webDefault)).toBe(true);
+    expect(desktopPreferences.update).not.toHaveBeenCalled();
+    await flushSettingsAct();
+  });
+
   it.each([
     { locale: "zh-CN", searchName: "搜索设置", query: "Alt+单击", label: "在默认浏览器中打开网页链接，键盘快捷键" },
     { locale: "en-US", searchName: "Search settings", query: "Ctrl+Shift+Click", label: "Open web link in default browser, Keyboard shortcuts" },
