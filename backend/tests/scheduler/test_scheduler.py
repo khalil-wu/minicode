@@ -98,6 +98,55 @@ def test_scheduler_list_tasks_includes_computed_next_run(monkeypatch, tmp_path) 
     assert rows[0]["next_run_at"] is None
 
 
+def test_scheduler_update_time_tracks_edits_across_restarts_and_legacy_loads(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "scheduled_tasks.json"
+    monkeypatch.setattr(scheduler_module, "SCHEDULE_FILE", path)
+    scheduler = TaskScheduler()
+    task = scheduler.add_task("Original", "Check build", "0 9 * * 1-5")
+    assert scheduler.list_tasks()[0]["updated_at"] == task.created_at
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["tasks"][0]["updated_at"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    scheduler = TaskScheduler()
+    assert scheduler.list_tasks()[0]["updated_at"] == task.created_at
+
+    class Clock(datetime):
+        current = datetime.fromisoformat(task.created_at) + timedelta(minutes=1)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz)
+
+    monkeypatch.setattr(scheduler_module, "datetime", Clock)
+    changes = dict(name="Renamed", prompt=task.prompt, schedule=task.schedule, timezone=task.timezone,
+                   isolation=task.isolation, conversation_id="", permission_mode=task.permission_mode)
+    assert scheduler.update_task(task.id, **changes)
+    edited = Clock.current.isoformat()
+    assert TaskScheduler().list_tasks()[0]["updated_at"] == edited
+    Clock.current += timedelta(minutes=1)
+    assert scheduler.update_task(task.id, **changes)
+    assert scheduler.toggle_task(task.id, True)
+    assert scheduler.list_tasks()[0]["updated_at"] == edited
+    assert scheduler.toggle_task(task.id, False)
+    paused = Clock.current.isoformat()
+    assert TaskScheduler().list_tasks()[0]["updated_at"] == paused
+    Clock.current += timedelta(minutes=1)
+    with pytest.raises(ValueError):
+        scheduler.update_task(task.id, **{**changes, "timezone": "Bad/Zone"})
+    assert scheduler.list_tasks()[0]["updated_at"] == paused
+    with monkeypatch.context() as broken:
+        def fail(*args, **kwargs):
+            raise OSError("disk full")
+        broken.setattr(scheduler, "_write_state_file", fail)
+        with pytest.raises(OSError):
+            scheduler.toggle_task(task.id, True)
+    assert scheduler.list_tasks()[0]["updated_at"] == paused
+    assert scheduler.toggle_task(task.id, True)
+    restored = TaskScheduler().list_tasks()[0]
+    assert restored["created_at"] == task.created_at
+    assert restored["updated_at"] == Clock.current.isoformat()
+
+
 def test_scheduler_list_keeps_task_with_unusable_persisted_timezone_visible(
     monkeypatch,
     tmp_path,

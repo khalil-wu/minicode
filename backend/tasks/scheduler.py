@@ -107,6 +107,14 @@ class ScheduledTask:
     last_error: str | None = None
     # A consumed one-shot also has deleted_at, but still owns a retry.
     deleted_by_archive: bool = False
+    # Desktop 49173, scheduled table updated_at_desc. Runtime bookkeeping
+    # (next run, status and failures) must not reorder user edits.
+    updated_at: str = ""
+
+    def __post_init__(self) -> None:
+        # Old stores have no update timestamp. Loading must not count as an edit.
+        if not self.updated_at:
+            self.updated_at = self.created_at
 
     def to_dict(self) -> dict[str, Any]:
         values = asdict(self)
@@ -877,8 +885,11 @@ class TaskScheduler:
         for key, value in (("execution_workspace_root", execution_workspace_root), ("projectless_base", projectless_base), ("provider", provider), ("model", model), ("reasoning_effort", reasoning_effort)):
             if value is not ...:
                 updates[key] = value
+        now = datetime.now(UTC)
         candidate = replace(task, **updates)
-        next_run = _next_task_run_after(candidate, datetime.now(UTC)) if candidate.enabled else None
+        if candidate != task:
+            candidate.updated_at = now.isoformat()
+        next_run = _next_task_run_after(candidate, now) if candidate.enabled else None
         candidate.next_run_at = next_run.isoformat() if next_run else None
 
         def publish() -> None:
@@ -939,9 +950,12 @@ class TaskScheduler:
             raise ValueError(
                 f"Task '{task.id}' has unknown timezone '{task.timezone}'; fix the timezone before enabling."
             )
+        now = datetime.now(UTC)
         candidate = replace(task, enabled=enabled, next_run_at=None)
+        if task.enabled != enabled:
+            candidate.updated_at = now.isoformat()
         if enabled:
-            next_run = _next_task_run_after(candidate, datetime.now(UTC))
+            next_run = _next_task_run_after(candidate, now)
             candidate.next_run_at = next_run.isoformat() if next_run else None
 
         def publish() -> None:
@@ -1134,6 +1148,8 @@ class TaskScheduler:
         }
         for task_id in task_ids:
             task = self._tasks[task_id]
+            if task.enabled:
+                task.updated_at = datetime.now(UTC).isoformat()
             task.enabled = False
             task.next_run_at = None
         if task_ids:

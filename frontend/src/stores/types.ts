@@ -858,6 +858,7 @@ export interface ScheduledTaskEntry {
   next_run_at?: string | null;
   schedule_exhausted?: boolean;
   created_at?: string;
+  updated_at?: string;
   workspace_root?: string;
   last_run_id?: string | null;
   last_run_status?: "pending" | "running" | "completed" | "partial" | "failed" | "cancelled" | string | null;
