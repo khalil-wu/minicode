@@ -2069,6 +2069,12 @@ export interface MiniCodeDesktop {
     onStatus(callback: (payload: UpdateStatus) => void): (() => void) | void;
   };
   pickDirectory(): Promise<string | null>;
+  projectSources?: {
+    pick(): Promise<string[]>;
+    dropped(files: File[]): Promise<string[]>;
+    confirm(folders: string[]): Promise<boolean>;
+    clear(): Promise<void>;
+  };
   pickWorkspaceDirectory(selection?: VSCodeFolderSelection & { workspaceRoot: string }): Promise<string | null>;
   workspaceDirectoryEntries(directoryPath: string | null, directoriesOnly: boolean): Promise<RemoteDirectoryEntries>;
   trustWorkspace(path: string, options?: { consent?: boolean }): Promise<string | null>;
@@ -2601,6 +2607,16 @@ export const remoteDirectoryEntries = async (directoryPath: string | null, direc
     : left.name.startsWith(".") !== right.name.startsWith(".") ? (left.name.startsWith(".") ? 1 : -1)
     : left.name.localeCompare(right.name));
   return result;
+};
+
+export const pickProjectSourceFolders = async (): Promise<string[]> =>
+  (await desktop()?.projectSources?.pick()) ?? [];
+
+export const droppedProjectSourceFolders = async (files: File[]): Promise<string[]> =>
+  (await desktop()?.projectSources?.dropped(files)) ?? [];
+
+export const clearProjectSourceFolders = (): void => {
+  void desktop()?.projectSources?.clear().catch(() => undefined);
 };
 
 export const pickWorkspaceDirectory = async (): Promise<string | null> => {

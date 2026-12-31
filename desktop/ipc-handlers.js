@@ -41,6 +41,7 @@ const {
   isWithinTrustedWorkspace,
   isReadablePath,
   rememberTrustedWorkspaceRoot,
+  rememberTrustedWorkspaceRoots,
   restoreTrustedWorkspaceRoot,
 } = require("./security");
 
@@ -545,7 +546,7 @@ function registerIpcHandlers() {
       if (["minicode:embeddedBrowser:create", "minicode:embeddedBrowser:navigate"].includes(channel)) {
         return remote.mapUrl(record, args[0].url).then((url) => handler(event, { ...args[0], url }));
       }
-      if (["minicode:pickDirectory", "minicode:workspace:pickDirectory"].includes(channel)) {
+      if (channel.startsWith("minicode:projectSources:") || ["minicode:pickDirectory", "minicode:workspace:pickDirectory"].includes(channel)) {
         throw new Error("Choose a directory on the connected host in the remote folder selector");
       }
     }
@@ -2021,6 +2022,46 @@ function registerIpcHandlers() {
     promptedCodeRequests.add(request);
     return () => current() === request && host.getState(owner).presentationId === presentation;
   }
+
+  // Desktop 49173 #iV / eOH. Picking is separate from consent, and does
+  // not change the last single-folder choice used by Code and onboarding.
+  const pendingSources = new WeakMap();
+  const projectSources = (method, handler) => {
+    const channel = "minicode:projectSources:" + method;
+    ipcMain.handle(channel, withMainSender(channel, handler));
+  };
+  const selectSources = async (event, dropped) => {
+    const frame = event.senderFrame;
+    const owner = getWin(event);
+    const pending = pendingSources.get(frame) || new Set();
+    pendingSources.set(frame, pending);
+    const selection = dropped ?? await dialog.showOpenDialog(owner, {
+      properties: ["openDirectory", "createDirectory", "multiSelections"],
+    });
+    if (selection.canceled || owner.isDestroyed() || owner.webContents.mainFrame !== frame
+        || pendingSources.get(frame) !== pending || getWindowRecord(owner)?.remoteHostId) return [];
+    const selected = new Set();
+    for (const candidate of selection.filePaths) {
+      if (typeof candidate !== "string" || !path.isAbsolute(candidate)) continue;
+      try {
+        const folder = fs.realpathSync.native(candidate);
+        if (!isSafeWorkspacePath(folder) || !fs.statSync(folder).isDirectory()) continue;
+        selected.add(folder);
+        pending.add(folder);
+      } catch { /* Folder was removed before selection completed. */ }
+    }
+    return [...selected];
+  };
+  projectSources("pick", event => selectSources(event));
+  projectSources("dropped", (event, files) => Array.isArray(files) ? selectSources(event, { filePaths: files }) : []);
+  projectSources("clear", event => { pendingSources.delete(event.senderFrame); });
+  projectSources("confirm", (event, folders) => {
+    const pending = pendingSources.get(event.senderFrame);
+    if (!pending || !Array.isArray(folders) || !folders.length || folders.some(folder => !pending.has(folder))) return false;
+    if (rememberTrustedWorkspaceRoots(folders, true).length !== folders.length) return false;
+    for (const folder of folders) pending.delete(folder);
+    return true;
+  });
 
   ipcMain.handle("minicode:workspace:pickDirectory", withMainSender("minicode:workspace:pickDirectory", async (event, selection) => {
     const owner = getWin(event);

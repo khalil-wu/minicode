@@ -658,6 +658,12 @@ const runtimeConfig = {
       },
     },
     pickDirectory: () => ipcRenderer.invoke("minicode:pickDirectory"),
+    projectSources: {
+      pick: () => ipcRenderer.invoke("minicode:projectSources:pick"),
+      dropped: files => ipcRenderer.invoke("minicode:projectSources:dropped", files.map(safeGetPathForFile).filter(Boolean)),
+      confirm: folders => ipcRenderer.invoke("minicode:projectSources:confirm", folders),
+      clear: () => ipcRenderer.invoke("minicode:projectSources:clear"),
+    },
     pickWorkspaceDirectory: selection => selection === undefined ? ipcRenderer.invoke("minicode:workspace:pickDirectory")
       : ipcRenderer.invoke("minicode:workspace:pickDirectory", selection),
     workspaceDirectoryEntries: (directoryPath, directoriesOnly) => ipcRenderer.invoke("minicode:workspace:directoryEntries", directoryPath, directoriesOnly),

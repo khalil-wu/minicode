@@ -58,7 +58,8 @@ function fixture(t) {
   const invoke = (action, payload, sender = event) => handlers.get(`minicode:vscodeWorkbench:${action}`)(sender, payload);
   const pick = (options, sender = event) => handlers.get("minicode:workspace:pickDirectory")(sender, options);
   const trust = (target, options) => handlers.get("minicode:workspace:trust")(event, target, options);
-  return { root, workspace, outside, win, event, record, nativeState, menuState, calls, invoke, host, dialog, pick, trust };
+  const sources = (method, value, sender = event) => handlers.get("minicode:projectSources:" + method)(sender, value);
+  return { root, workspace, outside, win, event, record, nativeState, menuState, calls, invoke, host, dialog, pick, trust, sources };
 }
 
 function folderPickerFixture(t) {
@@ -479,4 +480,41 @@ test("a cold source-workbench open restores only its existing approved workspace
   finish([]);
   const result = await state;
   assert.equal(result.status, "starting");assert.equal(result.serverPid, 43);
+});
+
+test("Project source picker grants only an explicitly confirmed group from this window", async t => {
+  const f = folderPickerFixture(t);
+  const second = path.join(f.root, "second");
+  fs.mkdirSync(second);
+  const picked = f.sources("pick");
+  assert.deepEqual([...f.opened[0].config.properties], ["openDirectory", "createDirectory", "multiSelections"]);
+  f.close(f.outside, f.outside, second, path.join(f.root, "trusted-workspaces.json"));
+  assert.deepEqual([...await picked], [f.outside, second]);
+  assert.deepEqual(f.roots(), [f.workspace]);
+  assert.equal(await f.trust(second, { consent: true }), "");
+  assert.throws(() => f.sources("confirm", [second], { ...f.event, senderFrame: {} }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  assert.equal(f.sources("confirm", [f.outside, f.root]), false);
+  fs.rmdirSync(second);
+  assert.equal(f.sources("confirm", [f.outside, second]), false);
+  assert.deepEqual(f.roots(), [f.workspace]);
+  fs.mkdirSync(second);
+  assert.equal(f.sources("confirm", [f.outside, second]), true);
+  assert.deepEqual(f.roots(), [f.outside, second, f.workspace].sort());
+  assert.equal(f.sources("confirm", [f.outside]), false);
+});
+
+test("Cancelled and stale selectors cannot grant trust to picked or dropped sources", async t => {
+  const f = folderPickerFixture(t);
+  const cancelled = f.sources("pick");
+  f.close();
+  assert.deepEqual([...await cancelled], []);
+  assert.deepEqual([...await f.sources("dropped", [f.outside, "", "relative"])], [f.outside]);
+  const late = f.sources("pick");
+  f.sources("clear");
+  f.close(f.outside);
+  assert.deepEqual([...await late], []);
+  assert.equal(f.sources("confirm", [f.outside]), false);
+  f.record.remoteHostId = "remote";
+  assert.throws(() => f.sources("pick"), /connected host/);
+  assert.deepEqual(f.roots(), [f.workspace]);
 });

@@ -169,7 +169,7 @@ function persistApprovedWorkspaceRoots(roots) {
   );
 }
 
-function rememberTrustedWorkspaceRoot(targetPath) {
+function validatedWorkspaceRoot(targetPath) {
   if (typeof targetPath !== "string" || !targetPath.trim()) {
     return "";
   }
@@ -183,16 +183,27 @@ function rememberTrustedWorkspaceRoot(targetPath) {
   } catch {
     return "";
   }
-  // The backend can mint a standalone task directory between native picker
-  // uses. Read its committed ledger before adding another native selection.
-  // Saving only this process's cache would discard those real task roots.
-  approvedWorkspaceRoots = new Set([...readApprovedWorkspaceRoots(), ...approvedWorkspaceRoots]);
-  if (!Array.from(approvedWorkspaceRoots).some((root) => isSamePath(root, resolved))) {
-    persistApprovedWorkspaceRoots([...approvedWorkspaceRoots, resolved]);
-    approvedWorkspaceRoots.add(resolved);
-  }
-  trustedWorkspaceRoots.add(resolved);
   return resolved;
+}
+
+function rememberTrustedWorkspaceRoots(paths, requireCanonical = false) {
+  const resolved = paths.map(validatedWorkspaceRoot);
+  if (resolved.some((root, index) => !root || (requireCanonical && !isSamePath(root, paths[index])))) return [];
+  // Validate the whole selection before one atomic ledger write. The backend
+  // can also mint task directories between native picker uses.
+  const roots = new Set([...readApprovedWorkspaceRoots(), ...approvedWorkspaceRoots]);
+  const initialSize = roots.size;
+  for (const folder of resolved) {
+    if (![...roots].some(root => isSamePath(root, folder))) roots.add(folder);
+  }
+  if (roots.size !== initialSize) persistApprovedWorkspaceRoots(roots);
+  approvedWorkspaceRoots = roots;
+  for (const folder of resolved) trustedWorkspaceRoots.add(folder);
+  return resolved;
+}
+
+function rememberTrustedWorkspaceRoot(targetPath) {
+  return rememberTrustedWorkspaceRoots([targetPath])[0] || "";
 }
 
 function isTrustedWorkspaceRootPath(targetPath) {
@@ -445,6 +456,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:artifactSession:applyOps", "minicode:artifactSession:export", "minicode:artifactSession:markSaved", "minicode:artifactSession:retrySync",
   "minicode:artifactSession:close", "minicode:artifactSession:openSlideshow", "minicode:artifactSession:syncSlideshow", "minicode:artifactSession:closeSlideshow",
   "minicode:appTools:response", "minicode:appTools:getStatus",
+  "minicode:projectSources:pick", "minicode:projectSources:dropped", "minicode:projectSources:confirm", "minicode:projectSources:clear",
   "minicode:workspace:pickDirectory", "minicode:workspace:trust", "minicode:workspace:directoryEntries", "minicode:attachments:importRemoteFile", "minicode:attachments:pickFiles", "minicode:attachments:countFolderFiles",
 ]);
 
@@ -579,6 +591,7 @@ module.exports = {
   isSafeWorkspacePath,
   canonicalizePath,
   rememberTrustedWorkspaceRoot,
+  rememberTrustedWorkspaceRoots,
   restoreTrustedWorkspaceRoot,
   isTrustedWorkspaceRootPath,
   isWithinTrustedWorkspace,
