@@ -283,6 +283,16 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
   ));
   const localDesktop = isDesktop() && !window.__MINICODE_RUNTIME__?.remoteHost;
   const localCoworkHome = appMode === "cowork" && conversationId === null && localDesktop && !worktree;
+  useEffect(() => {
+    if (!visible || variant !== "composer") return;
+    const openEnvironment = () => {
+      if (localDesktop && localCoworkHome && !workspaceRoot) { setOpen(false); setTargetOpen(false); setLocationOpen(true); }
+      else if (localDesktop && workspaceRoot) { setOpen(false); setLocationOpen(false); setTargetOpen(true); }
+      else { setLocationOpen(false); setTargetOpen(false); setOpen(true); }
+    };
+    window.addEventListener("composer:open-environment-picker", openEnvironment);
+    return () => window.removeEventListener("composer:open-environment-picker", openEnvironment);
+  }, [variant, visible, localDesktop, localCoworkHome, workspaceRoot]);
   const clearAvailable = Boolean(workspaceRoot) && !open && !clearSuppressed;
   const menuOrigin = align === "center"
     ? (menuPosition?.side === "top" ? "bottom center" : "top center")

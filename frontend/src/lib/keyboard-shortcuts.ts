@@ -30,7 +30,7 @@ export const SHORTCUT_DEFINITIONS = [
   ...numberCommands,
   { id: "newProjectlessTask", group: "thread", label: "新建独立聊天", description: "在项目外开始新聊天", action: "New standalone chat", defaultBinding: "Mod+Alt+O" },
   { id: "copyLastCodeBlock", group: "thread", label: "复制最后一个代码块", description: "复制当前聊天中助手提供的最后一个代码块", action: "Copy last code block", defaultBinding: "Mod+Shift+Semicolon" },
-  { id: "copyConversationPath", group: "thread", label: "复制对话路径", description: "复制当前对话的完整路径标识。", action: "Copy conversation path", defaultBinding: "Mod+Alt+Shift+C" },
+  { id: "copyConversationPath", group: "thread", label: "复制对话路径", description: "复制当前对话的完整路径标识。", action: "Copy conversation path", defaultBinding: "" },
   { id: "deleteChat", group: "thread", label: "删除聊天", description: "确认是否要删除当前聊天", action: "Delete chat", defaultBinding: "" },
   { id: "markThreadUnread", group: "thread", label: "标记为未读", description: "将当前聊天标记为未读", action: "Mark as unread", defaultBinding: "Mod+Shift+U" },
   { id: "openThreadInNewWindow", group: "thread", label: "在新窗口中打开", description: "在新窗口中打开当前聊天", action: "Open in new window", defaultBinding: "" },
@@ -44,8 +44,8 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "processDetail", label: "切换过程详情", description: "依次切换普通、详细与摘要显示。", action: "Cycle process detail", defaultBinding: "", codeOnly: true },
   { id: "globalSearch", nativeId: "searchFiles", label: "全局搜索", description: "在当前工作区快速查找并打开文件。", action: "Global search", defaultBinding: "Mod+P" },
   { id: "workspaceSearch", label: "搜索项目内容", description: "搜索当前工作区中的文本内容。", action: "Search project text", defaultBinding: "Mod+Shift+F", codeOnly: true },
-  { id: "toggleDiff", label: "切换差异面板", description: "打开或收起代码变更审阅。", action: "Toggle diff panel", defaultBinding: "Ctrl+Shift+G", codeOnly: true },
-  { id: "openReviewTab", group: "panels", label: "打开审阅标签", description: "在任意工作模式下打开工作区变更审阅标签。", action: "Open review tab", defaultBinding: "" },
+  { id: "toggleDiff", label: "切换差异面板", description: "打开或收起代码变更审阅。", action: "Toggle diff panel", defaultBinding: "", codeOnly: true },
+  { id: "openReviewTab", group: "panels", label: "打开审阅标签", description: "在任意工作模式下打开工作区变更审阅标签。", action: "Open review tab", defaultBinding: "Ctrl+Shift+G" },
   { id: "toggleReviewTab", group: "panels", label: "切换审阅标签", description: "在任意工作模式下显示或隐藏工作区变更审阅标签。", action: "Toggle review tab", defaultBinding: "" },
   { id: "toggleWorkspaceTabs", group: "navigation", label: "工作区标签总览", description: "打开或关闭工作区 6 类标签页缩略图总览。", action: "Toggle workspace tabs overview", defaultBinding: "" },
   { id: "stepWorkspaceLayout", group: "panels", label: "循环切换工作区布局", description: "在全屏视图、分屏视图、隐藏标签页与侧边标签页之间循环切换。", action: "Cycle workspace layout", defaultBinding: "Mod+Shift+B" },
@@ -85,7 +85,7 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "composerCaptureAppshot", group: "thread", nativeId: "composer.captureAppshot", label: "捕获应用快照", description: "截取前台应用窗口快照到当前输入框。", action: "Capture appshot", defaultBinding: "" },
   { id: "composerAddPhotos", group: "thread", nativeId: "composer.addPhotos", label: "添加照片", description: "从本地选择图片附入当前输入框。", action: "Add photos", defaultBinding: "" },
   { id: "composerAddFiles", group: "thread", nativeId: "composer.addFiles", label: "添加文件附件", description: "打开文件选择器将附件添加到当前输入框。", action: "Add files", defaultBinding: "Mod+U" },
-  { id: "composerToggleDictation", group: "thread", nativeId: "composer.toggleDictation", label: "开关语音听写", description: "开始或停止输入框语音听写。", action: "Toggle dictation", defaultBinding: "Ctrl+Shift+D" },
+  { id: "composerToggleDictation", group: "thread", nativeId: "composer.toggleDictation", label: "开关语音听写", description: "开始或停止输入框语音听写。", action: "Toggle dictation", defaultBinding: "Mod+Shift+D" },
   { id: "composerStartVoiceMode", group: "thread", nativeId: "composer.startVoiceMode", label: "启动语音模式", description: "启动语音交互/录制模式。", action: "Start voice mode", defaultBinding: "Ctrl+Shift+V" },
   { id: "toggleTraceRecording", group: "app", label: "切换诊断追踪录制", description: "开始或停止性能与诊断追踪录制。", action: "Toggle trace recording", defaultBinding: "" },
   { id: "toggleDebugModal", group: "app", label: "切换调试面板", description: "打开或关闭开发者调试与 GPU 撕裂隔离浮层。", action: "Toggle debug panel", defaultBinding: "Ctrl+D" },
@@ -104,8 +104,10 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "increaseReasoningEffort", group: "thread", label: "提高推理强度", description: "将当前模型推理强度提高一档。", action: "Increase reasoning effort", defaultBinding: "" },
   { id: "decreaseReasoningEffort", group: "thread", label: "降低推理强度", description: "将当前模型推理强度降低一档。", action: "Decrease reasoning effort", defaultBinding: "" },
   { id: "cycleReasoningEffort", group: "thread", label: "轮换推理强度", description: "循环切换当前模型的推理强度档位。", action: "Cycle reasoning effort", defaultBinding: "" },
-  { id: "openRecentModels", group: "thread", label: "打开模型列表", description: "打开当前对话的模型选择列表。", action: "Open recent models", defaultBinding: "" },
-  { id: "openProjectPicker", group: "thread", label: "打开项目选择器", description: "在输入框中打开项目范围选择器。", action: "Open project picker", defaultBinding: "" },
+  { id: "openModelPicker", group: "thread", label: "打开模型选择器", description: "打开当前对话的模型选择器。", action: "Open model picker", defaultBinding: "Ctrl+Shift+M" },
+  { id: "openRecentModels", group: "thread", label: "打开模型列表", description: "打开当前对话的模型选择列表。", action: "Open recent models", defaultBinding: "Alt+M" },
+  { id: "openEnvironmentPicker", group: "thread", label: "打开环境选择器", description: "打开输入框的位置与环境选择器。", action: "Open environment picker", defaultBinding: "Mod+Alt+Shift+E" },
+  { id: "openProjectPicker", group: "thread", label: "打开项目选择器", description: "在输入框中打开项目范围选择器。", action: "Open project picker", defaultBinding: "Mod+Alt+Shift+O" },
   { id: "toggleWorktreeMode", group: "thread", label: "切换隔离工作树", description: "在本地工作区与隔离工作树之间切换当前聊天。", action: "Toggle worktree mode", defaultBinding: "" },
   { id: "openGeneralSettings", label: "打开常规设置", description: "直接进入设置的常规页面。", action: "Open general settings", defaultBinding: "", codeOnly: true },
   { id: "terminal", group: "panels", nativeId: "toggleTerminal", label: "打开终端", description: "打开终端", action: "Open terminal", defaultBinding: "Ctrl+Backquote" },
@@ -164,7 +166,9 @@ const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string
   increaseReasoningEffort: "Increase reasoning effort by one step.",
   decreaseReasoningEffort: "Decrease reasoning effort by one step.",
   cycleReasoningEffort: "Cycle through available reasoning effort levels.",
+  openModelPicker: "Open the model picker for the active conversation.",
   openRecentModels: "Open the model picker list for the active conversation.",
+  openEnvironmentPicker: "Open the location and environment picker in the composer.",
   openProjectPicker: "Open the project scope picker in the composer.",
   toggleWorktreeMode: "Switch the current chat between local workspace and isolated worktree.",
   temporaryChat: "Start a new temporary chat that is not persisted to history.",
@@ -254,7 +258,7 @@ export const translateShortcutDescription = (
 const SECONDARY_SHORTCUTS: Partial<Record<ShortcutActionId, string[]>> = {
   newConversation: ["Mod+Shift+O"], leftSidebar: ["Mod+B"], closeTab: ["Mod+F4"],
   previousConversation: ["Mod+Alt+ArrowLeft"], nextConversation: ["Mod+Alt+ArrowRight"],
-  zoomIn: ["Mod+Equal"],
+  zoomIn: ["Mod+Equal"], commandPalette: ["Mod+Shift+P"],
 };
 const isMacNavigatorPlatform = () => typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
 const defaultFindPreviousBinding = () => isMacNavigatorPlatform() ? "Mod+Shift+G" : "Shift+F3";
@@ -270,6 +274,16 @@ export const getDefaultShortcutBindings = (): ShortcutBindings => Object.fromEnt
       : definition.id === "editorNavigateBack" && isMacNavigatorPlatform() ? ["Ctrl+Minus"]
       : definition.id === "browserBack" ? [defaultBrowserBackBinding()]
       : definition.id === "browserForward" ? [defaultBrowserForwardBinding()]
+      // Codex 49173 (270627.66703f211d.js) platform defaults.
+      : definition.id === "copyWorkingDirectory"
+        ? isMacNavigatorPlatform() ? ["Mod+Shift+C", "Mod+Alt+Shift+C"] : ["Mod+Shift+C"]
+      : definition.id === "composerToggleDictation"
+        ? isMacNavigatorPlatform() ? ["Mod+Shift+D", "Ctrl+Shift+D"] : ["Mod+Shift+D"]
+      : definition.id === "openRecentModels" ? [isMacNavigatorPlatform() ? "Ctrl+Mod+M" : "Alt+M"]
+      // Codex electron only binds toggleChatFocus on macOS; elsewhere Command/Cmd+Slash owns shortcut help.
+      : definition.id === "toggleChatFocus" ? (isMacNavigatorPlatform() ? ["Ctrl+Slash"] : [])
+      : definition.id === "focusMainChat" ? (isMacNavigatorPlatform() ? [] : ["Alt+L"])
+      : definition.id === "fullScreen" ? [isMacNavigatorPlatform() ? "Ctrl+Mod+F" : "F11"]
       // Codex 49173, 182679.3d3ec8027c.js (cbxg). Tab uses physical Control
       // even on macOS, where only the bracket keys use Command.
       : definition.id === "previousTab" ? [definition.defaultBinding, ...(isMacNavigatorPlatform() ? [] : ["Ctrl+PageUp"]), "Ctrl+Shift+Tab"]

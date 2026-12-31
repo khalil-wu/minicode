@@ -380,6 +380,47 @@ describe("useDesktopEvents open actions", () => {
     expect(useAppStore.getState().dockCollapsed).toBe(true);
   });
 
+  it("routes native Full View and Cycle Layout menu events through the workspace layout actions", async () => {
+    render(<Harness />);
+    fireEvent(window, new Event("toggle-full-view"));
+    await waitFor(() => expect(useAppStore.getState()).toMatchObject({
+      rightPanelOpen: true, rightPanelExpanded: true, draft: "Current unsent 中文",
+    }));
+    fireEvent(window, new Event("toggle-full-view"));
+    await waitFor(() => expect(useAppStore.getState()).toMatchObject({
+      rightPanelOpen: true, rightPanelExpanded: false, draft: "Current unsent 中文",
+    }));
+    fireEvent(window, new Event("cycle-layout"));
+    await waitFor(() => expect(useAppStore.getState()).toMatchObject({
+      rightPanelOpen: true, rightPanelExpanded: true, draft: "Current unsent 中文",
+    }));
+    fireEvent(window, new Event("cycle-layout"));
+    await waitFor(() => expect(useAppStore.getState()).toMatchObject({
+      rightPanelOpen: false, rightPanelExpanded: false,
+    }));
+    fireEvent(window, new Event("cycle-layout"));
+    await waitFor(() => expect(useAppStore.getState()).toMatchObject({
+      rightPanelOpen: true, rightPanelExpanded: false,
+    }));
+    fireEvent(window, new Event("cycle-layout"));
+    await waitFor(() => expect(useAppStore.getState()).toMatchObject({
+      rightPanelOpen: true, rightPanelExpanded: true,
+    }));
+    fireEvent(window, new Event("cycle-layout"));
+    await waitFor(() => expect(useAppStore.getState()).toMatchObject({
+      rightPanelOpen: false, rightPanelExpanded: false,
+    }));
+  });
+
+  it("ignores native Full View and Cycle Layout events while a modal is blocking", async () => {
+    render(<Harness />);
+    act(() => useAppStore.setState({ settingsOpen: true }));
+    fireEvent(window, new Event("toggle-full-view"));
+    fireEvent(window, new Event("cycle-layout"));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: false, rightPanelExpanded: false });
+  });
+
   it("publishes actual browser new-tab and deferred address-focus requests for the same owner", () => {
     render(<Harness />);
     fireEvent(window, new Event("open-browser-tab"));

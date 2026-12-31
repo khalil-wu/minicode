@@ -145,7 +145,10 @@ it("resets an explicitly disabled Send on the same preset through the saved keym
   fireEvent.click(screen.getByRole("menuitem", { name: "Enter" }));
   await waitFor(() => expect(sendTrigger().textContent).toBe("Enter"));
   expect(native.set).not.toHaveBeenCalled();
-  expect(useAppStore.getState().shortcutKeymap).toEqual([{ command: "commandPalette", key: "Mod+Alt+Q" }]);
+  expect(useAppStore.getState().shortcutKeymap).toEqual([
+    { command: "commandPalette", key: "Mod+Alt+Q" },
+    { command: "commandPalette", key: "Mod+Shift+P" },
+  ]);
   expect(JSON.parse(localStorage.getItem(bindingStorageKey)!)).toEqual(useAppStore.getState().shortcutKeymap);
   expect(useAppStore.getState().draft).toBe(draft);
 });
@@ -191,7 +194,10 @@ it("preserves disabled and unrelated bindings on native failure, shows the sourc
   selectPreset("Ctrl + Enter always");
   await waitFor(() => expect(sendTrigger().textContent).toBe("Ctrl + Enter always"));
   expect(native.set).toHaveBeenCalledTimes(2);
-  expect(useAppStore.getState().shortcutKeymap).toEqual([{ command: "commandPalette", key: "Mod+Alt+Q" }]);
+  expect(useAppStore.getState().shortcutKeymap).toEqual([
+    { command: "commandPalette", key: "Mod+Alt+Q" },
+    { command: "commandPalette", key: "Mod+Shift+P" },
+  ]);
 });
 
 it("retains the committed preset and old binding when reset storage fails, then retries only the reset", async () => {

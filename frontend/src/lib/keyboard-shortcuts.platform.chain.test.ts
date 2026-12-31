@@ -125,7 +125,11 @@ describe("platform modifiers and the native shortcut contract", () => {
     expect(matchesShortcut(fileKey({ ctrlKey: true, shiftKey: true }), "Mod+Shift+P")).toBe(false);
     expect(matchesShortcut(fileKey({ ctrlKey: true, metaKey: true, shiftKey: true }), "Mod+Shift+P")).toBe(false);
     expect(matchesShortcut(shifted, "Mod+P")).toBe(false);
-    expect(nativeShortcutAction(shifted, { ...DEFAULT_SHORTCUT_BINDINGS, previousConversation: ["Mod+Shift+P"] }, false)).toBe("previousConversation");
+    // CmdOrCtrl+Shift+P is the secondary Command Palette chord; assigning it to another
+    // command releases that alias through the real keymap resolver.
+    const resolved = resolveShortcutKeymap([{ command: "previousConversation", key: "Mod+Shift+P" }]);
+    expect(resolved.commandPalette).toEqual(["Mod+K"]);
+    expect(nativeShortcutAction(shifted, resolved, false)).toBe("previousConversation");
   });
 
   it.each([
@@ -248,5 +252,29 @@ describe("platform modifiers and the native shortcut contract", () => {
     platform("Linux x86_64");
     expect(getDefaultShortcutBindings().browserBack).toEqual(["Alt+ArrowLeft"]);
     expect(getDefaultShortcutBindings().browserForward).toEqual(["Alt+ArrowRight"]);
+  });
+
+  it.each(["MacIntel", "Win32", "Linux x86_64"])("aligns the Codex 49173 platform default bindings on %s", value => {
+    platform(value);
+    const bindings = getDefaultShortcutBindings();
+    const mac = value === "MacIntel";
+    expect(bindings.commandPalette).toEqual(["Mod+K", "Mod+Shift+P"]);
+    expect(bindings.copyConversationPath).toEqual([]);
+    expect(bindings.copyWorkingDirectory).toEqual(mac ? ["Mod+Shift+C", "Mod+Alt+Shift+C"] : ["Mod+Shift+C"]);
+    expect(bindings.composerToggleDictation).toEqual(mac ? ["Mod+Shift+D", "Ctrl+Shift+D"] : ["Mod+Shift+D"]);
+    expect(bindings.openModelPicker).toEqual(["Ctrl+Shift+M"]);
+    expect(bindings.openRecentModels).toEqual([mac ? "Ctrl+Mod+M" : "Alt+M"]);
+    expect(bindings.openProjectPicker).toEqual(["Mod+Alt+Shift+O"]);
+    expect(bindings.openEnvironmentPicker).toEqual(["Mod+Alt+Shift+E"]);
+    expect(bindings.openReviewTab).toEqual(["Ctrl+Shift+G"]);
+    expect(bindings.toggleDiff).toEqual([]);
+    expect(bindings.toggleChatFocus).toEqual(mac ? ["Ctrl+Slash"] : []);
+    expect(bindings.focusMainChat).toEqual(mac ? [] : ["Alt+L"]);
+    expect(bindings.fullScreen).toEqual([mac ? "Ctrl+Mod+F" : "F11"]);
+    expect(nativeMenuBindings(bindings).fullScreen).toEqual([mac ? "Ctrl+CommandOrControl+F" : "F11"]);
+    expect(matchesShortcut(new KeyboardEvent("keydown", { key: "G", code: "KeyG", ctrlKey: true, shiftKey: true }), bindings.openReviewTab)).toBe(true);
+    expect(matchesShortcut(new KeyboardEvent("keydown", { key: "P", code: "KeyP", shiftKey: true, ...(mac ? { metaKey: true } : { ctrlKey: true }) }), bindings.commandPalette)).toBe(true);
+    expect(matchesShortcut(new KeyboardEvent("keydown", { key: "M", code: "KeyM", ctrlKey: true, shiftKey: true }), bindings.openModelPicker)).toBe(true);
+    expect(matchesShortcut(new KeyboardEvent("keydown", { key: "E", code: "KeyE", altKey: true, shiftKey: true, ...(mac ? { metaKey: true } : { ctrlKey: true }) }), bindings.openEnvironmentPicker)).toBe(true);
   });
 });

@@ -28,7 +28,7 @@ const EXTENDED_SHORTCUT_ACTION_IDS = new Set<ShortcutActionId>([
   "togglePriorityFilter", "searchChatsPrevious", "previousRecentThread", "nextRecentThread",
   "recentThread1", "recentThread2", "recentThread3", "recentThread4", "recentThread5", "recentThread6",
   "copyConversationPath", "stepWorkspaceLayout", "showWorkspaceTabView", "closeOtherTabs",
-  "reopenClosedTab", "editorNavigateBack", "editorNavigateForward", "focusMainChat", "focusSideChat",
+  "reopenClosedTab", "editorNavigateBack", "editorNavigateForward", "focusMainChat", "focusSideChat", "toggleChatFocus",
   "switchToMode1", "switchToMode2", "switchToMode3",
   "environmentAction1", "environmentAction2", "environmentAction3", "environmentAction4",
   "environmentAction5", "environmentAction6", "environmentAction7", "environmentAction8", "environmentAction9",
@@ -37,7 +37,7 @@ const EXTENDED_SHORTCUT_ACTION_IDS = new Set<ShortcutActionId>([
   "screenshotToCurrentChat", "screenshotToNewChat",
   "browserToggleAnnotationMode", "browserBookmarkPage",
   "composerSubmitInBackground", "composerCaptureAppshot", "composerAddPhotos", "composerAddFiles",
-  "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording",
+  "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording", "toggleDebugModal",
   "forceReloadSkills", "openSkills", "manageTasks", "mcpSettings", "personalitySettings",
   "importExternalAgent", "openAvatarOverlay",
 ]);
@@ -218,6 +218,7 @@ export const useKeyboardShortcuts = () => {
           return;
         }
         if (match("openGeneralSettings")) { e.preventDefault(); openSettings("general"); return; }
+        if (match("toggleDebugModal")) { e.preventDefault(); executeExtendedShortcutAction("toggleDebugModal"); return; }
         if (s.settingsOpen && match("find")) { e.preventDefault(); window.dispatchEvent(new Event("find-in-thread")); return; }
         return;
       }
@@ -319,6 +320,11 @@ export const useKeyboardShortcuts = () => {
         routeToComposer(() => document.dispatchEvent(new CustomEvent("open-model-menu")));
         return;
       }
+      if (match("openModelPicker")) {
+        e.preventDefault();
+        routeToComposer(() => document.dispatchEvent(new CustomEvent("open-model-menu")));
+        return;
+      }
       if (match("openRecentModels")) {
         e.preventDefault();
         routeToComposer(() => document.dispatchEvent(new CustomEvent("open-model-menu", { detail: { view: "advanced" } })));
@@ -352,6 +358,11 @@ export const useKeyboardShortcuts = () => {
       if (match("openProjectPicker")) {
         e.preventDefault();
         routeToComposer(() => window.dispatchEvent(new CustomEvent("composer:open-project-picker")));
+        return;
+      }
+      if (match("openEnvironmentPicker")) {
+        e.preventDefault();
+        routeToComposer(() => window.dispatchEvent(new CustomEvent("composer:open-environment-picker")));
         return;
       }
       if (match("toggleWorktreeMode")) {

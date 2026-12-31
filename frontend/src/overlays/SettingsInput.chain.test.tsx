@@ -145,21 +145,23 @@ it("retains the unfinished code template when advanced settings are collapsed an
 
 it("keeps recording through IME events and distinguishes letters, function keys and modified Delete", () => {
   render(<><ShortcutsTab /><RuntimeShortcuts /></>);
-  fireEvent.click(screen.getByRole("button", { name: "编辑 命令面板" }));
+  // Command Palette owns Mod+K and the Codex secondary Mod+Shift+P.
+  expect(screen.getAllByRole("button", { name: "编辑 命令面板" })).toHaveLength(2);
+  fireEvent.click(screen.getAllByRole("button", { name: "编辑 命令面板" })[0]);
   const recorder = screen.getByRole("textbox", { name: "编辑 命令面板" });
   fireEvent.keyDown(recorder, { key: "K", code: "KeyK", ctrlKey: true, isComposing: true });
   fireEvent.keyDown(recorder, { key: "K", code: "KeyK", ctrlKey: true, keyCode: 229 });
   expect(useAppStore.getState().commandPaletteOpen).toBe(false);
-  expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+K"]);
+  expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+K", "Mod+Shift+P"]);
   expect(recorder.getAttribute("data-shortcut-recording")).toBe("true");
   fireEvent.keyDown(recorder, { key: "F", code: "KeyF" });
-  expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["F"]);
-  fireEvent.click(screen.getByRole("button", { name: "编辑 命令面板" }));
+  expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["F", "Mod+Shift+P"]);
+  fireEvent.click(screen.getAllByRole("button", { name: "编辑 命令面板" })[0]);
   fireEvent.keyDown(screen.getByRole("textbox", { name: "编辑 命令面板" }), { key: "F8", code: "F8", shiftKey: true });
-  expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Shift+F8"]);
-  fireEvent.click(screen.getByRole("button", { name: "编辑 命令面板" }));
+  expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Shift+F8", "Mod+Shift+P"]);
+  fireEvent.click(screen.getAllByRole("button", { name: "编辑 命令面板" })[0]);
   fireEvent.keyDown(screen.getByRole("textbox", { name: "编辑 命令面板" }), { key: "Delete", code: "Delete", ctrlKey: true });
-  expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+Delete"]);
+  expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+Delete", "Mod+Shift+P"]);
 });
 
 it("captures a search chord without starting a chat, and edits or cancels each binding independently", () => {

@@ -1118,7 +1118,7 @@ const CommandPaletteActions = ({
       "searchChatsPrevious", "previousConversation", "nextConversation", "previousRecentThread", "nextRecentThread",
       "recentThread1", "recentThread2", "recentThread3", "recentThread4", "recentThread5", "recentThread6",
       "copyConversationPath", "stepWorkspaceLayout", "showWorkspaceTabView", "closeOtherTabs", "reopenClosedTab",
-      "editorNavigateBack", "editorNavigateForward", "focusMainChat", "focusSideChat",
+      "editorNavigateBack", "editorNavigateForward", "focusMainChat", "focusSideChat", "toggleChatFocus",
       "switchToMode1", "switchToMode2", "switchToMode3",
       "environmentAction1", "environmentAction2", "environmentAction3", "environmentAction4", "environmentAction5",
       "environmentAction6", "environmentAction7", "environmentAction8", "environmentAction9",
@@ -1127,7 +1127,7 @@ const CommandPaletteActions = ({
       "screenshotToCurrentChat", "screenshotToNewChat",
       "browserToggleAnnotationMode", "browserBookmarkPage",
       "composerSubmitInBackground", "composerAddPhotos", "composerAddFiles",
-      "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording",
+      "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording", "toggleDebugModal",
       "forceReloadSkills", "openSkills", "manageTasks", "mcpSettings", "personalitySettings",
       "importExternalAgent", "openAvatarOverlay",
     ] as const satisfies readonly ShortcutActionId[]).map((actionId) => {

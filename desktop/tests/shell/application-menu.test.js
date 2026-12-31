@@ -38,8 +38,11 @@ function applicationMenuHarness(locale = "en-US", platform = "win32", extraConte
   let updateChecks = 0;
   let updateDownloads = 0;
   let updaterStatus = { status: "idle", codeSigned: true };
+  let fullScreen = false;
   const owner = {
     isDestroyed: () => false,
+    isFullScreen: () => fullScreen,
+    setFullScreen: value => { fullScreen = value; },
     webContents: {
       getZoomFactor: () => zoomFactor, setZoomFactor: (value) => { zoomFactor = value; },
       setIgnoreMenuShortcuts: value => { owner.ignoreMenuShortcuts = value; },
@@ -1156,6 +1159,47 @@ test("W8DT1-09: aligned menu commands dispatch new-temporary-chat, full-view, cy
   assert.equal(mainSource.includes("developers.openai.com"), false, "Help menu must not retain developers.openai.com links");
   assert.equal(mainSource.includes("status.openai.com"), false, "Help menu must not retain status.openai.com links");
   assert.match(mainSource, /function syncDockMenu\(\)[\s\S]*app\.dock\.setMenu\(/);
+});
+
+test("F141/F149: Full View and Cycle Layout use the renderer layout accelerators and macOS fullscreen mirrors Codex", () => {
+  const h = applicationMenuHarness("en-US", "win32");
+  h.setApplicationMenuState(h.owner, {
+    accelerators: { showWorkspaceTabView: "CommandOrControl+Shift+F", stepWorkspaceLayout: "CommandOrControl+Shift+B", fullScreen: "F11" },
+    acceleratorBindings: { showWorkspaceTabView: ["CommandOrControl+Shift+F"], stepWorkspaceLayout: ["CommandOrControl+Shift+B"], fullScreen: ["F11"] },
+  });
+  const view = submenu(h, "view");
+  const fullView = view.find(item => item.label === "Full View");
+  const cycle = view.find(item => item.label === "Cycle Layout");
+  assert.equal(fullView.id, "minicode-shortcut-showWorkspaceTabView");
+  assert.equal(fullView.accelerator, "CommandOrControl+Shift+F");
+  assert.equal(cycle.id, "minicode-shortcut-stepWorkspaceLayout");
+  assert.equal(cycle.accelerator, "CommandOrControl+Shift+B");
+  fullView.click();
+  assert.equal(h.events.at(-1).channel, "minicode:menu:toggle-full-view");
+  cycle.click();
+  assert.equal(h.events.at(-1).channel, "minicode:menu:cycle-layout");
+  const winFullScreen = view.find(item => item.label === "Toggle Full Screen");
+  assert.equal(winFullScreen.visible, undefined);
+  assert.equal(winFullScreen.accelerator, "F11");
+  assert.equal(h.executeApplicationMenuAction(h.owner, "fullScreen"), true);
+  assert.equal(h.owner.isFullScreen(), true);
+
+  const mac = applicationMenuHarness("en-US", "darwin");
+  const macView = submenu(mac, "view");
+  const macFullScreen = macView.find(item => item.label === "Toggle Full Screen");
+  assert.ok(macFullScreen, "macOS View menu must keep the hidden Toggle Full Screen item");
+  assert.equal(macFullScreen.visible, false);
+  assert.equal(macFullScreen.acceleratorWorksWhenHidden, true);
+  assert.equal(macFullScreen.accelerator, "Command+Control+F");
+  assert.equal(visible(macView).some(item => item.label === "Toggle Full Screen"), false);
+  mac.setApplicationMenuState(mac.owner, { accelerators: { fullScreen: "Ctrl+CommandOrControl+F" }, acceleratorBindings: { fullScreen: ["Ctrl+CommandOrControl+F"] } });
+  const synced = submenu(mac, "view").find(item => item.label === "Toggle Full Screen");
+  assert.equal(synced.accelerator, "Command+Control+F");
+  assert.equal(synced.id, "minicode-shortcut-fullScreen");
+  assert.equal(mac.executeApplicationMenuAction(mac.owner, "fullScreen"), true);
+  assert.equal(mac.owner.isFullScreen(), true);
+  assert.equal(mac.executeApplicationMenuAction(mac.owner, "fullScreen"), true);
+  assert.equal(mac.owner.isFullScreen(), false);
 });
 
 test("W10APP-04: Copy Session ID native menu command copies active session id and dispatches copy-session-id through preload", () => {

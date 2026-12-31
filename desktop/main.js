@@ -1731,13 +1731,18 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
         hidden("Zoom Out", "CmdOrCtrl+numsub", () => browserCommand("zoom-out")),
         hidden("Actual Size", "CmdOrCtrl+num0", () => browserCommand("reset-zoom")),
         { type: "separator" },
-        {
-          label: label("切换全屏", "Toggle Full Screen"), accelerator: "F11",
-          click: () => {
+        ...(process.platform === "darwin"
+          ? [hidden(label("切换全屏", "Toggle Full Screen"), "Command+Control+F", () => {
             const window = targetWindow();
             if (window && !window.isDestroyed()) window.setFullScreen(!window.isFullScreen());
-          },
-        },
+          })]
+          : [{
+            label: label("切换全屏", "Toggle Full Screen"), accelerator: "F11",
+            click: () => {
+              const window = targetWindow();
+              if (window && !window.isDestroyed()) window.setFullScreen(!window.isFullScreen());
+            },
+          }]),
         { role: "toggleDevTools", label: label("切换开发者工具", "Toggle Developer Tools") },
         hidden("Open command menu", "Ctrl+K", () => send("minicode:menu:open-command-menu")),
         hidden("Search Files…", "Ctrl+P", () => send("minicode:menu:search-files")),
@@ -1813,7 +1818,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
     ["openReviewTab", ["打开审查标签页", "Open Review Tab"]], ["toggleReviewTab", ["切换审查标签页", "Toggle Review Tab"]],
     ["toggleWorkspaceTabs", ["切换工作区标签页", "Toggle Workspace Tabs"]],
     ...Array.from({ length: 9 }, (_, idx) => [`focusTab${idx + 1}`, [`聚焦标签页 ${idx + 1}`, `Focus Tab ${idx + 1}`]]),
-    ["fullView", ["全视图", "Full View"]], ["cycleLayout", ["切换布局", "Cycle Layout"]],
+    ["showWorkspaceTabView", ["全视图", "Full View"]], ["stepWorkspaceLayout", ["切换布局", "Cycle Layout"]],
     ["browserTab", ["打开浏览器标签页", "Open Browser Tab"]], ["browserAddress", ["聚焦浏览器地址栏", "Focus Browser Address Bar"]], ["browserCopyUrl", ["复制浏览器网址", "Copy Browser URL"]],
     ["browserReload", ["重新加载页面", "Reload Browser Page"]], ["browserHardReload", ["Force Reload Browser Page"]],
     ["browserBack", ["Browser Back"]], ["browserForward", ["Browser Forward"]], ["find", ["查找", "Find"]], ["findNext", ["Find Next"]], ["findPrevious", ["Find Previous"]],
@@ -1864,6 +1869,9 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
                 nextAccel = "Command+Left";
               } else if (action === "browserForward" && typeof nextAccel === "string" && /^Alt\+(?:Arrow)?Right$/i.test(nextAccel.trim())) {
                 nextAccel = "Command+Right";
+              } else if (action === "fullScreen" && typeof nextAccel === "string" && /^(?:Ctrl|Control)\+(?:CommandOrControl|Command)\+F$/i.test(nextAccel.trim())) {
+                // Codex 49173 app.asar: macOS uses the hidden Command+Control+F item, not F11.
+                nextAccel = "Command+Control+F";
               }
             }
             item.accelerator = nextAccel;
