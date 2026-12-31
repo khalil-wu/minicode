@@ -1,4 +1,13 @@
-/* 40556: gbnW → zLIa input and ygO2 actions. */
+/* 49173: 509236.ajOc, compact form and mIrB actions. */
+.mc-sidebar-rename-backdrop {
+  font-weight: 400;
+}
+.mc-sidebar-rename-backdrop .mc-sidebar-compact-heading p {
+  color: var(--color-text-tertiary, light-dark(color-mix(in oklab, var(--text-primary) 50%, transparent), var(--compact-description)));
+}
+.mc-sidebar-rename-backdrop .mc-sidebar-compact-button[data-color="outline"] {
+  background: light-dark(color-mix(in oklab, var(--text-primary) 2%, transparent), var(--codex-background-neutral-soft-alpha));
+}
 .mc-sidebar-rename-fields { gap: 8px; }
 .mc-sidebar-rename-input {
   box-sizing: border-box;
@@ -22,13 +31,18 @@
 .mc-sidebar-rename-input::placeholder { color: var(--color-text-tertiary, var(--compact-description)); }
 .mc-sidebar-rename-input::selection { background-color: var(--codex-background-text-selection); }
 /* Default MR1J accentBackgroundActive at 45% light / 60% dark contrast. */
-:root:not([data-code-theme]) .mc-sidebar-rename-input::selection {
+:root:not([data-code-theme]) .mc-sidebar-rename-input:where(:not(.mc-sidebar-rename-backdrop *))::selection {
   background-color: light-dark(
     color-mix(in srgb, var(--codex-base-surface), var(--codex-base-accent) 15.25%),
     color-mix(in srgb, #000, var(--codex-base-accent) 29.2%)
   );
 }
 .mc-sidebar-rename-input:focus { border-color: var(--codex-ring-secondary); }
+.mc-sidebar-rename-backdrop .mc-sidebar-rename-input {
+  font-size: var(--text-xs);
+  background: var(--color-background-primary-soft, transparent);
+  border-color: var(--color-border-primary-outline, light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), var(--codex-border-strong)));
+}
 .mc-sidebar-rename-input[aria-invalid="true"] { border-color: var(--color-text-danger); box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-text-danger) 20%, transparent); }
 .mc-sidebar-rename-error { color: var(--color-text-danger); font-size: var(--text-sm); line-height: var(--text-sm--line-height, calc(1.25 / .875)); }
 .mc-sidebar-compact-button[data-color="outline"] { background: var(--codex-background-neutral-soft-alpha); }
