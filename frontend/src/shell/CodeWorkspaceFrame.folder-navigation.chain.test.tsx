@@ -304,7 +304,7 @@ describe("source workbench navigation through the production Frame and trust dia
     expect(sendClientCommandAwaitResult).toHaveBeenCalledWith({ type: "workspace.set", path: "/untrusted-target", permission_mode: "confirm" }, "workspace.set");
     fireEvent.click(document.querySelector<HTMLButtonElement>('.mc-folder-trust-btn[data-primary="true"]')!);
     await waitFor(() => expect(finish).toHaveBeenCalledWith(claimedRequest.requestId));
-    expect(trust).toHaveBeenCalledExactlyOnceWith("/untrusted-target");
+    expect(trust).toHaveBeenCalledExactlyOnceWith("/untrusted-target", { consent: true });
     expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2);
     expect(useAppStore.getState().draft).toBe("preserved chat draft");
     expect(useAppStore.getState().conversationId).toBeNull();
@@ -328,7 +328,7 @@ describe("source workbench navigation through the production Frame and trust dia
     await navigateToTrustDialog();
     fireEvent.click(document.querySelector<HTMLButtonElement>('.mc-folder-trust-btn[data-primary="true"]')!);
     await waitFor(() => expect(finish).toHaveBeenCalledWith(request.requestId));
-    expect(trust).toHaveBeenCalledExactlyOnceWith("/untrusted-target");
+    expect(trust).toHaveBeenCalledExactlyOnceWith("/untrusted-target", { consent: true });
     expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2);
     expect(hide).not.toHaveBeenCalled();
     expect(show).toHaveBeenCalledOnce();
@@ -343,7 +343,7 @@ describe("source workbench navigation through the production Frame and trust dia
     await navigateToTrustDialog();
     fireEvent.click(document.querySelector<HTMLButtonElement>('.mc-folder-trust-btn[data-primary="true"]')!);
     await waitFor(() => expect(confirmFolder).toHaveBeenCalledExactlyOnceWith({ requestId: request.requestId, workspaceRoot: request.workspaceRoot }));
-    expect(trust).toHaveBeenCalledExactlyOnceWith(request.workspaceRoot);
+    expect(trust).toHaveBeenCalledExactlyOnceWith(request.workspaceRoot, { consent: true });
     expect(finish).not.toHaveBeenCalled();
     if (decision === "stale") act(() => useAppStore.setState({ conversationId: "different-conversation" }));
     await act(async () => close(decision === "cancel" ? null : decision === "different" ? "" : request.workspaceRoot));
@@ -364,7 +364,7 @@ describe("source workbench navigation through the production Frame and trust dia
 
     fireEvent.click(document.querySelector<HTMLButtonElement>('.mc-folder-trust-btn[data-primary="true"]')!);
     await waitFor(() => expect(finish).toHaveBeenCalledWith(claimedRequest.requestId));
-    expect(trust).toHaveBeenCalledExactlyOnceWith(workspacePath);
+    expect(trust).toHaveBeenCalledExactlyOnceWith(workspacePath, { consent: true });
     expect(confirmFolder).not.toHaveBeenCalled();
     expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(2, {
       type: "workspace.set", path: workspacePath, permission_mode: "confirm",
@@ -373,9 +373,18 @@ describe("source workbench navigation through the production Frame and trust dia
   });
 
   it.each(["cancel", "restricted"] as const)("%s releases the original navigation without granting or retrying", async decision => {
+    // The primary action becomes Open restricted only for an explicitly
+    // untrusted folder. The secondary action always cancels.
+    const restricted = decision === "restricted";
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      trustLevel: restricted ? "untrusted" : null, trusted: false,
+    })));
     await navigateToTrustDialog();
-    const buttons = document.querySelectorAll<HTMLButtonElement>(".mc-folder-trust-btn");
-    fireEvent.click(buttons[decision === "cancel" ? 0 : 1]);
+    if (restricted) {
+      await waitFor(() => expect(screen.getByTestId("folder-consent-confirm").textContent)
+        .toMatch(/以受限模式打开|Open restricted/));
+    }
+    fireEvent.click(screen.getByTestId(restricted ? "folder-consent-confirm" : "folder-consent-cancel"));
     await waitFor(() => expect(finish).toHaveBeenCalledWith(request.requestId));
     expect(trust).not.toHaveBeenCalled();
     expect(confirmFolder).not.toHaveBeenCalled();
