@@ -81,6 +81,8 @@ import { openNewSideChat } from "../chat/open-side-chat";
 import { NewTabRecents, type NewTabRecentArtifact } from "./NewTabRecents";
 import { sendChatMessage } from "../chat/send-chat-message";
 import { submitBrowserComment, type BrowserCommentDelivery } from "../chat/browser-comment-submit";
+import { browserSelections } from "../chat/browser-comment-preview";
+import { buildContextPayload } from "../composer/context-payload";
 import { captureSteerTurnId } from "../lib/steer-command";
 import {
   acknowledgeBrowserRequest,
@@ -2446,44 +2448,29 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
 
   const annotationItems = () => {
     const note = annotationNote.trim();
-    return (pickedElements.length ? pickedElements : [null]).map((selectedElement) => {
-    const id = `browser_note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-    const selector = selectedElement?.selector || annotationSelector.trim();
-    const viewport = selectedElement?.viewport;
-    const rect = selectedElement?.rect;
-    const xPercent = viewport && rect ? (rect.x + rect.width / 2) / viewport.width : undefined;
-    const yPercent = viewport && rect ? (rect.y + rect.height / 2) / viewport.height : undefined;
-    const annotation = {
-      id,
-      targetId: activeTab.id,
-      url: activeTab.url,
-      title: activeTab.title,
-      selector: selector || undefined,
-      xPercent,
-      yPercent,
-      widthPercent: viewport && rect ? rect.width / viewport.width : undefined,
-      heightPercent: viewport && rect ? rect.height / viewport.height : undefined,
-      viewportWidth: viewport?.width,
-      viewportHeight: viewport?.height,
-      note,
-      createdAt: Date.now(),
-    };
-    const reference = {
-      kind: "browser_annotation" as const,
-      path: `browser-annotation:${id}`,
-      name: t("页面批注"),
-      url: annotation.url,
-      note: annotation.note,
-      selector: annotation.selector,
-      targetId: annotation.targetId,
-      xPercent: annotation.xPercent,
-      yPercent: annotation.yPercent,
-      widthPercent: annotation.widthPercent,
-      heightPercent: annotation.heightPercent,
-      viewportWidth: annotation.viewportWidth,
-      viewportHeight: annotation.viewportHeight,
-    };
-    return { annotation, reference };
+    // Use the same per-anchor identity as submitBrowserComment. As in
+    // 49173 edW / zi5V.Pi, one body covers all of the selected targets.
+    const commentId = crypto.randomUUID();
+    return (pickedElements.length ? pickedElements : [null]).map((element, index) => {
+      const id = `browser_note_${commentId}_${index}`;
+      const selector = element?.selector ?? annotationSelector.trim();
+      const viewport = element?.viewport;
+      const rect = element?.rect;
+      const target = {
+        targetId: activeTab.id, url: activeTab.url, selector: selector || undefined, note,
+        xPercent: viewport && rect ? (rect.x + rect.width / 2) / viewport.width : undefined,
+        yPercent: viewport && rect ? (rect.y + rect.height / 2) / viewport.height : undefined,
+        widthPercent: viewport && rect ? rect.width / viewport.width : undefined,
+        heightPercent: viewport && rect ? rect.height / viewport.height : undefined,
+        viewportWidth: viewport?.width, viewportHeight: viewport?.height,
+      };
+      const annotation = { ...target, id, title: activeTab.title, createdAt: Date.now() };
+      const reference = {
+        ...target, kind: "browser_annotation" as const, path: `browser-comment:${commentId}:${index}`,
+        name: t("页面批注"),
+        browserSelections: element || selector ? browserSelections([{ ...element, id, selector }]) : undefined,
+      };
+      return { annotation, reference };
     });
   };
 
@@ -2538,30 +2525,32 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const owner = serverConversationId;
     const expectedTurnId = feedbackBusyBehavior === "steer" ? captureSteerTurnId(useAppStore.getState(), owner) : undefined;
     const items = annotationItems();
+    const contextRefs = items.map(item => item.reference);
     setFeedbackSubmittingPage(submittedPage);
+    let admissionStatus = "";
     let captured;
     try {
       captured = await captureBrowserAnnotationAttachments({ conversationId: owner, workspaceRoot: useAppStore.getState().workingDirectory, targetId: activeTab.id, url: activeTab.url, elements: pickedElements });
+      const accepted = await sendChatMessage({
+        displayContent: annotationNote.trim(), backendContent: await buildContextPayload(contextRefs), conversationId: owner,
+        contextRefs, allowWhileStreaming: true, busyBehavior: feedbackBusyBehavior,
+        expectedTurnId,
+        attachments: captured.attachments, attachmentRefs: captured.attachmentRefs,
+        awaitAdmission: true,
+        onAdmission: (event) => {
+          if (event.data?.steered === true) admissionStatus = t("已引导当前任务");
+          else if (event.data?.queued === true) admissionStatus = t("反馈已排队");
+          else admissionStatus = t("反馈已发送");
+        },
+      });
+      if (!accepted) return;
     } catch (error) {
-      setFeedbackStatus((statuses) => ({ ...statuses, [submittedPage]: formatBrowserAnnotationCaptureError(error) }));
-      setFeedbackSubmittingPage((current) => current === submittedPage ? null : current);
+      const message = captured ? t("消息发送失败，请重试。") : formatBrowserAnnotationCaptureError(error);
+      setFeedbackStatus((statuses) => ({ ...statuses, [submittedPage]: message }));
       return;
+    } finally {
+      setFeedbackSubmittingPage(current => current === submittedPage ? null : current);
     }
-    let admissionStatus = "";
-    const accepted = await sendChatMessage({
-      displayContent: annotationNote.trim(), backendContent: annotationNote.trim(), conversationId: owner,
-      contextRefs: items.map((item) => item.reference), allowWhileStreaming: true, busyBehavior: feedbackBusyBehavior,
-      expectedTurnId,
-      attachments: captured.attachments, attachmentRefs: captured.attachmentRefs,
-      awaitAdmission: true,
-      onAdmission: (event) => {
-        if (event.data?.steered === true) admissionStatus = t("已引导当前任务");
-        else if (event.data?.queued === true) admissionStatus = t("反馈已排队");
-        else admissionStatus = t("反馈已发送");
-      },
-    });
-    setFeedbackSubmittingPage((current) => current === submittedPage ? null : current);
-    if (!accepted) return;
     // Admission owns this feedback. Keep any edits typed while it was in
     // flight, and leave the separate main-composer draft and references intact.
     if (useAppStore.getState().conversationId === owner) items.forEach((item) => addBrowserAnnotation(item.annotation));

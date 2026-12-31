@@ -2528,6 +2528,9 @@ describe("BrowserPanel", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "批注内容" }), { target: { value: "Fix contrast" } });
     fireEvent.click(screen.getByRole("button", { name: "加入对话" }));
     await waitFor(() => expect(useAppStore.getState().attachments.some((item) => item.artifactId === "art-shot")).toBe(true));
+    const { buildContextPayload } = await import("../composer/context-payload");
+    expect(await buildContextPayload(useAppStore.getState().selectedMentions)).toContain(
+      "Page URL: https://example.com/\nFrame: top document\nArea rectangle: x=10, y=20, width=120, height=40\nComment:\nFix contrast");
     fireEvent.keyDown(screen.getByRole("button", { name: "询问 ChatGPT" }), { key: "F10", shiftKey: true });
     const previewButton = await screen.findByRole("button", { name: "预览截图" });
     fireEvent.click(previewButton);
@@ -3414,6 +3417,38 @@ describe("BrowserPanel", () => {
       if (defaultCaptureImpl) runtimeMocks.capture.mockImplementation(defaultCaptureImpl);
       toastSpy.mockRestore();
     }
+  });
+
+  it("sends all manual feedback targets once and keeps them editable after a failed send", async () => {
+    useAppStore.setState({ isConnected: true, draft: "Do not send the composer" });
+    runtimeMocks.list.mockResolvedValueOnce([page("feedback", "Manual feedback", "https://example.com/", true)]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Manual feedback" });
+    const editor = within(await selectAnnotation());
+    runtimeMocks.inspect.mockResolvedValueOnce({ ok: true, value: {
+      selector: "", text: "Selected area", rect: { x: 4, y: 6, width: 88, height: 45 }, viewport: { width: 800, height: 600 },
+    } });
+    fireEvent.click(editor.getByRole("button", { name: "框选区域" }));
+    await editor.findByText("已选择 88 × 45 px");
+    const note = editor.getByRole<HTMLTextAreaElement>("textbox", { name: "批注内容" });
+    fireEvent.change(note, { target: { value: "Align both" } });
+    feedbackMocks.send.mockRejectedValueOnce(new Error("transport closed"));
+    fireEvent.click(editor.getByRole("button", { name: "发送页面反馈" }));
+    await editor.findByText("消息发送失败，请重试。");
+    expect(note.value).toBe("Align both");
+    expect(useAppStore.getState().browserAnnotations).toHaveLength(0);
+    const [sent] = feedbackMocks.send.mock.calls[0];
+    expect(sent).toMatchObject({ displayContent: "Align both", conversationId: "conv-browser",
+      contextRefs: [{ selector: "#target", targetId: "feedback" }, { browserSelections: [{ kind: "region" }] }] });
+    expect(sent.backendContent).toContain("Target selector: #target\nSelected area 1:\nPage URL: https://example.com/");
+    expect(sent.backendContent).toContain("Area rectangle: x=4, y=6, width=88, height=45");
+    expect(String(sent.backendContent).split("Align both")).toHaveLength(2);
+    fireEvent.click(editor.getByRole("button", { name: "发送页面反馈" }));
+    await waitFor(() => expect(note.value).toBe(""));
+    expect(feedbackMocks.send).toHaveBeenCalledTimes(2);
+    expect(feedbackMocks.send.mock.calls[1][0].backendContent).toBe(sent.backendContent);
+    expect(useAppStore.getState().browserAnnotations).toHaveLength(2);
+    expect(useAppStore.getState().draft).toBe("Do not send the composer");
   });
 
   it("blocks explicit annotation submission on real page changes and strips raw IPC method prefixes", async () => {
