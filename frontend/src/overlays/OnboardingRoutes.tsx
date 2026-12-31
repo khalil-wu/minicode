@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./OnboardingRoutes.css";
 import { LoaderCircle } from "../lib/icons";
 import { SourceNavigationAddProject } from "../components/SourceNavigationButton";
@@ -316,6 +316,38 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
   const empty = !loading && !loadError && options.length === 0;
   const menuRef = useRef<HTMLDivElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    const trigger = addRef.current;
+    const menu = menuRef.current?.querySelector<HTMLElement>('[role="menu"]');
+    if (!trigger || !menu) return;
+    // Desktop 49173 G6yb. The popover has a 4px offset, 8px collision
+    // padding and a 1px inset around its scrolling surface.
+    const place = () => {
+      const anchor = trigger.getBoundingClientRect();
+      const above = anchor.top - 12;
+      const below = window.innerHeight - anchor.bottom - 12;
+      const top = below < menu.scrollHeight + 2 && above > below;
+      menu.dataset.side = top ? "top" : "bottom";
+      menu.style.maxHeight = Math.max(0, top ? above : below) + "px";
+      const rect = menu.getBoundingClientRect();
+      const y = top ? anchor.top - rect.height - 5 : anchor.bottom + 5;
+      const scale = window.devicePixelRatio || 1;
+      menu.style.top = Math.round(y * scale) / scale + "px";
+      menu.style.left = Math.max(9, Math.min(anchor.left + 1, window.innerWidth - rect.width - 9)) + "px";
+    };
+    place();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    observer?.observe(trigger.closest(".onboarding-content") ?? trigger);
+    observer?.observe(menu);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [menuOpen]);
   useEffect(() => {
     if (!menuOpen) return;
     menuRef.current?.querySelector<HTMLElement>('[role="menu"]')?.focus({ preventScroll: true });

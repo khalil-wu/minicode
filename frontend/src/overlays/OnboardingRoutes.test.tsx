@@ -202,6 +202,27 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     expect(complete).not.toHaveBeenCalled();
   });
 
+  it("repositions an open project menu above the trigger when space below runs out", async () => {
+    renderOnboarding();
+    await screen.findByTestId("onboarding-empty");
+    const trigger = screen.getByTestId("onboarding-add-project");
+    let top = 120;
+    vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(() => new DOMRect(75, top, 330, 40));
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("menu");
+    expect(menu.dataset.side).toBe("bottom");
+    expect(menu.style.maxHeight).toBe(window.innerHeight - 172 + "px");
+    top = window.innerHeight - 46;
+    fireEvent.resize(window);
+    expect(menu.dataset.side).toBe("top");
+    expect(menu.style.maxHeight).toBe(top - 12 + "px");
+    top = 120;
+    fireEvent.scroll(window);
+    expect(menu.dataset.side).toBe("bottom");
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it("retries activation without creating a duplicate project", async () => {
     mocks.activate.mockResolvedValueOnce(null);
     const complete = renderOnboarding();

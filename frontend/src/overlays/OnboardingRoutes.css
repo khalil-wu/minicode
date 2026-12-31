@@ -37,6 +37,12 @@
   padding: 8px 24px 32px;
 }
 
+.onboarding-viewport:has(.onboarding-first-project) {
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
 [data-platform="windows"] .onboarding-toolbar { display: none; }
 [data-platform="windows"] .onboarding-viewport { top: 0; padding-top: 32px; }
 
@@ -57,6 +63,8 @@
   max-width: 330px;
   text-align: center;
 }
+
+.onboarding-content:has(.onboarding-first-project) { margin: 0; }
 
 .onboarding-content h1 {
   margin: 0;
@@ -138,10 +146,8 @@
 .onboarding-content button:disabled { opacity: .4; }
 
 .onboarding-add-dropdown {
-  position: absolute;
+  position: fixed;
   overflow: auto;
-  inset-inline-start: 1px;
-  top: calc(100% + 5px);
   z-index: 1;
   width: min(220px, calc(100vw - 48px));
   padding: 4px;
