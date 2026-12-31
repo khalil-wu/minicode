@@ -38,6 +38,8 @@ import type { AppStore, ChatMessage, ComposerQuote, FollowUpBehavior, MessageAtt
 import { ContextChipRegion } from "./ActionChipRegion";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ComposerTip } from "./ComposerTip";
+import { WorktreeOnboardingBanner } from "./WorktreeOnboardingBanner";
+import { useWorktreeOnboarding } from "./use-worktree-onboarding";
 import { ComposerTextarea } from "./ComposerTextarea";
 import { appendComposerTokenAnchor, composerTokenAtSelection, type ComposerSelection } from "./input-selection";
 import { FooterRow } from "./FooterRow";
@@ -192,7 +194,6 @@ const CodeReviewMenu = lazy(() => import("./CodeReviewMenu").then(module => ({ d
 const InlineAgentPrompt = lazy(() => import("../chat/InlineAgentPrompt").then(module => ({ default: module.InlineAgentPrompt })));
 const ComposerSlashInlineCard = lazy(() => import("./ComposerExtendedModals").then(module => ({ default: module.ComposerSlashInlineCard })));
 const ComposerSketchModal = lazy(() => import("./ComposerExtendedModals").then(module => ({ default: module.ComposerSketchModal })));
-const ManagedWorktreeGuideModal = lazy(() => import("./ComposerExtendedModals").then(module => ({ default: module.ManagedWorktreeGuideModal })));
 const RemoteHostErrorModal = lazy(() => import("./ComposerExtendedModals").then(module => ({ default: module.RemoteHostErrorModal })));
 const ComposerStatusBanners = lazy(() => import("./ComposerExtendedModals").then(module => ({ default: module.ComposerStatusBanners })));
 
@@ -227,7 +228,6 @@ const audioOwnerIsCurrent = (owner: CapturedComposerOwner, allowMaterialization 
       && (!state.activeConversationDraftId || sameDraft));
 };
 type AudioUpload = { owner: CapturedComposerOwner; ids: string[]; cancel: () => void };
-const WORKTREE_TIP_DISMISSED_KEY = "minicode:worktree-tip-dismissed:v1";
 const LEGACY_WSL_PATH_RE = /^(?:\\\\|\/\/)wsl(?:\$|\.localhost)[\\/]/i;
 const selectedContextReferences = (state: Pick<AppStore, "richDraft" | "selectedMentions" | "selectedSkills" | "attachments">) => [
   ...(state.richDraft
@@ -407,7 +407,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   });
   const pendingApproval = useAppStore((s) => s.pendingApproval);
   const runtimeSession = useAppStore((s) => s.runtimeSession);
-  const workspaceGit = useAppStore((s) => s.workspaceGit);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
   const selectionQuoteOwner = selectionQuoteOwnerKey(conversationId, activeDraftId);
   const selectionQuotes = useSelectionQuoteStore(selectSelectionQuotes(selectionQuoteOwner));
@@ -435,10 +434,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     });
     return () => { unsubscribe(); sketchOwnerRef.current = null; };
   }, [closeSketch]);
-  const [worktreeGuideOpen, setWorktreeGuideOpen] = useState(false);
-  const [worktreeTipDismissed, setWorktreeTipDismissed] = useState(() => {
-    try { return typeof localStorage !== "undefined" && localStorage.getItem(WORKTREE_TIP_DISMISSED_KEY) === "1"; } catch { return false; }
-  });
   const [subagentsExpanded, setSubagentsExpanded] = useState(false);
   const [missingWorkingDirRoot, setMissingWorkingDirRoot] = useState<string | null>(null);
   const [ghostPrediction, setGhostPrediction] = useState("");
@@ -3008,16 +3003,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return remoteConnections.some((connection) => connection.kind === "wsl") ? "openConnections" : "createProject";
   })();
   const showLegacyWslBanner = legacyWslBannerState !== null;
-  // Codex WorktreeOnboardingBannerController: shown in an empty local composer
-  // on a Git checkout that is not itself a worktree, dismissible per install.
-  const showWorktreeSuggestionBanner = Boolean(
-    !minimal
-    && !worktreeTipDismissed
-    && workspaceGit
-    && !workspaceGit.isWorktree
-    && emptyConversation
-    && !isStreaming,
-  );
   const toolSuggestionReady = useMemo(() => {
     if (!effectiveToolSuggestion) return false;
     if (effectiveToolSuggestion.ready) return true;
@@ -3216,10 +3201,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     });
   }, [setDraft]);
 
-  const showComposerTip = !minimal && !hasPendingApproval && !planImplementation && !effectiveToolSuggestion && !audioRecordingState.active;
   const hasStatusBanner = Boolean(
     subagents.length > 0
-    || showWorktreeSuggestionBanner
     || effectiveRemoteReconnect
     || effectiveWindowsSandbox
     || showLegacyWslBanner
@@ -3228,6 +3211,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     || audioRecordingState.active
     || slowStartNotice,
   );
+  const allowSuggestion = !minimal && !hasStatusBanner && !hasPendingApproval && !planImplementation
+    && !persistentTurn && !activeGoal && !goalMode && !pendingConversationSwitchId && !isStreaming;
+  const worktreeOnboarding = useWorktreeOnboarding(allowSuggestion && !conversationId && emptyConversation);
   // Codex 647747.79f6dafb28.js Eu6K: the beacon only shows on a desktop
   // thread surface in full-access mode with no transcript, queued messages,
   // goal, subagents, status panel, or other composer rail/banner content.
@@ -3240,6 +3226,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     && !activeGoal
     && !goalMode
     && !hasStatusBanner
+    && !worktreeOnboarding
     && !fullAccessWarningSuppressed;
   const dismissFullAccessWarning = (scope: "session" | "thirty-days") => {
     if (scope === "session") dismissFullAccessWarningForSession();
@@ -3254,19 +3241,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           {!hasPendingApproval && <TurnPlanProgress wide={wideMode} />}
         </PersistentTurnProgress>
       ) : !minimal && <TurnPlanProgress wide={wideMode} />}
-      {showComposerTip && <ComposerTip wideMode={wideMode} onPrefill={handleComposerTipPrefill} />}
-      {!minimal && Boolean(
-        subagents.length > 0
-        || showWorktreeSuggestionBanner
-        || effectiveRemoteReconnect
-        || effectiveWindowsSandbox
-        || showLegacyWslBanner
-        || effectiveBrowserAccessPrompt
-        || effectiveToolSuggestion
-        || audioRecordingState.active
-        || slowStartNotice
-        || showFullAccessWarning,
-      ) && (
+      {allowSuggestion && conversationId && !emptyConversation && <ComposerTip wideMode={wideMode} onPrefill={handleComposerTipPrefill} />}
+      {worktreeOnboarding && <WorktreeOnboardingBanner wideMode={wideMode} {...worktreeOnboarding} />}
+      {!minimal && (hasStatusBanner || showFullAccessWarning) && (
         <Suspense fallback={null}>
           <ComposerStatusBanners
             fullAccessWarning={showFullAccessWarning}
@@ -3278,13 +3255,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
             subagents={subagents}
             subagentsExpanded={subagentsExpanded}
             onToggleSubagentsExpanded={() => setSubagentsExpanded((prev) => !prev)}
-            showWorktreeSuggestion={showWorktreeSuggestionBanner}
-            worktreeBranch={workspaceGit?.branch}
-            onOpenWorktreeGuide={() => setWorktreeGuideOpen(true)}
-            onDismissWorktreeSuggestion={() => {
-              setWorktreeTipDismissed(true);
-              try { localStorage.setItem(WORKTREE_TIP_DISMISSED_KEY, "1"); } catch { /* ignore */ }
-            }}
             remoteReconnectNotice={effectiveRemoteReconnect}
             remoteCountdown={remoteCountdown}
             onOpenRemoteErrorModal={() => setRemoteErrorModalOpen(true)}
@@ -3547,14 +3517,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
                 uploadComposerFiles([file], undefined, sketch.owner);
               }
             }}
-          />
-        </Suspense>
-      )}
-      {worktreeGuideOpen && (
-        <Suspense fallback={null}>
-          <ManagedWorktreeGuideModal
-            onClose={() => setWorktreeGuideOpen(false)}
-            onCreateWorktree={() => window.dispatchEvent(new CustomEvent("composer:switch-execution-target", { detail: { target: "worktree" } }))}
           />
         </Suspense>
       )}

@@ -936,10 +936,6 @@ export function ComposerStatusBanners({
   subagents,
   subagentsExpanded,
   onToggleSubagentsExpanded,
-  showWorktreeSuggestion,
-  worktreeBranch,
-  onOpenWorktreeGuide,
-  onDismissWorktreeSuggestion,
   remoteReconnectNotice,
   remoteCountdown,
   onOpenRemoteErrorModal,
@@ -967,10 +963,6 @@ export function ComposerStatusBanners({
   subagents: SubagentState[];
   subagentsExpanded: boolean;
   onToggleSubagentsExpanded: () => void;
-  showWorktreeSuggestion: boolean;
-  worktreeBranch?: string;
-  onOpenWorktreeGuide: () => void;
-  onDismissWorktreeSuggestion: () => void;
   remoteReconnectNotice: ComposerRemoteReconnectNotice | null;
   remoteCountdown: number;
   onOpenRemoteErrorModal: () => void;
@@ -1176,33 +1168,6 @@ export function ComposerStatusBanners({
               })}
             </div>
           )}
-        </div>
-      )}
-
-      {showWorktreeSuggestion && (
-        <div data-testid="composer-worktree-suggestion-banner" role="status" style={bannerBox}>
-          <span style={{ display: "inline-flex", alignItems: "flex-start", gap: 6, minWidth: 0 }}>
-            <GitBranch size={13} aria-hidden="true" style={{ marginTop: 2 }} />
-            <span style={{ display: "inline-flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
-              <span style={{ fontWeight: 600 }}>
-                {formatMessage({ id: "composer.worktreeOnboardingBanner.title", defaultMessage: "Start another chat without disturbing your work" })}
-              </span>
-              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                {formatMessage({ id: "composer.worktreeOnboardingBanner.description", defaultMessage: "A Git worktree gives your chat its own workspace" })}
-              </span>
-            </span>
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("composer:switch-execution-target", { detail: { target: "worktree" } }))} style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11, background: "var(--accent-primary)", color: "#ffffff", borderColor: "transparent" }}>
-              {formatMessage({ id: "composer.worktreeOnboardingBanner.newWorktree", defaultMessage: "New worktree" })}
-            </button>
-            <button type="button" onClick={onOpenWorktreeGuide} style={popoverLinkStyle}>
-              {formatMessage({ id: "composer.worktreeOnboardingBanner.help", defaultMessage: "Learn more" })}
-            </button>
-            <button type="button" aria-label={formatMessage({ id: "composer.worktreeOnboardingBanner.dismissLabel", defaultMessage: "Dismiss worktree suggestion" })} onClick={onDismissWorktreeSuggestion} className="mc-icon-btn" style={{ width: 20, height: 20 }}>
-              <X size={12} />
-            </button>
-          </span>
         </div>
       )}
 
