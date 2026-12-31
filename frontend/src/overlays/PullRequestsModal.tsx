@@ -120,17 +120,29 @@ export function PullRequestsModal({
   const [checkingOut, setCheckingOut] = useState(false);
   const [createMode, setCreateMode] = useState(false);
   const [createTitle, setCreateTitle] = useState("");
-  const [createBase, setCreateBase] = useState("main");
+  const [baseOverride, setBaseOverride] = useState<string | null>(null);
   const [createBody, setCreateBody] = useState("");
-  const [createDraft, setCreateDraft] = useState(false);
-  const [createBranch, setCreateBranch] = useState("");
-  const [createRegistrationId, setCreateRegistrationId] = useState("");
-  const [availableBranches, setAvailableBranches] = useState<string[]>([]);
+  const [draftOverride, setDraftOverride] = useState<boolean | null>(null);
+  const [createDefaults, setCreateDefaults] = useState<{
+    branch: string;
+    registrationId: string;
+    branches: string[];
+    base: string;
+    draft: boolean;
+  } | null>(null);
+  const createBase = baseOverride ?? createDefaults?.base ?? "main";
+  const createDraft = draftOverride ?? createDefaults?.draft ?? true;
   const [createBusy, setCreateBusy] = useState(false);
   const [generatingPr, setGeneratingPr] = useState(false);
   const [createError, setCreateError] = useState("");
   const listAbortRef = useRef<AbortController | null>(null);
   const listRequestSeqRef = useRef(0);
+
+  useLayoutEffect(() => {
+    setBaseOverride(null);
+    setDraftOverride(null);
+    setCreateDefaults(null);
+  }, [workingDirectory]);
 
   const loadList = useCallback(async () => {
     listAbortRef.current?.abort();
@@ -197,8 +209,7 @@ export function PullRequestsModal({
     if (initial) applyTarget(initial);
     if (consumePendingPullRequestCreate()) {
       setCreateMode(true);
-      const draft = consumePendingPullRequestCreateDraft();
-      if (typeof draft === "boolean") setCreateDraft(draft);
+      setDraftOverride(consumePendingPullRequestCreateDraft());
     }
     const onSelect = (event: Event) => {
       const detail = (event as CustomEvent<{ pullRequest?: string }>).detail;
@@ -213,8 +224,7 @@ export function PullRequestsModal({
       const pendingDraft = consumePendingPullRequestCreateDraft();
       const eventDraft = (event as CustomEvent<{ draft?: boolean }>).detail?.draft;
       setCreateMode(true);
-      if (typeof eventDraft === "boolean") setCreateDraft(eventDraft);
-      else if (typeof pendingDraft === "boolean") setCreateDraft(pendingDraft);
+      setDraftOverride(typeof eventDraft === "boolean" ? eventDraft : pendingDraft);
     };
     window.addEventListener("pull-requests:select", onSelect);
     window.addEventListener("pull-requests:open-create", onOpenCreate);
@@ -228,8 +238,10 @@ export function PullRequestsModal({
   }, [open, loadList]);
 
   useEffect(() => {
+    setCreateDefaults(null);
     if (!open || !createMode || !workingDirectory) return;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setCreateError("");
     const deliveryUrl = new URL("/api/workspace/git/delivery", apiBase());
     deliveryUrl.searchParams.set("workspace_root", workingDirectory);
@@ -238,29 +250,25 @@ export function PullRequestsModal({
     branchesUrl.searchParams.set("workspace_root", workingDirectory);
     appendWorkspaceOwner(branchesUrl, workspaceRequestOwner());
     void Promise.all([
-      fetchWithTimeout(deliveryUrl, { headers: authHeaders() }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetchWithTimeout(branchesUrl, { headers: authHeaders() }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetchWithTimeout(deliveryUrl, { headers: authHeaders(), signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetchWithTimeout(branchesUrl, { headers: authHeaders(), signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
     ]).then(([delivery, branchPayload]) => {
-      if (cancelled) return;
-      if (delivery && typeof delivery === "object") {
-        const d = delivery as { branch?: string; registration_id?: string };
-        setCreateBranch(d.branch ?? "");
-        setCreateRegistrationId(d.registration_id ?? "");
-      }
-      if (branchPayload && typeof branchPayload === "object") {
-        const bp = branchPayload as { branches?: string[]; default_branch?: string };
-        const list = Array.isArray(bp.branches) ? bp.branches : [];
-        setAvailableBranches(list);
-        if (bp.default_branch) setCreateBase(bp.default_branch);
-        else if (list.includes("main")) setCreateBase("main");
-        else if (list.includes("master")) setCreateBase("master");
-      }
+      if (signal.aborted) return;
+      const branches = Array.isArray(branchPayload?.branches) ? branchPayload.branches : [];
+      setCreateDefaults({
+        branch: delivery?.branch ?? "",
+        registrationId: delivery?.registration_id ?? "",
+        branches,
+        base: branchPayload?.default_branch || (!branches.includes("main") && branches.includes("master") ? "master" : "main"),
+        // Codex 49173 (370472, 446058) applies the saved preference only to an unspecified choice.
+        draft: delivery?.preferences?.create_draft_pull_requests !== false,
+      });
     });
-    return () => { cancelled = true; };
+    return () => controller.abort();
   }, [open, createMode, workingDirectory]);
 
   const handleGeneratePr = async () => {
-    if (!workingDirectory || generatingPr) return;
+    if (!workingDirectory || !createDefaults || generatingPr) return;
     setGeneratingPr(true);
     setCreateError("");
     try {
@@ -276,8 +284,8 @@ export function PullRequestsModal({
             kind: "pull_request",
             message: "",
             base: createBase.trim(),
-            expected_branch: createBranch,
-            expected_registration_id: createRegistrationId,
+            expected_branch: createDefaults.branch,
+            expected_registration_id: createDefaults.registrationId,
           }),
         },
         { timeoutMs: 60000 },
@@ -297,7 +305,7 @@ export function PullRequestsModal({
 
   const handleSubmitCreatePr = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!workingDirectory || createBusy) return;
+    if (!workingDirectory || !createDefaults || createBusy) return;
     const trimmedTitle = createTitle.trim();
     const trimmedBase = createBase.trim();
     if (!trimmedTitle || !trimmedBase) {
@@ -320,8 +328,8 @@ export function PullRequestsModal({
             title: trimmedTitle,
             base: trimmedBase,
             body: createBody,
-            expected_branch: createBranch,
-            expected_registration_id: createRegistrationId,
+            expected_branch: createDefaults.branch,
+            expected_registration_id: createDefaults.registrationId,
           }),
         },
         { timeoutMs: 130000 },
@@ -338,7 +346,8 @@ export function PullRequestsModal({
       );
       setCreateTitle("");
       setCreateBody("");
-      setCreateDraft(false);
+      setDraftOverride(null);
+      setBaseOverride(null);
       setCreateMode(false);
       void loadList();
     } catch (reason) {
@@ -508,7 +517,10 @@ export function PullRequestsModal({
             className="mc-pr-create-toggle"
             data-testid="pr-create-toggle"
             data-active={createMode ? "true" : "false"}
-            onClick={() => setCreateMode((current) => !current)}
+            onClick={() => {
+              if (!createMode) setDraftOverride(null);
+              setCreateMode(!createMode);
+            }}
           >
             <Plus size={13} aria-hidden="true" />
             <span>{createMode ? (isEn ? "Back to list" : "返回列表") : (isEn ? "Create PR" : "创建 PR")}</span>
@@ -538,7 +550,7 @@ export function PullRequestsModal({
             <div className="mc-pr-create-head">
               <div className="mc-pr-create-branches">
                 <GitBranch size={14} aria-hidden="true" />
-                <span>{createBranch || (isEn ? "Current branch" : "当前分支")}</span>
+                <span>{createDefaults?.branch || (isEn ? "Current branch" : "当前分支")}</span>
                 <span>→</span>
                 <input
                   type="text"
@@ -547,16 +559,16 @@ export function PullRequestsModal({
                   aria-label={isEn ? "Base branch" : "目标分支"}
                   placeholder="main"
                   value={createBase}
-                  onChange={(event) => setCreateBase(event.target.value)}
+                  onChange={(event) => setBaseOverride(event.target.value)}
                 />
                 <datalist id="mc-pr-base-branches">
-                  {availableBranches.map((b) => <option key={b} value={b} />)}
+                  {createDefaults?.branches.map((b) => <option key={b} value={b} />)}
                 </datalist>
               </div>
               <button
                 type="button"
                 className="mc-pr-generate-btn"
-                disabled={generatingPr || createBusy}
+                disabled={!createDefaults || generatingPr || createBusy}
                 onClick={() => { void handleGeneratePr(); }}
               >
                 <Sparkles size={13} aria-hidden="true" />
@@ -588,7 +600,7 @@ export function PullRequestsModal({
                 <input
                   type="checkbox"
                   checked={createDraft}
-                  onChange={(event) => setCreateDraft(event.target.checked)}
+                  onChange={(event) => setDraftOverride(event.target.checked)}
                 />
                 <span>{isEn ? "Create as draft PR" : "创建为草稿 PR"}</span>
               </label>
@@ -596,7 +608,7 @@ export function PullRequestsModal({
                 <button type="button" onClick={() => setCreateMode(false)} disabled={createBusy}>
                   {tr("取消")}
                 </button>
-                <button type="submit" className="mc-pr-submit-btn" disabled={createBusy || !createTitle.trim() || !createBase.trim()}>
+                <button type="submit" className="mc-pr-submit-btn" disabled={!createDefaults || createBusy || !createTitle.trim() || !createBase.trim()}>
                   {createBusy
                     ? (isEn ? "Creating…" : "创建中…")
                     : createDraft
