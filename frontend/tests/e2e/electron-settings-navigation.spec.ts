@@ -381,7 +381,22 @@ test("desktop composer settings keep their values after navigation and restart",
   await expect(restored.send).toHaveText(selected);
 });
 
-test("desktop settings navigation, menus, browser subpages and shortcut bindings", async ({ desktop: { page } }) => {
+test("desktop settings navigation, menus, browser subpages and shortcut bindings", async ({ desktop: { page } }, info) => {
+  // VoiceSettings enumerates asynchronously, then refreshes after the mic menu
+  // opens. Use known aliases for both reads and never request real mic access.
+  await page.evaluate(() => {
+    const devices = ["audioinput", "audiooutput"].flatMap((kind) => {
+      const label = kind === "audioinput" ? "Test Microphone" : "Test Speaker";
+      return ["default", kind + "-1"].map(deviceId => ({
+        kind, deviceId, groupId: kind, label: deviceId === "default" ? "Default - " + label : label,
+      }));
+    });
+    Object.defineProperties(navigator.mediaDevices, {
+      enumerateDevices: { configurable: true, value: async () => devices },
+      getUserMedia: { configurable: true, value: async () => new MediaStream() },
+    });
+  });
+  const visited: Record<string, number> = {};
   await page.keyboard.press("ControlOrMeta+,");
   await expect(page.locator("main.settings-center")).toBeVisible();
   const tabs = await page.locator(navigation + ":visible").evaluateAll(buttons => buttons.map(b => b.getAttribute("data-settings-panel")!));
@@ -389,11 +404,22 @@ test("desktop settings navigation, menus, browser subpages and shortcut bindings
   expect(tabs).toEqual(expect.arrayContaining(sections));
   for (const tab of tabs) await test.step(tab, async () => {
     const pane = await openSection(page, tab);
+    if (tab === "voice") {
+      await expect(pane.getByRole("button", { name: /麦克风设备.*Test Microphone/ })).toBeVisible();
+      await expect(pane.getByRole("button", { name: /输出扬声器.*Test Speaker/ })).toBeVisible();
+    }
+    // The instance list joins the enabled triggers only after /instances resolves.
+    // Waiting here keeps Playwright's nth() locators on the same controls.
+    if (tab === "codeReview") {
+      await expect(pane.getByRole("button", { name: "GitHub 实例，当前：github.com", exact: true })).toBeEnabled();
+    }
     await checkMenus(page, pane);
+    visited[tab] = await pane.locator("button.mc-select-trigger:visible:enabled").count();
     if (tab === "browser") await checkBrowserPages(pane);
     if (tab === "shortcuts") await checkShortcutRows(page, pane);
   });
   await page.locator(".settings-back-button").click();
   await expect(page.locator("main.settings-center")).toBeHidden();
   await expect(page.getByRole("textbox", { name: "消息输入" })).toBeVisible();
+  await writeFile(info.outputPath("settings-navigation.json"), JSON.stringify(visited));
 });

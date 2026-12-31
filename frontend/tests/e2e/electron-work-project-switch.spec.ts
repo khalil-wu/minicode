@@ -84,13 +84,22 @@ test("new chat switches registered projects from the hero and composer while pre
       }, directory);
       await option("新建项目").click();
       await expect(menu).toBeHidden();
-      const dialog = page.getByRole("dialog");
-      await dialog.getByRole("button", { name: "添加此电脑上的文件夹" }).click();
-      await expect(dialog.getByRole("textbox", { name: "项目名称" })).toHaveValue(name);
+      const dialog = page.getByRole("dialog", { name: "创建项目", exact: true });
+      await dialog.getByRole("button", { name: "添加", exact: true }).click();
+      await expect(dialog.locator(".mc-project-source-title")).toHaveText(name);
+      const projectName = dialog.getByRole("textbox", { name: "项目名称" });
+      await expect(projectName).toHaveValue("");
+      await projectName.fill(name);
+      await dialog.getByRole("button", { name: "创建项目", exact: true }).click();
+      const trust = page.getByRole("dialog", { name: "信任此文件夹吗？" });
+      await expect(trust.getByRole("listitem")).toHaveText(directory);
       const registered = page.waitForResponse(response =>
         new URL(response.url()).pathname === "/api/projects" && response.request().method() === "POST");
-      await dialog.getByRole("button", { name: "创建", exact: true }).click();
-      expect((await registered).ok()).toBe(true);
+      await trust.getByRole("button", { name: "信任文件夹", exact: true }).click();
+      const response = await registered;
+      expect(response.ok()).toBe(true);
+      expect(await response.json()).toMatchObject({ project: { name, path: directory, source_folders: [directory] } });
+      await expect(trust).toBeHidden();
       await expect(dialog).toBeHidden();
       await picker.click();
       await expect(option(name)).toBeVisible();
