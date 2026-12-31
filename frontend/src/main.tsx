@@ -7,6 +7,7 @@ import { startUpdateActivityMirror } from "./desktop/update-activity-mirror";
 import { initializeWindowNavigation } from "./desktop/window-navigation";
 import "./styles/fonts.css";
 import "./styles/tokens.css";
+import "./styles/high-contrast.css";
 import "./reset.css";
 import "./styles/components.css";     // 🎨 Reusable components
 import "./styles/shared-controls.css";

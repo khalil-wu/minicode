@@ -151,3 +151,30 @@
 .settings-center-main[data-settings-panel="voice"] .voice-settings-error { margin-inline: 0; }
 .settings-center-main[data-settings-panel="voice"] .voice-dictionary-entry:not(:last-child)::after,
 .settings-center-main[data-settings-panel="voice"] .voice-advanced-disclosure .settings-row::after { inset: auto 0 0; }
+
+/* Codex 26.1218.102019 Voice picker dialog (766753.fa071afa4d.js g / 21367.ccd2ff173d.js S). */
+.voice-realtime-dialog-backdrop { position: fixed; inset: 0; z-index: var(--z-dialog, 1200); display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(0, 0, 0, .45); }
+.voice-realtime-dialog { display: flex; flex-direction: column; width: min(440px, 100%); max-height: min(640px, calc(100vh - 48px)); overflow: hidden; border: 1px solid var(--border-default); border-radius: 16px; background: var(--surface-raised, var(--surface-panel)); color: var(--text-primary); box-shadow: var(--shadow-popover, 0 12px 32px rgba(0, 0, 0, .32)); outline: none; }
+.voice-realtime-dialog-form { display: flex; flex-direction: column; min-height: 0; }
+.voice-realtime-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 16px 8px; }
+.voice-realtime-dialog-title { margin: 0; font-size: 15px; font-weight: 600; line-height: 20px; }
+.voice-realtime-dialog-close { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.voice-realtime-dialog-close:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
+.voice-realtime-dialog-close:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 0; }
+.voice-realtime-dialog-body { display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 8px 16px 0; overflow-y: auto; }
+.voice-realtime-dialog-fieldset { min-height: 0; margin: 0; padding: 0; border: 0; }
+.voice-realtime-dialog-options { display: flex; flex-direction: column; gap: 2px; }
+.voice-realtime-dialog-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; }
+.voice-realtime-dialog-option:hover:not(:disabled) { background: var(--surface-hover); }
+.voice-realtime-dialog-option[data-active="true"] { border-color: var(--border-default); background: var(--codex-background-secondary-soft-alpha, var(--surface-soft)); }
+.voice-realtime-dialog-option:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.voice-realtime-dialog-option-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.voice-realtime-dialog-option-name { font-size: var(--text-chrome, 13px); font-weight: 500; line-height: 18px; }
+.voice-realtime-dialog-option-description { color: var(--text-secondary); font-size: var(--text-xs, 12px); line-height: 16px; }
+.voice-realtime-dialog-option-indicator { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 20px; height: 20px; color: var(--text-secondary); }
+.voice-realtime-dialog-option-play { opacity: .45; }
+.voice-realtime-dialog-audio { display: none; }
+.voice-realtime-dialog-empty { margin: 0; padding: 12px 0; color: var(--text-secondary); font-size: var(--text-chrome); }
+.voice-realtime-dialog-error { margin: 4px 16px 0; color: var(--color-text-danger, var(--state-danger)); font-size: var(--text-xs, 12px); line-height: 16px; }
+.voice-realtime-dialog-done { display: inline-flex; align-items: center; gap: 6px; }
+.voice-realtime-dialog-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px 16px; }

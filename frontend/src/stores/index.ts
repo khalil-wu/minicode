@@ -18,7 +18,7 @@ import { createInspectorSlice } from "./inspector-slice";
 import { createEditorSlice } from "./editor-slice";
 import { applyWorkbenchPreferences, migrateWorkbenchPreferences, dictationPreferencesOf, usesDesktopDictationPreferences, type WorkbenchPreferences } from "../lib/workbench-preferences";
 import { getDiffCommentScope, setEphemeralDiffCommentScopes, transferDiffComments } from "../lib/diff-comment-storage";
-import { applyCodeTextScale, applyReducedMotion, applyPointerCursors, applyDiffMarkerStyle, applyTheme, applyTextScale, initialAppearanceState, initialTheme, readAppearancePreferences, reducedMotionFor, LS, readLS, writeLS, persistEditorTabs, restoreWorkspaceEditorDrafts, reconcileRestoredEditorTabs, editorWorkspaceKey, editorWorkspaceRecoveryLocation } from "./shared-helpers";
+import { applyCodeTextScale, applyReducedMotion, applyHighContrast, applyPointerCursors, applyDiffMarkerStyle, applyTheme, applyTextScale, initialAppearanceState, initialTheme, readAppearancePreferences, reducedMotionFor, highContrastFor, LS, readLS, writeLS, persistEditorTabs, restoreWorkspaceEditorDrafts, reconcileRestoredEditorTabs, editorWorkspaceKey, editorWorkspaceRecoveryLocation } from "./shared-helpers";
 import { initialShortcutKeymap } from "./shared-helpers";
 import { resolveShortcutKeymap } from "../lib/shortcut-keymap";
 import { isAppearanceStorageKey } from "../lib/appearance-storage";
@@ -477,12 +477,18 @@ if (typeof window !== "undefined") {
       useAppStore.setState({ workbenchPreferences });
       applyWorkbenchPreferences(workbenchPreferences);
     }
-    if (event.key === null || [LS.textScale, LS.codeTextScale, LS.codeFontBase, LS.reducedMotion, LS.pointerCursors, LS.diffMarkerStyle].includes(event.key)) {
+    if (event.key === null || [LS.textScale, LS.codeTextScale, LS.codeFontBase, LS.reducedMotion, LS.highContrast, LS.pointerCursors, LS.diffMarkerStyle].includes(event.key)) {
+      const desktopPreferences = window.__MINICODE_RUNTIME__?.desktop?.preferences;
       const preferences = { ...readAppearancePreferences(),
-        ...(window.__MINICODE_RUNTIME__?.desktop?.preferences ? { pointerCursors: useAppStore.getState().pointerCursors } : {}),
+        ...(desktopPreferences ? {
+          pointerCursors: useAppStore.getState().pointerCursors,
+          highContrastPreference: useAppStore.getState().highContrastPreference,
+          highContrast: useAppStore.getState().highContrast,
+        } : {}),
       };
       applyTextScale(preferences.textScale); applyCodeTextScale(preferences.codeTextScale, preferences.codeFontBase);
-      applyReducedMotion(preferences.reducedMotion); applyPointerCursors(preferences.pointerCursors); applyDiffMarkerStyle(preferences.diffMarkerStyle);
+      applyReducedMotion(preferences.reducedMotion); applyHighContrast(preferences.highContrast);
+      applyPointerCursors(preferences.pointerCursors); applyDiffMarkerStyle(preferences.diffMarkerStyle);
       useAppStore.setState(preferences);
     }
     if (event.key === null || event.key === "minicode.agentPromptDrafts") {
@@ -523,12 +529,18 @@ if (typeof window !== "undefined") {
   applyCodeTextScale(useAppStore.getState().codeTextScale, useAppStore.getState().codeFontBase);
   applyWorkbenchPreferences(useAppStore.getState().workbenchPreferences);
   applyReducedMotion(useAppStore.getState().reducedMotion);
+  applyHighContrast(useAppStore.getState().highContrast);
   applyPointerCursors(useAppStore.getState().pointerCursors);
   applyDiffMarkerStyle(useAppStore.getState().diffMarkerStyle);
   const motionMedia = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
   motionMedia?.addEventListener("change", () => {
     const reducedMotion = reducedMotionFor(useAppStore.getState().reducedMotionPreference);
     applyReducedMotion(reducedMotion); useAppStore.setState({ reducedMotion });
+  });
+  const contrastMedia = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-contrast: more)") : null;
+  contrastMedia?.addEventListener("change", () => {
+    const highContrast = highContrastFor(useAppStore.getState().highContrastPreference);
+    applyHighContrast(highContrast); useAppStore.setState({ highContrast });
   });
   const colorSchemeMedia = typeof window.matchMedia === "function"
     ? window.matchMedia("(prefers-color-scheme: light)")

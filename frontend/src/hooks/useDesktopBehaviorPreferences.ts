@@ -4,7 +4,7 @@ import { useDesktopPreferences } from "./useDesktopPreferences";
 import { useAppStore } from "../stores";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { mirrorDictationPreferences } from "../lib/dictation-preferences";
-import { applyPointerCursors } from "../stores/shared-helpers";
+import { applyHighContrast, applyPointerCursors, highContrastFor } from "../stores/shared-helpers";
 
 export function useDesktopBehaviorPreferences() {
   const { preferences } = useDesktopPreferences();
@@ -17,6 +17,16 @@ export function useDesktopBehaviorPreferences() {
       else element.style.removeProperty("-webkit-font-smoothing");
     }
   }, [platform, preferences?.useFontSmoothing]);
+  useLayoutEffect(() => {
+    const preference = preferences?.highContrast;
+    if (preference !== "system" && preference !== "on" && preference !== "off") return;
+    const highContrast = highContrastFor(preference);
+    applyHighContrast(highContrast);
+    const state = useAppStore.getState();
+    if (state.highContrastPreference !== preference || state.highContrast !== highContrast) {
+      useAppStore.setState({ highContrastPreference: preference, highContrast });
+    }
+  }, [preferences?.highContrast]);
   useLayoutEffect(() => {
     if (typeof preferences?.usePointerCursors !== "boolean") return;
     const enabled = preferences.usePointerCursors;

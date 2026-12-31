@@ -589,3 +589,48 @@ test("W10DW7-07: syncFromKeymap unregisters old dictation hotkeys on empty reset
   await manager.syncFromKeymap({});
   assert.equal(configureCalls.length, beforeResetCalls + 1);
 });
+
+test("F104: macOS dictation playback ducking pauses and resumes only playing Spotify / Apple Music", async () => {
+  const { createDictationPlaybackDucker } = require("../../dictation-playback-ducking");
+  const scripts = [];
+  const states = { Spotify: "playing", Music: "paused" };
+  const execFile = (file, args, options, callback) => {
+    assert.equal(file, "/usr/bin/osascript");
+    const script = args[1];
+    scripts.push(script);
+    for (const name of ["Spotify", "Music"]) {
+      if (!script.includes(`"${name}"`)) continue;
+      if (script.includes("get player state")) return callback(null, `${states[name]}\n`, "");
+      if (script.includes("pause")) { states[name] = "paused"; return callback(null, "", ""); }
+      if (script.includes("play")) { states[name] = "playing"; return callback(null, "", ""); }
+    }
+    callback(new Error("unexpected script"), "", "");
+  };
+  const ducker = createDictationPlaybackDucker({ execFile, platform: "darwin" });
+  assert.deepEqual(await ducker.setActive(true), { paused: ["Spotify"] });
+  assert.equal(states.Spotify, "paused");
+  assert.equal(states.Music, "paused");
+  assert.equal(ducker.isPaused(), true);
+  assert.equal(scripts.some(script => script.includes('"Music"') && script.includes("pause")), false, "manually paused Music must not be paused");
+  assert.deepEqual(await ducker.setActive(false), { paused: [] });
+  assert.equal(states.Spotify, "playing");
+  assert.equal(states.Music, "paused");
+  assert.equal(scripts.some(script => script.includes('"Music"') && script.includes("to play")), false, "Music was never paused by dictation, so it must not resume");
+  assert.equal(ducker.isPaused(), false);
+});
+
+test("F104: dictation playback ducking is a no-op outside macOS and tolerates osascript failures", async () => {
+  const { createDictationPlaybackDucker } = require("../../dictation-playback-ducking");
+  const calls = [];
+  const execFile = (...args) => { calls.push(args); };
+  const linux = createDictationPlaybackDucker({ execFile, platform: "linux" });
+  assert.deepEqual(await linux.setActive(true), { paused: [] });
+  assert.equal(calls.length, 0);
+
+  const failing = createDictationPlaybackDucker({
+    execFile: (_file, _args, _options, callback) => callback(new Error("not authorized"), "", ""),
+    platform: "darwin",
+  });
+  assert.deepEqual(await failing.setActive(true), { paused: [] });
+  assert.deepEqual(await failing.setActive(false), { paused: [] });
+});

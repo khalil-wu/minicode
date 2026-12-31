@@ -37,11 +37,15 @@ import {
   initialCodeTextScale,
   initialReducedMotion,
   initialReducedMotionPreference,
+  initialHighContrast,
+  initialHighContrastPreference,
   initialPointerCursors,
   initialCodeFontBase,
+  applyHighContrast,
   applyPointerCursors,
   applyDiffMarkerStyle,
   reducedMotionFor,
+  highContrastFor,
   initialViewMode,
   initialSendShortcut,
   initialFollowUpBehavior,
@@ -386,6 +390,8 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
   codeFontBase: initialCodeFontBase(),
   reducedMotion: initialReducedMotion(),
   reducedMotionPreference: initialReducedMotionPreference(),
+  highContrast: initialHighContrast(),
+  highContrastPreference: initialHighContrastPreference(),
   pointerCursors: initialPointerCursors(),
   diffMarkerStyle: readLS(LS.diffMarkerStyle) === "symbols" ? "symbols" : "color",
   viewMode: initialViewMode(),
@@ -554,6 +560,12 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     applyReducedMotion(reducedMotion);
     set({ reducedMotionPreference: preference, reducedMotion });
   },
+  setHighContrastPreference: (preference) => {
+    if (!desktop()?.preferences && !writeLS(LS.highContrast, preference)) return;
+    const highContrast = highContrastFor(preference);
+    applyHighContrast(highContrast);
+    set({ highContrastPreference: preference, highContrast });
+  },
   setPointerCursors: (enabled) => {
     if (!desktop()?.preferences && !writeLS(LS.pointerCursors, enabled ? "1" : "0")) return;
     applyPointerCursors(enabled); set({ pointerCursors: enabled });
@@ -567,6 +579,8 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     applyCodeTextScale(1, 12); set({ codeFontBase: 12, codeTextScale: 1 });
     get().setReducedMotionPreference("system");
     if (!desktop()?.preferences) {
+      get().setHighContrastPreference("system");
+      if (get().highContrastPreference !== "system") throw new Error("Could not reset high contrast preference");
       get().setPointerCursors(false);
       if (get().pointerCursors) throw new Error("Could not reset pointer cursor preference");
     }

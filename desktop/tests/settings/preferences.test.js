@@ -53,6 +53,25 @@ test("reasoning effort visibility follows Source defaults and persists without c
   assert.equal("reasoning_effort_levels" in JSON.parse(fs.readFileSync(file, "utf8")), false);
 });
 
+test("F93 high contrast mode persists system/on/off and rejects unsupported values", (t) => {
+  const { directory, file } = fixture();
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  assert.equal(preferences.getPreferences().highContrast, "system");
+  preferences.setPreferences({ highContrast: "on" });
+  preferences.init(file);
+  assert.equal(preferences.getPreferences().highContrast, "on");
+  preferences.setPreferences({ highContrast: "off" });
+  preferences.init(file);
+  assert.equal(preferences.getPreferences().highContrast, "off");
+  const before = fs.readFileSync(file, "utf8");
+  for (const invalid of ["high", true, null, "ON"]) {
+    assert.throws(() => preferences.setPreferences({ highContrast: invalid }), /Unsupported desktop preference: highContrast/);
+  }
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+  preferences.setPreferences({ highContrast: "system" });
+  assert.equal(preferences.getPreferences().highContrast, "system");
+});
+
 test("pointer cursors use a boolean desktop preference that survives restart and is not published on rejected writes", (t) => {
   const { directory, file } = fixture();
   t.after(() => fs.rmSync(directory, { recursive: true }));

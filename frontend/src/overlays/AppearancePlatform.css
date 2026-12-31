@@ -12,3 +12,4 @@ html[data-pointer-cursors="true"] .appearance-dock-icon { cursor: pointer; }
 .settings-row input.appearance-font-size-input:focus { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 28%, transparent); }
 .appearance-font-size-unit { font-size: var(--text-chrome); line-height: calc(1.25 / .875); color: var(--text-secondary); }
 .settings-appearance-advanced-body .settings-inline-error { margin: 6px 0 0; color: var(--color-text-danger, var(--state-danger)); font-size: var(--text-xs); line-height: 16px; overflow-wrap: anywhere; }
+.appearance-high-contrast-row .appearance-segmented button:disabled { opacity: .5; cursor: default; }

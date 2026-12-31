@@ -720,6 +720,10 @@ function registerIpcHandlers() {
     ctx.realtimeVoiceManager.controlActive(command)));
   ipcMain.handle("minicode:realtimeVoice:setDictationActive", withMainSender("minicode:realtimeVoice:setDictationActive", (_event, active) =>
     ctx.realtimeVoiceManager.setDictationActive(Boolean(active))));
+  ipcMain.handle("minicode:playbackDucking:setActive", withMainSender("minicode:playbackDucking:setActive", async (_event, active) => {
+    if (!ctx.dictationPlaybackDucker || typeof ctx.dictationPlaybackDucker.setActive !== "function") return { paused: [] };
+    return ctx.dictationPlaybackDucker.setActive(Boolean(active));
+  }));
   ipcMain.handle("minicode:realtimeVoice:getState", withMainSender("minicode:realtimeVoice:getState", () =>
     ctx.realtimeVoiceManager.getState()));
   ipcMain.handle("minicode:realtimeVoice:getHotkeyState", withMainSender("minicode:realtimeVoice:getHotkeyState", () =>

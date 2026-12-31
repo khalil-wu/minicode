@@ -311,6 +311,8 @@ function duckActiveMediaPlayback(): void {
   }
   try {
     void desktop()?.realtimeVoice?.setDictationActive?.(true);
+    // macOS: pause Spotify / Apple Music playback while dictating (Codex macPauseLabel behavior).
+    void desktop()?.playbackDucking?.setActive?.(true);
   } catch {
     // Best-effort bridge notification.
   }
@@ -329,6 +331,7 @@ function restoreDuckedMediaPlayback(): void {
   playbackDuckingActive = false;
   try {
     void desktop()?.realtimeVoice?.setDictationActive?.(false);
+    void desktop()?.playbackDucking?.setActive?.(false);
   } catch {
     // Best-effort bridge notification.
   }

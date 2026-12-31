@@ -19,6 +19,9 @@ import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
 import { RemoteHostMismatchCard } from "./settings-shared";
+import { fetchRealtimeVoiceCatalog, REALTIME_VOICES, readStoredRealtimeVoice, storeRealtimeVoice, type SelectedRealtimeVoiceCatalog } from "../composer/RealtimeVoiceOnboardingModal";
+import { RealtimeVoicePickerDialog } from "./RealtimeVoicePickerDialog";
+import { VOICE_SETTING_IDS } from "./settings-search";
 import "./VoiceSettings.css";
 
 const dictionaryPlaceholders = ["Jane Doe", "Acme Widget", "checkout-form.tsx", "useCartState"];
@@ -95,6 +98,46 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       pushToast(realtimeHotkeyErrorGeneric, "error");
     }
   }, [realtimeHotkeyErrorGeneric, setWorkbenchPreferences]);
+  // Codex 766753.fa071afa4d.js Q / 86746.29b39dbf81.js: realtime voice picker row with
+  // loading / loadError / retry states backed by the existing /api/settings/voices catalog.
+  const [voiceCatalog, setVoiceCatalog] = useState<SelectedRealtimeVoiceCatalog | null>(null);
+  const [voiceCatalogStatus, setVoiceCatalogStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [voiceCatalogRevision, setVoiceCatalogRevision] = useState(0);
+  const [selectedVoice, setSelectedVoice] = useState(() => readStoredRealtimeVoice());
+  const [voiceDialogOpen, setVoiceDialogOpen] = useState(false);
+  useEffect(() => {
+    if (!active || !voiceAvailable) setVoiceDialogOpen(false);
+  }, [active, voiceAvailable]);
+  useEffect(() => {
+    if (!effectiveActive || !voiceAvailable) return undefined;
+    const controller = new AbortController();
+    setVoiceCatalogStatus("loading");
+    void fetchRealtimeVoiceCatalog({
+      voiceMode: "wingman",
+      spokenLanguage: settings.speechLanguage,
+      signal: controller.signal,
+      throwOnError: true,
+    }).then((catalog) => {
+      if (controller.signal.aborted) return;
+      setVoiceCatalog(catalog);
+      setVoiceCatalogStatus("ready");
+      if (catalog?.effectiveVoiceSlug) {
+        setSelectedVoice((current) => current || readStoredRealtimeVoice() || catalog.effectiveVoiceSlug);
+      }
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (error && typeof error === "object" && "name" in error && (error as { name?: unknown }).name === "AbortError") return;
+      setVoiceCatalogStatus("error");
+    });
+    return () => { controller.abort(); };
+  }, [effectiveActive, voiceAvailable, settings.speechLanguage, voiceCatalogRevision]);
+  const realtimeVoiceItems = voiceCatalog?.voices?.length ? voiceCatalog.voices : REALTIME_VOICES;
+  const effectiveSelectedVoice = selectedVoice || voiceCatalog?.effectiveVoiceSlug || realtimeVoiceItems[0]?.slug || "";
+  const selectedVoiceItem = realtimeVoiceItems.find((item) => item.slug === effectiveSelectedVoice || item.id === effectiveSelectedVoice) ?? realtimeVoiceItems[0];
+  const saveSelectedVoice = async (voice: string) => {
+    storeRealtimeVoice(voice);
+    setSelectedVoice(voice);
+  };
   const update = (patch: Partial<DictationPreferences>) => {
     void saveDictationPreferences(patch).catch(reason => {
       if (!(reason instanceof DictationPreferencesPersistError && reason.alreadyNotified)) {
@@ -364,10 +407,20 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       : undefined;
   const playbackDuckingEnabled = duckingOverride ?? settings.voicePlaybackDucking;
   const dictationChimesEnabled = chimesMutedOverride !== null ? !chimesMutedOverride : settings.voiceDictationChimes;
+  const playbackDuckingOnMac = isMacDesktop();
+  const playbackDuckingLabel = playbackDuckingOnMac
+    ? formatMessage({ id: "settings.voice.dictationPlaybackDucking.macPauseLabel", defaultMessage: "Pause playback while using dictation" })
+    : formatMessage({ id: "settings.voice.dictationPlaybackDucking.label" });
+  const playbackDuckingDescription = playbackDuckingOnMac
+    ? formatMessage({ id: "settings.voice.dictationPlaybackDucking.macPauseDescription", defaultMessage: "Pause Spotify or Apple Music while dictating in the composer" })
+    : formatMessage({ id: "settings.voice.dictationPlaybackDucking.description" });
   const togglePlaybackDucking = () => {
     const next = !playbackDuckingEnabled;
+    if (setWorkbenchPreferences({ voicePlaybackDucking: next }) === false) {
+      pushToast(formatMessage({ id: "settings.voice.dictationPlaybackDucking.saveError", defaultMessage: "Could not save audio lowering preference" }), "error");
+      return;
+    }
     setDuckingOverride(next);
-    setWorkbenchPreferences({ voicePlaybackDucking: next });
     try { window.localStorage.setItem("minicode.dictation.playbackDucking", next ? "1" : "0"); } catch {}
   };
   const toggleDictationChimes = () => {
@@ -434,15 +487,52 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       <h3 className="settings-group-title">{formatMessage({ id: "settings.general.realtimeVoice" })}</h3>
       <div className="settings-card">
         {voiceAvailable ? (
-          <div className="settings-row">
+          <div
+            className="settings-row"
+            id={VOICE_SETTING_IDS.realtimeVoice}
+            data-settings-search-entry={VOICE_SETTING_IDS.realtimeVoice}
+            tabIndex={-1}
+            data-voice-realtime-voice="true"
+          >
             <div className="settings-row-copy">
-              <div className="settings-row-title">{tr("实时语音会话")}</div>
+              <div className="settings-row-title">{formatMessage({ id: "settings.general.realtimeVoice.voice.label", defaultMessage: "Voice" })}</div>
               <div className="settings-row-description">
-                {[realtime.model, realtime.version, realtime.transports.join(", ")].filter(Boolean).join(" · ")}
+                {formatMessage({ id: "settings.general.realtimeVoice.voice.description", defaultMessage: "Choose the voice for new voice chats" })}
+                {voiceCatalogStatus === "error" && (
+                  <>
+                    {" "}
+                    <span role="alert" data-testid="voice-realtime-load-error" style={{ color: "var(--color-text-danger)" }}>
+                      {formatMessage({ id: "settings.general.realtimeVoice.loadError", defaultMessage: "Unable to load voice settings" })}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
             <div className="settings-row-control">
-              <span className="settings-row-description">{tr("可在输入框中使用")}</span>
+              {voiceCatalogStatus === "error" ? (
+                <button
+                  type="button"
+                  className="settings-action-button"
+                  data-testid="voice-realtime-retry"
+                  disabled={!active}
+                  onClick={() => setVoiceCatalogRevision((value) => value + 1)}
+                >
+                  {formatMessage({ id: "settings.general.realtimeVoice.retry", defaultMessage: "Retry" })}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="settings-action-button"
+                  data-testid="voice-realtime-voice-choose"
+                  aria-haspopup="dialog"
+                  disabled={!active || voiceCatalogStatus === "loading"}
+                  onClick={() => setVoiceDialogOpen(true)}
+                >
+                  {voiceCatalogStatus === "loading"
+                    ? formatMessage({ id: "settings.general.realtimeVoice.loading", defaultMessage: "Loading…" })
+                    : (selectedVoiceItem?.name ?? selectedVoiceItem?.label ?? "")}
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -454,11 +544,17 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
           </div>
         )}
         {voiceAvailable && isDesktop() && (
-          <div className="settings-row" data-voice-screen-context="true">
+          <div
+            className="settings-row"
+            data-voice-screen-context="true"
+            id={VOICE_SETTING_IDS.screenContext}
+            data-settings-search-entry={VOICE_SETTING_IDS.screenContext}
+            tabIndex={-1}
+          >
             <div className="settings-row-copy">
-              <div className="settings-row-title">{tr("共享屏幕上下文")}</div>
+              <div className="settings-row-title">{formatMessage({ id: "settings.general.realtimeVoiceScreenContext.label", defaultMessage: "Screen context" })}</div>
               <div className="settings-row-description">
-                {tr("允许实时语音会话在回复时读取当前页面上下文。")}
+                {formatMessage({ id: "settings.general.realtimeVoiceScreenContext.description", defaultMessage: "Let ChatGPT see the app you’re using when you refer to what’s on screen. macOS asks for permission the first time ChatGPT needs access." })}
               </div>
             </div>
             <div className="settings-row-control">
@@ -466,7 +562,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
                 type="button"
                 className="settings-toggle"
                 role="switch"
-                aria-label={tr("共享屏幕上下文")}
+                aria-label={formatMessage({ id: "settings.general.realtimeVoiceScreenContext.ariaLabel", defaultMessage: "Enable screen context for voice chat" })}
                 aria-checked={screenContextEnabled}
                 data-active={screenContextEnabled}
                 disabled={!active || savingScreenContext}
@@ -488,7 +584,13 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
             </div>
           </div>
         )}
-        {voiceAvailable && <div className="settings-row" data-voice-realtime-hotkey="true">
+        {voiceAvailable && <div
+          className="settings-row"
+          data-voice-realtime-hotkey="true"
+          id={VOICE_SETTING_IDS.realtimeHotkey}
+          data-settings-search-entry={VOICE_SETTING_IDS.realtimeHotkey}
+          tabIndex={-1}
+        >
           <div className="settings-row-copy">
             <div className="settings-row-title">{formatMessage({ id: "settings.general.realtimeVoiceHotkey.label" })}</div>
             <div className="settings-row-description">{formatMessage({ id: "settings.general.realtimeVoiceHotkey.description" })}</div>
@@ -631,17 +733,17 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
           </button>
         </div>
       </div>
-      <div className="settings-row">
+      <div className="settings-row" id={VOICE_SETTING_IDS.playbackDucking} data-settings-search-entry={VOICE_SETTING_IDS.playbackDucking} tabIndex={-1}>
         <div className="settings-row-copy">
-          <div className="settings-row-title">{formatMessage({ id: "settings.voice.dictationPlaybackDucking.label" })}</div>
-          <div className="settings-row-description">{formatMessage({ id: "settings.voice.dictationPlaybackDucking.description" })}</div>
+          <div className="settings-row-title">{playbackDuckingLabel}</div>
+          <div className="settings-row-description">{playbackDuckingDescription}</div>
         </div>
         <div className="settings-row-control">
           <button
             type="button"
             className="settings-toggle"
             role="switch"
-            aria-label={formatMessage({ id: "settings.voice.dictationPlaybackDucking.label" })}
+            aria-label={playbackDuckingLabel}
             aria-checked={playbackDuckingEnabled}
             data-active={playbackDuckingEnabled}
             data-testid="voice-playback-ducking-toggle"
@@ -752,6 +854,16 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       { label: tr("下载录音"), icon: <Download size={14} />, onClick: () => void runAction(menu.record, "download") },
       { label: tr("删除"), icon: <Trash2 size={14} />, onClick: () => void runAction(menu.record, "delete") },
     ]} />}
+    {voiceAvailable && (
+      <RealtimeVoicePickerDialog
+        open={voiceDialogOpen && active}
+        voices={realtimeVoiceItems}
+        selectedVoice={effectiveSelectedVoice}
+        disabled={!active}
+        onClose={() => setVoiceDialogOpen(false)}
+        onSave={saveSelectedVoice}
+      />
+    )}
   </>;
 }
 
