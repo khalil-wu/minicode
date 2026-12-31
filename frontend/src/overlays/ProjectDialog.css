@@ -3,49 +3,12 @@
 @supports (corner-shape: superellipse(1.5)) {
   .mc-project-dialog { border-radius: 25px; corner-shape: superellipse(1.5); }
 }
-.mc-project-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 16px; }
-.mc-project-name-error { margin: -8px 0 0; font-size: var(--text-xs); color: var(--state-danger); }
 /* Opened from the sidebar, where the settings stylesheet that owns this class may not be loaded yet. */
 .mc-project-dialog :where(.settings-action-button) { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; padding: 0 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--surface-soft); color: var(--text-secondary); font-family: var(--font-ui); font-size: var(--text-sm); font-weight: var(--fw-medium, 500); line-height: 18px; white-space: nowrap; transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast); }
 .mc-project-dialog :where(.settings-action-button) > svg { width: 14px; height: 14px; flex: none; }
 .mc-project-dialog :where(.settings-action-button:not([data-primary="true"])):hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
 .mc-project-dialog h2 { margin: 0; font-family: var(--font-ui); font-size: var(--text-heading-md, 20px); font-weight: var(--fw-medium, 500); line-height: 28px; letter-spacing: normal; }
-.mc-project-name-input { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-base); }
-.mc-project-name-input:focus-within { border-color: var(--border-strong); }
-.mc-project-name-input input { flex: 1; min-width: 0; padding: 6px 0; border: 0; outline: 0; background: transparent; color: inherit; font-family: var(--font-ui); font-size: var(--text-base); font-weight: var(--font-ui-weight, 430); line-height: 20px; }
-#root .mc-project-name-input input:focus,
-#root .mc-project-name-input input:focus-visible,
-.mc-project-name-input input:focus,
-.mc-project-name-input input:focus-visible { outline: none !important; border-color: transparent !important; box-shadow: none !important; }
-.mc-project-source-folders { display: grid; gap: 8px; }
-.mc-project-source-folders h3 { margin: 0; font-family: var(--font-ui); font-size: var(--text-sm, 13px); font-weight: var(--fw-medium, 500); line-height: 20px; color: var(--text-primary); }
-.mc-project-source-hint { margin: -2px 0 0; color: var(--text-muted); font-size: var(--text-xs); line-height: 18px; }
-.mc-project-source-list { max-height: min(22.5rem, calc(100dvh - 20rem)); overflow-y: auto; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-soft); }
-.mc-project-source-list[data-drag-over="true"] { border-style: dashed; border-color: var(--accent-primary); }
-.mc-project-source-folder { display: flex; align-items: center; gap: 8px; min-width: 0; height: 48px; padding: 0 12px; border-bottom: 1px solid var(--border-subtle); }
-.mc-project-source-folder > svg,
-.mc-project-source-folder > button { flex: none; }
-.mc-project-source-folder > svg { color: var(--text-muted); }
-.mc-project-source-folder > .mc-project-source-folder-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-family: var(--font-ui); font-size: var(--text-sm); font-weight: var(--font-ui-weight, 430); line-height: 20px; }
-.mc-project-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-tertiary, var(--text-muted)); }
-.mc-project-icon:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
-.mc-project-source-actions { display: flex; align-items: center; gap: 4px; min-height: 48px; padding: 0 8px 0 0; }
-.mc-project-source-actions[data-empty="true"] { min-height: 64px; }
-.mc-project-source-add-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 12px; border: 0; background: transparent; color: var(--text-primary); font-family: var(--font-ui); font-size: var(--text-sm); font-weight: var(--font-ui-weight, 430); text-align: left; }
-.mc-project-source-add-btn > svg { flex: none; color: var(--text-muted); }
-.mc-project-source-add-btn:hover:not(:disabled) { background: var(--surface-hover); }
-.mc-project-source-more-btn { flex: none; width: 28px; height: 28px; padding: 0; }
-.mc-project-source-primary-badge { flex: none; display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: transparent; color: var(--text-secondary); font-size: var(--text-xs); font-weight: var(--fw-medium, 500); line-height: 18px; cursor: default; }
-.mc-project-source-make-primary { flex: none; height: 24px; padding: 0 8px; font-size: var(--text-xs); opacity: 0; transition: opacity var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast); }
-.mc-project-source-folder:hover .mc-project-source-make-primary,
-.mc-project-source-folder:focus-within .mc-project-source-make-primary,
-.mc-project-source-make-primary:focus-visible { opacity: 1; }
 .mc-project-dialog [role="alert"] { margin: 0; color: var(--state-danger); font-size: var(--text-xs); line-height: 16px; }
-.mc-project-dialog footer.mc-project-dialog-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 20px; }
-.mc-project-footer-left,
-.mc-project-footer-right { display: inline-flex; align-items: center; gap: 8px; }
-.mc-project-remove-btn { color: var(--state-danger); border-color: transparent; background: transparent; }
-.mc-project-remove-btn:hover:not(:disabled) { background: var(--color-background-danger-soft-alpha, color-mix(in srgb, var(--state-danger) 12%, transparent)); color: var(--state-danger); }
 .mc-project-dialog footer .settings-action-button { height: 32px; padding: 0 14px; border-radius: var(--radius-full); }
 .mc-project-dialog footer .settings-action-button:not([data-primary="true"]) { border-color: transparent; background: transparent; color: var(--text-secondary); }
 .mc-project-dialog footer .settings-action-button:not([data-primary="true"]):hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
@@ -53,30 +16,128 @@
 .mc-project-dialog button:disabled { cursor: default; opacity: .5; }
 .mc-project-dialog footer button[data-primary="true"] { border-color: var(--text-primary); background: var(--text-primary); color: var(--surface-raised); }
 
-/* W11UI-17: Scratch creation wizard, device host picker, and folder trust resolution */
-.mc-project-mode-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 3px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-soft); }
-.mc-project-mode-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); font-family: var(--font-ui); font-size: var(--text-xs); font-weight: var(--fw-medium, 500); transition: background-color var(--transition-fast), color var(--transition-fast); }
-.mc-project-mode-tab:hover { color: var(--text-primary); }
-.mc-project-mode-tab[data-active="true"] { background: var(--surface-raised); color: var(--text-primary); box-shadow: var(--shadow-xs, 0 1px 2px rgba(0, 0, 0, .06)); }
+/* ChatGPT 49173 R9U2.l, xqfF.R/O. The import settings dialogs share only
+   the panel defaults above. WzdE.f uses its own header, body and footer. */
+.mc-project-setup-backdrop { padding: 16px; text-rendering: auto; }
+.mc-project-setup {
+  box-sizing: border-box;
+  background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
+  box-shadow: 0 0 0 .5px var(--codex-border-default), 0 4px 8px -2px #0000001a;
+  font-weight: 400;
+  line-height: 1.5;
+  width: min(520px, 92vw);
+  max-height: calc(100dvh / var(--codex-window-zoom, 1) - 2rem);
+  position: relative;
+}
+.mc-project-setup[data-creating] { height: calc-size(auto, round(nearest, size, 1px)); width: min(32rem, 92vw); padding: 0; border-radius: 16px; corner-shape: round; overflow: hidden; }
+.mc-project-setup-content { display: flex; flex-direction: column; flex: none; max-height: inherit; }
+.mc-project-setup button:disabled { opacity: .4; }
+.mc-project-heading-row { flex: none; display: flex; align-items: center; }
+.mc-project-setup[data-creating] .mc-project-heading-row { min-height: 52px; padding: 8px 52px 8px 16px; }
+.mc-project-setup[data-creating] h2 { font-size: var(--text-heading-sm, 18px); font-weight: 400; }
+.mc-project-close, .mc-project-source-remove {
+  flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
+  color: var(--codex-text-foreground-tertiary); border: none; border-radius: 4px; background: transparent;
+}
+.mc-project-close { position: absolute; top: 16px; right: 16px; color: color-mix(in srgb, var(--text-primary) 80%, transparent); }
+.mc-project-fieldset {
+  border: none; padding: 12px 0 0; margin: 0; min-width: 0; min-height: 0; flex: none;
+  display: flex; flex-direction: column; gap: 8px; font-size: 12px; line-height: calc(10 / 7);
+}
+.mc-project-setup[data-creating] .mc-project-fieldset { flex: 0 1 auto; overflow-y: auto; padding: 8px 16px 0; }
+.mc-project-fieldset > label { line-height: 20px; }
+.mc-project-fieldset > label, .mc-project-source-heading, .mc-project-source-empty { user-select: none; }
 
-.mc-project-device-section { display: grid; gap: 8px; }
-.mc-project-device-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.mc-project-device-label { font-size: var(--text-xs); font-weight: var(--fw-medium, 500); color: var(--text-secondary); }
-.mc-project-device-manage { padding: 0; border: 0; background: transparent; color: var(--accent-primary); font-family: var(--font-ui); font-size: var(--text-xs); }
-.mc-project-device-manage:hover { text-decoration: underline; }
-.mc-project-device-pills { display: flex; flex-wrap: wrap; gap: 6px; }
-.mc-project-device-pill { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-full); background: var(--surface-soft); color: var(--text-secondary); font-family: var(--font-ui); font-size: var(--text-xs); transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast); }
-.mc-project-device-pill[data-active="true"] { border-color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 12%, var(--surface-soft)); color: var(--text-primary); }
-.mc-project-device-kind { font-size: 10px; opacity: .75; }
-.mc-project-remote-host-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-soft); color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.45; }
+/* lP06.Z → w5yu.p segmented, CcBj.C inputSegment */
+.mc-project-name-input, .mc-project-remote-field > button {
+  display: flex; align-items: center; gap: 8px; height: 40px; flex: none; min-width: 0; overflow: hidden;
+  border-radius: 12px; border: 1px solid var(--codex-border-default); padding: 0 12px 0 0;
+  background: transparent;
+}
+.mc-project-name-input:focus-within { border-color: var(--codex-ring-secondary); }
+.mc-project-name-input .mc-project-icon {
+  flex: none; width: 40px; height: 100%; border-radius: 0;
+  border: 1px solid transparent; border-inline-end-color: var(--codex-border-default); color: inherit;
+}
+.mc-project-name-input .mc-project-marker-icon,
+.mc-project-name-input .mc-project-marker-icon svg { width: 16px; height: 16px; font-size: 16px; }
+.mc-project-name-input input {
+  flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; color: inherit;
+  font: inherit; outline: none;
+}
+.mc-project-name-input input::placeholder { color: color-mix(in oklab, var(--text-primary) 50%, transparent); }
+.mc-project-name-input input:focus, .mc-project-name-input input:focus-visible { outline: none !important; box-shadow: none !important; }
 
-.mc-project-scratch-panel { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-soft); }
-.mc-project-scratch-row { display: flex; align-items: flex-start; gap: 10px; }
-.mc-project-scratch-row > svg { flex: none; margin-top: 2px; color: var(--accent-primary); }
-.mc-project-scratch-copy { display: grid; gap: 3px; }
-.mc-project-scratch-copy strong { font-size: var(--text-sm); font-weight: var(--fw-medium, 500); color: var(--text-primary); }
-.mc-project-scratch-copy p { margin: 0; font-size: var(--text-xs); color: var(--text-muted); line-height: 1.45; }
-.mc-project-scratch-git { display: inline-flex; align-items: center; gap: 8px; font-size: var(--text-xs); color: var(--text-primary); cursor: pointer; }
+.mc-project-remote-field, .mc-project-source-folders { display: grid; gap: 8px; margin-top: 4px; min-width: 0; }
+.mc-project-remote-field > span, .mc-project-source-heading { font-weight: var(--fw-medium, 500); }
+.mc-project-remote-field .mc-tip { min-width: 0; }
+.mc-project-setup .mc-project-remote-field button {
+  width: 100%;
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent); padding-inline: 12px; cursor: not-allowed;
+  font: inherit; color: var(--text-secondary); user-select: text;
+}
+.mc-project-source-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mc-project-source-heading > :first-child { flex: none; }
+.mc-project-device {
+  display: flex; max-width: 100%; min-width: 0; align-items: center; justify-content: center; gap: 8px;
+  border: 0; padding: 0; font: inherit; font-weight: normal; color: var(--text-secondary); background: transparent;
+}
+button.mc-project-device { gap: 4px; }
+button.mc-project-device > svg { color: var(--text-primary); }
+.mc-project-device-name { color: var(--text-primary); }
+.mc-project-device > svg, .mc-project-remote-field svg, .mc-project-source-title svg { flex: none; }
+.mc-project-remote-field button > span, .mc-project-device > span, .mc-project-source-title > span {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
 
-.mc-project-error-block { display: grid; gap: 8px; justify-items: start; }
-.mc-project-trust-cta { height: 28px; }
+/* 509236 H6pI.f and 221322 XfnO.q */
+.mc-project-source-list {
+  max-height: max(7rem, min(22.5rem, calc(100dvh / var(--codex-window-zoom, 1) - 20rem)));
+  overflow: auto; border: 1px solid var(--codex-border-default); border-radius: 10px;
+  background: transparent;
+}
+.mc-project-source-list[data-drag-over] { border-style: dashed; border-color: var(--codex-ring-secondary); }
+.mc-project-source-list > * + * { border-top: 1px solid var(--codex-border-default); }
+.mc-project-source-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; }
+.mc-project-add, .mc-project-source-make-primary, .mc-project-source-primary, .mc-project-dialog-footer button {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 4px;
+  border: 1px solid transparent; background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  padding: 2px 8px; font: inherit; line-height: 18px; color: var(--text-primary); white-space: nowrap; border-radius: var(--radius-full);
+}
+.mc-project-add:hover:enabled, .mc-project-source-make-primary:hover:enabled {
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+.mc-project-source-folder, .mc-project-source-add-btn {
+  width: 100%; min-width: 0; display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 12px; text-align: start;
+}
+.mc-project-source-folder > .mc-tip:first-child { flex: 1; min-width: 0; }
+.mc-project-source-title { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; }
+.mc-project-source-title svg, .mc-project-source-add-btn svg { color: var(--text-secondary); }
+.mc-project-source-primary, .mc-project-source-make-primary {
+  height: var(--spacing-token-button-composer, 28px); padding-block: 0; font-weight: var(--fw-medium, 500); border-radius: 8px;
+}
+.mc-project-source-primary { background: transparent; border-color: var(--codex-border-default); color: var(--text-secondary); padding-inline: 10px; }
+.mc-project-source-make-primary { opacity: 0; }
+.mc-project-source-folder:is(:hover, :focus-within) .mc-project-source-make-primary { opacity: 1; }
+.mc-project-source-add-btn { background: transparent; color: inherit; font: inherit; border-inline: 0; border-bottom: 0; }
+.mc-project-source-add-btn[data-empty] {
+  border-top: none; height: 96px; padding: 12px; flex-direction: column; justify-content: center; gap: 4px; text-align: center;
+}
+.mc-project-setup :is(.mc-project-source-add-btn, .mc-project-source-remove, .mc-project-close, .mc-project-cancel):hover:enabled {
+  background: var(--codex-background-secondary-ghost-hover); color: var(--text-primary);
+}
+
+.mc-project-dialog-footer {
+  display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; padding-top: 20px;
+}
+.mc-project-dialog-footer button { padding: 6px 16px; background: transparent; }
+.mc-project-dialog-footer .mc-project-cancel { color: var(--codex-text-foreground-tertiary); }
+.mc-project-dialog-footer .mc-project-remove-btn { margin-inline-end: auto; color: var(--state-danger); background: var(--state-danger-soft); }
+.mc-project-remove-btn:hover:enabled { background: color-mix(in srgb, var(--state-danger) 18%, transparent); }
+.mc-project-setup[data-creating] footer { padding: 16px; gap: 8px; }
+.mc-project-setup[data-creating] footer button { min-height: 36px; padding: 0 12px; font-size: 12px; font-weight: 500; line-height: calc(10 / 7); border-color: var(--codex-border-default); }
+.mc-project-dialog-footer [data-primary]:enabled:hover { filter: brightness(.9); }
+@media (pointer: coarse) {
+  .mc-project-setup[data-creating] .mc-project-heading-row { min-height: 56px; }
+  .mc-project-source-make-primary { opacity: 1; }
+}

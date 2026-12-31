@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { ContextMenu } from "../components/ContextMenu";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
-import { showConfirm } from "../overlays/DialogService";
+import { useConfirmRemoveProject } from "./project-actions";
 import { archiveChatGroup } from "../lib/archive-chat-group";
-import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { commandResultSucceeded } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { projectSectionPlacement, setProjectPinned } from "../lib/project-pin";
 import { projectSourceFolders } from "../lib/project-registry";
@@ -62,6 +62,7 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
   onEdit?: () => void;
 }) {
   const { t, formatMessage } = useI18n();
+  const remove = useConfirmRemoveProject();
   const state = useAppStore.getState();
   const projectKey = workspacePathComparisonKey(canonicalWorkspacePath(path));
   const placement = projectSectionPlacement(path, sections);
@@ -117,28 +118,6 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
     } catch (reason) {
       pushToast(reason instanceof Error ? reason.message : String(reason), "error");
     } finally { unsubscribe?.(); }
-  };
-  const remove = async () => {
-    // ChatGPT 26.1218.102019 (49173), 509236 H6pI: sidebarElectron.removeProject.dialog.*
-    const projectLabel = project.name || workspaceDisplayName(project.path);
-    await showConfirm({
-      title: formatMessage({ id: "sidebarElectron.removeProject.dialog.title", defaultMessage: "Remove {projectLabel}?" }, { projectLabel }),
-      message: formatMessage({ id: "sidebarElectron.removeProject.dialog.description.local", defaultMessage: "This only removes the project from the app. Files on your computer and existing chats won't be deleted." }),
-      confirmLabel: formatMessage({ id: "sidebarElectron.removeProject.dialog.confirm.local", defaultMessage: "Remove project" }),
-      pendingLabel: formatMessage({ id: "sidebarElectron.removeProject.removing", defaultMessage: "Removing…" }),
-      danger: true,
-      onConfirm: async () => {
-        try {
-          const result = await sendClientCommandAwaitResult({ type: "workspace.recent.remove", path }, "workspace.recent.remove");
-          if (!commandResultSucceeded(result)) throw new Error(result.message);
-        } catch (reason) {
-          const detail = String(reason instanceof Error ? reason.message : reason).replace(/^Error:\s*/, "");
-          const message = formatMessage({ id: "sidebarElectron.removeProject.error", defaultMessage: "Failed to remove {projectLabel}" }, { projectLabel });
-          pushToast(detail ? `${message}: ${detail}` : message, "error");
-          return false;
-        }
-      },
-    });
   };
   const archive = async () => {
     let targetChats: ConversationMeta[];
@@ -211,7 +190,7 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
     icon: icons.archive, ...letter("A"), disabled: chats.length === 0 && !cursor, onClick: () => { void archive(); } });
   if (!index) items.push({ id: "project-remove-separator", label: "", separator: true });
   items.push({ id: "remove-project", label: formatMessage({ id: index ? "projectsIndex.removeProject.menuItem.local" : "sidebarElectron.removeProject.menuItem.local" }),
-    icon: index ? <X size={16} aria-hidden="true" /> : icons.removeSection, onClick: () => { void remove(); } });
+    icon: index ? <X size={16} aria-hidden="true" /> : icons.removeSection, onClick: () => { void remove(project); } });
   if (contextAnchor) return <DesktopContextMenu anchor={contextAnchor} position={position} ariaLabel={ariaLabel}
     menuShortcuts items={items} onClose={onClose} />;
   return <ContextMenu className={index ? "mc-project-menu" : "mc-project-menu mc-sidebar-project-menu"} ariaLabel={ariaLabel} align={index ? "end" : "start"}

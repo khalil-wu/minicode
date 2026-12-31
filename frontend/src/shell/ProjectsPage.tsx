@@ -12,7 +12,6 @@ import { setProjectPinned } from "../lib/project-pin";
 import { saveProject } from "../lib/project-registry";
 import { leaveProjectsToHome, visitNavigationRoot } from "../lib/page-navigation";
 import { useEscapeKey } from "../hooks/useFocusTrap";
-import { useStandaloneRouteStore } from "../lib/standalone-routes";
 import { pushToast } from "../overlays/ToastContainer";
 import type { ConversationMeta, RecentWorkspaceProjection } from "../stores/types";
 import "../styles/shared-controls.css";
@@ -172,19 +171,30 @@ export function ProjectsPage() {
           ? "no-match"
           : "empty";
 
+  // Desktop 49173 • 285293 t_ → zVL7.s. An empty catalog uses the same
+  // project creator in its content area, without the search and sort controls.
+  const empty = listStateBranch === "empty";
+  const createButton = <button className="settings-action-button mc-projects-create" type="button"
+    aria-haspopup="dialog" onClick={() => setEditor({})}>
+    <Plus size={16} aria-hidden="true" />
+    {empty ? formatMessage({ id: "projectsIndex.empty.newProject" }) : formatMessage({ id: "projectsIndex.newProject", defaultMessage: t("创建") })}
+  </button>;
+
   return <main ref={pageRef} className="mc-projects-page" aria-labelledby="projects-title">
-    <div className="mc-projects-content">
+    <div className="mc-projects-content" data-empty={empty || undefined}>
       <header className="mc-projects-header" data-sticky="true">
         <h1 id="projects-title">{t("项目")}</h1>
-        <div className="mc-projects-toolbar">
-          <label className="mc-projects-search"><Search size={16} /><input aria-label={t("搜索项目")} placeholder={t("搜索项目")} value={query} onChange={event => setQuery(event.target.value)} /></label>
-          <button className="settings-action-button" type="button" onClick={() => setEditor({})}><Plus size={15} />{t("创建")}</button>
-        </div>
-        <div className="mc-projects-columns" data-projects-header="true">
-          <SortColumnHeader label={t("名称")} active={sort === "name"} direction={sortDirection} directionLabel={directionLabel} onClick={() => toggleSort("name")} />
-          <SortColumnHeader label={t("已更新")} active={sort === "updated"} direction={sortDirection} directionLabel={directionLabel} onClick={() => toggleSort("updated")} />
-          <span aria-hidden="true" />
-        </div>
+        {empty ? <p className="mc-projects-subtitle" role="status">{formatMessage({ id: "projectsIndex.empty.subtitle" })}</p> : <>
+          <div className="mc-projects-toolbar">
+            <label className="mc-projects-search"><Search size={16} /><input aria-label={t("搜索项目")} placeholder={t("搜索项目")} value={query} onChange={event => setQuery(event.target.value)} /></label>
+            {createButton}
+          </div>
+          <div className="mc-projects-columns" data-projects-header="true">
+            <SortColumnHeader label={t("名称")} active={sort === "name"} direction={sortDirection} directionLabel={directionLabel} onClick={() => toggleSort("name")} />
+            <SortColumnHeader label={t("已更新")} active={sort === "updated"} direction={sortDirection} directionLabel={directionLabel} onClick={() => toggleSort("updated")} />
+            <span aria-hidden="true" />
+          </div>
+        </>}
       </header>
       <div className="mc-projects-list" data-projects-rows="true">
         {listStateBranch === "error" && (
@@ -208,19 +218,7 @@ export function ProjectsPage() {
         {listStateBranch === "no-match" && (
           <p className="mc-projects-state" role="status">{t("没有匹配的项目或聊天")}</p>
         )}
-        {listStateBranch === "empty" && (
-          <div className="mc-projects-state">
-            <p role="status">{t("暂无项目")}</p>
-            <button
-              type="button"
-              className="settings-action-button"
-              data-testid="projects-open-onboarding"
-              onClick={() => useStandaloneRouteStore.getState().openOnboarding("welcome")}
-            >
-              {formatMessage({ id: "electron.onboarding.workspace.title", defaultMessage: "Select a project" })}
-            </button>
-          </div>
-        )}
+        {empty && createButton}
         {projects.map(project => {
           const displayName = projectDisplayName(project);
           const searchForcedExpanded = project.matchingChats.length > 0;

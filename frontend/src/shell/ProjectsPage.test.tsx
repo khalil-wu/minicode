@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ pick: vi.fn(), fetch: vi.fn(), activate: vi.fn(), createChat: vi.fn(), send: vi.fn(), sendRecent: vi.fn() }));
+const mocks = vi.hoisted(() => ({ pick: vi.fn(), drop: vi.fn(), clearSources: vi.fn(), confirmSources: vi.fn(), pickRemote: vi.fn(), trustRemote: vi.fn(), fetch: vi.fn(), activate: vi.fn(), createChat: vi.fn(), send: vi.fn(), sendRecent: vi.fn() }));
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(), apiBase: () => "http://projects.test", authHeaders: () => ({}), fetchWithTimeout: mocks.fetch }));
-vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../desktop/runtime")>(), isDesktop: () => true, pickWorkspaceDirectory: mocks.pick }));
+vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../desktop/runtime")>(), isDesktop: () => true, pickProjectSourceFolders: mocks.pick,
+  droppedProjectSourceFolders: mocks.drop, clearProjectSourceFolders: mocks.clearSources, pickDirectory: mocks.pickRemote, trustWorkspace: mocks.trustRemote }));
+vi.mock("../workspace/project-actions", async load => ({ ...await load<typeof import("../workspace/project-actions")>(), confirmProjectSourceFolders: mocks.confirmSources }));
 vi.mock("../workspace/open-workspace-folder", () => ({ activateWorkspaceFolder: mocks.activate }));
 vi.mock("../protocol/ws-outbox", async load => ({ ...await load<typeof import("../protocol/ws-outbox")>(), sendClientCommand: mocks.sendRecent, sendClientCommandAwaitResult: mocks.send }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
@@ -18,6 +20,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   projects = [];
+  mocks.confirmSources.mockResolvedValue(true);
   mocks.createChat.mockResolvedValue(true); mocks.activate.mockResolvedValue("C:/A");
   mocks.fetch.mockImplementation(async (_url, init) => {
     const values = JSON.parse(init.body);
@@ -25,28 +28,149 @@ beforeEach(() => {
     else projects = projects.map(project => project.path === values.path ? { ...project, ...values } : project);
     return new Response(JSON.stringify({ projects, project: projects.find(project => project.path === (values.path || values.source_folders[0])) }), { status: 200 });
   });
-  useAppStore.setState({ projectsOpen: true, projectEditTarget: null, recentWorkspaces: [], recentWorkspacesStatus: "idle", recentWorkspacesError: null, conversations: [], conversationId: null, workingDirectory: "C:/original", draft: "keep unsaved", attachments: [],
+  useAppStore.setState({ appMode: "cowork", settingsOpen: false, modelsOpen: false, skillsMarketplaceOpen: false, activeConversationDraftId: null,
+    pendingConversationCreateId: null, workspaceComposerDrafts: {}, editorTabs: [], activeTabPath: null, activeEditorPath: null,
+    projectsOpen: true, projectEditTarget: null, recentWorkspaces: [], recentWorkspacesStatus: "idle", recentWorkspacesError: null, conversations: [], conversationId: null, workingDirectory: "C:/original", draft: "keep unsaved", attachments: [],
     isConnected: false, connectionPhase: "connecting", connectionError: null, isStreaming: false, pendingConversationSwitchId: null, createConversation: mocks.createChat, messages: [], fileTreeVersion: 0 });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("opens the Source Create modal before choosing folders and creates a named multi-folder project", async () => {
-  mocks.pick.mockResolvedValueOnce("C:/A").mockResolvedValueOnce("C:/B");
+  useAppStore.setState({ editorTabs: [
+    { id: "editing", path: "draft.ts", content: "unsaved editor", original: "disk", loading: false },
+  ], activeTabPath: "draft.ts", activeEditorPath: "draft.ts" });
+  mocks.pick.mockResolvedValueOnce(["C:/A", "C:/B", "C:/A"]);
   render(<><ProjectsPage /><ProjectDialogHost /></>);
   fireEvent.click(screen.getByRole("button", { name: "创建" }));
   const dialog = screen.getByRole("dialog", { name: "创建项目" });
   expect(mocks.pick).not.toHaveBeenCalled();
   fireEvent.change(within(dialog).getByRole("textbox", { name: "项目名称" }), { target: { value: "Research folders" } });
-  for (const folder of ["C:/A", "C:/B"]) {
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加此电脑上的文件夹" }));
-    await within(dialog).findByText(folder);
-  }
-  fireEvent.click(within(dialog).getByRole("button", { name: "创建", exact: true }));
+  expect(within(dialog).getByPlaceholderText("哥本哈根之旅")).toBeTruthy();
+  expect(within(dialog).queryByRole("tab")).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: "取消" })).toBeNull();
+  fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
+  await within(dialog).findByText("B");
+  expect(within(dialog).getAllByText("A")).toHaveLength(1);
+  expect(within(dialog).getByText("此电脑")).toBeTruthy();
+  expect(mocks.confirmSources).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "创建项目", exact: true }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "创建项目" })).toBeNull());
+  expect(mocks.confirmSources).toHaveBeenCalledWith(["C:/A", "C:/B"]);
+  expect(mocks.clearSources).toHaveBeenCalledTimes(1);
   expect(JSON.parse(mocks.fetch.mock.calls[0][1].body)).toEqual({ name: "Research folders", source_folders: ["C:/A", "C:/B"], appearance: null });
   expect(useAppStore.getState().recentWorkspaces).toMatchObject([{ name: "Research folders", sourceFolders: ["C:/A", "C:/B"] }]);
   expect(mocks.createChat).not.toHaveBeenCalled();
-  expect(useAppStore.getState()).toMatchObject({ workingDirectory: "C:/original", draft: "keep unsaved" });
+  expect(mocks.activate).not.toHaveBeenCalled();
+  expect(useAppStore.getState()).toMatchObject({ workingDirectory: "C:/A", conversationId: null, projectsOpen: true });
+  act(() => useAppStore.getState().setWorkingDirectory("C:/original"));
+  expect(useAppStore.getState()).toMatchObject({ workingDirectory: "C:/original", draft: "keep unsaved",
+    activeTabPath: "draft.ts", activeEditorPath: "draft.ts", editorTabs: [{ path: "draft.ts", content: "unsaved editor", original: "disk" }] });
+});
+
+it("keeps the draft and returns focus after declining consent, then retries with the selected order and a blank name", async () => {
+  useAppStore.setState({ projectsOpen: false, projectEditTarget: "create" });
+  mocks.pick.mockResolvedValueOnce([]).mockResolvedValueOnce(["C:/One", "C:/Two"]);
+  mocks.confirmSources.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("Folder unavailable"));
+  render(<ProjectDialogHost />);
+  const dialog = screen.getByRole("dialog", { name: "创建项目" });
+  const add = within(dialog).getByRole("button", { name: "添加" });
+  await act(async () => { fireEvent.click(add); });
+  expect(within(dialog).queryByText("主要")).toBeNull();
+  fireEvent.click(add);
+  fireEvent.click(await within(dialog).findByRole("button", { name: "将 Two 设为主要" }));
+  expect(within(dialog).getByRole("textbox", { name: "项目名称" })).toHaveProperty("value", "");
+  const create = within(dialog).getByRole("button", { name: "创建项目" });
+  fireEvent.click(create);
+  await waitFor(() => expect(document.activeElement).toBe(create));
+  expect(mocks.confirmSources).toHaveBeenCalledWith(["C:/Two", "C:/One"]);
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  fireEvent.click(create);
+  expect(await within(dialog).findByRole("alert")).toHaveProperty("textContent", "Folder unavailable");
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "移除 One" }));
+  expect(within(dialog).queryByText("主要")).toBeNull();
+  fireEvent.click(create);
+  await waitFor(() => expect(useAppStore.getState().projectEditTarget).toBeNull());
+  expect(JSON.parse(mocks.fetch.mock.calls[0][1].body)).toEqual({ name: "", source_folders: ["C:/Two"], appearance: null });
+});
+
+it("only accepts dropped directories resolved by the desktop and locks the modal while granting consent", async () => {
+  useAppStore.setState({ projectsOpen: false, projectEditTarget: "create" });
+  const folder = new File([], "Dropped");
+  const plain = new File(["hello"], "file.txt");
+  mocks.drop.mockResolvedValueOnce(["/repo/Dropped"]);
+  let resolveConsent!: (decision: boolean) => void;
+  mocks.confirmSources.mockReturnValueOnce(new Promise<boolean>(resolve => { resolveConsent = resolve; }));
+  render(<ProjectDialogHost />);
+  const dialog = screen.getByRole("dialog", { name: "创建项目" });
+  fireEvent.drop(within(dialog).getByRole("button", { name: "添加" }), { dataTransfer: {
+    files: [folder, plain], items: [{ webkitGetAsEntry: () => ({ isDirectory: true }) }, { webkitGetAsEntry: () => ({ isDirectory: false }) }],
+  } });
+  await within(dialog).findByText("Dropped");
+  expect(mocks.drop).toHaveBeenCalledWith([folder]);
+  const submit = within(dialog).getByRole("button", { name: "创建项目" });
+  fireEvent.click(submit);
+  expect(submit).toHaveProperty("disabled", true);
+  expect(within(dialog).queryByRole("button", { name: "关闭对话框" })).toBeNull();
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  fireEvent.click(dialog.parentElement!);
+  fireEvent.submit(dialog);
+  expect(mocks.confirmSources).toHaveBeenCalledTimes(1);
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  await act(async () => resolveConsent(true));
+  await waitFor(() => expect(useAppStore.getState().projectEditTarget).toBeNull());
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  expect(useAppStore.getState()).toMatchObject({ workingDirectory: "/repo/Dropped", conversationId: null });
+  expect(mocks.createChat).not.toHaveBeenCalled();
+});
+
+it("leaves the edit form beneath the remove prompt on cancel or failure and closes it only on success", async () => {
+  useAppStore.setState({ projectEditTarget: "C:/Codes", recentWorkspaces: [
+    { path: "C:/Codes", name: "Codes", projectType: "project", lastOpened: 10, sourceFolders: ["C:/Codes"] },
+  ] });
+  render(<ProjectDialogHost />);
+  const dialog = screen.getByRole("dialog", { name: "编辑项目" });
+  const remove = within(dialog).getByRole("button", { name: "移除本地项目" });
+  fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "unsaved name" } });
+  fireEvent.click(remove);
+  const first = await screen.findByRole("dialog", { name: "移除 Codes？" });
+  fireEvent.click(within(first).getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(remove).toHaveProperty("disabled", false));
+  expect(within(dialog).getByRole("textbox")).toHaveProperty("value", "unsaved name");
+  expect(mocks.send).not.toHaveBeenCalled();
+  mocks.send.mockResolvedValueOnce({ level: "error", message: "Offline" }).mockResolvedValueOnce({ level: "success" });
+  fireEvent.click(remove);
+  const prompt = await screen.findByRole("dialog", { name: "移除 Codes？" });
+  fireEvent.click(within(prompt).getByRole("button", { name: "移除项目" }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole("dialog", { name: "编辑项目" })).toBe(dialog);
+  fireEvent.click(await within(prompt).findByRole("button", { name: "移除项目" }));
+  await waitFor(() => expect(useAppStore.getState().projectEditTarget).toBeNull());
+  expect(mocks.send).toHaveBeenLastCalledWith({ type: "workspace.recent.remove", path: "C:/Codes" }, "workspace.recent.remove");
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
+it("edits a remote project name without changing the host or authorizing local roots", async () => {
+  const previous = window.__MINICODE_RUNTIME__;
+  window.__MINICODE_RUNTIME__ = { remoteHost: { id: "ssh:prod", displayName: "Prod SSH", home: "/home/dev", kind: "ssh", generation: "1", platform: "linux" } };
+  try {
+    projects = [{ path: "/repo", name: "My remote", project_type: "project", last_opened: 1, source_folders: ["/repo"], pinned: true, named: true }];
+    useAppStore.setState({ projectEditTarget: "/repo", recentWorkspaces: [
+      { path: "/repo", name: "My remote", projectType: "project", lastOpened: 1, sourceFolders: ["/repo"] },
+    ] });
+    render(<ProjectDialogHost />);
+    const dialog = screen.getByRole("dialog", { name: "编辑远程项目" });
+    for (const name of ["Prod SSH", "/repo"]) expect(within(dialog).getByRole("button", { name }).getAttribute("aria-disabled")).toBe("true");
+    expect(within(dialog).queryByRole("button", { name: "移除本地项目" })).toBeNull();
+    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "Renamed" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(useAppStore.getState().projectEditTarget).toBeNull());
+    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body)).toEqual({ path: "/repo", name: "Renamed", appearance: null });
+    expect(mocks.confirmSources).not.toHaveBeenCalled();
+    expect(mocks.clearSources).not.toHaveBeenCalled();
+  } finally {
+    window.__MINICODE_RUNTIME__ = previous;
+  }
 });
 
 it("opens project creation over the current chat when sidebar navigation closes the catalog", () => {
@@ -57,10 +181,31 @@ it("opens project creation over the current chat when sidebar navigation closes 
   const dialog = screen.getByRole("dialog", { name: "创建项目" });
   expect(useAppStore.getState()).toMatchObject({ projectsOpen: false, projectEditTarget: "create", conversationId: "current-chat", workingDirectory: "C:/original", draft: "keep unsaved" });
   expect(useAppStore.getState().editorTabs[0].content).toBe("unsaved editor");
-  fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "关闭对话框" }));
   expect(useAppStore.getState().projectEditTarget).toBeNull();
   expect(mocks.fetch).not.toHaveBeenCalled();
   expect(useAppStore.getState().draft).toBe("keep unsaved");
+});
+
+it.each([
+  { scenario: "a live chat", state: { conversationId: "current-chat" } },
+  { scenario: "settings", state: { settingsOpen: true } },
+  { scenario: "Code", state: { appMode: "code" as const } },
+])("leaves $scenario and its unsaved work intact after creating a project", async ({ state }) => {
+  useAppStore.setState({ projectsOpen: false, projectEditTarget: "create",
+    editorTabs: [{ id: "editing", path: "draft.ts", content: "unsaved editor", original: "disk", loading: false }],
+    ...state });
+  mocks.pick.mockResolvedValueOnce(["C:/New"]);
+  render(<ProjectDialogHost />);
+  const dialog = screen.getByRole("dialog", { name: "创建项目" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
+  await within(dialog).findByText("New");
+  fireEvent.click(within(dialog).getByRole("button", { name: "创建项目" }));
+  await waitFor(() => expect(useAppStore.getState().projectEditTarget).toBeNull());
+  expect(useAppStore.getState()).toMatchObject({ ...state, workingDirectory: "C:/original", draft: "keep unsaved",
+    editorTabs: [{ content: "unsaved editor" }], recentWorkspaces: [{ path: "C:/New" }] });
+  expect(mocks.createChat).not.toHaveBeenCalled();
+  expect(mocks.activate).not.toHaveBeenCalled();
 });
 
 it("persists project pin and marker changes and the sidebar consumes the named metadata", async () => {
@@ -87,17 +232,17 @@ it("persists project pin and marker changes and the sidebar consumes the named m
 
 it("keeps the modal and entered folders when persistence is rejected", async () => {
   useAppStore.setState({ projectEditTarget: "create" });
-  mocks.pick.mockResolvedValue("C:/A");
+  mocks.pick.mockResolvedValue(["C:/A"]);
   mocks.fetch.mockResolvedValueOnce(new Response("Source folder is not trusted", { status: 403 }));
   render(<><ProjectsPage /><ProjectDialogHost /></>);
   const dialog = await screen.findByRole("dialog", { name: "创建项目" });
   fireEvent.change(within(dialog).getByRole("textbox", { name: "项目名称" }), { target: { value: "Unfinished project" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "添加此电脑上的文件夹" }));
-  await within(dialog).findByText("C:/A");
-  fireEvent.click(within(dialog).getByRole("button", { name: "创建", exact: true }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
+  await within(dialog).findByText("A");
+  fireEvent.click(within(dialog).getByRole("button", { name: "创建项目", exact: true }));
   await within(dialog).findByRole("alert");
   expect(within(dialog).getByRole("textbox", { name: "项目名称" })).toHaveProperty("value", "Unfinished project");
-  expect(within(dialog).getByText("C:/A")).toBeTruthy();
+  expect(within(dialog).getByText("A")).toBeTruthy();
   expect(useAppStore.getState().recentWorkspaces).toEqual([]);
 });
 
@@ -186,7 +331,15 @@ it("shows localized empty, no-match, and no-chats states without mislabeling loa
   expect(mocks.sendRecent).toHaveBeenCalledWith({ type: "workspace.recent" }, { silent: true });
 
   act(() => useAppStore.setState({ isConnected: true, connectionPhase: "connected", recentWorkspacesStatus: "loaded", recentWorkspaces: [] }));
-  expect(screen.getByRole("status").textContent).toBe("暂无项目");
+  expect(screen.getByRole("status").textContent).toContain("创建项目以整理聊天");
+  expect(screen.queryByRole("button", { name: "选择项目" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "搜索项目" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "名称" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "新建项目" }));
+  const create = screen.getByRole("dialog", { name: "创建项目" });
+  expect(within(create).getByRole("textbox", { name: "项目名称" })).toBeTruthy();
+  fireEvent.keyDown(create, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
 
   act(() => useAppStore.setState({
     recentWorkspaces: [{ path: "C:/alpha", name: "Alpha", projectType: "project", lastOpened: 10, sourceFolders: ["C:/alpha"], pinned: true, named: true }],
@@ -269,8 +422,8 @@ it("identifies the primary folder, lets keyboard/pointer users promote another s
   fireEvent.click(screen.getByRole("button", { name: "项目操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "编辑项目" }));
   let dialog = await screen.findByRole("dialog", { name: "编辑项目" });
-  expect(within(dialog).queryByText("主文件夹")).toBeNull();
-  expect(within(dialog).queryByRole("button", { name: /设为主文件夹/ })).toBeNull();
+  expect(within(dialog).queryByText("主要")).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: /设为主要/ })).toBeNull();
   fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
 
   // Switch to two source folders and verify cancel preserves persisted order.
@@ -284,10 +437,11 @@ it("identifies the primary folder, lets keyboard/pointer users promote another s
   fireEvent.click(screen.getByRole("button", { name: "项目操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "编辑项目" }));
   dialog = await screen.findByRole("dialog", { name: "编辑项目" });
-  expect(within(dialog).getByText("主文件夹")).toBeTruthy();
-  expect(within(dialog).getByText(/AGENTS\.md、config\.toml 和技能文件/)).toBeTruthy();
+  expect(within(dialog).getByText("主要")).toBeTruthy();
+  fireEvent.pointerEnter(within(dialog).getByText("主要"), { pointerType: "mouse" });
+  expect(await screen.findByText(/AGENTS\.md、config\.toml 和技能文件/)).toBeTruthy();
 
-  const makeBPrimary = within(dialog).getByRole("button", { name: "将 B 设为主文件夹" });
+  const makeBPrimary = within(dialog).getByRole("button", { name: "将 B 设为主要" });
   makeBPrimary.focus();
   expect(document.activeElement).toBe(makeBPrimary);
   fireEvent.click(makeBPrimary);
@@ -299,7 +453,7 @@ it("identifies the primary folder, lets keyboard/pointer users promote another s
   fireEvent.click(screen.getByRole("button", { name: "项目操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "编辑项目" }));
   dialog = await screen.findByRole("dialog", { name: "编辑项目" });
-  fireEvent.click(within(dialog).getByRole("button", { name: "将 B 设为主文件夹" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "将 B 设为主要" }));
   fireEvent.click(within(dialog).getByRole("button", { name: "保存", exact: true }));
 
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "编辑项目" })).toBeNull());
@@ -309,6 +463,7 @@ it("identifies the primary folder, lets keyboard/pointer users promote another s
     source_folders: ["C:/B", "C:/A"],
     appearance: null,
   });
+  expect(mocks.confirmSources).not.toHaveBeenCalled();
   expect(useAppStore.getState().recentWorkspaces[0].sourceFolders).toEqual(["C:/B", "C:/A"]);
 
   // Existing chats stay grouped under the project, and a new chat binds C:/B as cwd.
@@ -325,7 +480,8 @@ it.each([
     createTitle: "创建项目",
     editTitle: "编辑项目",
     nameLabel: "项目名称",
-    addFolderLabel: "添加此电脑上的文件夹",
+    addFolderLabel: "添加文件夹",
+    addLabel: "添加",
     actionsLabel: "项目操作",
     editMenuLabel: "编辑项目",
     markerBtnPrefix: "更改 ",
@@ -338,9 +494,10 @@ it.each([
     locale: "en-US" as const,
     createBtn: "Create",
     createTitle: "Create project",
-    editTitle: "Edit project",
+    editTitle: "Project settings",
     nameLabel: "Project name",
-    addFolderLabel: "Add folder on this computer",
+    addFolderLabel: "Add folder",
+    addLabel: "Add",
     actionsLabel: "Project actions",
     editMenuLabel: "Project settings",
     markerBtnPrefix: "Change marker for ",
@@ -356,6 +513,7 @@ it.each([
   editTitle,
   nameLabel,
   addFolderLabel,
+  addLabel,
   actionsLabel,
   editMenuLabel,
   markerBtnPrefix,
@@ -372,7 +530,7 @@ it.each([
     recentWorkspacesStatus: "loaded",
     recentWorkspaces: [{ path: "C:/Base", name: "Base project", projectType: "project", lastOpened: 10, sourceFolders: ["C:/Base"], pinned: true, named: true }],
   });
-  mocks.pick.mockResolvedValue("C:/Added");
+  mocks.pick.mockResolvedValue(["C:/Added"]);
 
   render(<LanguageProvider locale={locale}><ProjectsPage /><ProjectDialogHost /></LanguageProvider>);
 
@@ -384,28 +542,22 @@ it.each([
   const createDialog = screen.getByRole("dialog", { name: createTitle });
   const createNameInput = within(createDialog).getByRole("textbox", { name: nameLabel }) as HTMLInputElement;
   fireEvent.change(createNameInput, { target: { value: "项目草稿中" } });
-  fireEvent.click(within(createDialog).getByRole("button", { name: addFolderLabel }));
-  await within(createDialog).findByText("C:/Added");
+  fireEvent.click(within(createDialog).getByRole("button", { name: addLabel }));
+  await within(createDialog).findByText("Added");
 
   createNameInput.focus();
   for (const imeKey of [{ key: "Escape", isComposing: true }, { key: "Escape", keyCode: 229 }]) {
     fireEvent.keyDown(createNameInput, imeKey);
     expect(screen.getByRole("dialog", { name: createTitle })).toBe(createDialog);
     expect(createNameInput.value).toBe("项目草稿中");
-    expect(within(createDialog).getByText("C:/Added")).toBeTruthy();
+    expect(within(createDialog).getByText("Added")).toBeTruthy();
     expect(document.activeElement).toBe(createNameInput);
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(useAppStore.getState().draft).toBe("keep unsaved");
   }
 
-  // Nested source menu & marker picker consume composing/plain Escape without closing ProjectDialog.
-  const nestedMenuItemLabel = locale === "en-US" ? "Start from scratch (blank project)" : "从零开始创建空白项目";
-  fireEvent.click(within(createDialog).getByTestId("project-folder-more-options"));
-  expect(screen.getByRole("menuitem", { name: nestedMenuItemLabel })).toBeTruthy();
-  fireEvent.keyDown(createNameInput, { key: "Escape" });
-  expect(screen.queryByRole("menuitem", { name: nestedMenuItemLabel })).toBeNull();
-  expect(screen.getByRole("dialog", { name: createTitle })).toBe(createDialog);
-
+  // A selected folder locks the device, and the marker picker owns Escape.
+  expect(within(createDialog).queryByTestId("project-folder-more-options")).toBeNull();
   const markerBtn = within(createDialog).getByRole("button", { name: new RegExp(`^${markerBtnPrefix}`) });
   fireEvent.click(markerBtn);
   const markerDialog = screen.getByRole("dialog", { name: markerDialogLabel });
@@ -442,14 +594,14 @@ it.each([
   const editNameInput = within(editDialog).getByRole("textbox", { name: nameLabel }) as HTMLInputElement;
   fireEvent.change(editNameInput, { target: { value: "编辑中项目" } });
   fireEvent.click(within(editDialog).getByRole("button", { name: addFolderLabel }));
-  await within(editDialog).findByText("C:/Added");
+  await within(editDialog).findByText("Added");
 
   editNameInput.focus();
   for (const imeKey of [{ key: "Escape", isComposing: true }, { key: "Escape", keyCode: 229 }]) {
     fireEvent.keyDown(editNameInput, imeKey);
     expect(screen.getByRole("dialog", { name: editTitle })).toBe(editDialog);
     expect(editNameInput.value).toBe("编辑中项目");
-    expect(within(editDialog).getByText("C:/Added")).toBeTruthy();
+    expect(within(editDialog).getByText("Added")).toBeTruthy();
     expect(mocks.fetch).not.toHaveBeenCalled();
   }
 
@@ -457,10 +609,11 @@ it.each([
   fireEvent.click(within(editDialog).getByRole("button", { name: submitEditLabel, exact: true }));
   expect(await within(editDialog).findByRole("alert")).toHaveProperty("textContent", "Save failed offline");
   expect(editNameInput.value).toBe("编辑中项目");
-  expect(within(editDialog).getByText("C:/Added")).toBeTruthy();
+  expect(within(editDialog).getByText("Added")).toBeTruthy();
 
   fireEvent.click(within(editDialog).getByRole("button", { name: submitEditLabel, exact: true }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: editTitle })).toBeNull());
+  expect(mocks.confirmSources).toHaveBeenLastCalledWith(["C:/Added"]);
   expect(JSON.parse(mocks.fetch.mock.calls[1][1].body)).toEqual({
     path: "C:/Base",
     name: "编辑中项目",
@@ -651,7 +804,7 @@ it("FE-PROJECTS-HEADER-SCROLLS-AWAY: keeps title, search, create action, and col
   expect(useAppStore.getState().draft).toBe("keep sticky draft");
 });
 
-it("supports start-from-scratch blank project creation with empty source_folders and remote host device picker (W11UI-17)", async () => {
+it("uses the device menu to open a connected host and allows blank local projects without a second creation mode", async () => {
   const prevRuntime = window.__MINICODE_RUNTIME__;
   const openConn = vi.fn().mockResolvedValue(undefined);
   window.__MINICODE_RUNTIME__ = {
@@ -683,19 +836,24 @@ it("supports start-from-scratch blank project creation with empty source_folders
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
     const dialog = screen.getByRole("dialog", { name: "创建项目" });
 
-    // Remote host pill appears from desktop connections
-    const sshPill = await within(dialog).findByRole("radio", { name: /Prod SSH/ });
-    fireEvent.click(sshPill);
-    expect(within(dialog).getByRole("button", { name: "在远程窗口中打开" })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: /在.*此电脑.*上添加文件夹/ }));
+    expect(screen.getByRole("menuitemradio", { name: "此电脑" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("menuitem", { name: "添加远程主机" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Prod SSH" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "创建项目" })).toBeNull());
+    expect(openConn).toHaveBeenCalledWith("ssh:prod");
+    expect(mocks.fetch).not.toHaveBeenCalled();
 
-    // Switch back to local computer & Start from scratch
-    fireEvent.click(within(dialog).getByRole("radio", { name: "本机" }));
-    fireEvent.click(within(dialog).getByRole("tab", { name: "从零开始创建" }));
-    expect(within(dialog).getByText(/初始化 Git 仓库/)).toBeTruthy();
-    fireEvent.change(within(dialog).getByRole("textbox", { name: "项目名称" }), { target: { value: "Blank Starter" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "创建", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    const local = screen.getByRole("dialog", { name: "创建项目" });
+    expect(within(local).queryByRole("tablist")).toBeNull();
+    expect(within(local).queryByText(/初始化 Git 仓库/)).toBeNull();
+    fireEvent.change(within(local).getByRole("textbox", { name: "项目名称" }), { target: { value: "Blank Starter" } });
+    fireEvent.click(within(local).getByRole("button", { name: "创建项目", exact: true }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "创建项目" })).toBeNull());
     expect(useAppStore.getState().recentWorkspaces).toMatchObject([{ name: "Blank Starter" }]);
+    expect(useAppStore.getState().workingDirectory).toBe("/managed/projects/uuid/workspace");
+    expect(mocks.confirmSources).not.toHaveBeenCalled();
   } finally {
     window.__MINICODE_RUNTIME__ = prevRuntime;
   }

@@ -13,7 +13,27 @@
 .mc-projects-sort-icon { flex: none; transition: transform var(--transition-fast); }
 .mc-projects-sort-icon.is-descending { transform: rotate(180deg); }
 .mc-projects-state { margin: 0; padding: 40px 0; text-align: center; color: var(--text-muted); font-size: var(--text-sm); }
-.mc-projects-state p { margin: 0 0 12px; }
+/* 49173 ROMU.Y, 526985 cvHF and 285293 t_: extraWide empty state. */
+.mc-projects-content[data-empty] {
+  display: flex; flex-direction: column; min-height: 100%; width: 100%;
+  max-width: 1440px; box-sizing: border-box; padding: 0 24px 24px;
+}
+@media (min-width: 1024px) { .mc-projects-content[data-empty] { padding-inline: 48px; } }
+.mc-projects-content[data-empty] .mc-projects-header {
+  display: flex; flex-direction: column; justify-content: center; gap: 4px;
+  padding-block: calc((var(--height-toolbar, 46px) - 36px) / 2);
+}
+.mc-projects-content[data-empty] h1 {
+  display: flex; align-items: center; margin: 0; min-height: 36px;
+  font-size: var(--text-heading-lg, 24px); line-height: 32px; font-weight: var(--fw-medium, 500);
+}
+.mc-projects-subtitle { margin: 0; font-size: var(--text-base); line-height: 24px; color: var(--text-secondary); }
+.mc-projects-content[data-empty] .mc-projects-list { display: flex; flex: 1; align-items: center; justify-content: center; }
+.mc-projects-content .settings-action-button.mc-projects-create {
+  min-height: 32px; padding: 0 12px 0 8px; border-radius: var(--radius-full); border: 1px solid var(--codex-border-default);
+  font-size: var(--text-sm); line-height: 18px; background: var(--text-primary); color: var(--surface-raised);
+}
+.mc-projects-content .settings-action-button.mc-projects-create:hover { filter: brightness(.9); }
 .mc-projects-state.is-error { display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--state-danger); }
 .mc-projects-skeleton { min-width: 0; }
 .mc-projects-skeleton-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(4rem, 7.5rem) 8rem; column-gap: 16px; align-items: center; min-height: 70px; padding: 8px 0; border-bottom: 1px solid var(--border-subtle); }

@@ -23,7 +23,7 @@ export function ProjectMarkerIcon({ appearance, size = 18 }: { appearance?: Proj
   </span>;
 }
 
-export function ProjectMarker({ name, appearance, onChange }: { name: string; appearance?: ProjectAppearance | null; onChange: (appearance: ProjectAppearance | null) => void }) {
+export function ProjectMarker({ name, appearance, onChange, fallbackIcon }: { name: string; fallbackIcon?: React.ReactNode; appearance?: ProjectAppearance | null; onChange: (appearance: ProjectAppearance | null) => void }) {
   const { t } = useI18n();
   const theme = useAppStore(state => state.resolvedTheme);
   const [open, setOpen] = useState(false);
@@ -45,7 +45,7 @@ export function ProjectMarker({ name, appearance, onChange }: { name: string; ap
   const bounds = open ? trigger.current!.getBoundingClientRect() : null;
   const select = (marker: ProjectAppearance["marker"]) => { onChange({ ...current, marker }); setOpen(false); trigger.current!.focus(); };
   return <>
-    <button ref={trigger} type="button" className="mc-project-icon" aria-label={t("更改 {name} 的标记", { name })} aria-haspopup="dialog" aria-expanded={open} onClick={event => { event.stopPropagation(); setOpen(!open); }}><ProjectMarkerIcon appearance={appearance} /></button>
+    <button ref={trigger} type="button" className="mc-project-icon" aria-label={t("更改 {name} 的标记", { name })} aria-haspopup="dialog" aria-expanded={open} onClick={event => { event.stopPropagation(); setOpen(!open); }}>{!appearance && fallbackIcon ? fallbackIcon : <ProjectMarkerIcon appearance={appearance} />}</button>
     {open && createPortal(<div ref={panel} role="dialog" aria-label={t("项目标记")} className="mc-project-marker-picker" style={{ left: Math.max(8, Math.min(bounds!.left, window.innerWidth - 336)), top: Math.max(8, Math.min(bounds!.bottom + 6, window.innerHeight - 370)) }} onClick={event => event.stopPropagation()} onKeyDown={event => {
       if (event.key !== "Escape") return;
       if (isImeComposing(event)) {
