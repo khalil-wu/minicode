@@ -550,15 +550,13 @@ export const ConversationsTab = memo(function ConversationsTab({
   // SQLite preview rows have no sort preference until the first inventory arrives.
   const awaitingInventory = useAppStore(s => !s.conversationInventoryInstanceId && s.conversationInventoryRevision === 0);
   const sidebarOrder = useAppStore((s) => s.sidebarOrder);
-  const [pendingSortMode, setPendingSortMode] = useState<{ scope: "projects" | "chats"; mode: SidebarSortMode } | null>(null);
+  const [pendingSortMode, setPendingSortMode] = useState<{ mode: SidebarSortMode } | null>(null);
   const [pendingSectionSort, setPendingSectionSort] = useState<{ sectionId: string; mode: SidebarSortMode } | null>(null);
-  // 509236 flat-project-sidebar-preferences-v1 keeps chatSortMode and
-  // projectSortMode independently; older snapshots only carry sort_mode.
+  // 49173: 946952.es reads each stored value independently. Both menus
+  // write the same pair of preferences through 509236.ACHX.f → JFmp.Z.
   const legacySidebarSortMode: SidebarSortMode = sidebarOrder?.sort_mode ?? "updated_at";
-  const chatSortMode: SidebarSortMode = pendingSortMode?.scope === "chats" ? pendingSortMode.mode
-    : sidebarOrder?.chat_sort_mode ?? legacySidebarSortMode;
-  const projectSortMode: SidebarSortMode = pendingSortMode?.scope === "projects" ? pendingSortMode.mode
-    : sidebarOrder?.project_sort_mode ?? legacySidebarSortMode;
+  const chatSortMode = pendingSortMode?.mode ?? sidebarOrder?.chat_sort_mode ?? legacySidebarSortMode;
+  const projectSortMode = pendingSortMode?.mode ?? sidebarOrder?.project_sort_mode ?? legacySidebarSortMode;
   const sectionSortModeFor = useCallback((sectionId: string): SidebarSortMode => (
     pendingSectionSort?.sectionId === sectionId ? pendingSectionSort.mode
       : sidebarOrder?.section_sort_modes?.[sectionId] ?? "manual"
@@ -1950,7 +1948,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   const renderProjectOptions = (organizeOnly = false) => <SidebarSortMenu section="projects"
     triggerRef={projectOptionsTrigger} organizeOnly={organizeOnly} mode={projectSortMode}
     collapseAction={projectCollapseAction}
-    onSelect={mode => { void selectSortMode("projects", mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} />;
+    onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} />;
   const copyConversationLink = useCallback((id: string) => {
     void copyText(`minicode://conversation?conversation_id=${encodeURIComponent(id)}`, tr("复制深度链接"));
   }, [tr]);
@@ -2178,15 +2176,26 @@ export const ConversationsTab = memo(function ConversationsTab({
     useAppStore.getState().setRecentWorkspacesStatus("loading");
     wsOutbox.sendClientCommand({ type: "workspace.recent" }, { silent: true });
   };
-  const selectSortMode = async (scope: "projects" | "chats", mode: SidebarSortMode) => {
-    const pending = { scope, mode };
+  const selectSortMode = async (mode: SidebarSortMode) => {
+    const seeds = new Map<string, string[]>();
+    if (mode === "manual" && projectSortMode !== "manual") {
+      for (const { group, conversations: items } of orderedProjectGroups.slice(0, 5)) {
+        seeds.set(group.path, items.slice(0, 5).map(item => item.id));
+      }
+      for (const chat of pinnedConversations) {
+        const group = allProjectGroups.get(workspaceGroupIdentity(conversationWorkspacePath(chat)));
+        if (!group) continue;
+        const ids = seeds.get(group.path) ?? [];
+        if (ids.length < 5 && !ids.includes(chat.id)) {
+          ids.push(chat.id);
+          seeds.set(group.path, ids);
+        }
+      }
+    }
+    const pending = { mode };
     setPendingSortMode(pending);
     try {
-      await runMenuCommand(scope === "projects"
-        ? { type: "sidebar.sort.set", scope: "projects", mode,
-            project_thread_seeds: Object.fromEntries([...pinnedProjectGroups, ...orderedProjectGroups].slice(0, 5).map(({ group, conversations: items }) =>
-              [group.path, items.slice(0, 5).map(item => item.id)])) }
-        : { type: "sidebar.sort.set", scope: "chats", mode });
+      await runMenuCommand({ type: "sidebar.sort.set", mode, project_thread_seeds: Object.fromEntries(seeds) });
     } finally { setPendingSortMode(current => current === pending ? null : current); }
   };
   const selectSectionSortMode = async (sectionId: string, mode: SidebarSortMode) => {
@@ -2652,7 +2661,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         {!activityView && organizeMode === "connection" && <SidebarSectionFrame heading="Connections"
           label={formatMessage({ id: "sidebarElectron.connectionsNavLink" })} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
-            <SidebarSortMenu section="connections" mode={chatSortMode} onSelect={mode => { void selectSortMode("chats", mode); }}
+            <SidebarSortMenu section="connections" mode={chatSortMode} onSelect={mode => { void selectSortMode(mode); }}
               collapseAction={connectionCollapseAction}
               organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} />
             {!projectActionsHost && addProjectButton}
@@ -2791,7 +2800,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           className="mc-sidebar-recents"
           collapsed={recentsCollapsed} onToggle={() => toggleGroup("builtin:recents")}
           actions={<>
-            <SidebarSortMenu section="chats" mode={chatSortMode} onSelect={mode => { void selectSortMode("chats", mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode}
+            <SidebarSortMenu section="chats" mode={chatSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode}
               showProjectChats={showProjectChats} onToggleProjectChats={toggleProjectChats}
               showArchivedChats={showArchivedChats} onToggleArchivedChats={() => setShowArchivedChats(current => !current)}
               showScheduledRuns={showScheduledRuns} onToggleScheduledRuns={toggleScheduledRuns}

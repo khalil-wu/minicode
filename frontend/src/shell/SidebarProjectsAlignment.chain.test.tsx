@@ -140,8 +140,7 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-// F6: chatSortMode and projectSortMode are independent preferences.
-it("sorts project chats and Recents with their own independent sort modes", async () => {
+it("reads separate saved orders until the user makes a shared sort choice from either menu", async () => {
   publish([...projectRecords(), ...recentRecords()], {
     chat_sort_mode: "manual",
     project_sort_mode: "updated_at",
@@ -161,7 +160,7 @@ it("sorts project chats and Recents with their own independent sort modes", asyn
   expect(screen.getByRole("menuitemradio", { name: "手动排序" }).getAttribute("aria-checked")).toBe("false");
   fireEvent.click(screen.getByRole("menuitemradio", { name: "手动排序" }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({
-    type: "sidebar.sort.set", scope: "projects", mode: "manual",
+    type: "sidebar.sort.set", mode: "manual",
     project_thread_seeds: { "C:/Alpha": ["bravo", "charlie", "alpha"] },
   }, "sidebar.sort.set", expect.anything()));
   fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
@@ -173,7 +172,7 @@ it("sorts project chats and Recents with their own independent sort modes", asyn
   expect(screen.getByRole("menuitemradio", { name: "手动排序" }).getAttribute("aria-checked")).toBe("true");
   fireEvent.click(screen.getByRole("menuitemradio", { name: "最近更新" }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({
-    type: "sidebar.sort.set", scope: "chats", mode: "updated_at",
+    type: "sidebar.sort.set", mode: "updated_at", project_thread_seeds: {},
   }, "sidebar.sort.set", expect.anything()));
 });
 

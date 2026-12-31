@@ -220,6 +220,12 @@ const SessionRowComponent = ({
   } | null>(null);
   const [hoverCardPosition, setHoverCardPosition] = useState<{ left: number; top: number } | null>(null);
   const [cardRenaming, setCardRenaming] = useState(false);
+  const inlineTitle = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (!renaming) return;
+    inlineTitle.current?.focus({ preventScroll: true });
+    inlineTitle.current?.select();
+  }, [renaming]);
   const [cardRenameValue, setCardRenameValue] = useState(c.title);
   const [cardRenameBusy, setCardRenameBusy] = useState(false);
   const cardInputRef = useRef<HTMLInputElement | null>(null);
@@ -569,7 +575,7 @@ const SessionRowComponent = ({
         <div style={sessionMainButtonStyle}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <input
-              autoFocus
+              ref={inlineTitle}
               value={renameValue}
               dir="auto"
               data-inline-rename-input=""
