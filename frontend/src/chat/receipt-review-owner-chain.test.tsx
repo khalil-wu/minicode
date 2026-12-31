@@ -197,3 +197,25 @@ it("W7FE5-06: refreshes workspace git on fileTreeVersion invalidation without fl
   expect(useAppStore.getState().workspaceGit?.branch).toBe("main");
   await waitFor(() => expect(useAppStore.getState().workspaceGit?.branch).toBe("feat/new"));
 });
+
+it("refreshes Git for a new draft in the same project and ignores a reply belonging to the prior draft", async () => {
+  const current_path = useAppStore.getState().workingDirectory;
+  const git = { current_path, is_git_repo: true, is_worktree: false, worktrees: [], worktree_count: 1 };
+  let late!: (value: Awaited<ReturnType<typeof fetchWorkspaceGitWorktree>>) => void;
+  vi.mocked(fetchWorkspaceGitWorktree)
+    .mockResolvedValueOnce({ ...git, current_branch: "main" })
+    .mockImplementationOnce(() => new Promise(resolve => { late = resolve; }))
+    .mockResolvedValueOnce({ ...git, current_branch: "feature" });
+  renderHook(useWorkspaceGit);
+  await waitFor(() => expect(useAppStore.getState().workspaceGit?.branch).toBe("main"));
+  act(() => { useAppStore.setState({ conversationId: null, activeConversationDraftId: "first", workspaceGit: null }); });
+  expect(fetchWorkspaceGitWorktree).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    useAppStore.setState({ activeConversationDraftId: "second", workspaceGit: null });
+    late({ ...git, current_branch: "stale" });
+    await Promise.resolve();
+    expect(useAppStore.getState().workspaceGit?.branch).not.toBe("stale");
+  });
+  await waitFor(() => expect(useAppStore.getState().workspaceGit?.branch).toBe("feature"));
+  expect(fetchWorkspaceGitWorktree).toHaveBeenCalledTimes(3);
+});

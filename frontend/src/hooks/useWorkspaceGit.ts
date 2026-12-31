@@ -13,6 +13,9 @@ export function refreshWorkspaceGit(): void {
 export const useWorkspaceGit = () => {
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const isConnected = useAppStore((s) => s.isConnected);
+  // Selecting a draft resets the Git snapshot even when the project path stays the same.
+  const draftId = useAppStore((s) => s.activeConversationDraftId);
+  const conversationId = useAppStore((s) => s.conversationId);
   const fileTreeVersion = useAppStore((s) => s.fileTreeVersion);
   const gitOverviewVersion = useAppStore((s) =>
     workingDirectory && workspaceRootsEqual(s.gitOverviewInvalidation.workspaceRoot, workingDirectory)
@@ -57,7 +60,11 @@ export const useWorkspaceGit = () => {
     if (!workingDirectory) {
       return;
     }
-    const isCurrentWorkspace = () => !cancelled && workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory);
+    const isCurrentWorkspace = () => {
+      const state = useAppStore.getState();
+      return !cancelled && draftId === state.activeConversationDraftId && conversationId === state.conversationId
+        && workspaceRootsEqual(workingDirectory, state.workingDirectory);
+    };
     fetchWorkspaceGitWorktree(workingDirectory).then((result) => {
       if (!isCurrentWorkspace()) return;
       setWorkspaceGit({
@@ -82,5 +89,5 @@ export const useWorkspaceGit = () => {
     return () => {
       cancelled = true;
     };
-  }, [setWorkspaceGit, workingDirectory, isConnected, gitOverviewVersion, fileTreeVersion, fileChangeRevision, refreshTick]);
+  }, [setWorkspaceGit, workingDirectory, draftId, conversationId, isConnected, gitOverviewVersion, fileTreeVersion, fileChangeRevision, refreshTick]);
 };

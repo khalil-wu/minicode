@@ -1048,3 +1048,14 @@ it("W10FW5-05: restores workspaceComposerDrafts and reuses the same home draft s
   expect(useAppStore.getState().conversationId).toBeNull();
   expect(useAppStore.getState().draft).toBe("unsent message after switch failure");
 });
+
+it("keeps the current Git snapshot on a repeated click on the same new chat and drops it on a different draft", () => {
+  const id = currentDraft();
+  const git = { currentPath: root, isGitRepo: true, branch: "main", isWorktree: false };
+  useAppStore.getState().setWorkspaceGit(git);
+  expect(currentDraft()).toBe(id);
+  expect(useAppStore.getState().workspaceGit).toBe(git);
+  const next = useAppStore.getState().startConversationDraft({ workspaceRoot: root, bindWorkspace: true, forceNew: true });
+  expect(next).not.toBe(id);
+  expect(useAppStore.getState().workspaceGit).toBeNull();
+});

@@ -327,7 +327,10 @@ export const selectConversationDraft = (id: string, options: { snapshotCurrent?:
       : editorStateForWorkspace(context.workspaceRoot)), ...draftSelectionView(context),
     activeConversationDraftId: id, conversationId: null, messages: [], isStreaming: false, isPaused: false,
     plan: null, todos: [], subagents: [], agentProgress: [], activeGoal: null,
-    workingDirectory: context.workspaceRoot, workspaceGit: null, previewOwnerConversationId: null,
+    workingDirectory: context.workspaceRoot,
+    workspaceGit: state.activeConversationDraftId === id && workspaceRootsEqual(state.workingDirectory, context.workspaceRoot)
+      ? state.workspaceGit : null,
+    previewOwnerConversationId: null,
     pendingConversationSwitchId: null, pendingConversationCreateId: null,
     settingsOpen: false, modelsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false, availableSkills: [],
     mentionResults: [], slashPanelOpen: false, mentionPanelOpen: false, actionChip: null,
