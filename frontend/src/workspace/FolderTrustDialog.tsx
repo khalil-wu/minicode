@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ShieldAlert, ShieldCheck, X } from "../lib/icons";
+import { X } from "../lib/icons";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { AppLanguageBridge, useI18n, translateApp } from "../i18n";
@@ -77,21 +77,24 @@ export function FolderTrustDialog({
   reason,
   onDecision,
 }: FolderTrustDialogOptions & { onDecision: (decision: FolderTrustDecision) => void }) {
-  const { locale } = useI18n();
+  const { locale, formatMessage } = useI18n();
   const focusRef = useFocusTrap(true);
   useWorkbenchFocusGuard(true);
-  const isEn = locale === "en-US";
   const paths = (folders && folders.length > 0 ? folders : folderPath ? [folderPath] : []).filter(Boolean);
-  const [untrusted, setUntrusted] = useState(Boolean(explicitlyUntrusted));
+  const key = JSON.stringify(paths);
+  const [resolved, setResolved] = useState<{ key: string; untrusted: boolean }>();
+  const checking = explicitlyUntrusted === undefined && paths.length > 0 && resolved?.key !== key;
+  const untrusted = explicitlyUntrusted ?? (resolved?.key === key && resolved.untrusted);
 
   useEffect(() => {
-    if (explicitlyUntrusted !== undefined || paths.length === 0) return;
-    let alive = true;
-    void readExplicitlyUntrusted(paths[0]).then((value) => {
-      if (alive) setUntrusted(value);
+    if (explicitlyUntrusted !== undefined || !paths.length) return;
+    let active = true;
+    // Never offer a trust grant while a selected folder may still resolve to restricted.
+    void Promise.all(paths.map(readExplicitlyUntrusted)).then(results => {
+      if (active) setResolved({ key, untrusted: results.some(Boolean) });
     });
-    return () => { alive = false; };
-  }, [explicitlyUntrusted, paths[0]]);
+    return () => { active = false; };
+  }, [explicitlyUntrusted, key]);
 
   const copy = consentCopy(locale, paths.length, untrusted);
   const showList = untrusted ? paths.length > 1 || Boolean(hostName) : true;
@@ -119,30 +122,27 @@ export function FolderTrustDialog({
         tabIndex={-1}
         onSubmit={(event) => {
           event.preventDefault();
-          onDecision(untrusted ? "restricted" : "trust");
+          if (!checking) onDecision(untrusted ? "restricted" : "trust");
         }}
       >
         <header className="mc-folder-trust-header">
-          <div className="mc-folder-trust-title-row">
-            {untrusted && <ShieldAlert size={18} aria-hidden="true" />}
-            <h2>{copy.title}</h2>
-          </div>
+          <h2>{copy.title}</h2>
           <button
             type="button"
             className="mc-folder-trust-close"
-            aria-label={isEn ? "Close" : "关闭"}
+            aria-label={formatMessage({ id: "codex.dialog.closeButton", defaultMessage: "Close dialog" })}
             onClick={() => onDecision("cancel")}
           >
-            <X size={15} aria-hidden="true" />
+            <X size={20} aria-hidden="true" />
           </button>
         </header>
 
         <div className="mc-folder-trust-body">
-          {hostName && <p className="mc-folder-trust-path"><code>{hostName}</code></p>}
+          {hostName && <p className="mc-folder-trust-path">{hostName}</p>}
           {showList && (
             <ul className="mc-folder-trust-list" data-testid="folder-consent-list">
               {paths.map((item) => (
-                <li key={item}><code title={item}>{item}</code></li>
+                <li key={item} title={item}>{item}</li>
               ))}
             </ul>
           )}
@@ -152,13 +152,12 @@ export function FolderTrustDialog({
 
         <footer className="mc-folder-trust-footer">
           <button
-            type="button"
+            type="submit"
             className="mc-folder-trust-btn"
             data-primary="true"
             data-testid="folder-consent-confirm"
-            onClick={() => onDecision(untrusted ? "restricted" : "trust")}
+            disabled={checking}
           >
-            <ShieldCheck size={14} aria-hidden="true" />
             <span>{copy.confirm}</span>
           </button>
           <button
@@ -167,7 +166,7 @@ export function FolderTrustDialog({
             data-testid="folder-consent-cancel"
             onClick={() => onDecision("cancel")}
           >
-            {isEn ? "Cancel" : "取消"}
+            {formatMessage({ id: "projectSetup.consent.cancel", defaultMessage: "Cancel" })}
           </button>
         </footer>
       </form>
