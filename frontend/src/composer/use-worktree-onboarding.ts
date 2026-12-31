@@ -20,7 +20,7 @@ function readState(): OnboardingState {
   return "eligible";
 }
 
-export function useWorktreeOnboarding(enabled: boolean) {
+export function useWorktreeOnboarding(enabled: boolean, focusInput: () => void) {
   const [state, setState] = useState(readState);
   const [verifiedDraft, setVerifiedDraft] = useState<string | null>(null);
   const matches = useAppStore(s => worktreePrompt.test(s.draft.trim()));
@@ -72,9 +72,7 @@ export function useWorktreeOnboarding(enabled: boolean) {
     onDismiss: () => finish("dismissed"),
     onNewWorktree: () => {
       if (!selectDraftWorktree(candidate, { baseBranch: git?.branch || undefined })) return;
-      const input = Array.from(document.querySelectorAll<HTMLElement>("[data-composer-input]"))
-        .find(node => !node.closest("[hidden], [inert], [aria-hidden='true']"));
-      input?.focus({ preventScroll: true });
+      focusInput();
     },
   };
 }

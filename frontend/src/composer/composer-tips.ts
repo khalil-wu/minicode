@@ -1,7 +1,6 @@
 /**
  * Codex 26.1218.102019 composer tips (composerTips.* in 447241.7590e01998.js).
- * Ordered like the Codex catalog; the first tip that has not been dismissed is shown while
- * the composer is idle and `showEducationalTips` is enabled.
+ * The active conversation's banner chooses one catalog entry.
  */
 export type ComposerTipAction = "prefill" | "skills" | "plugins" | "computerUse" | "automations";
 
@@ -80,27 +79,6 @@ export const COMPOSER_TIPS: readonly ComposerTipSpec[] = [
     actionLabelDefault: "Set up",
   },
 ];
-
-export const COMPOSER_TIPS_DISMISSED_STORAGE_KEY = "minicode.composer-tips.dismissed.v1";
-
-export function readDismissedComposerTips(): string[] {
-  try {
-    const raw = window.localStorage.getItem(COMPOSER_TIPS_DISMISSED_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-export function writeDismissedComposerTips(ids: readonly string[]): void {
-  try {
-    window.localStorage.setItem(COMPOSER_TIPS_DISMISSED_STORAGE_KEY, JSON.stringify(ids));
-  } catch {
-    // ignore storage failures
-  }
-}
 
 // Codex 49173 RfBd / FRAd / qnTx / hfJS. The catalog describes actions.
 // Only a conversation-scoped banner can nominate one of them.

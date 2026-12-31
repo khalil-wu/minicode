@@ -46,6 +46,7 @@ export interface ComposerInputHandle {
   setSelectionRange(start: number, end: number): void;
 }
 export interface RichComposerInputHandle extends ComposerInputHandle {
+  appendText(text: string): void;
   appendPromptText(text: string): void;
   insertTextAtCursor(text: string): boolean;
   insertRestoredPastedTextAtSelection(text: string): boolean;
@@ -558,6 +559,22 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
       const queryFrom = suggestion.activation === "typed" ? suggestion.from + 1 : suggestion.from;
       view.dispatch(view.state.tr.insertText("", queryFrom, suggestion.to)
         .setMeta(contextSuggestionKey, { type: "set-source", source } satisfies ContextSuggestionAction));
+      view.focus();
+    },
+    // Codex 49173, 509236.6d399853fc.js appendText. A tip appends literal
+    // text at the document end without replacing the current selection.
+    appendText(text) {
+      const view = viewRef.current;
+      const prompt = text.trim();
+      if (!view || latest.current.disabled || !prompt) return;
+      const transaction = view.state.tr;
+      transaction.setSelection(TextSelection.atEnd(transaction.doc));
+      const atomicTail = transaction.doc.lastChild?.isAtom;
+      const end = atomicTail ? transaction.doc.content.size : transaction.selection.to;
+      const separate = !atomicTail && /\S$/.test(serializeComposerDocument(transaction.doc, plainTextMode.current));
+      transaction.insertText(separate ? " " + prompt : prompt, end, end);
+      transaction.setSelection(TextSelection.atEnd(transaction.doc));
+      view.dispatch(transaction);
       view.focus();
     },
     appendPromptText(text) {

@@ -65,6 +65,7 @@ beforeEach(() => {
   vi.spyOn(window, "scrollBy").mockImplementation(() => {});
   useAppStore.setState({ composerDraftsReady: true, composerPlainTextMode: false,
     conversationId: "rich-owner", workingDirectory: "C:/rich-owner", appMode: "cowork", draft: "", richDraft: undefined,
+    inConversationBeacon: undefined,
     isConnected: true, isStreaming: false, currentModel: "gpt", runtimeSession: null, runtimeCapabilities: null, messages: [],
     attachments: [], selectedMentions: [], selectedSkills: [], quotedMessage: null,
     slashPanelOpen: false, mentionPanelOpen: false, slashCommands: [], activeGoal: null, goalMode: false,
@@ -90,6 +91,52 @@ const seedInlineReferences = () => {
     selectedMentions: inlineReferences.filter((reference): reference is Exclude<InlineComposerReference, { kind: "skill" }> => reference.kind !== "skill") });
   return document;
 };
+
+const offerWebSearch = () => useAppStore.setState({
+  messages: [{ role: "assistant", id: "answer", content: "OK", timestamp: 1 }],
+  inConversationBeacon: {
+    beacon: { beacon_id: "codex_composer_tip_web_search", ui_info: { type: "beacon_banner_info" } },
+    eventMetadata: { conversationId: "rich-owner", messageId: "answer" },
+  },
+});
+
+it("appends the web-search tip to its own rich editor and undoes it without losing the selected references", () => {
+  const initial = seedInlineReferences();
+  const { selectedSkills, selectedMentions } = useAppStore.getState();
+  useAppStore.setState({ richDraft: { ...initial, selection: { start: 0, end: initial.markdown.length } } });
+  offerWebSearch();
+  render(<><button data-composer-input="">Other composer</button><Composer /></>);
+  const input = screen.getByRole("textbox");
+  act(() => { screen.getByRole("button", { name: "Other composer" }).focus(); });
+  fireEvent.click(screen.getByTestId("composer-tip-action"));
+  const appended = useAppStore.getState();
+  expect(appended.draft).toBe(initial.markdown + " 搜索网络，查找与此工作相关的最新信息。");
+  expect(appended.richDraft?.selection).toMatchObject({ start: appended.draft.length, end: appended.draft.length });
+  expect(appended.selectedSkills).toEqual(selectedSkills);
+  expect(appended.selectedMentions).toEqual(selectedMentions);
+  expect(input.querySelectorAll("[data-composer-reference]")).toHaveLength(5);
+  expect(document.activeElement).toBe(input);
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  expect(mocks.send).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: "z", ctrlKey: true });
+  expect(useAppStore.getState().richDraft?.document).toEqual(initial.document);
+  expect(useAppStore.getState().draft).toBe(initial.markdown);
+});
+
+it("keeps trailing spaces in plain text when appending a tip and leaves the draft unchanged on dismiss", () => {
+  const original = "**literal**  ";
+  useAppStore.setState({ draft: original, composerPlainTextMode: true });
+  offerWebSearch();
+  render(<Composer />);
+  fireEvent.click(screen.getByTestId("composer-tip-dismiss"));
+  expect(useAppStore.getState().draft).toBe(original);
+  expect(useAppStore.getState().inConversationBeacon).toBeUndefined();
+  act(offerWebSearch);
+  fireEvent.click(screen.getByTestId("composer-tip-action"));
+  expect(useAppStore.getState().draft).toBe(original + "搜索网络，查找与此工作相关的最新信息。");
+  expect(useAppStore.getState().richDraft?.plainTextMode).toBe(true);
+  expect(mocks.send).not.toHaveBeenCalled();
+});
 
 it("renders plugin, Skill, conversation, file and folder atoms beside ordinary text in the same actual paragraph", async () => {
   seedInlineReferences();

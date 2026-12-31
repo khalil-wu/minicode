@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ComposerTip } from "./ComposerTip";
 import { useAppStore } from "../stores";
 import { defaultWorkbenchPreferences } from "../lib/workbench-preferences";
-import { COMPOSER_TIPS_DISMISSED_STORAGE_KEY, resolveComposerTip } from "./composer-tips";
+import { resolveComposerTip } from "./composer-tips";
 
 const openSettingsMock = vi.fn();
 const visitNavigationRootMock = vi.fn();
@@ -25,19 +25,13 @@ const offer = (id: string) => act(() => {
   useAppStore.setState({ inConversationBeacon: suggestion(id) });
 });
 
-const dismissAllExcept = (...shown: string[]) => {
-  offer(shown[0]);
-  const dismissed = ["web-search", "skills", "steering", "plan-mode", "scheduled-tasks", "plugins", "computer-use"]
-    .filter((id) => !shown.includes(id));
-  localStorage.setItem(COMPOSER_TIPS_DISMISSED_STORAGE_KEY, JSON.stringify(dismissed));
-};
-
 beforeEach(() => {
   localStorage.clear();
   openSettingsMock.mockReset();
   visitNavigationRootMock.mockReset();
   useAppStore.setState({
     conversationId: "thread",
+    composerDraftsReady: true,
     activeConversationDraftId: null,
     pendingConversationSwitchId: null,
     isStreaming: false,
@@ -101,7 +95,26 @@ it("renders the offered Codex composer tip and hides all tips when showEducation
   expect(screen.getByTestId("composer-tip").getAttribute("data-tip-id")).toBe("web-search");
 });
 
-it("prefills and consumes just the offered tip, persisting dismissals across mounts", () => {
+it("waits for draft hydration and will not consume a replacement offer on a stale click", () => {
+  offer("web-search");
+  useAppStore.setState({ composerDraftsReady: false });
+  const onPrefill = vi.fn();
+  render(<ComposerTip wideMode={false} onPrefill={onPrefill} />);
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  act(() => { useAppStore.setState({ composerDraftsReady: true }); });
+  const action = screen.getByTestId("composer-tip-action");
+  const replacement = suggestion("web-search");
+  act(() => {
+    useAppStore.setState({ inConversationBeacon: replacement });
+    action.click();
+  });
+  expect(onPrefill).not.toHaveBeenCalled();
+  expect(useAppStore.getState().inConversationBeacon).toBe(replacement);
+  fireEvent.click(screen.getByTestId("composer-tip-action"));
+  expect(onPrefill).toHaveBeenCalledTimes(1);
+});
+
+it("prefills and consumes just the offered instance across mounts, allowing a new offer of the same tip", () => {
   offer("web-search");
   const onPrefill = vi.fn();
   const { unmount } = render(<ComposerTip wideMode={false} onPrefill={onPrefill} />);
@@ -110,10 +123,16 @@ it("prefills and consumes just the offered tip, persisting dismissals across mou
   expect(screen.queryByTestId("composer-tip")).toBeNull();
   offer("skills");
   expect(screen.getByTestId("composer-tip").getAttribute("data-tip-id")).toBe("skills");
-  expect(JSON.parse(localStorage.getItem(COMPOSER_TIPS_DISMISSED_STORAGE_KEY) ?? "[]")).toEqual(["web-search"]);
+  expect(localStorage.getItem("minicode.composer-tips.dismissed.v1")).toBeNull();
 
   fireEvent.click(screen.getByTestId("composer-tip-dismiss"));
   expect(screen.queryByTestId("composer-tip")).toBeNull();
+  expect(useAppStore.getState().inConversationBeacon).toBeUndefined();
+  offer("web-search");
+  expect(screen.getByTestId("composer-tip").getAttribute("data-tip-id")).toBe("web-search");
+  fireEvent.click(screen.getByTestId("composer-tip-dismiss"));
+  expect(onPrefill).toHaveBeenCalledTimes(1);
+  expect(useAppStore.getState().inConversationBeacon).toBeUndefined();
   offer("steering");
   expect(screen.getByTestId("composer-tip").getAttribute("data-tip-id")).toBe("steering");
   fireEvent.click(screen.getByTestId("composer-tip-action"));
@@ -129,7 +148,7 @@ it("prefills and consumes just the offered tip, persisting dismissals across mou
 
 it("runs the skills, plugins, automations and computer-use tip actions", () => {
   const onPrefill = vi.fn();
-  dismissAllExcept("skills");
+  offer("skills");
   const skillsView = render(<ComposerTip wideMode={false} onPrefill={onPrefill} />);
   expect(screen.getByTestId("composer-tip").getAttribute("data-tip-id")).toBe("skills");
   fireEvent.click(screen.getByTestId("composer-tip-action"));
@@ -137,7 +156,7 @@ it("runs the skills, plugins, automations and computer-use tip actions", () => {
   expect(useAppStore.getState().skillsMarketplaceTab).toBe("skills");
   skillsView.unmount();
 
-  dismissAllExcept("plugins");
+  offer("plugins");
   useAppStore.setState({ skillsMarketplaceOpen: false, skillsMarketplaceTab: "skills" });
   const pluginsView = render(<ComposerTip wideMode={false} onPrefill={onPrefill} />);
   expect(screen.getByTestId("composer-tip").getAttribute("data-tip-id")).toBe("plugins");
@@ -146,24 +165,21 @@ it("runs the skills, plugins, automations and computer-use tip actions", () => {
   expect(useAppStore.getState().skillsMarketplaceTab).toBe("plugins");
   pluginsView.unmount();
 
-  dismissAllExcept("scheduled-tasks");
+  offer("scheduled-tasks");
   const automationsView = render(<ComposerTip wideMode={false} onPrefill={onPrefill} />);
   expect(screen.getByTestId("composer-tip").getAttribute("data-tip-id")).toBe("scheduled-tasks");
   fireEvent.click(screen.getByTestId("composer-tip-action"));
   expect(visitNavigationRootMock).toHaveBeenCalledWith("automations");
   automationsView.unmount();
 
-  dismissAllExcept("computer-use");
+  offer("computer-use");
   const computerUseView = render(<ComposerTip wideMode={false} onPrefill={onPrefill} />);
   expect(screen.getByTestId("composer-tip").getAttribute("data-tip-id")).toBe("computer-use");
   fireEvent.click(screen.getByTestId("composer-tip-action"));
   expect(openSettingsMock).toHaveBeenCalledWith("computerUse");
   computerUseView.unmount();
 
-  localStorage.setItem(
-    COMPOSER_TIPS_DISMISSED_STORAGE_KEY,
-    JSON.stringify(["web-search", "skills", "steering", "plan-mode", "scheduled-tasks", "plugins", "computer-use"]),
-  );
+  expect(useAppStore.getState().inConversationBeacon).toBeUndefined();
   render(<ComposerTip wideMode={false} onPrefill={onPrefill} />);
   expect(screen.queryByTestId("composer-tip")).toBeNull();
 });

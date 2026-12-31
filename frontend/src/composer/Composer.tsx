@@ -3176,22 +3176,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     uploadComposerFiles(files);
   };
 
-  const handleComposerTipPrefill = useCallback((text: string) => {
-    if (!text) return;
-    const current = useAppStore.getState().draft;
-    const needsSeparator = current.length > 0 && !/\s$/.test(current);
-    const next = `${current}${needsSeparator ? " " : ""}${text}`;
-    setDraft(next);
-    const cursor = next.length;
-    inputSelectionRef.current = { start: cursor, end: cursor };
-    setSelectionRequest({ start: cursor, end: cursor });
-    queueMicrotask(() => {
-      const input = Array.from(document.querySelectorAll<HTMLElement>("[data-composer-input]"))
-        .find((node) => !node.closest("[hidden], [inert], [aria-hidden='true']"));
-      input?.focus({ preventScroll: true });
-    });
-  }, [setDraft]);
-
   const hasStatusBanner = Boolean(
     subagents.length > 0
     || effectiveRemoteReconnect
@@ -3204,7 +3188,10 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   );
   const allowSuggestion = !minimal && !hasStatusBanner && !hasPendingApproval && !planImplementation
     && !persistentTurn && !activeGoal && !goalMode && !pendingConversationSwitchId && !isStreaming;
-  const worktreeOnboarding = useWorktreeOnboarding(allowSuggestion && !conversationId && emptyConversation);
+  const worktreeOnboarding = useWorktreeOnboarding(
+    allowSuggestion && !conversationId && emptyConversation,
+    () => inputHandleRef.current?.focus({ preventScroll: true }),
+  );
   // Codex 647747.79f6dafb28.js Eu6K: the beacon only shows on a desktop
   // thread surface in full-access mode with no transcript, queued messages,
   // goal, subagents, status panel, or other composer rail/banner content.
@@ -3232,7 +3219,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           {!hasPendingApproval && <TurnPlanProgress wide={wideMode} />}
         </PersistentTurnProgress>
       ) : !minimal && <TurnPlanProgress wide={wideMode} />}
-      {allowSuggestion && conversationId && !emptyConversation && <ComposerTip wideMode={wideMode} onPrefill={handleComposerTipPrefill} />}
+      {allowSuggestion && conversationId && !emptyConversation && <ComposerTip wideMode={wideMode} onPrefill={text => contextInput()?.appendText(text)} />}
       {worktreeOnboarding && <WorktreeOnboardingBanner wideMode={wideMode} {...worktreeOnboarding} />}
       {!minimal && (hasStatusBanner || showFullAccessWarning) && (
         <Suspense fallback={null}>

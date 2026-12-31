@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { useRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
@@ -18,10 +19,11 @@ vi.mock("../desktop/runtime", async load => ({
 }));
 
 function Home({ enabled = true }: { enabled?: boolean }) {
-  const actions = useWorktreeOnboarding(enabled);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const actions = useWorktreeOnboarding(enabled, () => input.current?.focus({ preventScroll: true }));
   return <>
     {actions && <WorktreeOnboardingBanner {...actions} wideMode={false} />}
-    <textarea data-composer-input="" />
+    <textarea ref={input} data-composer-input="" aria-label="Home draft" />
   </>;
 }
 
@@ -78,6 +80,19 @@ it("uses the local managed list, opens source help, switches mode and restores f
   expect(state.conversationDrafts[state.activeConversationDraftId!].worktree).toEqual({ baseBranch: "main" });
   act(() => { selectDraftWorktree(state.activeConversationDraftId!, undefined); });
   expect(await screen.findByTestId(banner)).toBeTruthy();
+});
+
+it("returns focus to the owner of the worktree suggestion when another input appears first", async () => {
+  setPrompt("worktree");
+  render(<><textarea data-composer-input="" aria-label="Other draft" defaultValue="Untouched" /><Home /></>);
+  const other = screen.getByRole("textbox", { name: "Other draft" }) as HTMLTextAreaElement;
+  other.focus();
+  other.setSelectionRange(1, 4);
+  fireEvent.click(await screen.findByText("新建工作树"));
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Home draft" }));
+  expect(other.value).toBe("Untouched");
+  expect([other.selectionStart, other.selectionEnd]).toEqual([1, 4]);
+  expect(useAppStore.getState().draft).toBe("worktree");
 });
 
 it("suppresses managed checkouts and remembers successful onboarding", async () => {

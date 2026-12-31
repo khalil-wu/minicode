@@ -1,15 +1,20 @@
-import { useCallback, useState } from "react";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
+import type { AppStore } from "../stores/types";
 import { X } from "../lib/icons";
 import { openSettings } from "../lib/settings-navigation";
 import { visitNavigationRoot } from "../lib/page-navigation";
-import {
-  resolveComposerTip,
-  readDismissedComposerTips,
-  writeDismissedComposerTips,
-} from "./composer-tips";
+import { resolveComposerTip } from "./composer-tips";
 import "./ComposerTip.css";
+
+function selectTip(state: AppStore) {
+  if (!state.workbenchPreferences.showEducationalTips || state.isStreaming
+    || state.pendingConversationSwitchId || state.activeConversationDraftId) return null;
+  const last = state.messages.at(-1);
+  if (last?.role !== "assistant" || last.isStreaming || (last.terminalStatus && last.terminalStatus !== "completed")) return null;
+  const tip = resolveComposerTip(state.inConversationBeacon, state.conversationId, last.id);
+  return tip?.action === "prefill" && !state.composerDraftsReady ? null : tip;
+}
 
 /**
  * Codex 26.1218.102019 composer tip row (`aside[role=status]` with TIP badge, content,
@@ -24,22 +29,18 @@ export function ComposerTip({
   onPrefill: (prompt: string) => void;
 }) {
   const { formatMessage } = useI18n();
-  const showEducationalTips = useAppStore((state) => state.workbenchPreferences.showEducationalTips);
-  const [dismissed, setDismissed] = useState<string[]>(() => readDismissedComposerTips());
-  const tip = useAppStore((state) => {
-    if (state.isStreaming || state.pendingConversationSwitchId || state.activeConversationDraftId) return null;
-    const last = state.messages.at(-1);
-    if (last?.role !== "assistant" || last.isStreaming || (last.terminalStatus && last.terminalStatus !== "completed")) return null;
-    return resolveComposerTip(state.inConversationBeacon, state.conversationId, last.id);
-  });
-  const dismiss = useCallback((tipId: string) => {
-    setDismissed((previous) => {
-      const next = previous.includes(tipId) ? previous : [...previous, tipId];
-      writeDismissedComposerTips(next);
-      return next;
-    });
-  }, []);
-  if (!showEducationalTips || !tip || dismissed.includes(tip.id)) return null;
+  const placement = useAppStore(state => state.inConversationBeacon);
+  const tip = useAppStore(selectTip);
+  if (!tip || !placement) return null;
+
+  // Codex 49173 RfBd.g / RfBd.q consume the offered instance. A newer
+  // placement may have the same tip id, even in the same conversation.
+  const consume = () => {
+    const state = useAppStore.getState();
+    if (state.inConversationBeacon !== placement || selectTip(state) !== tip) return false;
+    useAppStore.setState({ inConversationBeacon: undefined });
+    return true;
+  };
 
   const openMarketplaceTab = (tab: "skills" | "plugins") => {
     const state = useAppStore.getState();
@@ -55,7 +56,7 @@ export function ComposerTip({
   };
 
   const runAction = () => {
-    dismiss(tip.id);
+    if (!consume()) return;
     switch (tip.action) {
       case "prefill":
         onPrefill(formatMessage({ id: tip.promptId!, defaultMessage: tip.promptDefault ?? "" }));
@@ -102,7 +103,7 @@ export function ComposerTip({
           className="composer-tip-dismiss"
           data-testid="composer-tip-dismiss"
           aria-label={dismissLabel}
-          onClick={() => dismiss(tip.id)}
+          onClick={consume}
         >
           <X size={16} aria-hidden="true" />
         </button>
