@@ -36,13 +36,14 @@ class PersistentModeState:
 
     @classmethod
     def resolve(cls, model_messages: Mapping[str, Any] | None,
-                message_tool: str | None) -> PersistentModeState:
+                send_user_message_async_available: bool) -> PersistentModeState:
         template = (model_messages or {}).get("persistent_instructions")
         if template is None:
             template = _TEMPLATE
-        channel = f" via {message_tool}" if message_tool else ""
+        message_tool = "functions.send_user_message_async"
+        channel = f" via {message_tool}" if send_user_message_async_available else ""
         text = template.strip(_RUST_WHITESPACE).replace("{{ approval_request_channel }}", channel)
-        return cls(text.replace("{{ async_message_tool }}", message_tool or "functions.send_user_message_async"))
+        return cls(text.replace("{{ async_message_tool }}", message_tool))
 
     @property
     def block(self) -> str | None:

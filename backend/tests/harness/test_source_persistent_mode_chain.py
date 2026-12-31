@@ -110,7 +110,9 @@ async def test_custom_model_catalog_owns_template_and_approval_channel_across_re
         for template, tools, update in (
             ("  Ask{{ approval_request_channel }}.\n", ["send_user_message_async"], "Ask via functions.send_user_message_async."),
             ("Use {{ async_message_tool }}. Ask{{ approval_request_channel }}.", ["send_message_to_user_async"],
-                REPLACEMENT + "Use functions.send_message_to_user_async. Ask via functions.send_message_to_user_async."),
+                REPLACEMENT + "Use functions.send_user_message_async. Ask."),
+            ("Use functions.send_message_to_user_async.", ["send_message_to_user_async"],
+                REPLACEMENT + "Use functions.send_message_to_user_async."),
             (" Updated{{ approval_request_channel }}.\n", ["request_user_input_async"], REPLACEMENT + "Updated."),
             ("", [], REMOVAL),
         ):

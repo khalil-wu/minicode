@@ -2533,14 +2533,9 @@ class ContextBuilder:
         messages, _ = self._captured_prompt_model_messages()
         restricted = internal is not None or (run is not None and (run.is_subagent or run.session_source == "subagent"))
         supported = model_info.extra.get("experimental_supported_tools", ()) if model_info is not None else ()
-        message_tool = None
-        if not restricted:
-            # Catalog generations use different names. Never rewrite a model's literal instructions.
-            for name in ("send_message_to_user_async", "send_user_message_async"):
-                if name in (supported or ()):
-                    message_tool = f"functions.{name}"
-                    break
-        return PersistentModeState.resolve(messages, message_tool)
+        # PersistentModeState uses the legacy marker on the flat tool surface.
+        # Models with newer literal tool names already supply their own text.
+        return PersistentModeState.resolve(messages, not restricted and "send_user_message_async" in (supported or ()))
 
     def _sync_persistent_mode_world_state(self) -> None:
         current = self._persistent_mode_state()
