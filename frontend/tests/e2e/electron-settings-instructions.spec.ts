@@ -117,6 +117,81 @@ test("instruction changes survive restart, discard protects saved bytes, clearin
   expect(await restarted()).toEqual(["GET 200", "PUT 200", "GET 200"]);
 });
 
+test("instruction navigation guards sidebar, Back to app and global shortcuts after a save from search", async ({ desktop: { app, page, profile } }, info) => {
+  const http = await observe(app);
+  const file = path.join(profile, "config", "AGENTS.md");
+  const search = await openSettings(page);
+  const personalization = page.locator('button[data-settings-panel="personalization"]');
+  const shortcuts = page.locator('button[data-settings-panel="shortcuts"]');
+  const back = page.getByRole("link", { name: "返回应用", exact: true });
+  const dialog = page.getByRole("dialog", { name: "放弃更改？" });
+  const discard = dialog.getByRole("button", { name: "放弃更改", exact: true });
+  const saved = "只保留这条指令。\nPreserve whitespace ✓\n";
+  const draft = saved + "Never write this draft.";
+
+  // Bind an unassigned action through the actual recorder in the disposable profile.
+  await shortcuts.click();
+  const row = page.locator('.settings-shortcut-row[data-shortcut-id="keyboardShortcuts"]');
+  const key = "Alt+Shift+7";
+  await expect(row.locator('kbd[data-unassigned="true"]')).toBeVisible();
+  await row.locator(".settings-shortcut-edit button").first().click();
+  await expect(row.locator('input[data-shortcut-recording="true"]')).toBeFocused();
+  await page.keyboard.press(key);
+  await expect(row.locator('kbd[data-unassigned="false"]')).toBeVisible();
+
+  await personalization.click();
+  await edit(page).click();
+  await expect(input(page)).toHaveValue("");
+  await input(page).fill(saved);
+  await page.keyboard.press("ControlOrMeta+f");
+  await expect(search).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(edit(page)).toBeFocused();
+  expect(await readFile(file, "utf8")).toBe(saved);
+  expect(await http()).toEqual(["GET 200", "PUT 200"]);
+
+  await edit(page).click();
+  await expect(input(page)).toHaveValue(saved);
+  await input(page).fill(draft);
+  await page.locator('button[data-settings-panel="general"]').click();
+  await expect(dialog).toBeVisible();
+  await expect(personalization).toHaveAttribute("aria-current", "page");
+  await page.keyboard.press(key);
+  await expect(dialog).toHaveCount(1);
+  await dialog.getByRole("button", { name: "继续编辑" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(input(page)).toHaveValue(draft);
+  await back.click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(back).toBeFocused();
+  await expect(input(page)).toHaveValue(draft);
+  await back.click();
+  await discard.click();
+  await expect(page.locator("main.settings-center")).toBeHidden();
+  expect(await readFile(file, "utf8")).toBe(saved);
+
+  await openSettings(page);
+  await personalization.click();
+  await edit(page).click();
+  await expect(input(page)).toHaveValue(saved);
+  await input(page).fill(draft);
+  await page.keyboard.press(key);
+  await expect(dialog).toBeVisible();
+  await expect(personalization).toHaveAttribute("aria-current", "page");
+  await page.screenshot({ path: info.outputPath("instructions-shortcut-confirm.png") });
+  await discard.click();
+  await expect(shortcuts).toHaveAttribute("aria-current", "page");
+  await row.locator('.settings-shortcut-slot-actions button[title="恢复默认快捷键"]').click();
+  await expect(row.locator('kbd[data-unassigned="true"]')).toBeVisible();
+  await personalization.click();
+  await edit(page).click();
+  await expect(input(page)).toHaveValue(saved);
+  expect(await readFile(file, "utf8")).toBe(saved);
+  expect(await http()).toEqual(["GET 200", "PUT 200", "GET 200", "GET 200", "GET 200"]);
+});
+
 test("instruction load and save failures can be retried without losing the draft", async ({ desktop: { app, page, profile } }, info) => {
   const http = await observe(app);
   const dir = path.join(profile, "config");
