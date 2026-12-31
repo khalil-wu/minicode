@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildContextNativeAttachments, buildContextPayload } from "./context-payload";
-import { browserSelections, rememberBrowserScreenshot } from "../chat/browser-comment-preview";
+import { browserSelections, rememberBrowserScreenshot, restoreBrowserSelections } from "../chat/browser-comment-preview";
 import type { BrowserAnnotationContextRef } from "../stores/types";
 
 const mocks = vi.hoisted(() => ({
@@ -35,6 +35,40 @@ describe("contextPayload native attachments", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
+  });
+
+  it("keeps separate saved comments separate, including repeated notes and numeric IDs", async () => {
+    const ref: BrowserAnnotationContextRef = {
+      kind: "browser_annotation", name: "Control", note: "Fix this", url: "https://example.test",
+      path: "browser-comment:batch:tab:0", targetId: "tab", viewportWidth: 600, viewportHeight: 320,
+      browserSelections: browserSelections([{ id: "target", selector: "#first", text: "Primary",
+        viewportPoint: { x: 19.6, y: 15.3 } }]),
+    };
+    const other = { ...ref, path: "browser-comment:batch:tab:1",
+      browserSelections: browserSelections([{ id: "second", selector: "#second" }]) };
+    const prompt = await buildContextPayload([ref, other]);
+    expect(prompt).toContain("Node position: (20, 15) in 600x320 viewport");
+    expect(prompt).toContain('Target: "Primary"\nTarget selector: #first');
+    expect(prompt).toContain("## User Comment 2\nBrowser");
+    expect(prompt).toContain("Target selector: #second");
+    expect(prompt.split("Comment:\nFix this")).toHaveLength(3);
+  });
+
+  it("keeps legacy browser draft coordinates and ignores invalid or unrelated selection data on restore", async () => {
+    const selections = restoreBrowserSelections([
+      { kind: "region", rect: { x: 1, y: 2, width: 0, height: 20 }, previewDataUrl: "pixels" },
+      { kind: "element", immediateText: "Primary", markerViewportPoint: { x: 0, y: Infinity } },
+    ]);
+    expect(selections).toEqual([{ kind: "region" }, { kind: "element", immediateText: "Primary" }]);
+    const ref: BrowserAnnotationContextRef = {
+      kind: "browser_annotation", name: "Old draft", note: "Keep this", url: "https://example.test",
+      path: "browser-comment:batch:tab:old", selector: "#first", browserSelections: selections,
+      xPercent: .25, yPercent: .4, widthPercent: .4, heightPercent: .4, viewportWidth: 200, viewportHeight: 100,
+    };
+    expect(await buildContextPayload([ref])).toBe([
+      "Browser annotation: https://example.test", "Target: #first",
+      "Viewport target: 25.0%, 40.0%; size 40.0% x 40.0% in 200x100", "Comment: Keep this",
+    ].join("\n"));
   });
 
   it("uploads the captured region only on an explicit visual send and keeps the same crop on retry", async () => {

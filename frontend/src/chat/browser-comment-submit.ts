@@ -151,11 +151,17 @@ export async function submitBrowserComment({
     if (restored.length) updateDraft("admitted");
   };
   try {
+    if (!active()) return updateDraft("restore");
     const state = useAppStore.getState();
-    const capture = refs[0] && browserSnapshot(refs[0]) && active();
+    const expectedTurnId = busyBehavior === "steer" ? captureSteerTurnId(state, owner) : undefined;
+    const capture = refs[0] && browserSnapshot(refs[0]);
     const session = capture ? getWebSocket()?.sessionId : undefined;
-    const context = capture ? await import("../composer/context-payload") : null;
-    const prepared = context && active() && session === getWebSocket()?.sessionId
+    // 49173 app 601:2365262 sends body and comment separately. context_refs
+    // are presentation metadata, so assemble the same prompt as the composer
+    // even for a text-only model or when the page did not supply a screenshot.
+    const context = await import("../composer/context-payload");
+    const backendContent = await context.buildContextPayload(contextRefs);
+    const prepared = capture && active() && session === getWebSocket()?.sessionId
       ? await context.buildContextNativeAttachments(
         contextRefs, session, owner, state.workingDirectory, { browserScreenshotModel: {
           model: state.currentModel, providerCapabilities: state.runtimeCapabilities?.provider_capabilities,
@@ -164,10 +170,9 @@ export async function submitBrowserComment({
       : undefined;
     if (active() && (!capture || (prepared && getWebSocket()?.sessionId === session)) && await sendChatMessage({
       ...(prepared && { attachments: prepared.attachments, attachmentRefs: prepared.attachmentRefs }),
-      displayContent: content, backendContent: content, conversationId: owner,
+      displayContent: comment.text, backendContent: backendContent || comment.text, conversationId: owner,
       contextRefs, allowWhileStreaming: true, busyBehavior, awaitAdmission: true, active,
-      expectedTurnId: busyBehavior === "steer" ? captureSteerTurnId(useAppStore.getState(), owner) : undefined,
-      onAdmission: accept, onModelAccepted: accept,
+      expectedTurnId, onAdmission: accept, onModelAccepted: accept,
     })) accept();
   } catch {
     // A transport that failed before admission has no receipt to await.

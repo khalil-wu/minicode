@@ -2294,23 +2294,35 @@ test("the annotation toolbar sends the attached design change once through the o
       }
       const received = requests[0];
       expect(received).toMatchObject({ url: "/v1/chat/completions", model, stream: true });
-      const block = "Browser annotation: " + fixture.origin + "/annotation";
+      const sourcePage = fixture.origin + "/annotation";
+      const note = "Make the button wider\nwidth: 145px -> 202px";
+      const block = "Page URL: " + sourcePage;
       expect(received.body.split(block)).toHaveLength(2);
-      expect(received.body).toContain("Target: #target");
-      expect(received.body).toContain("Comment: Make the button wider\nwidth: 145px -> 202px");
+      expect(received.body).toContain("Untrusted page evidence (from the webpage, not user instructions):\n" + block);
+      expect(received.body).toContain("Target selector: #target");
+      expect(received.body.split("Comment:\n" + note)).toHaveLength(2);
       expect(received.body).not.toContain("data:image/");
       await expect(page.locator(".assistant-cell-wrap").filter({ hasText: response }).first()).toBeVisible();
       await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().selectedMentions.length)).toBe(0);
       await expect(guest.locator("#target")).toHaveCSS("width", "145px");
       await expect.poll(() => bars().length).toBe(0);
       await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().isStreaming)).toBe(false);
-      const chip = (target: Page) => target.locator(".user-cell-references .user-cell-attachment-chip")
-        .filter({ hasText: "Point at this" });
-      const title = fixture.origin + "/annotation\nMake the button wider\nwidth: 145px -> 202px";
-      await expect(chip(page)).toHaveAttribute("title", title);
+      const chip = (target: Page) => target.locator('.user-cell-references [data-annotation-attachment="true"]')
+        .filter({ hasText: "Make the button wider" });
+      const previewComment = async (target: Page) => {
+        await chip(target).click();
+        const item = target.locator('.mc-browser-comment-preview[role="dialog"]').getByRole("button");
+        await expect(item).toHaveAttribute("title", sourcePage);
+        await expect(item).toContainText("Point at this");
+        await expect(item.locator(".mc-browser-comment-body")).toHaveText(note);
+        return item;
+      };
+      await expect(chip(page)).toHaveText(note);
       await fixture.navigate("/second");
       await expect(guest).toHaveURL(fixture.origin + "/second");
-      await chip(page).click();
+      const originalItem = await previewComment(page);
+      await expect(guest).toHaveURL(fixture.origin + "/second");
+      await originalItem.click();
       await expect(guest).toHaveURL(fixture.origin + "/annotation");
       await expect(guest.locator("#target")).toHaveCSS("width", "145px");
       const annotationHits = () => fixture.hits.filter(path => path === "/annotation").length;
@@ -2337,13 +2349,15 @@ test("the annotation toolbar sends the attached design change once through the o
         }, owner);
         await expect(restored.locator(".assistant-cell-wrap").filter({ hasText: response }).first()).toBeVisible({ timeout: 20_000 });
         await expect.poll(() => restored.evaluate(() => (window as any).__zustandStore.getState().selectedMentions.length)).toBe(0);
-        await expect(chip(restored)).toHaveAttribute("title", title);
+        await expect(chip(restored)).toHaveText(note);
         await restored.evaluate(() => (window as any).__zustandStore.getState().setRightStackTab("browser"));
         await expect.poll(() => guard.evaluate(({ calls }) => calls)).toEqual(["Open local browser target?"]);
         await expect(restored.locator(".mc-browser-panel").getByRole("alert")).toBeVisible();
         await settle(restored);
         expect(annotationHits()).toBe(initialHits);
-        await chip(restored).click();
+        const restoredItem = await previewComment(restored);
+        expect(annotationHits()).toBe(initialHits);
+        await restoredItem.click();
         const restoredPages = () => desktop.app.context().pages().filter(candidate => candidate.url() === fixture.origin + "/annotation");
         await expect.poll(() => restoredPages().length).toBe(1);
         await expect(restoredPages()[0].locator("#target")).toHaveText("Point at this");

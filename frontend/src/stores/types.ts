@@ -1116,10 +1116,15 @@ export interface PluginContextRef {
   iconVariants?: ("composer" | "logo" | "logo-dark")[];
 }
 
-export type BrowserSelection = { kind: "region" } | {
+export type BrowserSelection = {
+  kind: "region";
+  rect?: { x: number; y: number; width: number; height: number };
+} | {
   kind: "element";
   elementType?: string;
   immediateText?: string;
+  selector?: string;
+  markerViewportPoint?: { x: number; y: number };
 };
 
 export interface BrowserAnnotationContextRef {
