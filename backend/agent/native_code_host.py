@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
+from contextlib import contextmanager
 from functools import cache
 import hashlib
 import json
@@ -346,6 +347,7 @@ class NativeCodeCell:
         self._execution_started = asyncio.Event()
         self._initial_observation = None
         self._close_task = None
+        self._termination_observation = None
 
     async def execute(self, *, code, catalog, tool_call_id, yield_time_ms, max_output_tokens):
         try:
@@ -476,10 +478,24 @@ class NativeCodeCell:
                 self.closed.set()
         task.add_done_callback(finished)
 
+    @contextmanager
+    def collect_termination(self):
+        """Only an explicit wait(terminate=true) owns unobserved host output."""
+        observation = {}
+        self._termination_observation = observation
+        try:
+            yield observation
+        finally:
+            self._termination_observation = None
+
     async def _close(self):
         if self.id is not None and not self.source_closed and self.session.connection.alive:
-            await self.session.connection.request({"method": "session/terminate", "sessionId": self.session.id,
+            response = await self.session.connection.request({"method": "session/terminate", "sessionId": self.session.id,
                 "cellId": self.id})
+            if self._termination_observation is not None:
+                live = response["outcome"].get("LiveCell", {})
+                if "Terminated" in live:
+                    self._termination_observation.update(live)
         if self._observation_task is not None:
             await asyncio.gather(self._observation_task, return_exceptions=True)
         if self.id is not None and (self.source_closed or not self.session.connection.alive):

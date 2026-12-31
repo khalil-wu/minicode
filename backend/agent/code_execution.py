@@ -183,12 +183,16 @@ class CodeExecutionRuntime:
             return ToolResult(json.dumps(report, ensure_ascii=False), is_error=True, status="failed", error_kind="code_cell_unavailable",
                               runtime_metadata={"code_cell": report})
         running = cell is not None and cell.status == "running"
+        termination = None
         if terminate and running:
-            cell.terminated = True
-            cell.cancel.set()
-            if not cell.task.cancelling():
-                cell.task.cancel()
-            await asyncio.gather(cell.task, return_exceptions=True)
+            capture = (native_wait and cell.tool_name == "exec" and cell.native_vm is not None
+                and not cell.cancel.is_set() and not cell.task.cancelling())
+            with (cell.native_vm.collect_termination() if capture else nullcontext()) as termination:
+                cell.terminated = True
+                cell.cancel.set()
+                if not cell.task.cancelling():
+                    cell.task.cancel()
+                await asyncio.gather(cell.task, return_exceptions=True)
         elif running and cell.tool_name == "exec":
             await self._wait_native(cell, yield_time_ms)
             if cell.native_terminal_status != "running" and cell.task is not asyncio.current_task():
@@ -228,6 +232,11 @@ class CodeExecutionRuntime:
                 cell = None
             else:
                 del self.store.receipts[cell_id]
+                # cell_actor::finish_termination also wakes any pending observer.
+                # Only the explicit requester may consume its terminal frame.
+                cancelled = self.tool_context.cancel_event
+                if termination and (cancelled is None or not cancelled.is_set()):
+                    self._apply_native_outcome(cell, termination)
         if cell is None:
             cell = CodeCellReceipt(cell_id, "failed", f"exec cell {cell_id} not found", [], 0, tool_name="exec")
         # Completed receipts share these buffers with the originating cell;

@@ -17,6 +17,7 @@ from backend.llm.base import StreamEvent, StreamEventType, ToolCallEvent
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tests.ws import test_ws_code_cell_ownership as ownership
 from backend.tests.code_execution.test_code_execution import ScriptModel, run_model
+from backend.tests.code_execution.test_codex_code_mode_media_chain import PNG, wav_url
 from backend.tests.code_execution.test_source_code_mode_chain import definition
 from backend.tools.code_execution import ExecTool, WaitTool
 from backend.tools.registry import ToolRegistry
@@ -110,6 +111,54 @@ async def test_native_concurrent_waiters_collect_once_across_turns_and_keep_othe
         assert legacy.error_kind == "code_cell_unavailable" and legacy.code_mode_output is None
     finally:
         await asyncio.gather(store.aclose(), other.aclose())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["terminate", "cleanup", "cancelled"])
+async def test_only_explicit_termination_collects_unobserved_native_media(tmp_path, monkeypatch, action):
+    store = CodeExecutionStore()
+    issuer = native_runtime(tmp_path, store, "issuer")
+    ready = asyncio.Event()
+    notify = issuer._deliver_notifications
+
+    def delivered(cell, notifications):
+        notify(cell, notifications)
+        if notifications == [{"text": "ready"}]:
+            ready.set()
+
+    monkeypatch.setattr(issuer, "_deliver_notifications", delivered)
+    image_url = "data:image/png;base64," + PNG
+    audio_url = wav_url(800)
+    code = ("text('seen');await yield_control();text('pending');"
+            f"image('{image_url}');audio('{audio_url}');"
+            "text('end');notify('ready');await new Promise(()=>{});")
+    try:
+        initial = await issuer.execute(code, issuer.tool_context, yield_time_ms=10000, tool_name="exec")
+        assert initial.code_mode_output == [{"type": "input_text", "text": "seen"}]
+        cell_id = initial.runtime_metadata["code_cell"]["cell_id"]
+        await asyncio.wait_for(ready.wait(), 5)
+        reader = native_runtime(tmp_path, store, "reader")
+        if action == "cleanup":
+            await issuer.aclose()
+        if action == "cancelled":
+            reader.tool_context.cancel_event = asyncio.Event()
+            reader.tool_context.cancel_event.set()
+        result = await reader.wait(cell_id, yield_time_ms=0, native_wait=True, terminate=action != "cleanup")
+        assert result.runtime_metadata["code_mode_status"] == "Script terminated"
+        if action == "terminate":
+            assert result.code_mode_output == [
+                {"type": "input_text", "text": "pending"},
+                {"type": "input_image", "image_url": image_url, "detail": "high"},
+                {"type": "input_audio", "audio_url": audio_url},
+                {"type": "input_text", "text": "end"},
+            ]
+            assert len(result.images) == len(result.audios) == 1
+        else:
+            assert result.code_mode_output == [] and not result.images and not result.audios
+        again = await issuer.wait(cell_id, yield_time_ms=0, native_wait=True)
+        assert again.runtime_metadata["code_cell"]["error"] == f"exec cell {cell_id} not found"
+    finally:
+        await store.aclose()
 
 
 @pytest.mark.asyncio
