@@ -98,6 +98,7 @@ export interface AgentCapabilityFeatureFlag {
 export interface AgentCapabilityPermission {
   mode?: string;
   available_modes?: ("confirm" | "auto" | "plan" | "bypass")[];
+  disabled_reasons?: Partial<Record<"confirm" | "auto" | "plan" | "bypass", "disabled-by-config" | "disabled-by-requirements" | string>>;
   profile?: string;
   source?: string;
   approval_policy?: ApprovalPolicy;

@@ -359,8 +359,8 @@ describe("FooterRow permission picker", () => {
     const onSend = vi.fn();
     render(<FooterRow sendState="queue" onSend={onSend} onStop={onStop} compact />);
 
-    fireEvent.click(screen.getByRole("button", { name: "停止当前回复" }));
-    fireEvent.click(screen.getByRole("button", { name: "将消息加入队列" }));
+    fireEvent.click(screen.getByRole("button", { name: "停止" }));
+    fireEvent.click(screen.getByRole("button", { name: "排队" }));
     expect(onStop).toHaveBeenCalledTimes(1);
     expect(onSend).toHaveBeenCalledTimes(1);
   });
@@ -1630,11 +1630,72 @@ describe("FooterRow permission picker", () => {
     const onStop = vi.fn();
     render(<FooterRow sendState="stop" onSend={onStop} />);
 
-    const stop = screen.getByRole("button", { name: "停止当前回复" });
+    const stop = screen.getByRole("button", { name: "停止" });
+    expect(stop.getAttribute("title")).toBe("停止 (Esc)");
     fireEvent.click(stop);
 
     expect(onStop).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "停止" })).toHaveLength(1);
+  });
+
+  it("shows Codex loading label and aria-busy until runtime permission modes arrive", () => {
+    useAppStore.setState({ permissionMode: "confirm", runtimeCapabilities: null });
+    render(<FooterRow sendState="idle" onSend={() => {}} />);
+
+    const trigger = screen.getByRole("button", { name: "更改权限" }) as HTMLButtonElement;
+    expect(trigger.getAttribute("aria-busy")).toBe("true");
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.textContent).toContain("权限");
+
+    act(() => useAppStore.setState({ runtimeCapabilities: { permission: { available_modes: ["confirm", "auto", "bypass"] } } as never }));
+    expect(trigger.getAttribute("aria-busy")).toBeNull();
+    expect(trigger.disabled).toBe(false);
+    expect(trigger.textContent).toContain("请求批准");
+  });
+
+  it("localizes disabled-by-config and disabled-by-requirements reasons from the runtime payload", () => {
+    useAppStore.setState({
+      permissionMode: "confirm",
+      runtimeCapabilities: { permission: { available_modes: ["confirm", "auto"],
+        disabled_reasons: { bypass: "disabled-by-config", plan: "disabled-by-requirements" } } } as never,
+    });
+    const view = render(<FooterRow sendState="idle" onSend={() => {}} />);
+    fireEvent.click(screen.getByTitle("更改权限"));
+    const bypass = screen.getByRole("option", { name: "完全访问权限" }) as HTMLButtonElement;
+    expect(bypass.disabled).toBe(true);
+    expect(bypass.textContent).toContain("已在 config.toml 中禁用");
+
+    view.rerender(<LanguageProvider locale="en-US"><FooterRow sendState="idle" onSend={() => {}} /></LanguageProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Change permissions" }));
+    expect(screen.getByRole("option", { name: "Full access" }).textContent).toContain("Disabled in config.toml");
+
+    view.rerender(<FooterRow sendState="idle" onSend={() => {}} />);
+    act(() => useAppStore.setState({ runtimeCapabilities: { permission: { available_modes: ["confirm", "auto"],
+      disabled_reasons: { bypass: "disabled-by-requirements" } } } as never }));
+    fireEvent.click(screen.getByTitle("更改权限"));
+    expect(screen.getByRole("option", { name: "完全访问权限" }).textContent).toContain("已被 requirements.toml 禁用");
+  });
+
+  it.each([
+    ["queue", "queue", "排队", "Queue"],
+    ["steer", "queue", "引导", "Steer"],
+    ["queue", "idle", "发送", "Send"],
+    ["queue", "stop", "停止", "Stop"],
+    ["queue", "offline-queue", "连接恢复后发送", "Send when reconnected"],
+  ] as const)("labels the submit button for %s follow-ups in %s state in both locales", (behavior, sendState, zhLabel, enLabel) => {
+    try {
+      useAppStore.setState({ followUpBehavior: behavior });
+      const props = { sendState, onSend: vi.fn(), onStop: sendState === "queue" ? vi.fn() : undefined };
+      const view = render(<FooterRow {...props} />);
+      const zhButton = screen.getByRole("button", { name: zhLabel });
+      expect(zhButton.getAttribute("title")).toBe(sendState === "stop" ? `${zhLabel} (Esc)` : zhLabel);
+      view.rerender(<LanguageProvider locale="en-US"><FooterRow {...props} /></LanguageProvider>);
+      const enButton = screen.getByRole("button", { name: enLabel });
+      expect(enButton.getAttribute("title")).toBe(sendState === "stop" ? `${enLabel} (Esc)` : enLabel);
+    } finally {
+      cleanup();
+      useAppStore.setState({ followUpBehavior: "queue" });
+    }
   });
 
   it.each(["confirm", "auto", "plan"] as const)("disables permission choices unavailable under the %s managed requirement", (allowedMode) => {
@@ -1646,7 +1707,7 @@ describe("FooterRow permission picker", () => {
       expect(option.disabled).toBe(mode !== allowedMode);
       if (option.disabled) fireEvent.click(option);
     }
-    expect(screen.getByText("被 requirements.toml 禁用")).toBeTruthy();
+    expect(screen.getAllByText("已被 requirements.toml 禁用").length).toBeGreaterThan(0);
     expect(showConfirm).not.toHaveBeenCalled();
     expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
     expect(useAppStore.getState().permissionMode).toBe(allowedMode);

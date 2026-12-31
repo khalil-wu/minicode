@@ -171,6 +171,7 @@ def test_permission_mode_admission_uses_owning_config_and_full_managed_object():
     payload = WebSocketSession._runtime_permission_payload(session)
     assert payload["approval_policy"] == ApprovalPolicy.parse(policy).to_wire()
     assert payload["available_modes"] == ["confirm", "auto", "plan"]
+    assert payload["disabled_reasons"] == {"bypass": "disabled-by-requirements"}
 
 
 @pytest.mark.asyncio

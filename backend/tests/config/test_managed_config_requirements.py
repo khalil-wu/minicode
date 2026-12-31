@@ -278,7 +278,13 @@ def test_composer_permission_range_is_the_real_managed_sandbox_range(monkeypatch
         approval_policy="on-request", sandbox_mode="read-only", requirements_source="requirements.toml", workspace_scope="project"),
         config=SimpleNamespace(permissions=PermissionSettings(), config_layer_stack=SimpleNamespace(requirements=requirements)),
         session_lifecycle=SimpleNamespace(sandbox_capability_payload={"probe_status": "ready"}))
-    assert WebSocketSession._runtime_permission_payload(session)["available_modes"] == expected
+    payload = WebSocketSession._runtime_permission_payload(session)
+    assert payload["available_modes"] == expected
+    assert payload["disabled_reasons"] == {
+        mode: "disabled-by-requirements"
+        for mode in ("confirm", "auto", "plan", "bypass")
+        if mode not in expected
+    }
 
 
 @pytest.mark.asyncio

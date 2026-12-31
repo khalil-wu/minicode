@@ -32,6 +32,7 @@ import { getWebSocket } from "../hooks/useWebSocket";
 import { openSettings } from "../lib/settings-navigation";
 import { pushToast } from "../overlays/ToastContainer";
 import { useServiceTier } from "./service-tier-state";
+import { isDesktop, openExternal } from "../desktop/runtime";
 import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { toBackendPermissionMode } from "../protocol/permissions";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
@@ -1301,7 +1302,16 @@ export type ComposerWindowsSandboxNotice = {
   message?: string;
 };
 
+// Codex 647747.79f6dafb28.js Eu6K: learn-more target inside the full access beacon.
+const FULL_ACCESS_WARNING_HELP_URL = "https://learn.chatgpt.com/docs/sandboxing?surface=app";
+const openFullAccessWarningHelp = () => isDesktop()
+  ? openExternal(FULL_ACCESS_WARNING_HELP_URL)
+  : window.open(FULL_ACCESS_WARNING_HELP_URL, "_blank", "noopener,noreferrer");
+
 export function ComposerStatusBanners({
+  fullAccessWarning,
+  onDismissFullAccessForSession,
+  onDismissFullAccessForThirtyDays,
   wideMode,
   conversationId,
   workingDirectory,
@@ -1330,6 +1340,9 @@ export function ComposerStatusBanners({
   onStopAudioRecording,
   slowStartNotice,
 }: {
+  fullAccessWarning: boolean;
+  onDismissFullAccessForSession: () => void;
+  onDismissFullAccessForThirtyDays: () => void;
   wideMode: boolean;
   conversationId: string | null;
   workingDirectory: string;
@@ -1358,7 +1371,7 @@ export function ComposerStatusBanners({
   onStopAudioRecording: (attach: boolean) => void;
   slowStartNotice: boolean;
 }) {
-  const { locale, formatMessage } = useI18n();
+  const { locale, formatMessage, formatRichMessage } = useI18n();
   const isEn = locale === "en-US";
   const width = wideMode ? "var(--chat-wide-axis-width)" : "var(--chat-composer-axis-width)";
   const activeSubagents = useMemo(
@@ -1379,8 +1392,77 @@ export function ComposerStatusBanners({
     fontSize: 12,
   };
 
+  const fullAccessWarningTitle = formatMessage({ id: "composer.fullAccessWarning.title", defaultMessage: "Full access is on" });
+  const fullAccessDismissSessionLabel = formatMessage({
+    id: "composer.fullAccessWarning.dismissForSessionLabel",
+    defaultMessage: "Dismiss Full access warning for this session",
+  });
+  const beaconLinkStyle: React.CSSProperties = {
+    border: 0,
+    background: "transparent",
+    padding: 0,
+    font: "inherit",
+    color: "inherit",
+    textDecoration: "underline",
+    textUnderlineOffset: 2,
+    cursor: "pointer",
+  };
+
   return (
     <>
+      {fullAccessWarning && (
+        <div
+          data-testid="full-access-warning-banner"
+          role="status"
+          aria-live="polite"
+          className="composer-full-access-warning-banner"
+          style={{
+            width,
+            margin: "0 auto 6px",
+            padding: "10px 12px",
+            borderRadius: "var(--radius-lg, 12px)",
+            border: "1px solid var(--border-subtle)",
+            background: "var(--surface-elevated)",
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 10,
+            fontSize: 12,
+          }}
+        >
+          <AlertTriangle size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1, color: "var(--state-warning, #f59e0b)" }} />
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, flex: 1 }}>
+            <h3 style={{ margin: 0, fontSize: 13, fontWeight: 600, lineHeight: 1.35, color: "var(--text-primary)" }}>
+              {fullAccessWarningTitle}
+            </h3>
+            <p style={{ margin: 0, lineHeight: 1.45, color: "var(--text-secondary)" }}>
+              {formatMessage({
+                id: "composer.fullAccessWarning.risks",
+                defaultMessage: "ChatGPT can edit any file and run commands with internet access without your approval. This increases the risk of data loss, exposed information, and unexpected changes.",
+              })}{" "}
+              {formatRichMessage(
+                { id: "composer.fullAccessWarning.learnMoreAboutRisks", defaultMessage: "<link>Learn more</link> about elevated risks." },
+                { link: (chunks) => <button type="button" className="composer-full-access-warning-link" onClick={openFullAccessWarningHelp} style={beaconLinkStyle}>{chunks}</button> },
+              )}
+            </p>
+            <div style={{ marginTop: 2 }}>
+              <button type="button" className="composer-full-access-warning-dismiss" onClick={onDismissFullAccessForThirtyDays} style={beaconLinkStyle}>
+                {formatMessage({ id: "composer.fullAccessWarning.dismissForThirtyDays", defaultMessage: "Don’t show again" })}
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="mc-icon-btn"
+            aria-label={fullAccessDismissSessionLabel}
+            title={fullAccessDismissSessionLabel}
+            onClick={onDismissFullAccessForSession}
+            style={{ width: 20, height: 20, flexShrink: 0 }}
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       {subagents.length > 0 && (
         <div
           data-testid="composer-subagents-bar"

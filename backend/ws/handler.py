@@ -759,11 +759,25 @@ class WebSocketSession(
         requirements = self.config.config_layer_stack.requirements if self.config.config_layer_stack is not None else get_config_requirements()
         from backend.permissions.approval_policy import policy_for_mode
 
-        available_modes = [mode for mode in ("confirm", "auto", "plan", "bypass")
-            if requirements.resolve_permission_mode(mode, approval_policy=policy_for_mode(mode, self.config.permissions.approval_policy))[1] is None]
+        available_modes: list[str] = []
+        disabled_reasons: dict[str, str] = {}
+        for mode in ("confirm", "auto", "plan", "bypass"):
+            _, violation = requirements.resolve_permission_mode(
+                mode,
+                approval_policy=policy_for_mode(mode, self.config.permissions.approval_policy),
+            )
+            if violation is None:
+                available_modes.append(mode)
+            else:
+                # Every present violation comes from a managed requirements
+                # layer (system requirements.toml, enterprise, MDM, legacy
+                # managed config). A user config.toml restriction would carry
+                # the Codex `disabled-by-config` token.
+                disabled_reasons[mode] = "disabled-by-requirements"
         return {
             "mode": self.permission_context.mode,
             "available_modes": available_modes,
+            "disabled_reasons": disabled_reasons,
             "profile": profile,
             "source": self.permission_context.source,
             "approval_policy": self.permission_context.approval_policy_value(),

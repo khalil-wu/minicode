@@ -100,8 +100,8 @@ function queueWithUploadedFile(artifactId: string) {
 }
 
 async function editFirstQueueRowAndRemoveFile() {
-  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "排队消息操作" })[0]);
+  fireEvent.click(screen.getByRole("menuitem", { name: "编辑消息" }));
   fireEvent.click(await screen.findByRole("button", { name: "移除 文件.txt" }));
   expect(useAppStore.getState().attachments).toHaveLength(0);
 }
@@ -198,7 +198,7 @@ it.each(["accepted", "rejected"] as const)("keeps a removed file until replaceme
   await editFirstQueueRowAndRemoveFile();
 
   hold = true;
-  fireEvent.click(screen.getByRole("button", { name: "将消息加入队列" }));
+  fireEvent.click(screen.getByRole("button", { name: "排队" }));
   await waitFor(() => expect(pending).toHaveLength(1));
   expect(queue.map(message => message.id)).toEqual([second.id]);
   expect(uploadedArtifacts.has(artifactId)).toBe(true);
@@ -246,7 +246,7 @@ it("keeps a shared upload available to an earlier queued edit nested in the repl
   expect(useAppStore.getState().queuedEdit?.backup).toMatchObject({ attachments: [], queuedEdit: { original: { id: original.id } } });
   expect(queue).toHaveLength(0);
 
-  fireEvent.click(screen.getByRole("button", { name: "将消息加入队列" }));
+  fireEvent.click(screen.getByRole("button", { name: "排队" }));
   await waitFor(() => expect(useAppStore.getState().queuedEdit?.original.id).toBe(original.id));
   expect(queue).toHaveLength(1);
   expect(queue[0]).toMatchObject({ content: second.content, attachmentRefs: [] });
@@ -438,10 +438,10 @@ it("does not overwrite a retained retry receipt received while a queued edit is 
 
 it("exposes the source edit action and semantic drag handle through the existing numbered queue rows", async () => {
   render(<QueuedMessageList />);
-  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "排队消息操作" })[0]);
+  fireEvent.click(screen.getByRole("menuitem", { name: "编辑消息" }));
   await waitFor(() => expect(useAppStore.getState().draft).toBe(first.content));
-  expect(screen.getByRole("button", { name: "队列第 1 项" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^调整队列中第 1 条消息的顺序：/ })).toBeTruthy();
 });
 
 it("global skillsChanged requests fresh catalogs for the selected owner without fabricating catalog contents", () => {
@@ -911,7 +911,7 @@ it("Q6: keeps completed queuedEdit backup deferred while quote or diff comment r
 it("W10UX-05: lifts Edit lock on side-chat queued messages and exposes Open in side chat for main queued messages", () => {
   // 1. Main queued message menu offers "在侧边聊天中打开"
   const mainView = render(<QueuedMessageList />);
-  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "排队消息操作" })[0]);
   expect(screen.getByRole("menuitem", { name: "在侧边聊天中打开" })).toBeTruthy();
   mainView.unmount();
 
@@ -944,8 +944,8 @@ it("W10UX-05: lifts Edit lock on side-chat queued messages and exposes Open in s
   });
 
   render(<QueuedMessageList ownerId={sideId} messages={[sideQueued]} />);
-  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
-  expect(screen.getByRole("menuitem", { name: "编辑" })).toBeTruthy();
+  fireEvent.click(screen.getAllByRole("button", { name: "排队消息操作" })[0]);
+  expect(screen.getByRole("menuitem", { name: "编辑消息" })).toBeTruthy();
   expect(screen.queryByRole("menuitem", { name: "在侧边聊天中打开" })).toBeNull();
 });
 
@@ -1074,7 +1074,7 @@ it("W10FW3-06: restores a cancelled side-chat edit and carries attachments when 
   // 2. Main "在侧边聊天中打开" awaits deleteQueuedMessage and carries attachmentRefs into new side chat
   const beforeSideIds = new Set(Object.keys(useAppStore.getState().sideChats));
   const mainView = render(<QueuedMessageList />);
-  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "排队消息操作" })[0]);
   fireEvent.click(screen.getByRole("menuitem", { name: "在侧边聊天中打开" }));
   await waitFor(() => {
     const newId = Object.keys(useAppStore.getState().sideChats).find((id) => !beforeSideIds.has(id));
@@ -1260,7 +1260,7 @@ it("AUDIT261205-FE-029: moving a queued message to side chat preserves selected 
   const beforeSideIds = new Set(Object.keys(useAppStore.getState().sideChats));
 
   // Move queued item #1 (text + code selection + diff comment + quote + attachment) to side chat
-  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "排队消息操作" })[0]);
   fireEvent.click(screen.getByRole("menuitem", { name: "在侧边聊天中打开" }));
 
   let createdSideId = "";
@@ -1291,7 +1291,7 @@ it("AUDIT261205-FE-029: moving a queued message to side chat preserves selected 
 
   // Move queued item #2 (empty body + diff comment only) -> must NOT inject UI placeholder label as prompt body
   const beforeSideIds2 = new Set(Object.keys(useAppStore.getState().sideChats));
-  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "排队消息操作" })[0]);
   fireEvent.click(screen.getByRole("menuitem", { name: "在侧边聊天中打开" }));
 
   let diffOnlySideId = "";
@@ -1313,4 +1313,24 @@ it("AUDIT261205-FE-029: moving a queued message to side chat preserves selected 
   });
 
   view.unmount();
+});
+
+it("uses Codex pausedQueueSubmit copy and actions when sending with a paused queue", async () => {
+  const paused: ChatMessage[] = [
+    { id: "paused-user-1", role: "user", content: "paused one", timestamp: 1, artifacts: [],
+      queueState: "queued", queueMessageId: "paused-msg-1", queuePosition: 1, queuePaused: true },
+    { id: "paused-assistant-1", role: "assistant", content: "", timestamp: 1, artifacts: [],
+      queueState: "queued", queueMessageId: "paused-msg-1", queuePosition: 1, queuePaused: true },
+  ];
+  queue = paused.map(message => ({ ...message }));
+  useAppStore.setState({ messages: paused.map(message => ({ ...message })), isStreaming: false,
+    draft: "send after pause", followUpBehavior: "steer", composerDraftsReady: true });
+  render(<Composer />);
+  fireEvent.click(document.querySelector<HTMLButtonElement>(".composer-send-btn")!);
+  await waitFor(() => expect(screen.getByText("发送消息？")).toBeTruthy());
+  expect(screen.getByText(/你即将发送一条消息。要清除之前已排队的1 条消息吗？/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "发送消息" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "清空队列" }));
+  await waitFor(() => expect(wire.commands.some(command =>
+    command.type === "user_message.queue.cancel" && command.message_id === "paused-msg-1")).toBe(true));
 });

@@ -42,6 +42,7 @@ import { appendComposerTokenAnchor, composerTokenAtSelection, type ComposerSelec
 import { FooterRow } from "./FooterRow";
 import { ProjectScopePicker } from "./ProjectScopePicker";
 import { QueuedMessageList } from "./QueuedMessageList";
+import { dismissFullAccessWarningForSession, dismissFullAccessWarningForThirtyDays, isFullAccessWarningSuppressed } from "./full-access-warning";
 import { cancelQueuedMessageEdit, installQueuedEditRecovery } from "./queued-message-edit";
 import { recordAppUndo } from "./queued-message-undo";
 import { focusComposerSurface } from "./focus-composer-surface";
@@ -360,6 +361,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const quotedMessage = useAppStore((s) => s.quotedMessage);
   const clearQuotedMessage = useAppStore((s) => s.clearQuotedMessage);
   const isStreaming = useAppStore((s) => s.isStreaming);
+  const permissionMode = useAppStore((s) => s.permissionMode);
+  const [fullAccessWarningSuppressed, setFullAccessWarningSuppressed] = useState(() => isFullAccessWarningSuppressed());
   const emptyConversation = useAppStore((s) => s.messages.length === 0);
   const isConnected = useAppStore((s) => s.isConnected);
   const slashPanelOpen = useAppStore((s) => s.slashPanelOpen);
@@ -1463,23 +1466,43 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       (message) => message.role === "user" && message.queueState === "queued" && Boolean(message.queuePaused),
     );
     if (pausedQueueItems.length > 0 && busyBehavior !== "queue") {
-      const { showConfirm } = await import("../overlays/DialogService");
-      const ok = await showConfirm({
-        title: locale === "en-US" ? "Clear paused queue and send?" : "清空已暂停队列并发送？",
-        message: locale === "en-US"
-          ? `There ${pausedQueueItems.length === 1 ? "is 1 paused queued message" : `are ${pausedQueueItems.length} paused queued messages`}. Sending now will discard paused queued messages.`
-          : `当前有 ${pausedQueueItems.length} 条已暂停的排队消息。立即发送将清空这些暂停中的消息，是否继续？`,
-        confirmLabel: locale === "en-US" ? "Clear & send" : "清空并发送",
-        cancelLabel: locale === "en-US" ? "Cancel" : "取消",
+      const { showChoice } = await import("../overlays/DialogService");
+      const choice = await showChoice({
+        title: formatMessage({ id: "composer.pausedQueueSubmit.title", defaultMessage: "Send message?" }),
+        message: formatMessage(
+          {
+            id: "composer.pausedQueueSubmit.description",
+            defaultMessage: "You are about to send a message. Do you want to clear the {count, plural, one {# message} other {# messages}} previously queued?",
+          },
+          { count: pausedQueueItems.length },
+        ),
+        confirmLabel: formatMessage({ id: "composer.pausedQueueSubmit.send", defaultMessage: "Send message" }),
+        cancelLabel: formatMessage({ id: "composer.pausedQueueSubmit.clear", defaultMessage: "Clear queue" }),
       });
-      if (!ok) return;
-      for (const item of pausedQueueItems) {
-        if (item.queueMessageId && activeConvId) {
+      if (choice === null) return;
+      if (choice === false) {
+        // Codex pausedQueueSubmit.clear: discard the paused queue, then send.
+        for (const item of pausedQueueItems) {
+          if (item.queueMessageId && activeConvId) {
+            sendClientCommand({
+              type: "user_message.queue.cancel",
+              conversation_id: activeConvId,
+              message_id: item.queueMessageId,
+              user_message_id: item.id,
+            });
+          }
+        }
+      } else {
+        // Codex pausedQueueSubmit.send: resume the interrupted queue instead of clearing it.
+        const head = [...pausedQueueItems].sort(
+          (left, right) => (left.queuePosition ?? Number.MAX_SAFE_INTEGER) - (right.queuePosition ?? Number.MAX_SAFE_INTEGER),
+        )[0];
+        if (head?.queueMessageId && activeConvId) {
           sendClientCommand({
-            type: "user_message.queue.cancel",
+            type: "user_message.queue.start",
             conversation_id: activeConvId,
-            message_id: item.queueMessageId,
-            user_message_id: item.id,
+            message_id: head.queueMessageId,
+            user_message_id: head.id,
           });
         }
       }
@@ -3121,6 +3144,35 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   }, [setDraft]);
 
   const showComposerTip = !minimal && !hasPendingApproval && !planImplementation && !effectiveToolSuggestion && !audioRecordingState.active;
+  const hasStatusBanner = Boolean(
+    subagents.length > 0
+    || showWorktreeSuggestionBanner
+    || effectiveRemoteReconnect
+    || effectiveWindowsSandbox
+    || showLegacyWslBanner
+    || effectiveBrowserAccessPrompt
+    || effectiveToolSuggestion
+    || audioRecordingState.active
+    || slowStartNotice,
+  );
+  // Codex 647747.79f6dafb28.js Eu6K: the beacon only shows on a desktop
+  // thread surface in full-access mode with no transcript, queued messages,
+  // goal, subagents, status panel, or other composer rail/banner content.
+  const showFullAccessWarning = !minimal
+    && permissionMode === "bypass"
+    && emptyConversation
+    && !hasPendingApproval
+    && !planImplementation
+    && !persistentTurn
+    && !activeGoal
+    && !goalMode
+    && !hasStatusBanner
+    && !fullAccessWarningSuppressed;
+  const dismissFullAccessWarning = (scope: "session" | "thirty-days") => {
+    if (scope === "session") dismissFullAccessWarningForSession();
+    else dismissFullAccessWarningForThirtyDays();
+    setFullAccessWarningSuppressed(true);
+  };
 
   return (
     <>
@@ -3139,10 +3191,14 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         || effectiveBrowserAccessPrompt
         || effectiveToolSuggestion
         || audioRecordingState.active
-        || slowStartNotice,
+        || slowStartNotice
+        || showFullAccessWarning,
       ) && (
         <Suspense fallback={null}>
           <ComposerStatusBanners
+            fullAccessWarning={showFullAccessWarning}
+            onDismissFullAccessForSession={() => dismissFullAccessWarning("session")}
+            onDismissFullAccessForThirtyDays={() => dismissFullAccessWarning("thirty-days")}
             wideMode={wideMode}
             conversationId={conversationId}
             workingDirectory={workingDirectory}

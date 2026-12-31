@@ -11,6 +11,7 @@ import { emptyConversationWorkbenchState, liveConversationWorkbenchState } from 
 import { editConversationDraftModel, isConversationDraftMaterializing } from "./conversation-drafts";
 import { isConversationMessageAwaitingReceipt } from "../chat/send-chat-message";
 import { cancelPastedTextRestore } from "../composer/pasted-text";
+import { formatSourceMessage, getAppLocale } from "../i18n";
 
 /**
  * The permission mode and reasoning effort pills only move when the backend
@@ -24,14 +25,17 @@ const reportCommandOutcome = async (
   pending: Promise<Awaited<ReturnType<typeof sendClientCommandAwaitResult>>>,
   failureTitle: string,
 ): Promise<boolean> => {
+  const isEn = getAppLocale() === "en-US";
+  const separator = isEn ? ": " : "：";
+  const period = isEn ? "." : "。";
   try {
     const result = await pending;
     if (commandResultSucceeded(result)) return true;
-    pushToast(result.message ? `${failureTitle}：${result.message}` : `${failureTitle}。`, "error", 6000);
+    pushToast(result.message ? `${failureTitle}${separator}${result.message}` : `${failureTitle}${period}`, "error", 6000);
     return false;
   } catch (error) {
     pushToast(
-      `${failureTitle}：${error instanceof Error ? error.message : "请检查连接后重试"}`,
+      `${failureTitle}${separator}${error instanceof Error ? error.message : (isEn ? "Check your connection and try again" : "请检查连接后重试")}`,
       "error",
       6000,
     );
@@ -176,7 +180,10 @@ export const createComposerSlice: StateCreator<AppStore, [], [], ComposerSlice> 
           source: "frontend.ui",
           conversation_id: conversationId,
         }, "conversation.permission_mode.set"),
-        "切换权限模式失败",
+        formatSourceMessage(getAppLocale(), {
+          id: "composer.permissionSelection.updateError",
+          defaultMessage: "Could not update permissions",
+        }),
       );
       const current = get();
       if (accepted && String(current.conversationId || "").trim() === conversationId

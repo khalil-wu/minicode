@@ -64,7 +64,7 @@ vi.mock("../protocol/code-review", () => ({
 }));
 
 const root = "C:/owned-draft-admission";
-const submit = () => fireEvent.click(screen.getByRole("button", { name: /^(发送|连接恢复后发送|将消息加入队列)$/ }));
+const submit = () => fireEvent.click(screen.getByRole("button", { name: /^(发送|连接恢复后发送|排队|引导)$/ }));
 const receipt = (command: UserMessageCommand, data: Record<string, unknown>, level = "success"): CommandResultEvent => ({
   type: "command.result", command: "user_message", client_command_id: command.client_command_id,
   level, message: level === "error" ? "真实准入拒绝" : "",
@@ -429,7 +429,7 @@ describe("actual composer durable admission boundary", () => {
       sideChats: { side: { id: "side", messages: [], isStreaming: true, workspaceRoot: root,
         draft: "side follow up\nsecond line", attachments: [] } } });
     render(<SideChatPanel />);
-    await waitFor(() => expect((screen.getByRole("button", { name: "将消息加入队列" }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect((screen.getByRole("button", { name: "引导" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.keyDown(screen.getByRole("textbox", { name: "侧边对话消息" }), { key: "Enter", ctrlKey: true, shiftKey: true });
     await waitFor(() => expect(wire.commands).toHaveLength(1));
     expect(wire.commands[0]).toMatchObject({ conversation_id: "side", streaming_behavior: "follow_up", content: "side follow up\nsecond line" });
@@ -917,10 +917,10 @@ describe("actual composer durable admission boundary", () => {
     const b = { ...a, id: "stop-message-B", turnId: "stop-turn-B", content: "Actual B work" };
     useAppStore.setState({ messages: [a], isStreaming: true, conversationStreaming: { main: true, other: true }, conversationMessages: { other: [b] } });
     render(<Composer />);
-    fireEvent.click(screen.getByRole("button", { name: "停止当前回复" }));
+    fireEvent.click(screen.getByRole("button", { name: "停止" }));
     const first = wire.interrupts[0];
     expect(first).toMatchObject({ type: "interrupt", conversation_id: "main", turn_id: a.turnId, message_id: a.id, client_command_id: expect.any(String) });
-    let stop = screen.getByRole("button", { name: "停止当前回复" }) as HTMLButtonElement;
+    let stop = screen.getByRole("button", { name: "停止" }) as HTMLButtonElement;
     expect(stop.disabled).toBe(true);
     expect(stop.getAttribute("aria-busy")).toBe("true");
     expect(stop.querySelector("svg.animate-spin")).not.toBeNull();
@@ -932,10 +932,10 @@ describe("actual composer durable admission boundary", () => {
     expect(useAppStore.getState().isStreaming).toBe(true);
 
     fireEvent.change(screen.getByRole("textbox", { name: "消息输入" }), { target: { value: "A unsent follow-up" } });
-    expect((screen.getByRole("button", { name: "将消息加入队列" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.getByRole("button", { name: "停止当前回复" }).getAttribute("aria-busy")).toBe("true");
+    expect((screen.getByRole("button", { name: "排队" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole("button", { name: "停止" }).getAttribute("aria-busy")).toBe("true");
     act(() => useAppStore.setState({ conversationId: "other", draft: "", messages: [b], conversationMessages: { main: [a] }, isStreaming: true }));
-    stop = screen.getByRole("button", { name: "停止当前回复" }) as HTMLButtonElement;
+    stop = screen.getByRole("button", { name: "停止" }) as HTMLButtonElement;
     expect(stop.disabled).toBe(false);
     expect(stop.getAttribute("aria-busy")).toBeNull();
     fireEvent.click(stop);
@@ -943,16 +943,16 @@ describe("actual composer durable admission boundary", () => {
     expect(second).toMatchObject({ conversation_id: "other", turn_id: b.turnId, message_id: b.id });
 
     act(() => useAppStore.setState({ conversationId: "main", draft: "A unsent follow-up", messages: [a], conversationMessages: { other: [b] }, isStreaming: true }));
-    expect(screen.getByRole("button", { name: "停止当前回复" }).getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByRole("button", { name: "停止" }).getAttribute("aria-busy")).toBe("true");
     await act(async () => handleCommandResultEvent({ type: "command.result", command: "interrupt", client_command_id: first.client_command_id,
       level: "success", message: "", data: { conversation_id: "main" } }));
-    expect(screen.getByRole("button", { name: "停止当前回复" }).getAttribute("aria-busy")).toBeNull();
+    expect(screen.getByRole("button", { name: "停止" }).getAttribute("aria-busy")).toBeNull();
     expect(useAppStore.getState()).toMatchObject({ isStreaming: true, draft: "A unsent follow-up" });
     act(() => useAppStore.setState({ conversationId: "other", draft: "B unsent follow-up", messages: [b], conversationMessages: { main: [a] }, isStreaming: true }));
-    expect(screen.getByRole("button", { name: "停止当前回复" }).getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByRole("button", { name: "停止" }).getAttribute("aria-busy")).toBe("true");
     await act(async () => handleCommandResultEvent({ type: "command.result", command: "interrupt", client_command_id: second.client_command_id,
       level: "error", message: "Actual B cancellation refused", data: { conversation_id: "other" } }));
-    expect(screen.getByRole("button", { name: "停止当前回复" }).getAttribute("aria-busy")).toBeNull();
+    expect(screen.getByRole("button", { name: "停止" }).getAttribute("aria-busy")).toBeNull();
     expect(wire.toast).toHaveBeenCalledWith("Actual B cancellation refused", "error", 4500);
     expect(useAppStore.getState()).toMatchObject({ isStreaming: true, draft: "B unsent follow-up" });
   });
@@ -961,12 +961,12 @@ describe("actual composer durable admission boundary", () => {
     const message = { id: "stop-before-receipt", turnId: "stop-before-receipt-turn", role: "assistant" as const, content: "Actual work", artifacts: [], timestamp: 1, isStreaming: true };
     useAppStore.setState({ messages: [message], isStreaming: true, conversationStreaming: { main: true } });
     render(<Composer />);
-    fireEvent.click(screen.getByRole("button", { name: "停止当前回复" }));
+    fireEvent.click(screen.getByRole("button", { name: "停止" }));
     const command = wire.interrupts[0];
     act(() => stream({ type: "done", conversation_id: "main", message_id: message.id, turn_id: message.turnId,
       status: "interrupted", usage: {} } as ServerEvent));
     expect(useAppStore.getState().isStreaming).toBe(false);
-    expect(screen.queryByRole("button", { name: "停止当前回复" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
     expect(screen.getByRole("button", { name: "开始语音聊天" }).getAttribute("aria-busy")).toBeNull();
     await act(async () => handleCommandResultEvent({ type: "command.result", command: "interrupt", client_command_id: command.client_command_id,
       level: "success", message: "", data: { conversation_id: "main" } }));

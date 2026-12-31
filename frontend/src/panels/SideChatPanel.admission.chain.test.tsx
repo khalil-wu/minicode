@@ -48,7 +48,7 @@ const result = (command: UserMessageCommand, data: Record<string, unknown>, leve
   level, message: level === "error" ? "actual side rejection" : "", data: { conversation_id: owner,
     user_message_id: command.user_message_id, assistant_message_id: command.assistant_message_id, ...data },
 });
-const submit = () => fireEvent.click(screen.getByRole("button", { name: /^(发送|将消息加入队列)$/ }));
+const submit = () => fireEvent.click(screen.getByRole("button", { name: /^(发送|排队|引导)$/ }));
 const prepare = async (streaming = false) => {
   const initialAttachment = attachment("original-side");
   const initialRich = rich("original side input");
@@ -57,7 +57,7 @@ const prepare = async (streaming = false) => {
     isStreaming: streaming, draft: initialRich.markdown, richDraft: initialRich,
     attachments: [initialAttachment], selectedContext: selection, contextRefs: [reference] } }, activeSideChatId: owner });
   const view = render(<SideChatPanel />);
-  await waitFor(() => expect((screen.getByRole("button", { name: /^(发送|将消息加入队列)$/ }) as HTMLButtonElement).disabled).toBe(false));
+  await waitFor(() => expect((screen.getByRole("button", { name: /^(发送|排队|引导)$/ }) as HTMLButtonElement).disabled).toBe(false));
   submit(); await waitFor(() => expect(wire.commands).toHaveLength(1));
   return { view, initialAttachment, initialRich, command: wire.commands[0] };
 };
@@ -146,7 +146,7 @@ it.each(["plan", "build"] as const)("keeps server-inherited %s for a new side ow
       conversations: [{ id: "main", title: "Main", workspaceRoot: root, agentMode: changedParentMode }] });
     useAppStore.getState().setSideChatDraft(sideId, "second side input");
   });
-  await waitFor(() => expect((screen.getByRole("button", { name: "将消息加入队列", exact: true }) as HTMLButtonElement).disabled).toBe(false));
+  await waitFor(() => expect((screen.getByRole("button", { name: "排队", exact: true }) as HTMLButtonElement).disabled).toBe(false));
   submit();
   await waitFor(() => expect(wire.commands).toHaveLength(2));
   expect(wire.commands[1]).toMatchObject({ conversation_id: sideId, workspace_root: root, queue_if_busy: true, streaming_behavior: "follow_up" });
@@ -212,12 +212,12 @@ it("a real queue fact consumes the captured input without a result and its late 
     message_id: command.assistant_message_id!, user_message_id: command.user_message_id, position: 1 }));
   expect(useAppStore.getState().sideChats[owner].draft).toBe("");
   act(() => useAppStore.getState().setSideChatDraft(owner, "second side input"));
-  await waitFor(() => expect((screen.getByRole("button", { name: "将消息加入队列" }) as HTMLButtonElement).disabled).toBe(false));
-  submit(); await waitFor(() => expect(wire.commands).toHaveLength(2));
+  await waitFor(() => expect((screen.getByRole("button", { name: "排队" }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "排队" })); await waitFor(() => expect(wire.commands).toHaveLength(2));
   const second = wire.commands[1];
-  expect((screen.getByRole("button", { name: "将消息加入队列" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "排队" }) as HTMLButtonElement).disabled).toBe(true);
   await act(async () => handleCommandResultEvent(result(command, { admitted: false, queued: true })));
-  expect((screen.getByRole("button", { name: "将消息加入队列" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "排队" }) as HTMLButtonElement).disabled).toBe(true);
   act(() => applyUserMessageQueueUpdate({ type: "user_message.queue.updated", conversation_id: owner, status: "queued",
     message_id: second.assistant_message_id!, user_message_id: second.user_message_id, position: 1 }));
   expect(useAppStore.getState().sideChats[owner].draft).toBe("");

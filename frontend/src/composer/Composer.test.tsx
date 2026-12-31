@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Profiler, useLayoutEffect } from "react";
 import type { ComposerSelection } from "./input-selection";
@@ -1938,5 +1938,48 @@ describe("Composer goal bar", () => {
 
     view.unmount();
     clearThreadReferences("conv-refs");
+  });
+
+  it("shows the Codex full-access beacon on an empty full-access composer and persists dismissals", async () => {
+    sessionStorage.clear();
+    localStorage.removeItem("minicode.composer.fullAccessWarningDismissedAt");
+    useAppStore.setState({
+      permissionMode: "bypass", conversationId: null, activeConversationDraftId: null, messages: [],
+      attachments: [], selectedMentions: [], selectedSkills: [], draft: "", richDraft: undefined,
+      isConnected: true, isStreaming: false, currentModel: "gpt-5", agentMode: "build", activeGoal: null, goalMode: false,
+      subagents: [], pendingApproval: null, approvalQueue: [], pendingAskUser: null, askUserQueue: [],
+      pendingDiffReview: null, diffReviewQueue: [], workspaceGit: null, pendingConversationSwitchId: null,
+      runtimeCapabilities: { permission: { available_modes: ["confirm", "auto", "bypass"] } } as never,
+    });
+
+    const first = render(<Composer />);
+    const banner = await screen.findByTestId("full-access-warning-banner");
+    expect(banner.textContent).toContain("完整访问权限已开启");
+    expect(banner.textContent).toContain("ChatGPT 无需你的批准");
+    fireEvent.click(within(banner).getByRole("button", { name: "在此会话中关闭完整访问权限警告" }));
+    expect(screen.queryByTestId("full-access-warning-banner")).toBeNull();
+    expect(sessionStorage.getItem("minicode.composer.fullAccessWarningDismissedForSession")).toBe("1");
+    first.unmount();
+
+    sessionStorage.clear();
+    const second = render(<Composer />);
+    const secondBanner = await screen.findByTestId("full-access-warning-banner");
+    fireEvent.click(within(secondBanner).getByRole("button", { name: "不再显示" }));
+    expect(localStorage.getItem("minicode.composer.fullAccessWarningDismissedAt")).toBeTruthy();
+    expect(screen.queryByTestId("full-access-warning-banner")).toBeNull();
+    second.unmount();
+
+    const third = render(<Composer />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId("full-access-warning-banner")).toBeNull();
+    third.unmount();
+
+    localStorage.removeItem("minicode.composer.fullAccessWarningDismissedAt");
+    sessionStorage.clear();
+    useAppStore.setState({ permissionMode: "bypass",
+      messages: [{ id: "existing-user", role: "user", content: "hello", artifacts: [], timestamp: 1 }] });
+    render(<Composer />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId("full-access-warning-banner")).toBeNull();
   });
 });
