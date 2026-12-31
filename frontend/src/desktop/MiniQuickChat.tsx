@@ -5,6 +5,7 @@ import { setThreadReadState } from "../chat/thread-read-state";
 import { useWebSocketConnection } from "../hooks/useWebSocket";
 import { useI18n } from "../i18n";
 import { ArrowUp, ChevronLeft, History, Minimize2, MoreHorizontal, Plus, X } from "../lib/icons";
+import { CheckmarkCircleFill } from "../lib/codex-source-icons";
 import { ComposerTextarea } from "../composer/ComposerTextarea";
 import { ToastContainer, pushToast } from "../overlays/ToastContainer";
 import { applyComposerAppshotEvent } from "../composer/uploads";
@@ -263,21 +264,20 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
           {conversation.title || formatMessage({ id: "quickChat.newChatTitle", defaultMessage: "New chat" })}
         </button>)}
     </div> : !collapsed && <>
-      {showResponsePreview && <div className="mini-quick-chat-response" data-testid="mini-quick-chat-response">
-        <div className="mini-quick-chat-response-head">
-          <span className="mini-quick-chat-response-label">{formatMessage({ id: "quickChat.unreadResponse", defaultMessage: "Unread response" })}</span>
-          <button type="button" className="mini-quick-chat-icon-btn"
-            aria-label={formatMessage({ id: "quickChat.dismissCompletedResponse", defaultMessage: "Dismiss and mark as read" })}
-            title={formatMessage({ id: "quickChat.dismissResponsePreview", defaultMessage: "Hide response preview" })}
-            onClick={() => void dismissResponse()}>
-            <X size={14} aria-hidden="true" />
-          </button>
-        </div>
+      {showResponsePreview && <div className="mini-quick-chat-response" role="status" data-testid="mini-quick-chat-response">
         <button type="button" className="mini-quick-chat-response-open"
           aria-label={formatMessage({ id: "quickChat.openCompletedResponse", defaultMessage: "Open completed response: {title}" }, { title: trackedTitle })}
           onClick={() => openInMain("tab")}>
-          <span className="mini-quick-chat-response-title">{trackedTitle}</span>
-          <span className="mini-quick-chat-response-preview">{responseText.slice(0, 180)}</span>
+          <span className="mini-quick-chat-response-title">
+            <CheckmarkCircleFill size={20} aria-hidden="true" />
+            <span>{trackedTitle}</span>
+          </span>
+          <span className="mini-quick-chat-response-preview">{responseText}</span>
+        </button>
+        <button type="button" className="mini-quick-chat-response-dismiss"
+          aria-label={formatMessage({ id: "quickChat.dismissCompletedResponse", defaultMessage: "Dismiss and mark as read" })}
+          onClick={() => void dismissResponse()}>
+          <X size={16} aria-hidden="true" />
         </button>
       </div>}
       <div className="mini-quick-chat-composer">

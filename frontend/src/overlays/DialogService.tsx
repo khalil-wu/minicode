@@ -33,7 +33,7 @@ const isImeComposing = (e: KeyboardEvent<HTMLElement>): boolean =>
   );
 
 interface ConfirmOptions {
-  variant?: "priority-archive" | "thread-archive" | "thread-delete";
+  variant?: "priority-archive" | "thread-archive" | "thread-delete" | "messages-permission";
   pendingLabel?: string;
   title?: string;
   titleContent?: ReactNode;

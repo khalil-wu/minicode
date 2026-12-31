@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { ChevronDown, ChevronUp, CircleAlert, Copy } from "../../lib/icons";
+import { ChevronDown, ChevronRight, Stethoscope } from "../../lib/icons";
+import { ChatBubbleTextIcon, ClipboardIcon } from "../../lib/codex-source-icons";
+import { openFeedbackDiagnosticsModal } from "../../lib/feedback-diagnostics-navigation";
 import { desktop } from "../../desktop/runtime";
 import { copyText } from "../../lib/clipboard";
 import { useI18n } from "../../i18n";
@@ -51,6 +53,7 @@ export function GuidedDiagnostics({
   const panelId = useId();
   const detailsId = useId();
   const privacyId = useId();
+  const feedbackHintId = useId();
 
   const trimmedMessage = errorMessage.trim();
   const enabled = capabilityFeatureEnabled(runtimeCapabilities, "guided_diagnostics", true);
@@ -126,7 +129,7 @@ export function GuidedDiagnostics({
         <section id={panelId} className="guided-diagnostics-result" data-testid="guided-diagnostics-panel">
           <div className="guided-diagnostics-summary">
             <div className="guided-diagnostics-category">
-              <CircleAlert size={16} aria-hidden="true" />
+              <Stethoscope size={16} aria-hidden="true" />
               <span>{formatMessage({ id: "localConversation.guidedDiagnostics.category" }, { category: diagnosis.category })}</span>
             </div>
             <p className="guided-diagnostics-summary-text">
@@ -152,7 +155,7 @@ export function GuidedDiagnostics({
             aria-expanded={technicalExpanded}
             onClick={() => setTechnicalExpanded((value) => !value)}
           >
-            {technicalExpanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+            {technicalExpanded ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
             <span>{formatMessage({ id: "guidedDiagnostics.technicalDetails" })}</span>
           </button>
 
@@ -201,9 +204,8 @@ export function GuidedDiagnostics({
                 </dd>
               </div>
             </dl>
+            <p className="guided-diagnostics-scope">{formatMessage({ id: "localConversation.guidedDiagnostics.result.scope" })}</p>
           </div>
-
-          <p className="guided-diagnostics-scope">{formatMessage({ id: "localConversation.guidedDiagnostics.result.scope" })}</p>
 
           <footer className="guided-diagnostics-footer">
             <p id={privacyId} className="guided-diagnostics-privacy">
@@ -216,9 +218,22 @@ export function GuidedDiagnostics({
                 aria-describedby={privacyId}
                 onClick={handleCopy}
               >
-                <Copy size={14} aria-hidden="true" />
+                <ClipboardIcon size={16} aria-hidden="true" />
                 <span>{formatMessage({ id: "localConversation.guidedDiagnostics.result.copyHandoff" })}</span>
               </button>
+              <button
+                type="button"
+                className="guided-diagnostics-feedback"
+                aria-describedby={`${privacyId} ${feedbackHintId}`}
+                aria-haspopup="dialog"
+                onClick={() => openFeedbackDiagnosticsModal({ category: "bug", summary: diagnosis.sanitizedEvidence })}
+              >
+                <ChatBubbleTextIcon size={16} aria-hidden="true" />
+                <span>{formatMessage({ id: "guidedDiagnostics.openFeedbackForm" })}</span>
+              </button>
+              <p className="guided-diagnostics-feedback-hint" id={feedbackHintId}>
+                {formatMessage({ id: "guidedDiagnostics.feedbackDraftHint" })}
+              </p>
             </div>
           </footer>
         </section>

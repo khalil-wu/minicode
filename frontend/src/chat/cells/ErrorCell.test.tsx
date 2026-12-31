@@ -176,6 +176,15 @@ describe("ErrorCell", () => {
     fireEvent.click(screen.getByRole("button", { name: /复制诊断详情/ }));
     await waitFor(() => expect(links.copy).toHaveBeenCalledTimes(1));
     expect((links.copy.mock.calls[0] as unknown as [string])[0]).toContain("OpenAI 状态：可能相关的事件：Codex latency");
+    const feedback = await import("../../lib/feedback-diagnostics-navigation");
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "报告问题" }));
+      expect(feedback.getFeedbackDiagnosticsState()).toEqual({
+        open: true, initialCategory: "bug", initialSummary: "Something odd",
+      });
+    } finally {
+      feedback.closeFeedbackDiagnosticsModal();
+    }
   });
 
   it("renders Codex guided diagnostics with local classification, technical details and handoff copy", async () => {

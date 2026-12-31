@@ -212,6 +212,7 @@ export function ComputerUseMessagesSettings({ active = true, owner, onBack }: {
 
   const removeRead = async (rule: ComputerUseMessagesRule) => {
     const confirmed = await showConfirm({
+      variant: "messages-permission",
       title: fm("settings.computerUse.messages.readAccess.removeDialog.title", "Remove saved read permission for “{displayName}”?", { displayName: rule.displayName || rule.contact }),
       message: policy.readDefault !== "ask"
         ? fm("settings.computerUse.messages.readAccess.removeDialog.allowSubtitle", "ChatGPT will be able to read this chat without asking")
@@ -226,6 +227,7 @@ export function ComputerUseMessagesSettings({ active = true, owner, onBack }: {
 
   const removeSend = async (rule: ComputerUseMessagesRule) => {
     const confirmed = await showConfirm({
+      variant: "messages-permission",
       title: fm("settings.computerUse.messages.allowedChats.removeDialog.title", "Remove saved send permission for “{displayName}”?", { displayName: rule.displayName || rule.contact }),
       message: fm("settings.computerUse.messages.allowedChats.removeDialog.subtitle", "ChatGPT will ask before sending messages to this chat"),
       confirmLabel: fm("settings.computerUse.messages.removePermissionDialog.confirm", "Remove"),

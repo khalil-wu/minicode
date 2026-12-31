@@ -9,6 +9,14 @@ afterEach(() => {
 });
 
 describe("permission choice dialogs", () => {
+  it("dismisses the Messages removal dialog without confirming a change", async () => {
+    let result!: Promise<boolean>;
+    act(() => { result = showConfirm({ variant: "messages-permission", title: "移除权限", message: "确认", danger: true }); });
+    fireEvent.click(screen.getByRole("button", { name: "关闭对话框" }));
+    expect(await result).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it.each(["保存", "放弃", "取消", "Escape"] as const)("offers three explicit save-close results through the shared choice dialog: %s", async (action) => {
     let result!: Promise<boolean | null>;
     act(() => { result = showChoice({ title: "要保存对 a.ts 的更改吗？", message: "如果不保存，更改将丢失。",

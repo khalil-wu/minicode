@@ -7190,6 +7190,8 @@
   "composer.speedSlashCommand.title": "Speed",
   "composer.speedSlashCommand.description": "Switch response speed",
   "composer.worktreeSlashCommand.title": "Worktree",
+  "guidedDiagnostics.openFeedbackForm": "Report an issue",
+  "guidedDiagnostics.feedbackDraftHint": "Reporting opens a draft you can edit before sending",
   "guidedDiagnostics.copySuccess": "Diagnostic details copied",
   "guidedDiagnostics.copyPrivacyNotice": "This report includes identifiers and may contain sensitive error details. Review it before sharing with support.",
   "guidedDiagnostics.support.contextLabel": "Failure context and checks",

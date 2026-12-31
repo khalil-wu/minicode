@@ -253,3 +253,18 @@
 .mc-dialog-panel[data-confirm-variant="thread-delete"] .mc-dialog-btn[data-variant="ghost"]:hover:not(:disabled) {
   background: var(--codex-background-secondary-ghost-hover);
 }
+
+/* Codex 401470.eg compact Messages confirmation. */
+[data-confirm-variant="messages-permission"] .mc-service-dialog-title {
+  padding-inline-end: 32px;
+  overflow-wrap: anywhere;
+  font-size: 20px;
+}
+[data-confirm-variant="messages-permission"] .mc-service-dialog-message,
+.mc-dialog-panel[data-confirm-variant="messages-permission"] .mc-dialog-btn[data-variant="ghost"] {
+  color: color-mix(in oklab, var(--text-primary) 50%, transparent);
+}
+[data-confirm-variant="messages-permission"] .mc-service-dialog-message,
+.mc-dialog-panel[data-confirm-variant="messages-permission"] .mc-dialog-btn {
+  font-weight: 400;
+}
