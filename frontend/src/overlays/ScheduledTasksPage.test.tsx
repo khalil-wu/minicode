@@ -25,8 +25,8 @@ let tasksB: ScheduledTaskEntry[];
 const runA: ScheduledTaskRunEntry = { id: "run-A", task_id: "A", status: "completed", scheduled_at: "2026-10-24T00:00:00Z", conversation_id: "run-chat-A", workspace_root: "C:/A", result_summary: "A completed result" };
 const change = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
 const searchTasks = () => screen.getByRole("searchbox", { name: "搜索定时任务" }) as HTMLInputElement;
-const listedTaskNames = () => within(screen.getByRole("navigation", { name: "已安排任务文件夹" }))
-  .getAllByRole("listitem").map(row => row.querySelector(".scheduled-task-name")?.textContent);
+const listedTaskNames = () => within(screen.getByRole("rowgroup", { name: "由我创建" }))
+  .getAllByRole("row").map(row => within(row).getAllByRole("cell")[0].textContent);
 const filterButton = () => screen.getByRole("button", { name: "筛选和排序任务" });
 const openTaskSubmenu = (name: "状态" | "排序方式") => {
   fireEvent.click(filterButton(), { detail: 1 });
@@ -93,9 +93,12 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(screen.getByRole("navigation", { name: "已安排任务文件夹" })).toBeTruthy();
     const sidebar = screen.getByRole("navigation", { name: "已安排任务文件夹" });
     expect(within(sidebar).getAllByRole("button", { name: "新建" })).toHaveLength(1);
-    expect(screen.getByTestId("scheduled-welcome-actions")).toBeTruthy();
-    expect(screen.getAllByTestId(/^scheduled-suggestion-/)).toHaveLength(5);
-    expect(document.querySelector(".scheduled-tasks-calendar-icon")).toBeTruthy();
+    expect(screen.queryByTestId("scheduled-welcome-actions")).toBeNull();
+    expect(screen.queryByTestId("scheduled-empty-suggestions")).toBeNull();
+    const table = within(sidebar).getByRole("table", { name: "定时任务" });
+    expect(within(table).getAllByRole("columnheader").map(el => el.textContent)).toEqual(["任务", "下次运行", "已安排"]);
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(within(table).getByRole("cell", { name: "—" })).toBeTruthy();
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "scheduler.list", scheduler_scope: "global" }, "scheduler.list");
     expect(within(sidebar).getByRole("button", { name: "新建", exact: true }).closest(".scheduled-sidebar-heading")).toBeNull();
     expect(within(sidebar).getByRole("group", { name: "已安排的聊天" })).toBeTruthy();
@@ -106,7 +109,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(within(sidebar).getByRole("button", { name: "列表视图" })).toBeTruthy();
     expect(within(sidebar).getByRole("button", { name: "日历视图" })).toBeTruthy();
     expect(within(sidebar).getByRole("button", { name: "按重复周期分组" })).toBeTruthy();
-    expect(within(sidebar).getByText("由我创建")).toBeTruthy();
+    expect(within(sidebar).getByRole("rowgroup", { name: "由我创建" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /A task/ })).toBeTruthy(); expect(screen.getByRole("button", { name: /B task/ })).toBeTruthy();
     expect(screen.queryByText("自定义 Cron")).toBeNull(); expect(screen.queryByLabelText("任务权限模式")).toBeNull();
     change(searchTasks(), "B task");
@@ -274,13 +277,13 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     let finish!: (value: unknown) => void;
     mocks.send.mockImplementation((command: { type: string }) => command.type === "scheduler.toggle" ? new Promise(resolve => { finish = resolve; })
       : Promise.resolve(ack("scheduler.list", { tasks: [...tasksA, ...tasksB], runs: [] })));
-    const row = screen.getByRole("button", { name: /B task/ }).closest("[role=listitem]")!;
+    const row = screen.getByRole("button", { name: /B task/ }).closest("[role=row]")!;
     fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "已安排任务操作" })); fireEvent.click(screen.getByRole("menuitem", { name: "恢复" }));
     expect(within(row as HTMLElement).getByText("已暂停")).toBeTruthy();
     expect(mocks.send).toHaveBeenCalledWith({ type: "scheduler.toggle", task_id: "B", task_workspace_root: "C:/B", scheduler_scope: "global", enabled: true }, "scheduler.toggle");
     tasksB = [{ ...tasksB[0], enabled: true }];
     await act(async () => { finish(ack("scheduler.toggle", { task: tasksB[0] })); });
-    expect(within(screen.getByRole("button", { name: /B task/ })).queryByText("已暂停")).toBeNull();
+    expect(within(screen.getByRole("button", { name: /B task/ }).closest<HTMLElement>("[role=row]")!).queryByText("已暂停")).toBeNull();
     expect(useAppStore.getState()).toMatchObject({ conversationId: "chat-A", draft: "A main draft", workingDirectory: "C:/A" });
   });
 
@@ -317,7 +320,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "scheduler.list", scheduler_scope: "global" }, "scheduler.list");
     await act(async () => { useAppStore.setState({ conversations: [...useAppStore.getState().conversations, { id: "next-page", title: "Next page", workspaceRoot: "C:/next", updatedAt: "today" }] }); });
     expect(mocks.send).toHaveBeenCalledTimes(1);
-    const row = screen.getByRole("button", { name: /orphan task/ }).closest("[role=listitem]")!;
+    const row = screen.getByRole("button", { name: /orphan task/ }).closest("[role=row]")!;
     fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "已安排任务操作" }));
     await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "暂停" })); });
     expect(mocks.send).toHaveBeenCalledWith({ type: "scheduler.toggle", task_id: orphan.id, task_workspace_root: "C:/orphan-storage", scheduler_scope: "global", enabled: false }, "scheduler.toggle");
@@ -547,7 +550,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
 
     const view = await renderPage();
     fireEvent.click(screen.getByRole("button", { name: /A task/ }));
-    const rowA = screen.getByRole("button", { name: /A task/ }).closest("[role=listitem]")!;
+    const rowA = screen.getByRole("button", { name: /A task/ }).closest("[role=row]")!;
     fireEvent.click(within(rowA as HTMLElement).getByRole("button", { name: "已安排任务操作" }));
     await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "立即运行" })); });
 
@@ -676,18 +679,27 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     const skeleton = screen.getByTestId("scheduled-task-loading-skeleton");
     expect(skeleton.getAttribute("aria-busy")).toBe("true");
     expect(skeleton.querySelectorAll(".scheduled-task-skeleton-row").length).toBeGreaterThanOrEqual(3);
-    expect(screen.queryByText("暂无已开启的任务")).toBeNull();
+    expect(screen.queryByTestId("scheduled-welcome-actions")).toBeNull();
+    expect(screen.queryByText("没有符合筛选条件的任务")).toBeNull();
     await act(async () => { resolvePending(ack("scheduler.list", { tasks: [], runs: [] })); });
     expect(screen.queryByTestId("scheduled-task-loading-skeleton")).toBeNull();
-    expect(screen.getByText("暂无已开启的任务").getAttribute("role")).toBe("status");
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByTestId("scheduled-welcome-actions")).toBeTruthy();
+    expect(document.querySelector(".scheduled-tasks-calendar-icon")).toBeTruthy();
+    expect(screen.getByText("安排任务")).toBeTruthy();
+    chooseStatus("已开启");
+    expect(screen.getByText("没有符合筛选条件的任务").getAttribute("role")).toBe("status");
+    expect(screen.queryByTestId("scheduled-welcome-actions")).toBeNull();
+    chooseStatus("全部");
+    expect(screen.getByTestId("scheduled-welcome-actions")).toBeTruthy();
 
     mode = "populated";
     view.unmount();
     await renderPage();
     expect(screen.getByText("Alpha task")).toBeTruthy();
-    expect(screen.queryByText("没有匹配的任务")).toBeNull();
+    expect(screen.queryByText("没有符合筛选条件的任务")).toBeNull();
     change(searchTasks(), "does-not-match");
-    expect(screen.getByText("没有匹配的任务").getAttribute("role")).toBe("status");
+    expect(screen.getByText("没有符合筛选条件的任务").getAttribute("role")).toBe("status");
   });
 
   it("keeps a paused task with future remaining runs out of Completed even after manual run_now", async () => {
@@ -729,8 +741,8 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
 
     await renderPage();
     const list = screen.getByRole("navigation", { name: "已安排任务文件夹" });
-    expect(within(list).getByRole("button", { name: /Exhausted COUNT=2 Task/ }).textContent).toContain("已完成");
-    expect(within(list).getByRole("button", { name: /Exhausted COUNT=2 Task/ }).textContent).not.toContain("已暂停");
+    expect(within(list).getByRole("button", { name: /Exhausted COUNT=2 Task/ }).closest("[role=row]")?.textContent).toContain("已完成");
+    expect(within(list).getByRole("button", { name: /Exhausted COUNT=2 Task/ }).closest("[role=row]")?.textContent).not.toContain("已暂停");
 
     chooseStatus("已完成");
     expect(within(list).queryByRole("button", { name: /Future COUNT=2 Task/ })).toBeNull();
@@ -742,7 +754,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(within(list).getByRole("button", { name: /Legacy Paused Without Flag/ })).toBeTruthy();
     expect(within(list).queryByRole("button", { name: /Exhausted COUNT=2 Task/ })).toBeNull();
 
-    const row = within(list).getByRole("button", { name: /Future COUNT=2 Task/ }).closest("[role=listitem]")!;
+    const row = within(list).getByRole("button", { name: /Future COUNT=2 Task/ }).closest("[role=row]")!;
     fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "已安排任务操作" }));
     await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "恢复" })); });
     expect(within(list).queryByRole("button", { name: /Future COUNT=2 Task/ })).toBeNull();
@@ -934,9 +946,10 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
       started_at: new Date().toISOString(),
       result_summary: "Today triage succeeded",
     };
+    let withPluginTask = false;
     mocks.send.mockImplementation(async (command: { type: string }) =>
       command.type === "scheduler.list"
-        ? ack("scheduler.list", { tasks: [pluginTask], runs: [todayRun] })
+        ? ack("scheduler.list", { tasks: withPluginTask ? [pluginTask] : [], runs: [todayRun] })
         : ack(command.type, { ok: true }),
     );
 
@@ -951,12 +964,6 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(hero).toBeTruthy();
     expect(hero!.contains(screen.getByTestId("scheduled-empty-suggestions"))).toBe(true);
     expect(hero!.contains(pluginTemplates)).toBe(false);
-    change(searchTasks(), "Disabled Bot");
-    expect(screen.getByRole("button", { name: /Plugin Triage/ })).toBeTruthy();
-    change(searchTasks(), "Linear Sync");
-    expect(screen.queryByRole("button", { name: /Plugin Triage/ })).toBeNull();
-    change(searchTasks(), "");
-
     // Clicking upstream suggestion opens create dialog prefilled with prompt & strictly 2-pill footer
     fireEvent.click(screen.getByTestId("scheduled-suggestion-sleep"));
     const dialog = createDialog();
@@ -967,6 +974,16 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(within(dialog).queryByTestId("automation-save-and-run-btn")).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
 
+    cleanup();
+    withPluginTask = true;
+    await renderPage();
+    expect(screen.queryByTestId("scheduled-empty-suggestions")).toBeNull();
+    expect(screen.queryByTestId("scheduled-plugin-templates")).toBeNull();
+    change(searchTasks(), "Disabled Bot");
+    expect(screen.getByRole("button", { name: /Plugin Triage/ })).toBeTruthy();
+    change(searchTasks(), "Linear Sync");
+    expect(screen.queryByRole("button", { name: /Plugin Triage/ })).toBeNull();
+    change(searchTasks(), "");
     // Open task referencing disabled plugin -> recovery banner & date-grouped history toolbar
     fireEvent.click(screen.getByRole("button", { name: /Plugin Triage/ }));
     expect(await screen.findByTestId("automation-plugin-unavailable-banner")).toBeTruthy();
@@ -1013,6 +1030,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
   });
 
   it("keeps the Codex New split menu and conversational create entry available regardless of homepage suggestions", async () => {
+    tasksA = []; tasksB = [];
     const prevPrefs = useAppStore.getState().workbenchPreferences;
     try {
       await renderPage();
@@ -1039,7 +1057,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     }
   });
 
-  it("uses single-surface layout without a redundant second sidebar width and closes task details back to the landing view", async () => {
+  it("uses single-surface layout without a redundant second sidebar width and closes task details back to the populated table", async () => {
     useAppStore.setState({ leftSidebarWidth: 275, leftSidebarExpandedWidth: 275 });
     await renderPage();
     const page = document.querySelector(".scheduled-tasks-page") as HTMLElement;
@@ -1054,7 +1072,8 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
 
     fireEvent.click(screen.getByTestId("scheduled-close-detail"));
     expect(page.getAttribute("data-has-selection")).toBeNull();
-    expect(screen.getByText("安排任务")).toBeTruthy();
+    expect(screen.queryByText("安排任务")).toBeNull();
+    expect(screen.getByRole("table", { name: "定时任务" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /A task/ })).toBeTruthy();
   });
   it("uses the persisted run chat archive/read state, cleans legacy localStorage, and rolls back failed archive requests", async () => {
@@ -1084,7 +1103,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     await renderPage();
     expect(window.localStorage.getItem("minicode.automation.runInboxState")).toBeNull();
     const sidebar = screen.getByRole("navigation", { name: "已安排任务文件夹" });
-    expect(within(sidebar).getByText("由我创建")).toBeTruthy();
+    expect(within(sidebar).getByRole("rowgroup", { name: "由我创建" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Cron report/ }));
     const historyRegion = await screen.findByRole("region", { name: "运行历史" });
     // Only the non-archived run is listed; the archived run lives behind the archived toggle derived from backend state.
@@ -1185,9 +1204,9 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     // Back to list view and per-status empty states.
     fireEvent.click(within(sidebar).getByRole("button", { name: "列表视图" }));
     chooseStatus("已暂停");
-    expect(within(sidebar).getByText("暂无已暂停的任务").getAttribute("role")).toBe("status");
+    expect(within(sidebar).getByText("没有符合筛选条件的任务").getAttribute("role")).toBe("status");
     chooseStatus("已完成");
-    expect(within(sidebar).getByText("暂无已完成的任务").getAttribute("role")).toBe("status");
+    expect(within(sidebar).getByText("没有符合筛选条件的任务").getAttribute("role")).toBe("status");
     chooseStatus("已开启");
     expect(within(sidebar).getByRole("button", { name: /Daily digest/ })).toBeTruthy();
   });

@@ -555,24 +555,52 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     return orderTaskRows(matching, sort, Boolean(search));
   }, [rows, filter, search, installedPlugins, tr, sort]);
   const canCreate = Boolean(isConnected && currentOwner);
-  const isTrulyEmpty = !loading && !listError && isConnected && loaded && visibleRows.length === 0 && !query.trim() && filter === "all";
-  const showTaskGroupHeading = visibleRows.length > 0 || loading || Boolean(listError) || Boolean(query.trim()) || filter !== "all" || !isConnected;
-  const emptyDirectoryMessage = query.trim()
-    ? formatMessage({ id: "scheduled.directory.noMatches", defaultMessage: "No matching tasks" })
-    : filter === "paused"
-      ? formatMessage({ id: "scheduled.directory.noPaused", defaultMessage: "No paused tasks" })
-      : filter === "completed"
-        ? formatMessage({ id: "scheduled.directory.noCompleted", defaultMessage: "No completed tasks" })
-        : formatMessage({ id: "scheduled.directory.noActive", defaultMessage: "No active tasks" });
-  const renderTaskRow = (row: ScheduledTaskRow) => {
-    const status = scheduledTaskStatus(row.task);
-    return <div className="scheduled-task-row" role="listitem" key={row.task.id} data-selected={selectedId === row.task.id}>
-      <button type="button" className="scheduled-task-select" data-sidebar-cycle-item="" aria-current={selectedId === row.task.id ? "page" : undefined} onClick={() => openTask(row)}>
-        <span className="scheduled-task-name">{row.task.name}</span><span className="scheduled-task-summary">{status === "completed" ? <span>{tr("已完成")}</span> : status === "paused" ? <span>{tr("已暂停")}</span> : null}{scheduleLabel(tr, row.task.schedule)}</span>
-      </button>
-      <button type="button" className="mc-icon-button scheduled-task-actions" aria-label={tr("已安排任务操作")} title={tr("已安排任务操作")} aria-haspopup="menu" aria-expanded={taskMenu?.row.task.id === row.task.id} disabled={Boolean(pendingTaskId)} onClick={event => setTaskMenu({ row, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button>
-    </div>;
+  // Desktop 49173, 157364.tu and PlmV.Q. Only an unfiltered, loaded empty
+  // inventory gets the landing page. A search miss keeps the table headers.
+  const emptyResult = !loading && !listError && isConnected && loaded && visibleRows.length === 0;
+  const isTrulyEmpty = emptyResult && !search && filter === "all";
+  const now = new Date();
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const nextRunLabel = (task: ScheduledTaskEntry) => {
+    const status = scheduledTaskStatus(task);
+    if (status !== "active") return formatMessage({ id: "automations.scheduled.table.inactive" }, { status });
+    const time = nextRunTime(task);
+    if (!Number.isFinite(time)) return "—";
+    const date = new Date(time);
+    if (sameCalendarDay(date, now)) return formatMessage({ id: "automations.scheduled.table.today" }, { time });
+    if (sameCalendarDay(date, tomorrow)) return formatMessage({ id: "automations.scheduled.table.tomorrow" }, { time });
+    return date.toLocaleString(locale, {
+      month: "short", day: "numeric", year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
+      hour: "numeric", minute: "2-digit",
+    });
   };
+  const renderTaskTable = (entries: ScheduledTaskRow[]) => (
+    <div className="scheduled-task-list" role="table" aria-label={formatMessage({ id: "automations.scheduled.table.label" })}>
+      <div role="row" className="scheduled-table-header">
+        <div role="columnheader"><span>{formatMessage({ id: "automations.scheduled.table.tasks" })}</span></div>
+        <div role="columnheader">{formatMessage({ id: "automations.scheduled.table.nextRun" })}</div>
+        <div role="columnheader">{formatMessage({ id: "automations.scheduled.table.schedule" })}</div>
+      </div>
+      <div role="rowgroup" aria-label={formatMessage({ id: "scheduled.directory.section.me", defaultMessage: "Created by me" })}>
+        {entries.map(row => <div className="scheduled-task-row" role="row" key={row.task.id} data-selected={selectedId === row.task.id}>
+          <div role="cell" className="scheduled-task-title">
+            <span className="scheduled-task-name">{row.task.name}</span>
+            <button type="button" className="scheduled-task-select" data-sidebar-cycle-item="" aria-label={row.task.name}
+              aria-current={selectedId === row.task.id || undefined} onClick={() => openTask(row)} />
+            <button type="button" className="mc-icon-button scheduled-task-actions" aria-label={tr("已安排任务操作")}
+              title={tr("已安排任务操作")} aria-haspopup="menu" aria-expanded={taskMenu?.row.task.id === row.task.id}
+              disabled={Boolean(pendingTaskId)} onClick={event => setTaskMenu({ row, anchor: event.currentTarget })}>
+              <MoreHorizontal size={16} />
+            </button>
+          </div>
+          <div className="scheduled-task-summary">
+            <div role="cell">{nextRunLabel(row.task)}</div>
+            <div role="cell">{scheduleLabel(tr, row.task.schedule)}</div>
+          </div>
+        </div>)}
+      </div>
+    </div>
+  );
   const calendarDays = Array.from({ length: 7 }, (_, index) => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + calendarWeekOffset * 7 + index);
@@ -598,7 +626,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     recurrence: formatMessage({ id: "scheduled.directory.recurrenceView", defaultMessage: "Group by recurrence" }),
   };
   const newLabel = formatMessage({ id: "scheduled.directory.new", defaultMessage: "New" });
-  const directoryEmptyStatus = loading ? null : visibleRows.length === 0 ? <p className="scheduled-task-note" role="status">{emptyDirectoryMessage}</p> : null;
+  const showTable = visibleRows.length > 0 || (emptyResult && !isTrulyEmpty);
 
   return <div className="scheduled-tasks-page" data-layout="single-surface" data-has-selection={selectedId ? "true" : undefined} data-empty={isTrulyEmpty ? "true" : undefined}>
     <nav className="scheduled-tasks-sidebar" data-sidebar-navigation-root="automations" data-layout="single-surface" data-empty={isTrulyEmpty ? "true" : undefined} data-has-selection={selectedId ? "true" : undefined} aria-label={tr("已安排任务文件夹")} hidden={!sidebarOpen}>
@@ -792,17 +820,15 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
               <div className="scheduled-task-group-heading">
                 <span>{formatMessage({ id: "scheduled.directory.recurrenceHeading", defaultMessage: "{cadence, select, daily {Daily} weekdays {Weekdays} weekly {Weekly} monthly {Monthly} other {Other}}" }, { cadence: group })}</span>
               </div>
-              <div className="scheduled-task-list" role="list">{groupRows.map(renderTaskRow)}</div>
+              {renderTaskTable(groupRows)}
             </section>
           ))}
         </div>
       ) : (
-        <div className="scheduled-task-section">
-          {showTaskGroupHeading && <div className="scheduled-task-group-heading"><span>{formatMessage({ id: "scheduled.directory.section.me", defaultMessage: "Created by me" })}</span></div>}
-          <div className="scheduled-task-list" role="list">
-            {visibleRows.map(renderTaskRow)}
-            {!loading && !listError && isConnected && loaded && visibleRows.length === 0 && directoryEmptyStatus}
-            {loading && (
+        <div className="scheduled-task-section" aria-busy={loading}>
+          {showTable && renderTaskTable(visibleRows)}
+          {emptyResult && !isTrulyEmpty && <div className="scheduled-table-empty" role="status">{formatMessage({ id: "automations.scheduled.table.empty" })}</div>}
+          {loading && !visibleRows.length && (
               <div className="scheduled-task-skeleton-list" role="status" aria-busy="true" aria-label={formatMessage({ id: "scheduled.directory.loading", defaultMessage: "Loading tasks…" })} data-testid="scheduled-task-loading-skeleton">
                 {SKELETON_ROW_WIDTHS.map((width, index) => (
                   <div className="scheduled-task-skeleton-row" key={index} aria-hidden="true">
@@ -812,14 +838,13 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
                 ))}
               </div>
             )}
-            {listError && <div className="scheduled-task-note" role="alert">{formatMessage({ id: "scheduled.directory.error", defaultMessage: "Couldn’t load some tasks." })}{" "}{listError}<button type="button" onClick={() => setReload(version => version + 1)}>{formatMessage({ id: "scheduled.directory.retry", defaultMessage: "Retry" })}</button></div>}
-            {!isConnected && <p className="scheduled-task-note" role="status">{tr("后端连接尚未就绪，恢复连接后将重新加载。")}</p>}
-          </div>
+          {listError && <div className="scheduled-task-note" role="alert">{formatMessage({ id: "scheduled.directory.error", defaultMessage: "Couldn’t load some tasks." })}{" "}{listError}<button type="button" onClick={() => setReload(version => version + 1)}>{formatMessage({ id: "scheduled.directory.retry", defaultMessage: "Retry" })}</button></div>}
+          {!isConnected && <p className="scheduled-task-note" role="status">{tr("后端连接尚未就绪，恢复连接后将重新加载。")}</p>}
         </div>
       )}
     </nav>
     <main className="scheduled-tasks-main" aria-label={tr("定时任务")}>
-      {!selectedId && <div className="scheduled-tasks-welcome">
+      {isTrulyEmpty && !selectedId && <div className="scheduled-tasks-welcome">
         <div className="scheduled-tasks-welcome-hero">
           <div className="scheduled-tasks-welcome-content">
             <ScheduledLandingCalendarIcon />
