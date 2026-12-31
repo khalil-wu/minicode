@@ -1,0 +1,191 @@
+.guided-diagnostics {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: var(--text-sm);
+}
+
+.guided-diagnostics-toggle {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.guided-diagnostics-toggle:hover {
+  color: var(--text-primary);
+  background: var(--workbench-hover, var(--surface-hover, var(--surface-raised)));
+}
+
+.guided-diagnostics-toggle:focus-visible {
+  outline: 2px solid color-mix(in oklch, var(--accent-primary) 70%, transparent);
+  outline-offset: 2px;
+}
+
+.guided-diagnostics-result {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg, 8px);
+  background: var(--surface-raised, var(--surface-base));
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.guided-diagnostics-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.guided-diagnostics-category {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
+}
+
+.guided-diagnostics-category > svg {
+  flex: 0 0 auto;
+}
+
+.guided-diagnostics-summary-text {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.guided-diagnostics-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  width: 100%;
+}
+
+.guided-diagnostics-fact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 16px;
+  min-width: 0;
+}
+
+.guided-diagnostics-fact > dt {
+  flex: 0 0 9rem;
+  color: var(--text-muted);
+}
+
+.guided-diagnostics-fact > dd {
+  flex: 1 1 12rem;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.guided-diagnostics-support-line {
+  margin: 0;
+}
+
+.guided-diagnostics-support-line + .guided-diagnostics-support-line {
+  margin-top: 4px;
+}
+
+.guided-diagnostics-technical-toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.guided-diagnostics-technical-toggle:hover {
+  color: var(--text-primary);
+  background: var(--workbench-hover, var(--surface-hover, var(--surface-raised)));
+}
+
+.guided-diagnostics-technical-toggle:focus-visible,
+.guided-diagnostics-copy:focus-visible {
+  outline: 2px solid color-mix(in oklch, var(--accent-primary) 70%, transparent);
+  outline-offset: 2px;
+}
+
+.guided-diagnostics-technical {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.guided-diagnostics-technical[hidden] {
+  display: none;
+}
+
+.guided-diagnostics-scope {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.guided-diagnostics-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.guided-diagnostics-privacy {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.guided-diagnostics-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.guided-diagnostics-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border-strong, var(--border-subtle));
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.guided-diagnostics-copy:hover {
+  background: var(--workbench-hover, var(--surface-hover, var(--surface-raised)));
+}

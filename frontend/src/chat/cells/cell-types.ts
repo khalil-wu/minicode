@@ -231,8 +231,24 @@ export interface TurnHookDiagnosticEntry {
   outputs?: HookStructuredOutputEntry[];
 }
 
+export interface AutoReviewStatsCommand {
+  command: string;
+  decision: "accepted" | "rejected";
+  durationMs?: number;
+  rationale?: string;
+}
+
+export interface AutoReviewStats {
+  acceptedCount: number;
+  rejectedCount: number;
+  totalDurationMs?: number;
+  commands: AutoReviewStatsCommand[];
+}
+
 export interface TurnDiagnosticsSummary {
   autoReviews: Array<{ id: string; status: string; riskLevel?: string; rationale?: string }>;
+  /** Codex `autoReviewStats`: approved/denied automatic approval reviews with commands. */
+  autoReviewStats?: AutoReviewStats | null;
   hooks: TurnHookDiagnosticEntry[];
   memoryCitations: Array<{ id: string; title: string; detail?: string }>;
   skills: Array<{ name: string; sourceLevel?: string; triggerMode?: string }>;

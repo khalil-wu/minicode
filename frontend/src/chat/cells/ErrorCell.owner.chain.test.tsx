@@ -39,10 +39,10 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it.each([false, true])("keeps a generic terminal failure free of invented diagnostics in readonly=%s", (readonly) => {
+it.each([false, true])("keeps a generic terminal failure free of invented recovery actions while exposing Codex guided diagnostics in readonly=%s", (readonly) => {
   render(<HistoryCellRenderer cell={{ ...cell, message: "The public request ended." }} conversationId="owner" isTranscriptMode={readonly} />);
   expect(screen.getByRole("alert").textContent).toContain("The public request ended.");
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["查看诊断信息"]);
 });
 
 it("opens the registered composer model picker without changing a model or resubmitting the saved request", () => {
@@ -66,7 +66,8 @@ it("opens the registered composer model picker without changing a model or resub
 it("does not offer model mutation or retry inside a readonly archived failure", () => {
   useAppStore.setState({ conversationId: "active-parent", currentModel: "parent-model", availableModels: ["parent-model", "other-model"] });
   render(<HistoryCellRenderer cell={{ ...cell, message: "Model not found" }} conversationId="archived-owner" isTranscriptMode />);
-  expect(screen.queryByRole("button")).toBeNull();
+  // Readonly archives expose guided diagnostics only: no model mutation or retry.
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["查看诊断信息"]);
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(targets.command).not.toHaveBeenCalled();
   expect(targets.message).not.toHaveBeenCalled();

@@ -62,8 +62,29 @@ describe("source proposed-plan answer projection", () => {
       "下载方案",
       "复制方案",
       "在侧栏中打开方案",
+      "展开方案摘要",
     ]);
     expect(container.querySelector("button.assistant-proposed-plan-title")?.textContent).toBe("方案");
+    const preview = container.querySelector(".assistant-proposed-plan-preview")!;
+    expect(preview.getAttribute("data-collapsed")).toBe("true");
+    expect(preview.classList.contains("is-collapsed")).toBe(true);
+    const collapseToggle = container.querySelector('[data-testid="proposed-plan-collapse-toggle"]') as HTMLButtonElement;
+    expect(collapseToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(collapseToggle.getAttribute("title")).toBe("展开");
+    // Codex plan summary: the clamped preview exposes "Expand plan" and the header toggles collapse/expand.
+    const expandButton = container.querySelector('[data-testid="proposed-plan-expand-btn"]') as HTMLButtonElement;
+    expect(expandButton.textContent).toBe("展开计划");
+    fireEvent.click(expandButton);
+    expect(preview.getAttribute("data-collapsed")).toBe("false");
+    expect(preview.classList.contains("is-collapsed")).toBe(false);
+    expect(container.querySelector("button.assistant-proposed-plan-preview-overlay")).toBeNull();
+    expect(collapseToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(collapseToggle.getAttribute("aria-label")).toBe("折叠方案摘要");
+    expect(collapseToggle.getAttribute("title")).toBe("折叠");
+    fireEvent.click(collapseToggle);
+    expect(preview.getAttribute("data-collapsed")).toBe("true");
+    expect(collapseToggle.getAttribute("aria-label")).toBe("展开方案摘要");
+    expect(collapseToggle.getAttribute("title")).toBe("展开");
     const previewOverlay = container.querySelector("button.assistant-proposed-plan-preview-overlay") as HTMLButtonElement | null;
     expect(previewOverlay).not.toBeNull();
     fireEvent.click(previewOverlay!);

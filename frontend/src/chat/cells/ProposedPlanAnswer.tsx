@@ -1,6 +1,6 @@
 import { type ComponentProps, useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
-import { Check, Copy, Download, PanelRightClose, PanelRightOpen } from "../../lib/icons";
+import { Check, ChevronDown, Copy, Download, FileText, PanelRightClose, PanelRightOpen } from "../../lib/icons";
 import { copyText } from "../../lib/clipboard";
 import { proposedPlanParts } from "../../lib/proposed-plan";
 import {
@@ -16,13 +16,14 @@ import { useAppStore } from "../../stores";
 import { MarkdownRenderer } from "../messages/MarkdownRenderer";
 
 export function ProposedPlanAnswer({ failed = false, ...markdown }: ComponentProps<typeof MarkdownRenderer> & { failed?: boolean }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const parts = proposedPlanParts(markdown.content);
   const planEntries = usePlanSidePanels();
   const rightPanelOpen = useAppStore((s) => s.rightPanelOpen);
   const rightStackTab = useAppStore((s) => s.rightStackTab);
   const [copied, setCopied] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => () => {
@@ -45,6 +46,15 @@ export function ProposedPlanAnswer({ failed = false, ...markdown }: ComponentPro
   const planText = matchedEntry?.content ?? (planKey ? getPlanSidePanelContent(planKey) : undefined) ?? rawPlanText;
   const isOpenedInSidePanel = Boolean(hasActions && tabId && activeEntry && rightPanelOpen && rightStackTab === tabId);
   const canOpenPreview = hasActions && !isOpenedInSidePanel;
+  const planTitle = formatMessage({ id: "localConversation.planSummary.title" });
+  const planWritingTitle = formatMessage({ id: "localConversation.planSummary.titleWriting" });
+  const viewPlanLabel = formatMessage({ id: "localConversation.planSummary.viewPlan" });
+
+  // A new plan starts as the clamped Codex thread-preview card; expanding
+  // reveals the full markdown, collapsing clamps it to the 320px summary.
+  useEffect(() => {
+    setCollapsed(true);
+  }, [planKey]);
 
   const handleDownload = useCallback(() => {
     if (!hasActions) return;
@@ -67,11 +77,11 @@ export function ProposedPlanAnswer({ failed = false, ...markdown }: ComponentPro
       key: planKey,
       conversationId: markdown.conversationId,
       planKey: markdown.turnId || planKey,
-      title: tr("方案"),
+      title: planTitle,
       content: planText,
       cwd: markdown.workspaceRoot,
     });
-  }, [hasActions, markdown.conversationId, markdown.turnId, markdown.workspaceRoot, planKey, planText, tr]);
+  }, [hasActions, markdown.conversationId, markdown.turnId, markdown.workspaceRoot, planKey, planText, planTitle]);
 
   const handleCloseSidePanel = useCallback(() => {
     if (!planKey) return;
@@ -80,14 +90,22 @@ export function ProposedPlanAnswer({ failed = false, ...markdown }: ComponentPro
 
   if (!parts) return <MarkdownRenderer {...markdown} />;
 
-  const headingLabel = complete ? tr("方案") : markdown.isStreaming ? tr("正在制定方案") : tr("方案未完整生成");
+  const headingLabel = complete ? planTitle : markdown.isStreaming ? planWritingTitle : tr("方案未完整生成");
+  const collapseLabel = collapsed
+    ? formatMessage({ id: "localConversation.planSummary.expand" })
+    : formatMessage({ id: "localConversation.planSummary.collapse" });
+  const collapseTooltip = collapsed
+    ? formatMessage({ id: "localConversation.planSummary.expandTooltip" })
+    : formatMessage({ id: "localConversation.planSummary.collapseTooltip" });
+  const previewCollapsed = canOpenPreview && collapsed;
 
   return <>
     {parts.before.trim() && <MarkdownRenderer {...markdown} content={parts.before} isStreaming={false} />}
     <section
       className={`assistant-proposed-plan${isOpenedInSidePanel ? " is-opened-in-side-panel" : ""}${canOpenPreview ? " is-previewable" : ""}`}
-      aria-label={tr("方案")}
+      aria-label={planTitle}
       data-side-panel-open={isOpenedInSidePanel ? "true" : "false"}
+      data-collapsed={previewCollapsed ? "true" : "false"}
     >
       <div className="assistant-proposed-plan-heading" data-markdown-copy="exclude">
         {canOpenPreview ? (
@@ -96,11 +114,13 @@ export function ProposedPlanAnswer({ failed = false, ...markdown }: ComponentPro
             className="assistant-proposed-plan-title is-clickable"
             onClick={handleOpenSidePanel}
           >
-            {headingLabel}
+            <FileText size={14} aria-hidden="true" className="assistant-proposed-plan-title-icon" />
+            <span>{headingLabel}</span>
           </button>
         ) : (
           <span className="assistant-proposed-plan-title">
-            {headingLabel}
+            {complete && <FileText size={14} aria-hidden="true" className="assistant-proposed-plan-title-icon" />}
+            <span>{headingLabel}</span>
           </span>
         )}
         {canOpenPreview && (
@@ -132,6 +152,21 @@ export function ProposedPlanAnswer({ failed = false, ...markdown }: ComponentPro
             >
               <PanelRightOpen size={14} aria-hidden="true" />
             </button>
+            <button
+              type="button"
+              className="proposed-plan-action-btn proposed-plan-collapse-toggle"
+              data-testid="proposed-plan-collapse-toggle"
+              aria-label={collapseLabel}
+              title={collapseTooltip}
+              aria-expanded={!collapsed}
+              onClick={() => setCollapsed((value) => !value)}
+            >
+              <ChevronDown
+                size={14}
+                aria-hidden="true"
+                className={`proposed-plan-collapse-icon${collapsed ? " is-collapsed" : ""}`}
+              />
+            </button>
           </div>
         )}
       </div>
@@ -151,10 +186,11 @@ export function ProposedPlanAnswer({ failed = false, ...markdown }: ComponentPro
       )}
       {planText && (
         <div
-          className={`assistant-proposed-plan-preview${canOpenPreview ? " is-previewable" : ""}`}
+          className={`assistant-proposed-plan-preview${previewCollapsed ? " is-previewable is-collapsed" : ""}`}
           data-preview-interactive={canOpenPreview ? "true" : undefined}
+          data-collapsed={previewCollapsed ? "true" : "false"}
         >
-          {canOpenPreview && (
+          {previewCollapsed && (
             <button
               type="button"
               className="assistant-proposed-plan-preview-overlay"
@@ -165,6 +201,21 @@ export function ProposedPlanAnswer({ failed = false, ...markdown }: ComponentPro
             />
           )}
           <MarkdownRenderer {...markdown} content={planText} isStreaming={markdown.isStreaming && !parts.complete} />
+          {previewCollapsed && (
+            <>
+              <div className="assistant-proposed-plan-collapse-fade" aria-hidden="true" data-markdown-copy="exclude" />
+              <div className="assistant-proposed-plan-expand-wrap" data-markdown-copy="exclude">
+                <button
+                  type="button"
+                  className="assistant-proposed-plan-expand-btn"
+                  data-testid="proposed-plan-expand-btn"
+                  onClick={() => setCollapsed(false)}
+                >
+                  {viewPlanLabel}
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
       {!complete && !markdown.isStreaming && <details className="assistant-proposed-plan-original" data-markdown-copy="exclude"><summary>{tr("原始输出")}</summary><pre>{markdown.content}</pre></details>}

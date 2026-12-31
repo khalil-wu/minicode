@@ -223,6 +223,9 @@ FEATURE_SPECS: dict[str, FeatureSpec] = {
         # --- Existing MiniCode runtime flags (defaults preserved) ---
         _spec("reactive_compact", "stable", True),
         _spec("capacity_error_retries", "stable", True),
+        # Codex gates guided diagnostics on a Statsig gate; the local harness
+        # exposes the same on/off switch through runtime capabilities.
+        _spec("guided_diagnostics", "stable", True),
         _spec("plugin_lifecycle_api", "stable", True),
         _spec("plugin_skills", "stable", True),
         _spec("sdk_query", "stable", True),

@@ -1,0 +1,195 @@
+.turn-diagnostics-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: color-mix(in oklab, black 45%, transparent);
+}
+
+.turn-diagnostics-dialog {
+  display: grid;
+  gap: 14px;
+  width: min(640px, 100%);
+  max-height: 82vh;
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--surface-panel, var(--surface-base));
+  color: var(--text-primary);
+}
+
+.turn-diagnostics-dialog[data-size="xwideTall"] {
+  width: min(720px, 100%);
+}
+
+.turn-diagnostics-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.turn-diagnostics-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--fw-semibold);
+}
+
+.turn-diagnostics-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.turn-diagnostics-close:hover {
+  background: var(--workbench-hover, var(--surface-hover, var(--surface-raised)));
+  color: var(--text-primary);
+}
+
+.turn-auto-review-counts {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  gap: 4px 12px;
+  font-size: var(--text-sm);
+}
+
+.turn-auto-review-count-row {
+  display: contents;
+}
+
+.turn-auto-review-count-label {
+  color: var(--text-secondary);
+}
+
+.turn-auto-review-count-value {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-auto-review-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.turn-auto-review-history-label {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.turn-auto-review-command-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.turn-auto-review-command {
+  min-width: 0;
+}
+
+.turn-auto-review-command-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.turn-auto-review-command-summary.is-expandable {
+  width: 100%;
+  cursor: pointer;
+}
+
+.turn-auto-review-command-summary > svg {
+  flex: 0 0 auto;
+  align-self: center;
+  color: var(--text-muted);
+}
+
+.turn-auto-review-decision {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-weight: var(--fw-medium);
+}
+
+.turn-auto-review-decision.is-rejected {
+  color: var(--state-warning);
+}
+
+.turn-auto-review-command-line {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-auto-review-command-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-left: 20px;
+  font-size: var(--text-sm);
+}
+
+.turn-auto-review-expanded-label {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.turn-auto-review-command-full {
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft, var(--surface-raised));
+  color: var(--text-primary);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.turn-auto-review-rationale {
+  margin: 0;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.turn-diagnostics-simple-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}

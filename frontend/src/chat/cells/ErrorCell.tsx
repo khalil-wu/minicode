@@ -11,8 +11,10 @@ import {
   capacityErrorRetryDelaySeconds,
   classifyTurnError,
 } from "../error-diagnostics";
+import { guidedDiagnosticInputs } from "../guided-diagnostics";
 import { useAppStore } from "../../stores";
 import { capabilityFeatureEnabled } from "../../protocol/capabilities";
+import { GuidedDiagnostics } from "./GuidedDiagnostics";
 import "./cells.css";
 
 function ErrorInlineLinks({ text, conversationId }: { text: string; conversationId?: string }) {
@@ -341,7 +343,24 @@ export function ErrorCell({
         <span><ErrorInlineLinks text={displayMessage || cell.title} conversationId={conversationId} />{cell.rawError && cell.rawError.trim() !== cell.message.trim() && <><br /><ErrorInlineLinks text={cell.rawError} conversationId={conversationId} /></>}</span>
       </div>
     );
-    return selfHealingSection ? <div className="error-cell-notice-stack">{notice}{selfHealingSection}</div> : notice;
+    // Codex attaches guided diagnostics to failed-turn system errors when its
+    // diagnostics feature is enabled; the local classifier needs visible text.
+    const guidedEnabled = capabilityFeatureEnabled(runtimeCapabilities, "guided_diagnostics", true);
+    const guidedInputs = guidedEnabled ? guidedDiagnosticInputs(cell, displayMessage, resolvedTurnError) : null;
+    const guidedDiagnostics = guidedInputs && guidedInputs.errorMessage.trim() ? (
+      <GuidedDiagnostics
+        errorMessage={guidedInputs.errorMessage}
+        additionalDetails={guidedInputs.additionalDetails}
+        conversationId={conversationId}
+        turnId={turnId}
+        messageId={messageId}
+        occurredAtMs={cell.createdAt}
+        turnError={resolvedTurnError}
+      />
+    ) : null;
+    return selfHealingSection || guidedDiagnostics
+      ? <div className="error-cell-notice-stack">{notice}{selfHealingSection}{guidedDiagnostics}</div>
+      : notice;
   }
 
   return (

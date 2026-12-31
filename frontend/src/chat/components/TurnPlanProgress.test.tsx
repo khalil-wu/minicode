@@ -52,7 +52,7 @@ describe("TurnPlanProgress", () => {
     expect(commits).toBe(0);
     act(() => useAppStore.setState({ plan: { threadId: "plan-perf-owner", turnId: "plan-perf-turn",
       plan: [{ step: "Inspect", status: "completed" }] } }));
-    expect(screen.getByRole("button", { name: "已完成 1 / 1 项" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "第 1 / 1 步" })).toBeTruthy();
   });
 
   it("renders the current-turn plan without projecting file diffs", () => {
@@ -83,15 +83,16 @@ describe("TurnPlanProgress", () => {
 
     render(<TurnPlanProgress />);
 
-    const pill = screen.getByRole("button", { name: "已完成 0 / 3 项 · Inspect sources" });
+    const pill = screen.getByRole("button", { name: "第 1 / 3 步" });
     expect(pill).toBeTruthy();
-    expect(screen.getByText("Inspect sources")).toBeTruthy();
+    // Codex shows only the ring + Step X / Y in the pill; steps live in the tooltip.
+    expect(screen.queryByText("Inspect sources")).toBeNull();
 
     fireEvent.click(pill);
 
-    expect(screen.getByRole("dialog", { name: "当前计划" })).toBeTruthy();
+    expect(screen.getByRole("tooltip", { name: "当前计划" })).toBeTruthy();
     expect(screen.getByText("Execution order changed after inspection")).toBeTruthy();
-    expect(within(screen.getByRole("dialog")).getByText("Inspect sources")).toBeTruthy();
+    expect(within(screen.getByRole("tooltip")).getByText("Inspect sources")).toBeTruthy();
     expect(screen.getByText("Apply fixes")).toBeTruthy();
     expect(screen.getByText("Verify")).toBeTruthy();
     act(() => useAppStore.setState({ plan: {
@@ -101,13 +102,13 @@ describe("TurnPlanProgress", () => {
         { step: "Verify", status: "completed" },
       ],
     } }));
-    expect(screen.getByRole("button", { name: "已完成 2 / 3 项 · Apply fixes" })).toBeTruthy();
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "第 2 / 3 步" })).toBeTruthy();
+    expect(screen.getByRole("tooltip")).toBeTruthy();
     act(() => useAppStore.setState({
       messages: [{ ...useAppStore.getState().messages[0], turnId: "turn-2" }],
       plan: { threadId: "conv-1", turnId: "turn-2", plan: [{ step: "New work", status: "in_progress" }] },
     }));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("rejects a plan snapshot owned by another turn", () => {
@@ -144,8 +145,8 @@ describe("TurnPlanProgress", () => {
       plan: { threadId: "conv-z", turnId: "turn-z", plan: [{ step: "Check z-index", status: "in_progress" }] },
     });
     render(<TurnPlanProgress />);
-    fireEvent.click(screen.getByRole("button", { name: "已完成 0 / 1 项 · Check z-index" }));
-    const popover = screen.getByRole("dialog", { name: "当前计划" });
+    fireEvent.click(screen.getByRole("button", { name: "第 1 / 1 步" }));
+    const popover = screen.getByRole("tooltip", { name: "当前计划" });
     expect(popover.getAttribute("data-composer-overlay")).toBe("true");
 
     const turnPlanCss = readFileSync(resolve(process.cwd(), "src/chat/components/turn-plan-progress.css"), "utf8");
@@ -172,32 +173,32 @@ describe("TurnPlanProgress", () => {
       plan: { threadId: "conv-esc", turnId: "turn-esc", plan: [{ step: "Guard Escape", status: "in_progress" }] },
     });
     const view = render(<div><input aria-label="External input" /><TurnPlanProgress /></div>);
-    const pill = screen.getByRole("button", { name: "已完成 0 / 1 项 · Guard Escape" });
+    const pill = screen.getByRole("button", { name: "第 1 / 1 步" });
     const ext = screen.getByLabelText("External input");
     fireEvent.click(pill);
-    const popover = screen.getByRole("dialog", { name: "当前计划" });
+    const popover = screen.getByRole("tooltip", { name: "当前计划" });
 
     // External editable input Escape does not close popover
     ext.focus();
     fireEvent.keyDown(ext, { key: "Escape" });
-    expect(screen.getByRole("dialog", { name: "当前计划" })).toBeTruthy();
+    expect(screen.getByRole("tooltip", { name: "当前计划" })).toBeTruthy();
 
     // IME composing Escape does not close popover
     pill.focus();
     fireEvent.keyDown(popover, { key: "Escape", isComposing: true });
     fireEvent.keyDown(popover, { key: "Escape", keyCode: 229 });
-    expect(screen.getByRole("dialog", { name: "当前计划" })).toBeTruthy();
+    expect(screen.getByRole("tooltip", { name: "当前计划" })).toBeTruthy();
 
     // defaultPrevented Escape does not close popover
     const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     prevented.preventDefault();
     act(() => { popover.dispatchEvent(prevented); });
-    expect(screen.getByRole("dialog", { name: "当前计划" })).toBeTruthy();
+    expect(screen.getByRole("tooltip", { name: "当前计划" })).toBeTruthy();
 
     // Active modal trap suppresses Escape
     view.rerender(<div><input aria-label="External input" /><TurnPlanProgress /><ModalTrap /></div>);
     fireEvent.keyDown(popover, { key: "Escape" });
-    expect(screen.getByRole("dialog", { name: "当前计划" })).toBeTruthy();
+    expect(screen.getByRole("tooltip", { name: "当前计划" })).toBeTruthy();
 
     // Without modal trap, Escape closes popover, prevents default, and restores focus to pill
     view.rerender(<div><input aria-label="External input" /><TurnPlanProgress /></div>);
@@ -205,8 +206,57 @@ describe("TurnPlanProgress", () => {
     const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     act(() => { popover.dispatchEvent(esc); });
     expect(esc.defaultPrevented).toBe(true);
-    expect(screen.queryByRole("dialog", { name: "当前计划" })).toBeNull();
+    expect(screen.queryByRole("tooltip", { name: "当前计划" })).toBeNull();
     await new Promise((r) => queueMicrotask(() => r(undefined)));
     expect(document.activeElement).toBe(pill);
+  });
+
+  it("renders the Codex completion ring and Step X / Y counter and opens the step list on hover", () => {
+    useAppStore.setState({
+      conversationId: "conv-ring",
+      isStreaming: true,
+      messages: [{ id: "m-ring", turnId: "turn-ring", role: "assistant", content: "", timestamp: 1, isStreaming: true }],
+      plan: {
+        threadId: "conv-ring",
+        turnId: "turn-ring",
+        plan: [
+          { step: "Inspect", status: "pending" },
+          { step: "Build", status: "in_progress" },
+          { step: "Verify", status: "pending" },
+        ],
+      },
+    });
+    const { container } = render(<TurnPlanProgress />);
+    const root = container.querySelector(".turn-plan-progress")!;
+    expect(screen.getByRole("button", { name: "第 2 / 3 步" }).textContent).toContain("第 2 / 3 步");
+    expect(container.querySelector(".turn-plan-ring")!.getAttribute("data-percent")).toBe("0");
+    expect(screen.queryByText("Inspect")).toBeNull();
+
+    // Hover opens the interactive tooltip immediately (Codex openDelay: 0).
+    fireEvent.pointerEnter(root);
+    const tooltip = screen.getByRole("tooltip", { name: "当前计划" });
+    expect(tooltip.textContent).toContain("Inspect");
+    expect(tooltip.textContent).toContain("Build");
+    expect(tooltip.textContent).toContain("Verify");
+
+    act(() => useAppStore.setState({ plan: {
+      threadId: "conv-ring", turnId: "turn-ring", plan: [
+        { step: "Inspect", status: "completed" },
+        { step: "Build", status: "completed" },
+        { step: "Verify", status: "in_progress" },
+      ],
+    } }));
+    expect(screen.getByRole("button", { name: "第 3 / 3 步" })).toBeTruthy();
+    expect(container.querySelector(".turn-plan-ring")!.getAttribute("data-percent")).toBe("67");
+
+    act(() => useAppStore.setState({ plan: {
+      threadId: "conv-ring", turnId: "turn-ring", plan: [
+        { step: "Inspect", status: "completed" },
+        { step: "Build", status: "completed" },
+        { step: "Verify", status: "completed" },
+      ],
+    } }));
+    expect(screen.getByRole("button", { name: "第 3 / 3 步" })).toBeTruthy();
+    expect(container.querySelector(".turn-plan-ring")!.getAttribute("data-percent")).toBe("100");
   });
 });

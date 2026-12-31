@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCell } from "./ErrorCell";
@@ -42,7 +42,8 @@ describe("ErrorCell", () => {
     expect(screen.getByRole("link").getAttribute("href")).toBe("https://example.com/errors/401?ref=public");
     expect(screen.getByRole("link").className).toContain("text-[var(--text-info)]");
     expect(view.container.querySelector(".error-cell-header")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    // Codex guided diagnostics is the only entry for a failed turn; no recovery action is invented.
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["查看诊断信息"]);
   });
 
   it("links bare HTTP(S) tokens while preserving the exact notice text, punctuation and inline layout", () => {
@@ -57,7 +58,8 @@ describe("ErrorCell", () => {
     expect(view.container.querySelectorAll('[data-source-icon="system-error-inline"]')).toHaveLength(1);
     expect(view.container.querySelectorAll("svg")).toHaveLength(1);
     expect(view.container.querySelector("p")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    // Codex guided diagnostics is the only entry for a failed turn; no recovery action is invented.
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["查看诊断信息"]);
   });
 
   it("keeps all other inline tokens literal instead of interpreting Markdown, email, images or invalid URLs", () => {
@@ -82,7 +84,8 @@ describe("ErrorCell", () => {
     ]);
     expect(screen.getByRole("alert").textContent).toBe(`Something failed${message}${rawError}`);
     expect(view.container.querySelectorAll("br")).toHaveLength(1);
-    expect(screen.queryByRole("button")).toBeNull();
+    // Codex guided diagnostics is the only entry for a failed turn; no recovery action is invented.
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["查看诊断信息"]);
   });
 
   it.each([
@@ -151,12 +154,52 @@ describe("ErrorCell", () => {
     expect(screen.getByText("Something failed")).toBeTruthy();
   });
 
-  it("does not fabricate guided diagnostics from an error classification or additionalDetails", () => {
-    const view = render(<ErrorCell cell={base({ source: "agent", message: "HTTP 401 Unauthorized" })}
-      turnError={{ message: "HTTP 401 Unauthorized", codexErrorInfo: "auth", additionalDetails: "Provider request details" }} />);
-    expect(view.container.querySelector(".error-self-heal-panel")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(links.copy).not.toHaveBeenCalled();
+  it("renders Codex guided diagnostics with local classification, technical details and handoff copy", async () => {
+    render(
+      <ErrorCell
+        cell={base({ id: "error-auth", source: "agent", title: "请求失败", message: "HTTP 401 Unauthorized", createdAt: Date.UTC(2026, 11, 31, 10, 0, 0) })}
+        conversationId="conv-auth"
+        turnId="turn-auth"
+        messageId="msg-auth"
+        turnError={{ message: "HTTP 401 Unauthorized", codexErrorInfo: "unauthorized", additionalDetails: "Provider request details" }}
+      />,
+    );
+    expect(screen.queryByTestId("guided-diagnostics-panel")).toBeNull();
+    const toggle = screen.getByRole("button", { name: "查看诊断信息" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    const hide = screen.getByRole("button", { name: "隐藏诊断信息" });
+    expect(hide.getAttribute("aria-expanded")).toBe("true");
+    const panel = screen.getByTestId("guided-diagnostics-panel");
+    expect(panel.textContent).toContain("身份验证");
+    expect(panel.textContent).toContain("你可能需要重新登录或切换工作空间");
+    expect(panel.textContent).toContain("退出登录后重新登录");
+    expect(panel.textContent).toContain("无法查询 OpenAI 状态，因此仅使用本地错误详情");
+    const technical = panel.querySelector(".guided-diagnostics-technical")!;
+    expect(technical.hasAttribute("hidden")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "技术详情" }));
+    expect(technical.hasAttribute("hidden")).toBe(false);
+    expect(panel.textContent).toContain("已检查的证据");
+    expect(panel.textContent).toContain("匹配信号：HTTP 401 或未授权");
+    expect(panel.textContent).toContain("2026-12-31T10:00:00.000Z");
+    expect(panel.textContent).toContain("conv-auth");
+    expect(panel.textContent).toContain("turn-auth");
+    expect(panel.textContent).toContain("错误代码：unauthorized");
+    expect(panel.textContent).toContain("失败上下文与检查项");
+    expect(panel.textContent).toContain("本地错误分类已完成");
+    expect(panel.textContent).toContain("应用提供的错误详情已检查");
+    fireEvent.click(screen.getByRole("button", { name: /复制诊断详情/ }));
+    await waitFor(() => expect(links.copy).toHaveBeenCalledTimes(1));
+    const [handoff, subject, success] = links.copy.mock.calls[0] as unknown as [string, string, string];
+    expect(handoff).toContain("诊断信息交接");
+    expect(handoff).toContain("用户可见错误：HTTP 401 Unauthorized");
+    expect(handoff).toContain("诊断类别：身份验证");
+    expect(handoff).toContain("OpenAI 状态：无法检查；已改用本地错误详情");
+    expect(handoff).toContain("已脱敏证据：");
+    expect(handoff).toContain("匹配的信号：HTTP 401 或未授权");
+    expect(handoff).toContain("推荐后续步骤：退出登录后重新登录");
+    expect(subject).toBe("复制诊断详情");
+    expect(success).toBe("已复制诊断详情");
   });
 
   it("W11UI-02: renders cross-app writer conflict recovery card with Retry and Fork actions", () => {
@@ -232,8 +275,15 @@ describe("ErrorCell", () => {
       vi.advanceTimersByTime(6000);
       expect(onRetry).not.toHaveBeenCalled();
 
-      // Structured details retain the real error identity but are not a guided diagnosis payload.
-      expect(screen.queryByRole("button", { name: /查看诊断信息/ })).toBeNull();
+      // Structured details feed Codex guided diagnostics; the panel stays closed
+      // until requested and its sanitized evidence never leaks secrets or paths.
+      fireEvent.click(screen.getByRole("button", { name: /查看诊断信息/ }));
+      expect(screen.getByRole("button", { name: /隐藏诊断信息/ })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "技术详情" }));
+      const guidedPanel = screen.getByTestId("guided-diagnostics-panel");
+      expect(guidedPanel.textContent).toContain("原因未知");
+      expect(guidedPanel.textContent).not.toContain("sk-secret");
+      expect(guidedPanel.textContent).not.toContain("/Users/alice");
       expect(view.container.querySelector('[data-error-diagnostics-panel="true"]')).toBeNull();
       view.unmount();
     } finally {
