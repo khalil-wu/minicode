@@ -250,6 +250,31 @@ it("disables a new scheduled task for an actual in-progress turn and can still e
   expect(useAppStore.getState().rightStackTab).toBe("automation:paused-A");
 });
 
+it("keeps a title free of add, loading and error rows until its own heartbeat is found", async () => {
+  useAppStore.setState({ appMode: "cowork", isStreaming: false, draft: "Keep the main draft",
+    messages: [{ id: "done", role: "assistant", content: "Done", timestamp: 1, turnId: "turn-A", terminalStatus: "completed" }] });
+  const task: ScheduledTaskEntry = { id: "title-A", name: "Check A", prompt: "Inspect A", schedule: "0 * * * *",
+    enabled: false, permission_mode: "confirm", conversation_id: "A", kind: "heartbeat", workspace_root: "C:/A" };
+  mocks.inventory.mockResolvedValueOnce([{ ...task, id: "cron", kind: "cron" }, { ...task, id: "other", conversation_id: "B" }])
+    .mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce([task]);
+  render(<ChatActionsButton title="Chat A" />);
+  const trigger = screen.getByRole("button", { name: "Chat A", exact: true });
+  const taskRow = () => screen.queryByRole("menuitem", { name: /计划任务|定时任务/ });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await act(async () => { fireEvent.click(trigger); });
+    expect(mocks.inventory).toHaveBeenCalledTimes(attempt + 1);
+    expect(screen.getByRole("menuitem", { name: "重命名" })).toBeTruthy();
+    expect(taskRow()).toBeNull();
+    fireEvent.click(trigger);
+  }
+  fireEvent.click(trigger);
+  expect(taskRow()).toBeNull();
+  const edit = await screen.findByRole("menuitem", { name: "编辑定时任务" });
+  expect(edit).toHaveProperty("disabled", false);
+  fireEvent.click(edit);
+  expect(useAppStore.getState()).toMatchObject({ conversationId: "A", rightStackTab: "automation:title-A", draft: "Keep the main draft" });
+});
+
 it("does not request a local heartbeat inventory for a remote chat", () => {
   useAppStore.setState({ conversations: [{ id: "A", title: "Remote A", workspaceRoot: "C:/A", updatedAt: "today", environment: "remote" }] });
   render(<ChatActionsButton />); open();

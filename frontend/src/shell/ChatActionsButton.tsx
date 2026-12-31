@@ -5,6 +5,7 @@ import { conversationMenuIcons } from "./ConversationMenuIcons";
 import { MenuControlSourceIcon } from "../lib/menu-control-source-icons";
 import { Tip } from "../components/Tooltip";
 import { ContextMenu } from "../components/ContextMenu";
+import "./SidebarSectionMenu.css";
 import { useAppStore } from "../stores";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
@@ -118,16 +119,24 @@ export function ChatActionsButton({ title, projectName, projectIcon }: { title?:
     return () => { current = false; };
   }, [menu, canLoadAutomations]);
   const inventory = automationInventory?.ownerId === owner?.id ? automationInventory : null;
-  const existingAutomation = inventory?.tasks.find(task => task.conversation_id === owner?.id);
-  const showAutomation = canLoadAutomations && (existingAutomation
-    || automationEligibility === "eligible"
-    || automationEligibility === "turn_in_progress"
-    || automationEligibility === "resuming");
+  // 49173, 509236.6d399853fc.js Z14h@10336581 → LJc3.B@4851340.
+  // Title menus expose only the current thread's active or paused heartbeat.
+  const existingAutomation = inventory?.tasks.find(task => task.kind === "heartbeat" && task.conversation_id === owner?.id);
+  const canAddAutomation = title === undefined && (automationEligibility === "eligible"
+    || automationEligibility === "turn_in_progress" || automationEligibility === "resuming");
+  const showAutomation = canLoadAutomations && (existingAutomation || canAddAutomation);
+  const automationLoading = inventory?.state !== "ready" || (!existingAutomation && automationEligibility === "resuming");
   const workspaceItems = useWorkspaceOpenMenu(owner && (!owner.environment || owner.environment === "local") ? owner.workspaceRoot : undefined, Boolean(menu));
   const windowItems = [
     ...(owner && canOpenThreadWindow(owner) ? [{ id: "new-window", label: tr("在新窗口中打开"), icon: sourceIcon("new-window"), shortcut: formatShortcutForDisplay(shortcutBindings.openThreadInNewWindow), onClick: () => void openThreadWindow(owner.id) }] : []),
     ...workspaceItems,
   ];
+  // 49173, 663000@21543 → HklR.t → G6yb. The normal chat title
+  // requests compact width. The overflow menu keeps its available width.
+  const menuStyle = {
+    maxWidth: title === undefined ? "calc(100vw - 16px)" : "min(282px, calc(100vw - 16px))",
+    maxHeight: "calc(100dvh - 16px)",
+  };
   const trigger = (
     <button
       type="button"
@@ -168,7 +177,8 @@ export function ChatActionsButton({ title, projectName, projectIcon }: { title?:
   return <>
     {trigger}
     {menu && owner && owner.id === conversationId && !pendingOwner && <ContextMenu id={menuId} focusFirst={menu.focusFirst} className="mc-chat-actions-menu" ariaLabel={title === undefined ? tr("聊天操作") : title} position={menu.position} anchor={menu.anchor} returnFocusTo={menu.anchor}
-      align={title === undefined ? "end" : "start"} onClose={closeMenu} items={[
+      align={title === undefined ? "end" : "start"} compactDropdown={menu.focusFirst ? "keyboard" : "pointer"}
+      menuFlyouts style={menuStyle} onClose={closeMenu} items={[
       ...(!owner.archived ? [{ id: "rename", label: tr("重命名"), icon: sourceIcon("rename"), shortcut: formatShortcutForDisplay(shortcutBindings.renameThread), onClick: () => void runThreadAction("renameThread", owner) },
         ...(owner.conversationType !== "side_chat"
           ? [{ id: "pin", label: formatMessage({ id: owner.pinned ? "sidebarElectron.unpinThreadShort" : "sidebarElectron.pinThreadShort" }), icon: sourceIcon(owner.pinned ? "unpin" : "pin"), shortcut: formatShortcutForDisplay(shortcutBindings.toggleThreadPin), onClick: () => void runThreadAction("toggleThreadPin", owner) }] : []),
@@ -181,12 +191,12 @@ export function ChatActionsButton({ title, projectName, projectIcon }: { title?:
         ] }] : []),
         ...(showAutomation ? [{ id: "scheduled-task", label: inventory?.state === "error"
           ? formatMessage({ id: "threadHeader.scheduledTaskUnavailable", defaultMessage: "Scheduled task unavailable" })
-          : (inventory?.state !== "ready" || automationEligibility === "resuming")
+          : automationLoading
             ? formatMessage({ id: "threadHeader.loadingScheduledTask", defaultMessage: "Loading scheduled task…" })
             : existingAutomation
               ? formatMessage({ id: "sidebarElectron.editAutomation", defaultMessage: "Edit scheduled task" })
               : formatMessage({ id: "sidebarElectron.addAutomation", defaultMessage: "Add scheduled task…" }),
-          icon: sourceIcon("scheduled-task"), disabled: inventory?.state !== "ready" || automationEligibility === "resuming" || (!existingAutomation && automationEligibility !== "eligible"),
+          icon: sourceIcon("scheduled-task"), disabled: automationLoading || (!existingAutomation && automationEligibility !== "eligible"),
           tooltip: inventory?.error, onClick: () => openThreadAutomationEditor(owner, existingAutomation) }] : []),
       ] : []),
       ...(!owner.archived ? [{ id: "sep-copy", label: "", separator: true }] : []),

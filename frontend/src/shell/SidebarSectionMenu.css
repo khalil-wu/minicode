@@ -9,18 +9,35 @@
   --border-subtle: var(--codex-border-default);
 }
 
-/* 49173, nEiT.c → AAPN.$ → pVJk.W.Content (compact).
-   7132d46ae795.css MenuList-QwKA59 / MenuItem-G_HBT8 use the round
-   a22ebfba2edf.css theme tokens even when Chromium supports superellipse. */
-.context-menu-surface.mc-sidebar-project-menu[role="menu"] {
+/* 49173: nEiT → AAPN → pVJk.W.Content (7132d46ae795.css MenuList / MenuItem)
+   and G6yb → p2IL (182679.3d3ec8027c.js@1153635,1181772) use rounded-2xl
+   and rounded-xl even when Chromium supports superellipse. */
+.context-menu-surface:is(.mc-sidebar-project-menu, .mc-sidebar-more-menu, .mc-chat-actions-menu)[role="menu"] {
   border-radius: var(--radius-2xl);
   corner-shape: var(--codex-corner-shape);
+
+  & .mc-menu-item { border-radius: var(--radius-xl); corner-shape: inherit; }
+}
+
+/* HklR.t @1107715 uses menu (220px) for the trigger. G6yb.FlyoutSubmenuItem
+   @1175189 is a separate 180px surface on either side of the parent. */
+.context-menu-surface.mc-chat-actions-menu:is([data-side="left"], [data-side="right"]) {
+  min-width: min(180px, calc(100vw - 16px));
+}
+
+/* 946952.edf0b1fbea.js@1471190: the customization footer spans both
+   6px gutters and sets --app-menu-separator-inset to zero. */
+.context-menu-surface.mc-sidebar-more-menu > [role="separator"] {
+  --border-subtle: var(--codex-border-default);
+  margin-inline: -6px !important; /* Override ContextMenu's inline dropdown inset. */
+}
+
+.context-menu-surface.mc-sidebar-project-menu[role="menu"] {
   font-size: var(--text-chrome);
   line-height: 1.4285714286;
   -webkit-font-smoothing: antialiased;
   --surface-hover: var(--codex-background-secondary-ghost-hover);
 
-  & .mc-menu-item { border-radius: var(--radius-xl); corner-shape: inherit; }
   & [data-sidebar-source-icon="dropdown-chevron"] { color: var(--text-muted); }
   & .mc-menu-leading-icon { opacity: 1; }
   & .mc-menu-shortcut {

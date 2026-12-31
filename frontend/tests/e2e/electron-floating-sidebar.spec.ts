@@ -380,6 +380,33 @@ test("sidebar thread menus retain native grouping, shortcuts and section placeme
       const png = await owner.evaluate(async win => (await win.capturePage()).toPNG().toString("base64"));
       await writeFile(info.outputPath(name + ".png"), Buffer.from(png, "base64"));
     };
+    const title = page.locator('button.mc-header-thread-title[aria-haspopup="menu"]');
+    await title.click();
+    const titleMenu = page.locator(".mc-chat-actions-menu[id]");
+    const copy = titleMenu.getByRole("menuitem", { name: "复制", exact: true });
+    await expect(copy).toBeVisible();
+    await copy.hover();
+    const flyout = page.getByRole("menu", { name: "复制", exact: true });
+    await expect(flyout.getByRole("menuitem", { name: "复制深度链接" })).toBeVisible();
+    await capture("thread-title-copy");
+    for (const dropdown of [titleMenu, flyout]) {
+      await expect(dropdown).toHaveCSS("min-width", dropdown === titleMenu ? "220px" : "180px");
+      await expect(dropdown).toHaveCSS("padding", "6px");
+      await expect(dropdown).toHaveCSS("border-radius", "16px");
+      await expect(dropdown).toHaveCSS("corner-shape", "round");
+      const first = dropdown.getByRole("menuitem").first();
+      await expect(first).toHaveCSS("border-radius", "12px");
+      await expect(first).toHaveCSS("corner-shape", "round");
+    }
+    const parentBounds = (await titleMenu.boundingBox())!;
+    const childBounds = (await flyout.boundingBox())!;
+    expect(parentBounds.width).toBeLessThanOrEqual(282);
+    expect(childBounds.x - parentBounds.x - parentBounds.width).toBeCloseTo(5, 0);
+    expect(childBounds.y + 6).toBeCloseTo((await copy.boundingBox())!.y, 0);
+    await page.keyboard.press("Escape");
+    await expect(flyout).toBeHidden();
+    await expect(titleMenu).toBeHidden();
+    await expect(title).toBeFocused();
     await thread.hover();
     await capture("thread-hover");
     await thread.click({ button: "right" });
@@ -687,6 +714,7 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
         newChat: box(".mc-sidebar-nav [data-source-icon='sidebar-new-chat']"),
         more: box(".mc-sidebar-more button"), menu: box(".mc-sidebar-more-menu"),
         scheduled: box(".mc-sidebar-more-menu [role='menuitem']"),
+        separator: box(".mc-sidebar-more-menu [role='separator']"),
         search: box(".mc-sidebar-heading-actions button[aria-label='搜索']"),
         toggle: box(".mc-floating-sidebar-titlebar .mc-header-icon-button"),
       };
@@ -736,6 +764,18 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     const more = navigation.getByRole("button", { name: "更多", exact: true });
     const menu = page.getByRole("menu", { name: "更多" });
     const scheduled = menu.getByRole("menuitem", { name: "定时任务" });
+    const checkMore = async (preview: Awaited<ReturnType<typeof measure>>) => {
+      expect(preview.menu!.width).toBeCloseTo(172, 0);
+      expect(preview.menu!.x - preview.more!.x - preview.more!.width).toBeCloseTo(5, 0);
+      expect(preview.separator!.x).toBeCloseTo(preview.menu!.x, 1);
+      expect(preview.separator!.width).toBeCloseTo(preview.menu!.width, 1);
+      await expect(menu).toHaveCSS("border-radius", "16px");
+      await expect(menu).toHaveCSS("corner-shape", "round");
+      for (const item of [scheduled, menu.getByRole("menuitem", { name: "自定义边栏" })]) {
+        await expect(item).toHaveCSS("border-radius", "12px");
+        await expect(item).toHaveCSS("corner-shape", "round");
+      }
+    };
     await more.hover();
     await expect(scheduled).toBeVisible();
     await expect(input).toBeFocused();
@@ -743,8 +783,7 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     await expect(menu).toHaveCSS("opacity", "1");
     await capture("left-more");
     const preview = await measure();
-    expect(preview.menu!.width).toBeCloseTo(172, 0);
-    expect(preview.menu!.x - preview.more!.x - preview.more!.width).toBeCloseTo(5, 0);
+    await checkMore(preview);
     expect(preview.scheduled!.y + preview.scheduled!.height / 2).toBeCloseTo(preview.more!.y + preview.more!.height / 2, 0);
     await scheduled.hover();
     await expect(panel).toBeVisible();
@@ -803,8 +842,7 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     await expect(menu).toHaveCSS("opacity", "1");
     await capture("left-more-dark");
     const darkPreview = await measure();
-    expect(darkPreview.menu!.width).toBeCloseTo(172, 0);
-    expect(darkPreview.menu!.x - darkPreview.more!.x - darkPreview.more!.width).toBeCloseTo(5, 0);
+    await checkMore(darkPreview);
     await scheduled.click({ button: "right" });
     const readMenu = await nativeMenu.waitForMenu();
     expect(readMenu.items).toMatchObject([{ label: "全部标记为已读", enabled: true }]);
