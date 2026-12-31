@@ -213,7 +213,7 @@ it("retains the actual token budget without offering resume for a budget-limited
   expect(screen.queryByText("20s")).toBeNull();
 });
 
-it("removes the completed goal rail while preserving the actual goal and its unsaved editor", async () => {
+it("shows the Goal achieved label for completed goals while preserving the actual goal and its unsaved editor", async () => {
   const goal = { text: "Saved objective", status: "active" };
   useAppStore.setState({ activeGoal: goal });
   prepareGoalEditor(owner, goal);
@@ -221,8 +221,10 @@ it("removes the completed goal rail while preserving the actual goal and its uns
   const { container } = render(<GoalBar />);
   expect(screen.getByRole("button", { name: "编辑目标" })).toBeTruthy();
   act(() => useAppStore.setState({ activeGoal: { ...goal, status: "complete" } }));
-  await waitFor(() => expect(container.querySelector("[data-composer-rail]")).toBeNull());
-  expect(screen.queryByRole("button", { name: "编辑目标" })).toBeNull();
+  await waitFor(() => expect(screen.getByText(tr("目标已达成"))).toBeTruthy());
+  expect(container.querySelector("[data-composer-rail]")).not.toBeNull();
+  expect(screen.getByRole("button", { name: "编辑目标" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: tr("继续目标") })).toBeNull();
   expect(useAppStore.getState()).toMatchObject({ activeGoal: { ...goal, status: "complete" }, draft: "Keep the original draft" });
   expect(readGoalEditor(owner)).toMatchObject({ draft: "My unsaved goal edit", savedObjective: goal.text });
   expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();

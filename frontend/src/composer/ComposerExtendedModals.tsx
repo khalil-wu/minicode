@@ -95,7 +95,7 @@ export function ComposerSlashInlineCard({
   kind: ComposerSlashCardKind;
   onClose: () => void;
 }) {
-  const { locale } = useI18n();
+  const { locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const conversationId = useAppStore((s) => s.conversationId);
   const activeConversation = useAppStore((s) =>
@@ -275,10 +275,10 @@ export function ComposerSlashInlineCard({
       data-testid={`composer-slash-card-${kind}`}
       aria-label={
         kind === "memories"
-          ? (isEn ? "Session memories settings" : "会话记忆设置")
+          ? formatMessage({ id: "composer.memoriesSlashCommand.dialogTitle", defaultMessage: "Chat memories" })
           : kind === "status"
-            ? (isEn ? "Session runtime status" : "会话运行状态")
-            : (isEn ? "MCP servers status" : "MCP 服务器状态")
+            ? formatMessage({ id: "composer.statusSlashCommand.title", defaultMessage: "Status" })
+            : formatMessage({ id: "composer.mcpSlashCommand.title", defaultMessage: "MCP" })
       }
       style={inlineCardStyle}
     >
@@ -289,21 +289,30 @@ export function ComposerSlashInlineCard({
           {kind === "mcp" && <Paperclip size={14} aria-hidden="true" />}
           <span>
             {kind === "memories"
-              ? (isEn ? "Memories (/memories)" : "会话记忆 (/memories)")
+              ? formatMessage({ id: "composer.memoriesSlashCommand.dialogTitle", defaultMessage: "Chat memories" })
               : kind === "status"
-                ? (isEn ? "Session Status (/status)" : "会话状态 (/status)")
-                : (isEn ? "MCP Servers (/mcp)" : "MCP 服务器 (/mcp)")}
+                ? formatMessage({ id: "composer.statusSlashCommand.title", defaultMessage: "Status" })
+                : formatMessage({ id: "composer.mcpSlashCommand.title", defaultMessage: "MCP" })}
           </span>
         </span>
         <button
           type="button"
           onClick={onClose}
-          aria-label={isEn ? "Close panel" : "关闭面板"}
+          aria-label={formatMessage({ id: "composer.worktreePrompt.education.close", defaultMessage: "Close" })}
           className="mc-icon-btn"
           style={{ width: 22, height: 22 }}
         >
           <X size={13} aria-hidden="true" />
         </button>
+      </div>
+      <div data-testid="composer-slash-card-subtitle" style={{ padding: "6px 10px 0", fontSize: 11, color: "var(--text-muted)" }}>
+        {kind === "memories"
+          ? (threadStarted
+            ? formatMessage({ id: "composer.memoriesSlashCommand.existingThreadDialogSubtitle", defaultMessage: "These switches apply to the current chat" })
+            : formatMessage({ id: "composer.memoriesSlashCommand.newThreadDialogSubtitle", defaultMessage: "These switches apply to the chat started from this composer" }))
+          : kind === "status"
+            ? formatMessage({ id: "composer.statusSlashCommand.description", defaultMessage: "Show chat ID, context usage, and rate limits" })
+            : formatMessage({ id: "composer.mcpSlashCommand.description", defaultMessage: "Show MCP server status" })}
       </div>
 
       {kind === "memories" && (
@@ -317,31 +326,18 @@ export function ComposerSlashInlineCard({
               opacity: threadStarted ? 0.65 : 1,
               cursor: threadStarted ? "not-allowed" : "pointer",
             }}
-            title={
-              threadStarted
-                ? (isEn
-                  ? "Use memories is locked after a conversation has started."
-                  : "对话已开始，无法在当前会话中更改是否使用记忆；请新建对话后再调整。")
-                : undefined
-            }
+            title={threadStarted
+              ? formatMessage({ id: "composer.memoriesSlashCommand.useMemoriesStartedDescription", defaultMessage: "Cannot be changed after conversation has started" })
+              : undefined}
           >
             <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
               <span style={{ fontWeight: 500, color: "var(--text-primary)" }}>
-                {isEn ? "Use memories" : "使用记忆"}
-                {threadStarted && (
-                  <span style={{ marginLeft: 6, fontSize: 11, color: "var(--text-muted)" }}>
-                    ({isEn ? "Locked after start" : "开始后锁定"})
-                  </span>
-                )}
+                {formatMessage({ id: "composer.memoriesSlashCommand.useMemoriesLabel", defaultMessage: "Use memories" })}
               </span>
               <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
                 {threadStarted
-                  ? (isEn
-                    ? "Start a new chat to change whether prior memories are injected."
-                    : "当前会话已开始，如需切换是否注入历史记忆请新建对话。")
-                  : (isEn
-                    ? "Include saved preferences and project memories in this conversation."
-                    : "在本次对话上下文中自动注入已保存的偏好与项目记忆。")}
+                  ? formatMessage({ id: "composer.memoriesSlashCommand.useMemoriesStartedDescription", defaultMessage: "Cannot be changed after conversation has started" })
+                  : formatMessage({ id: "composer.memoriesSlashCommand.useMemoriesDescription", defaultMessage: "Let ChatGPT bring existing memories into this chat's context" })}
               </span>
             </span>
             <input
@@ -349,7 +345,7 @@ export function ComposerSlashInlineCard({
               checked={effectiveUseMemories}
               disabled={threadStarted}
               onChange={(e) => updateMemory({ useMemories: e.target.checked })}
-              aria-label={isEn ? "Use memories" : "使用记忆"}
+              aria-label={formatMessage({ id: "composer.memoriesSlashCommand.useMemoriesLabel", defaultMessage: "Use memories" })}
             />
           </label>
           <label
@@ -364,12 +360,10 @@ export function ComposerSlashInlineCard({
           >
             <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
               <span style={{ fontWeight: 500, color: "var(--text-primary)" }}>
-                {isEn ? "Generate memories" : "生成记忆"}
+                {formatMessage({ id: "composer.memoriesSlashCommand.generateMemoriesLabel", defaultMessage: "Generate memories" })}
               </span>
               <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                {isEn
-                  ? "Allow MiniCode to summarize durable facts from this session."
-                  : "允许 MiniCode 从当前会话提炼长期有效的项目与偏好记忆。"}
+                {formatMessage({ id: "composer.memoriesSlashCommand.generateMemoriesDescription", defaultMessage: "Allow ChatGPT to use this chat when creating new memories later" })}
               </span>
             </span>
             <input
@@ -378,18 +372,18 @@ export function ComposerSlashInlineCard({
               disabled={memorySaving}
               aria-busy={memorySaving || undefined}
               onChange={(e) => updateMemory({ generateMemories: e.target.checked })}
-              aria-label={isEn ? "Generate memories" : "生成记忆"}
+              aria-label={formatMessage({ id: "composer.memoriesSlashCommand.generateMemoriesLabel", defaultMessage: "Generate memories" })}
             />
           </label>
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
             <button
               type="button"
-              className="mc-btn-secondary"
-              style={miniActionBtnStyle}
-              onClick={() => { onClose(); openSettings("personalization"); }}
+              className="mc-btn-primary"
+              data-testid="composer-slash-card-done"
+              style={{ ...miniActionBtnStyle, background: "var(--accent-primary)", color: "#ffffff", borderColor: "transparent" }}
+              onClick={onClose}
             >
-              <Settings size={12} aria-hidden="true" />
-              <span>{isEn ? "Manage memories" : "管理记忆设置"}</span>
+              {formatMessage({ id: "composer.memoriesSlashCommand.done", defaultMessage: "Done" })}
             </button>
           </div>
         </div>
@@ -398,7 +392,7 @@ export function ComposerSlashInlineCard({
       {kind === "status" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 7, padding: "8px 10px", fontSize: 12 }}>
           <div style={statusRowStyle}>
-            <span style={{ color: "var(--text-muted)" }}>{isEn ? "Thread ID" : "会话 ID"}</span>
+            <span style={{ color: "var(--text-muted)" }}>{formatMessage({ id: "composer.statusPlain.threadLabel", defaultMessage: "Thread:" })}</span>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: "var(--font-mono)", fontSize: 11 }}>
               <span>{conversationId || (isEn ? "(new draft)" : "（新草稿）")}</span>
               {conversationId && (
@@ -417,26 +411,30 @@ export function ComposerSlashInlineCard({
           </div>
           {sessionId && (
             <div style={statusRowStyle}>
-              <span style={{ color: "var(--text-muted)" }}>{isEn ? "Session ID" : "连接 Session ID"}</span>
+              <span style={{ color: "var(--text-muted)" }}>{formatMessage({ id: "composer.statusPlain.sessionLabel", defaultMessage: "Session:" })}</span>
               <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>{sessionId}</span>
             </div>
           )}
           <div style={statusRowStyle}>
-            <span style={{ color: "var(--text-muted)" }}>{isEn ? "Model & Tier" : "模型与速度档位"}</span>
+            <span style={{ color: "var(--text-muted)" }}>{formatMessage({ id: "composer.modelSlashCommand.title", defaultMessage: "Model" })}</span>
             <span>
               {currentModel || (isEn ? "Official account default" : "官方账号默认")}
               {effortLevel ? ` · ${effortLevel}` : ""}
               {serviceTier ? ` · ${serviceTier}` : ""}
             </span>
           </div>
+          <div style={statusRowStyle}>
+            <span style={{ color: "var(--text-muted)" }}>
+              {formatMessage({ id: "composer.statusPlain.modelRateLimitSectionLabel", defaultMessage: "{modelName} limits:" }, { modelName: currentModel || (isEn ? "Model" : "模型") })}
+            </span>
+            <span>{formatMessage({ id: "composer.statusPlain.rateLimitUnavailable", defaultMessage: "Unavailable" })}</span>
+          </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <div style={statusRowStyle}>
-              <span style={{ color: "var(--text-muted)" }}>{isEn ? "Context Window" : "上下文令牌"}</span>
+              <span style={{ color: "var(--text-muted)" }}>{formatMessage({ id: "composer.statusPlain.contextLabel", defaultMessage: "Context:" })}</span>
               <span>
                 {limitTokens > 0
-                  ? (isEn
-                    ? `${usedTokens.toLocaleString()} / ${limitTokens.toLocaleString()} (${remainingTokens.toLocaleString()} left · ${usagePercent}%)`
-                    : `已用 ${usedTokens.toLocaleString()} / ${limitTokens.toLocaleString()}（剩余 ${remainingTokens.toLocaleString()} · ${usagePercent}%）`)
+                  ? `${usedTokens.toLocaleString()} / ${limitTokens.toLocaleString()} · ${formatMessage({ id: "composer.statusPlain.contextValueRemaining", defaultMessage: "{remaining}% remaining" }, { remaining: Math.max(0, 100 - usagePercent) })}`
                   : (isEn ? "No token usage reported yet" : "尚无上下文令牌统计")}
               </span>
             </div>
@@ -459,7 +457,7 @@ export function ComposerSlashInlineCard({
         <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px", fontSize: 12 }}>
           {mcpServers.length === 0 ? (
             <div style={{ color: "var(--text-muted)", padding: "4px 0" }}>
-              {isEn ? "No MCP servers configured in this workspace." : "当前工作区尚未配置任何 MCP 服务器。"}
+              {formatMessage({ id: "composer.mcpStatus.emptyValue", defaultMessage: "No MCP servers configured" })}
             </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 170, overflowY: "auto" }}>
@@ -472,10 +470,17 @@ export function ComposerSlashInlineCard({
                 const statusLabel = server.status === "connected"
                   ? (isEn ? "Connected" : "已连接")
                   : server.status === "starting" || server.status === "reconnecting"
-                    ? (isEn ? "Connecting" : "连接中")
+                    ? formatMessage({ id: "composer.mcpStatus.loading", defaultMessage: "Loading MCP status…" })
                     : server.status === "error"
-                      ? (isEn ? "Error" : "异常")
-                      : (isEn ? "Offline" : "未连接");
+                      ? formatMessage({ id: "composer.mcpStatus.errorValue", defaultMessage: "Couldn’t load MCP status" })
+                      : formatMessage({ id: "composer.mcpStatus.disabled", defaultMessage: "Disabled" });
+                const authLabel = server.authStatus === "not_logged_in"
+                  ? formatMessage({ id: "composer.mcpStatus.authLoggedOut", defaultMessage: "Not authenticated" })
+                  : server.authStatus === "oauth"
+                    ? formatMessage({ id: "composer.mcpStatus.authOauth", defaultMessage: "Authenticated (OAuth)" })
+                    : server.authStatus === "unsupported"
+                      ? formatMessage({ id: "composer.mcpStatus.authUnsupportedNoAuth", defaultMessage: "Authentication not supported" })
+                      : "";
                 return (
                   <div
                     key={server.name}
@@ -498,6 +503,7 @@ export function ComposerSlashInlineCard({
                           {isEn ? `${server.tools} tools` : `${server.tools} 个工具`}
                         </span>
                       )}
+                      {authLabel && <span style={{ color: "var(--text-muted)" }}>{authLabel}</span>}
                       <span style={{ color: statusColor, fontWeight: 500 }}>{statusLabel}</span>
                     </span>
                   </div>
@@ -743,68 +749,54 @@ export function ManagedWorktreeGuideModal({
   onClose: () => void;
   onCreateWorktree: () => void;
 }) {
-  const { locale } = useI18n();
-  const isEn = locale === "en-US";
+  const { formatMessage, formatRichMessage } = useI18n();
   const dialogRef = useFocusTrap(true);
   useWorkbenchFocusGuard(true);
   useEscapeKey(onClose, true, dialogRef);
-
-  const steps = isEn
-    ? [
-        { title: "Isolated parallel workspaces", desc: "Each managed worktree gets its own Git branch and directory so parallel chats never collide with uncommitted edits on main." },
-        { title: "Carry or start clean", desc: "Start from any local or remote branch, optionally carrying current uncommitted changes into the isolated worktree." },
-        { title: "Automatic cleanup & restore", desc: "Finished worktrees can be merged, pruned automatically, or restored from snapshots if needed." },
-      ]
-    : [
-        { title: "隔离并行工作空间", desc: "每个托管 Worktree 拥有独立 Git 分支与目录，多个任务并行开发时互不干扰主分支未提交修改。" },
-        { title: "灵活指定起始分支与变更", desc: "可从任意本地或远程分支启动，并可按需携带当前未提交的本地更改。" },
-        { title: "自动清理与快照恢复", desc: "任务完成后可一键合并或自动清理旧 Worktree；误清理的工作树可随时从快照恢复。" },
-      ];
-
+  const title = formatMessage({ id: "composer.worktreePrompt.education.title", defaultMessage: "Worktrees that just work" });
+  const closeLabel = formatMessage({ id: "composer.worktreePrompt.education.close", defaultMessage: "Close" });
+  const benefits = [
+    { key: "background", id: "composer.worktreePrompt.education.benefit.background", defaultMessage: "<strong>Get started right away.</strong> Codex keeps working while your worktrees are created." },
+    { key: "cleanup", id: "composer.worktreePrompt.education.benefit.cleanup", defaultMessage: "<strong>Cleanup is automatic.</strong> Codex takes care of it when you archive the chat." },
+    { key: "multiple", id: "composer.worktreePrompt.education.benefit.multiple", defaultMessage: "<strong>Use as many as you need.</strong> Codex adds them to your chat summary." },
+  ];
+  const previewItems = [
+    { id: "composer.worktreePrompt.education.preview.tests", defaultMessage: "Add tests" },
+    { id: "composer.worktreePrompt.education.preview.navigation", defaultMessage: "Update navigation" },
+    { id: "composer.worktreePrompt.education.preview.edgeCases", defaultMessage: "Fix edge cases" },
+  ];
   return (
-    <div ref={dialogRef} tabIndex={-1} style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={isEn ? "Managed Worktrees" : "了解托管 Worktree"} data-testid="managed-worktree-guide-modal">
+    <div ref={dialogRef} tabIndex={-1} style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={title} data-testid="managed-worktree-guide-modal">
       <div style={{ ...modalCardStyle, width: "min(480px, calc(100vw - 32px))" }}>
         <div style={modalHeaderStyle}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
             <GitBranch size={15} aria-hidden="true" />
-            <span>{isEn ? "Managed Worktrees" : "托管 Worktree 工作流"}</span>
+            <span>{title}</span>
           </span>
-          <button type="button" className="mc-icon-btn" onClick={onClose} aria-label={isEn ? "Close" : "关闭"}>
+          <button type="button" className="mc-icon-btn" onClick={onClose} aria-label={closeLabel}>
             <X size={14} />
           </button>
         </div>
         <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10 }}>
-          {steps.map((step, index) => (
-            <div key={step.title} style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
-              <span
-                style={{
-                  width: 20,
-                  height: 20,
-                  borderRadius: "50%",
-                  background: "var(--surface-active)",
-                  color: "var(--text-primary)",
-                  fontSize: 11,
-                  fontWeight: 600,
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  flexShrink: 0,
-                  marginTop: 1,
-                }}
-              >
-                {index + 1}
-              </span>
-              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                <strong style={{ fontSize: 13 }}>{step.title}</strong>
-                <span style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.45 }}>{step.desc}</span>
-              </div>
+          {benefits.map((benefit) => (
+            <div key={benefit.key} style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+              {formatRichMessage({ id: benefit.id, defaultMessage: benefit.defaultMessage }, {
+                strong: (chunks) => <strong style={{ color: "var(--text-primary)" }}>{chunks}</strong>,
+              })}
             </div>
           ))}
+          <div data-testid="worktree-education-preview" style={{ borderRadius: "var(--radius-md, 8px)", border: "1px solid var(--border-subtle)", background: "var(--surface-page)", padding: "8px 10px", display: "flex", flexDirection: "column", gap: 4 }}>
+            {previewItems.map((item) => (
+              <div key={item.id} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                <GitBranch size={12} aria-hidden="true" style={{ color: "var(--text-muted)" }} />
+                <span>{formatMessage({ id: item.id, defaultMessage: item.defaultMessage })}</span>
+              </div>
+            ))}
+          </div>
         </div>
         <div style={modalFooterStyle}>
-          <button type="button" style={miniActionBtnStyle} onClick={() => { onClose(); openSettings("worktrees"); }}>
-            <Settings size={12} aria-hidden="true" />
-            <span>{isEn ? "Worktree settings" : "Worktree 设置"}</span>
+          <button type="button" style={miniActionBtnStyle} onClick={onClose}>
+            {closeLabel}
           </button>
           <button
             type="button"
@@ -812,7 +804,7 @@ export function ManagedWorktreeGuideModal({
             onClick={() => { onClose(); onCreateWorktree(); }}
           >
             <GitBranch size={12} aria-hidden="true" />
-            <span>{isEn ? "Switch to Worktree" : "切换至隔离 Worktree"}</span>
+            <span>{formatMessage({ id: "composer.worktreePrompt.education.try", defaultMessage: "Try it now" })}</span>
           </button>
         </div>
       </div>
@@ -833,21 +825,23 @@ export function RemoteHostErrorModal({
   onClose: () => void;
   onReconnect: () => void;
 }) {
-  const { locale } = useI18n();
+  const { locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const dialogRef = useFocusTrap(true);
   useWorkbenchFocusGuard(true);
   useEscapeKey(onClose, true, dialogRef);
 
+  const title = formatMessage({ id: "composer.remoteConnectionBanner.errorDetails", defaultMessage: "Connection error details" });
+  const reconnectLabel = formatMessage({ id: "composer.remoteConnectionBanner.reconnect", defaultMessage: "Reconnect" });
   return (
-    <div ref={dialogRef} tabIndex={-1} style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={isEn ? "Remote connection error details" : "远程连接错误详情"} data-testid="remote-host-error-modal">
+    <div ref={dialogRef} tabIndex={-1} style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={title} data-testid="remote-host-error-modal">
       <div style={{ ...modalCardStyle, width: "min(500px, calc(100vw - 32px))" }}>
         <div style={modalHeaderStyle}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
             <AlertTriangle size={15} aria-hidden="true" />
-            <span>{isEn ? `Connection Error · ${hostLabel}` : `连接错误详情 · ${hostLabel}`}</span>
+            <span>{title} · {hostLabel}</span>
           </span>
-          <button type="button" className="mc-icon-btn" onClick={onClose} aria-label={isEn ? "Close" : "关闭"}>
+          <button type="button" className="mc-icon-btn" onClick={onClose} aria-label={formatMessage({ id: "composer.worktreePrompt.education.close", defaultMessage: "Close" })}>
             <X size={14} />
           </button>
         </div>
@@ -888,7 +882,7 @@ export function RemoteHostErrorModal({
             onClick={() => { onClose(); onReconnect(); }}
           >
             <RefreshCw size={12} aria-hidden="true" />
-            <span>{isEn ? "Reconnect now" : "立即重连"}</span>
+            <span>{reconnectLabel}</span>
           </button>
         </div>
       </div>
@@ -1289,12 +1283,16 @@ export type ComposerToolSuggestionCard = {
 };
 
 export type ComposerRemoteReconnectNotice = {
-  status: "reconnecting" | "error";
+  status: "connecting" | "reconnecting" | "error";
   retryInSec?: number;
   errorDetail?: string;
   localHistoryMissing?: boolean;
   connectionId?: string;
+  connectionName?: string;
+  kind?: "ssh" | "wsl";
 };
+
+export type ComposerLegacyWslBannerState = "checking" | "createProject" | "openConnections";
 
 export type ComposerWindowsSandboxNotice = {
   status: "initializing" | "error" | "unavailable";
@@ -1329,7 +1327,7 @@ export function ComposerStatusBanners({
   windowsSandboxNotice,
   onRetryWindowsSandbox,
   onDismissWindowsSandbox,
-  showLegacyWslBanner,
+  legacyWslState,
   onDismissWslBanner,
   browserAccessPrompt,
   onResolveBrowserAccess,
@@ -1360,7 +1358,7 @@ export function ComposerStatusBanners({
   windowsSandboxNotice: ComposerWindowsSandboxNotice | null;
   onRetryWindowsSandbox: () => void;
   onDismissWindowsSandbox: () => void;
-  showLegacyWslBanner: boolean;
+  legacyWslState: ComposerLegacyWslBannerState | null;
   onDismissWslBanner: () => void;
   browserAccessPrompt: ComposerBrowserAccessPrompt | null;
   onResolveBrowserAccess: (decision: "allow_site" | "deny" | "allow_any") => void;
@@ -1563,55 +1561,74 @@ export function ComposerStatusBanners({
 
       {showWorktreeSuggestion && (
         <div data-testid="composer-worktree-suggestion-banner" role="status" style={bannerBox}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <GitBranch size={13} aria-hidden="true" />
-            <span>
-              {isEn
-                ? `Uncommitted changes on ${worktreeBranch}. Use an isolated worktree to keep main clean.`
-                : `当前在 ${worktreeBranch} 分支上有未提交更改，建议使用隔离 Worktree 以避免污染主分支。`}
+          <span style={{ display: "inline-flex", alignItems: "flex-start", gap: 6, minWidth: 0 }}>
+            <GitBranch size={13} aria-hidden="true" style={{ marginTop: 2 }} />
+            <span style={{ display: "inline-flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
+              <span style={{ fontWeight: 600 }}>
+                {formatMessage({ id: "composer.worktreeOnboardingBanner.title", defaultMessage: "Start another chat without disturbing your work" })}
+              </span>
+              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                {formatMessage({ id: "composer.worktreeOnboardingBanner.description", defaultMessage: "A Git worktree gives your chat its own workspace" })}
+              </span>
             </span>
           </span>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("composer:switch-execution-target", { detail: { target: "worktree" } }))} style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11 }}>
-              {isEn ? "Use Worktree" : "切换 Worktree"}
+            <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("composer:switch-execution-target", { detail: { target: "worktree" } }))} style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11, background: "var(--accent-primary)", color: "#ffffff", borderColor: "transparent" }}>
+              {formatMessage({ id: "composer.worktreeOnboardingBanner.newWorktree", defaultMessage: "New worktree" })}
             </button>
             <button type="button" onClick={onOpenWorktreeGuide} style={popoverLinkStyle}>
-              {isEn ? "Learn more" : "了解更多"}
+              {formatMessage({ id: "composer.worktreeOnboardingBanner.help", defaultMessage: "Learn more" })}
             </button>
-            <button type="button" aria-label={isEn ? "Dismiss worktree suggestion" : "关闭 Worktree 建议"} onClick={onDismissWorktreeSuggestion} className="mc-icon-btn" style={{ width: 20, height: 20 }}>
+            <button type="button" aria-label={formatMessage({ id: "composer.worktreeOnboardingBanner.dismissLabel", defaultMessage: "Dismiss worktree suggestion" })} onClick={onDismissWorktreeSuggestion} className="mc-icon-btn" style={{ width: 20, height: 20 }}>
               <X size={12} />
             </button>
           </span>
         </div>
       )}
 
-      {remoteReconnectNotice && (
-        <div
-          data-testid="composer-ssh-reconnect-banner"
-          role="alert"
-          style={{ ...bannerBox, borderColor: "color-mix(in oklch, var(--state-warning, #f59e0b) 40%, var(--border-subtle))" }}
-        >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <AlertTriangle size={13} aria-hidden="true" />
-            <span>
-              {isEn
-                ? `Remote host disconnected.${remoteCountdown > 0 ? ` Reconnecting in ${remoteCountdown}s…` : ""}${remoteReconnectNotice.localHistoryMissing ? " Remote history will resume once reconnected." : ""}`
-                : `远程主机连接已断开。${remoteCountdown > 0 ? ` 将在 ${remoteCountdown} 秒后重连…` : ""}${remoteReconnectNotice.localHistoryMissing ? " 远程历史记录未同步至本地，重连后自动恢复。" : ""}`}
+      {remoteReconnectNotice && (() => {
+        const connectionName = remoteReconnectNotice.connectionName || "";
+        const text = remoteReconnectNotice.status === "connecting"
+          ? formatMessage({ id: "composer.remoteConnectionBanner.connecting", defaultMessage: "Connecting to {connectionName}…" }, { connectionName })
+          : remoteReconnectNotice.status === "error"
+            ? formatMessage({ id: "composer.remoteConnectionBanner.failed", defaultMessage: "Couldn’t reconnect to {connectionName}" }, { connectionName })
+            : `${formatMessage({ id: "composer.remoteConnectionBanner.reconnecting", defaultMessage: "Connection to {connectionName} was lost. Reconnecting…" }, { connectionName })} ${
+              remoteCountdown > 0
+                ? formatMessage({ id: "composer.remoteConnectionBanner.retryCountdown", defaultMessage: "Retrying in {seconds, plural, one {# second} other {# seconds}}…" }, { seconds: remoteCountdown })
+                : formatMessage({ id: "composer.remoteConnectionBanner.retryDue", defaultMessage: "Retrying…" })
+            }`;
+        return (
+          <div
+            data-testid="composer-ssh-reconnect-banner"
+            role="alert"
+            style={{ ...bannerBox, borderColor: "color-mix(in oklch, var(--state-warning, #f59e0b) 40%, var(--border-subtle))" }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              {remoteReconnectNotice.status === "connecting"
+                ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+                : <AlertTriangle size={13} aria-hidden="true" />}
+              <span>{text}</span>
             </span>
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            {remoteReconnectNotice.errorDetail && (
-              <button type="button" onClick={onOpenRemoteErrorModal} style={popoverLinkStyle}>
-                {isEn ? "Error details" : "错误详情"}
-              </button>
-            )}
-            <button type="button" onClick={onReconnectRemote} style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11 }}>
-              <RefreshCw size={11} aria-hidden="true" />
-              <span>{isEn ? "Reconnect" : "立即重连"}</span>
-            </button>
-          </span>
-        </div>
-      )}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              {remoteReconnectNotice.errorDetail && (
+                <button type="button" onClick={onOpenRemoteErrorModal} style={popoverLinkStyle}>
+                  {formatMessage({ id: "composer.remoteConnectionBanner.errorDetails", defaultMessage: "Connection error details" })}
+                </button>
+              )}
+              {remoteReconnectNotice.status !== "connecting" && (
+                <button type="button" onClick={onReconnectRemote} style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11 }}>
+                  <RefreshCw size={11} aria-hidden="true" />
+                  <span>
+                    {remoteReconnectNotice.status === "error"
+                      ? formatMessage({ id: "composer.remoteConnectionBanner.reconnect", defaultMessage: "Reconnect" })
+                      : formatMessage({ id: "composer.remoteConnectionBanner.retryNow", defaultMessage: "Retry now" })}
+                  </span>
+                </button>
+              )}
+            </span>
+          </div>
+        );
+      })()}
 
       {windowsSandboxNotice && (
         <div data-testid="composer-windows-sandbox-banner" role="status" style={bannerBox}>
@@ -1638,26 +1655,36 @@ export function ComposerStatusBanners({
         </div>
       )}
 
-      {showLegacyWslBanner && (
-        <div data-testid="composer-wsl-migration-banner" role="status" style={bannerBox}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <Laptop size={13} aria-hidden="true" />
-            <span>
-              {isEn
-                ? `Legacy WSL UNC path detected (${workingDirectory}). Migrate to a remote WSL project for native tooling.`
-                : `检测到旧版 WSL 路径（${workingDirectory}），建议迁移至远程 WSL 项目以获得原生性能。`}
+      {legacyWslState && (() => {
+        const message = legacyWslState === "checking"
+          ? { id: "composer.legacyWslMigrationBanner.checking", defaultMessage: "Legacy WSL mode is active. Checking for a matching WSL project…" }
+          : legacyWslState === "createProject"
+            ? { id: "composer.legacyWslMigrationBanner.createProject", defaultMessage: "Legacy WSL mode is active. Create a matching WSL project to continue this chat in the new remote WSL flow" }
+            : { id: "composer.legacyWslMigrationBanner.openConnections", defaultMessage: "Legacy WSL mode is active. Connect WSL to move future work to the new remote WSL flow" };
+        const cta = legacyWslState === "createProject"
+          ? { id: "composer.legacyWslMigrationBanner.createProjectCta", defaultMessage: "Create WSL project" }
+          : { id: "composer.legacyWslMigrationBanner.openConnectionsCta", defaultMessage: "Open WSL connections" };
+        return (
+          <div data-testid="composer-wsl-migration-banner" role="status" style={bannerBox}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              {legacyWslState === "checking"
+                ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+                : <Laptop size={13} aria-hidden="true" />}
+              <span>{formatMessage(message)}</span>
             </span>
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-            <button type="button" onClick={() => openSettings("connections")} style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11 }}>
-              {isEn ? "Migrate to WSL" : "迁移至 WSL 项目"}
-            </button>
-            <button type="button" aria-label={isEn ? "Dismiss WSL migration notice" : "关闭 WSL 迁移提示"} onClick={onDismissWslBanner} className="mc-icon-btn" style={{ width: 20, height: 20 }}>
-              <X size={12} />
-            </button>
-          </span>
-        </div>
-      )}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              {legacyWslState !== "checking" && (
+                <button type="button" onClick={() => openSettings("connections")} style={{ ...miniActionBtnStyle, padding: "2px 7px", fontSize: 11 }}>
+                  {formatMessage(cta)}
+                </button>
+              )}
+              <button type="button" aria-label={formatMessage({ id: "composer.worktreePrompt.education.close", defaultMessage: "Close" })} onClick={onDismissWslBanner} className="mc-icon-btn" style={{ width: 20, height: 20 }}>
+                <X size={12} />
+              </button>
+            </span>
+          </div>
+        );
+      })()}
 
       {browserAccessPrompt && (
         <div
@@ -1763,7 +1790,7 @@ export function ComposerStatusBanners({
           style={{ width, margin: "0 auto 4px", padding: "4px 10px", fontSize: 11, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 6 }}
         >
           <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />
-          <span>{isEn ? "Starting thread is taking longer than usual…" : "正在启动对话，耗时比平时略长，请稍候…"}</span>
+          <span>{formatMessage({ id: "composer.threadStartTakingLonger", defaultMessage: "It is taking longer than usual to start your chat" })}</span>
         </div>
       )}
     </>

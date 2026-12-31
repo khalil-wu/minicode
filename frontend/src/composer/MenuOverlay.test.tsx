@@ -94,7 +94,7 @@ describe("MenuOverlay mentions", () => {
     ] });
     render(<MenuOverlay open kind="slash" filter="/" onSelect={onSelect} />);
     const mcp = screen.getByRole("option", { name: source === "builtin" ? /MCP 显示 MCP 服务器状态/ : /\/mcp MCP command/ });
-    const init = screen.getByRole("option", { name: /初始化 创建包含 MiniCode 指令的 AGENTS.md 文件/ });
+    const init = screen.getByRole("option", { name: /初始化 创建包含 Codex 指令的 AGENTS.md 文件/ });
     expect(mcp.querySelector(source === "builtin" ? '.lucide-plug-zap' : '[data-source-icon="document-text-light-16"]')).toBeTruthy();
     expect(init.querySelector('[data-source-icon="document-text-light-16"]')).toBeTruthy();
     expect(mcp.querySelector(".lucide-command")).toBeNull();
@@ -107,7 +107,7 @@ describe("MenuOverlay mentions", () => {
       { name: "compact", command: "compact", label: "/compact", type: "local", source: "builtin", description: "Compact context" },
     ] });
     render(<MenuOverlay open kind="slash" filter="/compact" onSelect={vi.fn()} />);
-    const option = screen.getByRole("option", { name: /\/compact Compact context/ });
+    const option = screen.getByRole("option", { name: /压缩 压缩此聊天的上下文（已使用 50%）/ });
     const ring = option.querySelector<SVGElement>(".mc-context-usage-glyph")!;
     const progress = ring.querySelector(".mc-context-usage-progress")!;
     expect(progress.getAttribute("stroke-dashoffset")).toBe("50");

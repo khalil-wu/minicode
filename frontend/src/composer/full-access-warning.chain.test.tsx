@@ -34,7 +34,7 @@ const bannerProps = {
   windowsSandboxNotice: null,
   onRetryWindowsSandbox: vi.fn(),
   onDismissWindowsSandbox: vi.fn(),
-  showLegacyWslBanner: false,
+  legacyWslState: null,
   onDismissWslBanner: vi.fn(),
   browserAccessPrompt: null,
   onResolveBrowserAccess: vi.fn(),

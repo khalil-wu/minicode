@@ -183,5 +183,8 @@
   "markdownVideo.exitFullscreen": "退出全屏",
   "markdownVideo.copyLink": "复制链接",
   "markdownMetadata.title": "文档元数据",
-  "markdownMetadata.fieldCount": "{count} 项"
+  "markdownMetadata.fieldCount": "{count} 项",
+  "恢复目标？": "恢复目标？",
+  "聊天处于空闲状态时，ChatGPT 会继续推进此目标": "聊天处于空闲状态时，ChatGPT 会继续推进此目标",
+  "以后再说": "以后再说"
 }

@@ -1027,5 +1027,9 @@
   "settings.nav.group.app": "settings.nav.heading.app",
   "清除筛选": "settings.nav.clearHostFilter",
   "未找到匹配的归档聊天": "settings.dataControls.archivedChats.noMatches",
-  "{count} 个插件": "skills.appsPage.marketplace.pluginCount"
+  "{count} 个插件": "skills.appsPage.marketplace.pluginCount",
+  "恢复目标？": "composer.threadGoal.resumeConfirmation.resumableTitle",
+  "聊天处于空闲状态时，ChatGPT 会继续推进此目标": "composer.threadGoal.resumeConfirmation.subtitle",
+  "以后再说": "composer.threadGoal.resumeConfirmation.notNow",
+  "继续目标": "composer.threadGoal.resumeConfirmation.resume"
 }
