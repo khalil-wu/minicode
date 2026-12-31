@@ -939,7 +939,9 @@ describe("SideChatPanel server lifecycle", () => {
     // Slash command menu opens when typing "/" and dispatches to the side conversation.
     const input = screen.getByRole("textbox", { name: "侧边对话消息" });
     fireEvent.change(input, { target: { value: "/com" } });
-    fireEvent.click(await screen.findByText("/compact"));
+    const compact = await screen.findByRole("option", { name: /^压缩/ });
+    expect(compact.getAttribute("data-command")).toBe("compact");
+    fireEvent.click(compact);
     await waitFor(() => expect(mocks.sendChatMessage).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: id, displayContent: "/compact", backendContent: "/compact" }),
     ));

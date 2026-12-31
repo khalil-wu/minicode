@@ -4709,7 +4709,8 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       expect(screen.getByRole("button", { name: "停止 Pyright" })).toBeTruthy();
       expect(screen.getByText("Alpha")).toBeTruthy();
       expect(requests).toHaveLength(2);
-      fireEvent.click(screen.getByRole("button", { name: "重试" }));
+      const refreshRow = screen.getByText(/Refresh unavailable/).closest<HTMLElement>(".settings-row")!;
+      fireEvent.click(within(refreshRow).getByRole("button", { name: "重试" }));
       expect(await screen.findByText("Pyright@1.1.408")).toBeTruthy();
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByText("显示上次成功加载的状态，尚未刷新。")).toBeNull();
@@ -4851,8 +4852,8 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       render(<SettingsCenter />);
 
       // Initial failure supports Retry
-      expect(await screen.findByText(/Backend unavailable/)).toBeTruthy();
-      fireEvent.click(screen.getAllByRole("button", { name: "重试" })[0]);
+      const error = await screen.findByText(/Backend unavailable/);
+      fireEvent.click(within(error.closest<HTMLElement>(".settings-row")!).getByRole("button", { name: "重试" }));
 
       const globalSwitch = await screen.findByRole("switch", { name: "启用代码导航" });
       await waitFor(() => expect(globalSwitch.getAttribute("aria-checked")).toBe("true"));
