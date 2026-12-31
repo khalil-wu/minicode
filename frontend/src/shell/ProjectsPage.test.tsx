@@ -232,8 +232,8 @@ it("matches loaded chat titles in search, auto-expands matching chats only, and 
 
   // Case-insensitive search by chat title retains owning project and auto-expands matching chat only.
   fireEvent.change(search, { target: { value: "zircon" } });
-  expect(screen.getByRole("button", { name: "Alpha", exact: true })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Beta", exact: true })).toBeNull();
+  expect(screen.getByText("Alpha", { selector: ".mc-project-name", exact: true })).toBeTruthy();
+  expect(screen.queryByText("Beta", { selector: ".mc-project-name" })).toBeNull();
   expect(screen.getByRole("button", { name: "Zircon investigation" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Unrelated note" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Zircon archived" })).toBeNull();
@@ -242,13 +242,13 @@ it("matches loaded chat titles in search, auto-expands matching chats only, and 
 
   // Secondary source folder path still matches project without forcing expansion.
   fireEvent.change(search, { target: { value: "alpha-extra" } });
-  expect(screen.getByRole("button", { name: "Alpha", exact: true })).toBeTruthy();
+  expect(screen.getByText("Alpha", { selector: ".mc-project-name", exact: true })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Zircon investigation" })).toBeNull();
 
   // Clearing search restores full project list and unexpanded manual state.
   fireEvent.change(search, { target: { value: "" } });
-  expect(screen.getByRole("button", { name: "Alpha", exact: true })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Beta", exact: true })).toBeTruthy();
+  expect(screen.getByText("Alpha", { selector: ".mc-project-name", exact: true })).toBeTruthy();
+  expect(screen.getByText("Beta", { selector: ".mc-project-name", exact: true })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Zircon investigation" })).toBeNull();
 });
 
@@ -536,12 +536,12 @@ it("FE-PROJECTS-PAGE-SHRINKS-NAMES-TO-ZERO: stretches ProjectsPage to fill horiz
     </div>,
   );
 
-  const mainButton = screen.getByRole("button", { name: "main", exact: true });
-  const targetButton = screen.getByRole("button", { name: "target", exact: true });
-  expect(mainButton.classList.contains("mc-project-name")).toBe(true);
-  expect(targetButton.classList.contains("mc-project-name")).toBe(true);
+  const mainName = screen.getByText("main", { selector: ".mc-project-name", exact: true });
+  const targetName = screen.getByText("target", { selector: ".mc-project-name", exact: true });
+  expect(mainName.classList.contains("mc-project-name")).toBe(true);
+  expect(targetName.classList.contains("mc-project-name")).toBe(true);
 
-  const targetRow = targetButton.closest(".mc-project-row") as HTMLElement;
+  const targetRow = targetName.closest(".mc-project-row") as HTMLElement;
   fireEvent.click(within(targetRow).getByRole("button", { name: "展开/折叠项目" }));
   fireEvent.click(within(targetRow).getByRole("button", { name: "Target recent chat" }));
   expect(mocks.sendRecent).toHaveBeenCalledWith(expect.objectContaining({
@@ -554,10 +554,19 @@ it("FE-PROJECTS-PAGE-SHRINKS-NAMES-TO-ZERO: stretches ProjectsPage to fill horiz
   expect(useAppStore.getState().projectsOpen).toBe(false);
 
   act(() => useAppStore.setState({ projectsOpen: true }));
-  fireEvent.click(screen.getByRole("button", { name: "target", exact: true }));
-  await waitFor(() => expect(mocks.activate).toHaveBeenCalledWith("/work/target", "cowork"));
+  const targetHeading = targetName.closest(".mc-project-heading") as HTMLElement;
+  // Codex 285293 tM: clicking the project name toggles row expansion instead of opening the workspace.
+  expect(targetHeading.getAttribute("data-expanded")).toBe("true");
+  fireEvent.click(targetName);
+  expect(targetHeading.getAttribute("data-expanded")).toBeNull();
+  fireEvent.click(targetName);
+  expect(targetHeading.getAttribute("data-expanded")).toBe("true");
+  expect(mocks.activate).not.toHaveBeenCalled();
+  // Double-clicking the row starts a new chat in that project and closes the page.
+  fireEvent.doubleClick(targetName);
   await waitFor(() => expect(useAppStore.getState().projectsOpen).toBe(false));
-  expect(useAppStore.getState().draft).toBe("keep unsaved");
+  expect(useAppStore.getState().workingDirectory).toBe("/work/target");
+  expect(useAppStore.getState().draft).toBe("");
 });
 
 it("FE-PROJECTS-CREATE-BUTTON-MISSING-COLD-CSS: loads shared .settings-action-button CSS cleanly on cold start without SettingsCenter", async () => {
@@ -631,7 +640,7 @@ it("FE-PROJECTS-HEADER-SCROLLS-AWAY: keeps title, search, create action, and col
   // Header controls remain directly inside the sticky header and filter/sort/expand cleanly.
   fireEvent.change(searchInput, { target: { value: "target-sticky-project" } });
   expect(document.querySelectorAll(".mc-project-row")).toHaveLength(1);
-  const targetRow = screen.getByRole("button", { name: "target-sticky-project", exact: true }).closest(".mc-project-row") as HTMLElement;
+  const targetRow = screen.getByText("target-sticky-project", { selector: ".mc-project-name", exact: true }).closest(".mc-project-row") as HTMLElement;
   fireEvent.click(within(targetRow).getByRole("button", { name: "展开/折叠项目" }));
   expect(within(targetRow).getByRole("button", { name: "Sticky project chat" })).toBeTruthy();
 
@@ -750,4 +759,57 @@ it("FE8-09: resets pageNavigation.activeRoot to home on closing ProjectsPage wit
   });
   expect(useAppStore.getState().projectsOpen).toBe(true);
   expect(useAppStore.getState().pageNavigation.activeRoot).toBe("projects");
+});
+
+it("toggles a project row from the row/name click, ignores inner buttons, and starts a new chat on double-click", () => {
+  useAppStore.setState({
+    isConnected: true,
+    recentWorkspacesStatus: "loaded",
+    recentWorkspaces: [
+      { path: "C:/alpha", name: "Alpha", projectType: "project", lastOpened: 10, sourceFolders: ["C:/alpha"], pinned: true, named: true },
+    ],
+    conversations: [],
+  });
+  render(<ProjectsPage />);
+  const name = screen.getByText("Alpha", { selector: ".mc-project-name", exact: true });
+  const heading = name.closest(".mc-project-heading") as HTMLElement;
+  expect(heading.getAttribute("data-expanded")).toBeNull();
+
+  // Row click (non-interactive target) toggles expansion; inner action buttons do not.
+  fireEvent.click(name, { detail: 1 });
+  expect(heading.getAttribute("data-expanded")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "取消置顶项目" }), { detail: 1 });
+  expect(heading.getAttribute("data-expanded")).toBe("true");
+  fireEvent.click(name, { detail: 1 });
+  expect(heading.getAttribute("data-expanded")).toBeNull();
+
+  // Clicking the name no longer navigates away from the Projects page.
+  expect(mocks.activate).not.toHaveBeenCalled();
+  expect(useAppStore.getState().projectsOpen).toBe(true);
+
+  // Double-clicking the row starts a new chat in the project.
+  fireEvent.doubleClick(name, { detail: 2 });
+  expect(useAppStore.getState().projectsOpen).toBe(false);
+  expect(useAppStore.getState().workingDirectory).toBe("C:/alpha");
+});
+
+it("search-forced expansion hides the row chevron and ignores row clicks, matching Codex tD", () => {
+  useAppStore.setState({
+    isConnected: true,
+    recentWorkspacesStatus: "loaded",
+    recentWorkspaces: [
+      { path: "C:/alpha", name: "Alpha", projectType: "project", lastOpened: 10, sourceFolders: ["C:/alpha"], pinned: true, named: true },
+    ],
+    conversations: [
+      { id: "chat-zircon", title: "Zircon investigation", workspaceRoot: "C:/alpha", projectId: "C:/alpha", updatedAt: "2026-11-25T00:00:00Z" },
+    ],
+  });
+  render(<ProjectsPage />);
+  const search = screen.getByRole("textbox", { name: "搜索项目" });
+  fireEvent.change(search, { target: { value: "zircon" } });
+  expect(screen.getByRole("button", { name: "Zircon investigation" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "展开/折叠项目" })).toBeNull();
+  const name = screen.getByText("Alpha", { selector: ".mc-project-name", exact: true });
+  fireEvent.click(name, { detail: 1 });
+  expect(screen.getByRole("button", { name: "Zircon investigation" })).toBeTruthy();
 });

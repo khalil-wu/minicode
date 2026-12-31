@@ -5,7 +5,6 @@ import { useAppStore } from "../stores";
 import { projectExecutionRoot, projectOwnsConversation, projectWorkspaceRoots } from "../lib/project-registry";
 import { workspaceDisplayName } from "../lib/workspace-display";
 import { sendClientCommand } from "../protocol/ws-outbox";
-import { activateWorkspaceFolder } from "../workspace/open-workspace-folder";
 import { ProjectContextMenu } from "../workspace/ProjectContextMenu";
 import { ProjectDialog } from "../overlays/ProjectDialog";
 import { ProjectMarker } from "../components/ProjectMarker";
@@ -32,6 +31,10 @@ const toggleSetValue = (current: Set<string>, value: string): Set<string> => {
   else next.add(value);
   return next;
 };
+
+// Codex 26.1218 (285293) tM: row clicks ignore buttons, links, inputs and role=button targets.
+const isInteractiveRowTarget = (target: EventTarget | null): boolean =>
+  target instanceof Element && target.closest("button,a,input,textarea,select,[role='button']") !== null;
 
 const projectDisplayName = (project: RecentWorkspaceProjection): string =>
   project.name || workspaceDisplayName(project.path);
@@ -93,7 +96,6 @@ export function ProjectsPage() {
   const [sort, setSort] = useState<ProjectSortColumn>("updated");
   const [sortDirection, setSortDirection] = useState<SortDirection>("descending");
   const [expanded, setExpanded] = useState(() => new Set<string>());
-  const [searchCollapsed, setSearchCollapsed] = useState(() => new Set<string>());
   const [menu, setMenu] = useState<{ path: string; anchor: HTMLButtonElement; method: "keyboard" | "pointer" } | null>(null);
   const [editor, setEditor] = useState<{ project?: RecentWorkspaceProjection } | null>(null);
   const pageRef = useRef<HTMLElement>(null);
@@ -103,7 +105,6 @@ export function ProjectsPage() {
   useEffect(() => { sendClientCommand({ type: "workspace.recent" }, { silent: true }); }, []);
 
   const normalizedQuery = query.trim().toLowerCase();
-  useEffect(() => { setSearchCollapsed(new Set()); }, [normalizedQuery]);
 
   const toggleSort = (column: ProjectSortColumn) => {
     if (sort !== column) {
@@ -212,7 +213,8 @@ export function ProjectsPage() {
         {projects.map(project => {
           const displayName = projectDisplayName(project);
           const searchForcedExpanded = project.matchingChats.length > 0;
-          const isExpanded = searchForcedExpanded ? !searchCollapsed.has(project.path) : expanded.has(project.path);
+          const isExpanded = searchForcedExpanded || expanded.has(project.path);
+          const projectNameId = `project-name-${encodeURIComponent(project.path)}`;
           const visibleChats = searchForcedExpanded ? project.matchingChats : project.chats;
           const chatsRegionId = `project-chats-${encodeURIComponent(project.path)}`;
           const updatedDate = Number.isFinite(project.lastOpened) && project.lastOpened > 0
@@ -221,26 +223,42 @@ export function ProjectsPage() {
           const validUpdatedDate = updatedDate && !Number.isNaN(updatedDate.getTime()) ? updatedDate : null;
           return (
             <section className="mc-project-row" data-project-row-wrapper="true" key={project.path}>
-              <div className="mc-project-heading" data-project-row="true" data-expanded={isExpanded ? "true" : undefined}>
+              <div
+                className="mc-project-heading"
+                data-project-row="true"
+                data-expanded={isExpanded ? "true" : undefined}
+                role="presentation"
+                onClick={(event) => {
+                  if (event.defaultPrevented || event.detail > 1 || isInteractiveRowTarget(event.target)) return;
+                  if (searchForcedExpanded) return;
+                  setExpanded(current => toggleSetValue(current, project.path));
+                }}
+                onDoubleClick={(event) => {
+                  if (event.defaultPrevented || isInteractiveRowTarget(event.target)) return;
+                  newChat(project);
+                }}
+              >
                 <div className="mc-project-name-cell">
                   <div className="mc-project-marker-slot">
                     <ProjectMarker name={project.name} appearance={project.appearance} onChange={appearance => { void saveProject({ path: project.path, appearance }).catch(reason => pushToast(String(reason), "error")); }} />
                   </div>
                   <div className="mc-project-title-group">
-                    <button type="button" className="mc-project-name" title={projectWorkspaceRoots(project).join("\n")} onClick={() => { void activateWorkspaceFolder(projectExecutionRoot(project), "cowork").then(path => { if (path) close(); }); }}>{displayName}</button>
-                    <button
-                      type="button"
-                      className="mc-project-icon mc-project-toggle"
-                      aria-label={t("展开/折叠项目")}
-                      aria-expanded={isExpanded}
-                      aria-controls={isExpanded ? chatsRegionId : undefined}
-                      onClick={() => {
-                        if (searchForcedExpanded) setSearchCollapsed(current => toggleSetValue(current, project.path));
-                        else setExpanded(current => toggleSetValue(current, project.path));
-                      }}
-                    >
-                      {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                    </button>
+                    <span className="mc-project-name" id={projectNameId} title={projectWorkspaceRoots(project).join("\n")}>{displayName}</span>
+                    {!searchForcedExpanded && (
+                      <button
+                        type="button"
+                        className="mc-project-icon mc-project-toggle"
+                        aria-label={t("展开/折叠项目")}
+                        aria-expanded={isExpanded}
+                        aria-controls={isExpanded ? chatsRegionId : undefined}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setExpanded(current => toggleSetValue(current, project.path));
+                        }}
+                      >
+                        {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                      </button>
+                    )}
                   </div>
                 </div>
                 <div className="mc-project-updated-cell">
