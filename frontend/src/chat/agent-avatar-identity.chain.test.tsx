@@ -126,11 +126,11 @@ describe("durable child avatar identity across native render sites", () => {
     }, result: { content: "Actual child report" } }));
     expectAvatar(screen.getByTestId("saved-start"));
     expectAvatar(screen.getByTestId("saved-completion"));
-    expectAvatar(within(screen.getByTestId("summary")).getByRole("button", { name: "打开子智能体：Review" }));
+    expectAvatar(within(screen.getByTestId("summary")).getByRole("button", { name: "打开子智能体 Review" }));
     expectAvatar(within(screen.getByTestId("panel")).getByRole("button", { name: "打开子智能体任务：Review" }));
     expect(projectAgentViews(useAppStore.getState().subagents)[0]).toMatchObject({ id: childId, identityKey: childPath, avatarSeed: childId });
 
-    fireEvent.click(within(screen.getByTestId("saved-start")).getByRole("button", { name: "打开子智能体：Review" }));
+    fireEvent.click(within(screen.getByTestId("saved-start")).getByRole("button", { name: "打开子智能体 Review" }));
     await waitFor(() => expect(readTranscript).toHaveBeenCalledWith(expect.objectContaining({
       type: "subagent.transcript", subagent_id: childId, conversation_id: owner,
     }), "subagent.transcript", { silent: true }));
@@ -163,7 +163,7 @@ describe("durable child avatar identity across native render sites", () => {
     expectAvatar(reorderedRows[1]);
     expectAvatar(screen.getByTestId("saved-start"));
     expectAvatar(screen.getByTestId("saved-completion"));
-    expectAvatar(within(screen.getByTestId("summary")).getByRole("button", { name: "打开子智能体：Renamed review" }));
+    expectAvatar(within(screen.getByTestId("summary")).getByRole("button", { name: "打开子智能体 Renamed review" }));
 
     fireEvent.click(within(screen.getByTestId("panel")).getByRole("button", { name: "打开子智能体任务：Renamed review" }));
     await waitFor(() => expect(readTranscript).toHaveBeenCalled());
@@ -175,7 +175,7 @@ describe("durable child avatar identity across native render sites", () => {
     expectAvatar(screen.getByTestId("saved-start"));
     expectAvatar(screen.getByTestId("saved-completion"));
     expectAvatar(screen.getByTestId("panel").querySelector(".subagents-detail-header")!);
-    expectAvatar(within(screen.getByTestId("summary")).getByRole("button", { name: "打开子智能体：Continued review" }));
+    expectAvatar(within(screen.getByTestId("summary")).getByRole("button", { name: "打开子智能体 Continued review" }));
     expect(useAppStore.getState().subagents.find(agent => agent.id === childId)).toMatchObject({ id: childId, agentPath: childPath, mailboxEpoch: 2 });
     fireEvent.click(within(screen.getByTestId("panel")).getByRole("button", { name: "返回子代理列表" }));
     expectAvatar(within(screen.getByTestId("panel")).getByRole("button", { name: "打开子智能体任务：Continued review" }));
@@ -187,7 +187,7 @@ describe("durable child avatar identity across native render sites", () => {
       entries: [{ agentId: recipient, agentLabel: recipient }], collapsed: false, createdAt: 140 };
     const { container } = render(<CollaborationCell cell={cell} conversationId={owner} />);
     expectAvatar(container);
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Review" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Review" }));
     expect(useAppStore.getState().focusedSubagentId).toBe(childId);
     expect(projectAgentViews(useAppStore.getState().subagents)[0].identityKey).toBe(childPath);
   });
@@ -210,7 +210,7 @@ describe("confirmed coordination receipts without a live overview snapshot", () 
       expect(row.hasAttribute("data-agent-status")).toBe(false);
       expect(row.textContent).toBe("Review");
       expectAvatar(row);
-      fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Review" }));
+      fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Review" }));
       expect(useAppStore.getState().subagents).toEqual([]);
       expect(useAppStore.getState().focusedSubagentRequest).toEqual({ id: childId, displayName: "Review",
         conversationId: owner, workspaceRoot: "/workspace" });
@@ -255,8 +255,8 @@ describe("confirmed coordination receipts without a live overview snapshot", () 
     expect(rows).toHaveLength(2);
     expectAvatar(rows[0]);
     expectAvatar(rows[1], 23);
-    expect(rows[0].textContent).toBe("子智能体");
-    expect(rows[1].textContent).toBe("子智能体");
+    expect(rows[0].textContent).toBe("智能体");
+    expect(rows[1].textContent).toBe("智能体");
     fireEvent.click(rows[1].querySelector('[role="button"]')!);
     await waitFor(() => expect(readTranscript).toHaveBeenCalledWith(expect.objectContaining({ subagent_id: "agent-editor" }),
       "subagent.transcript", { silent: true }));
@@ -269,9 +269,9 @@ describe("confirmed coordination receipts without a live overview snapshot", () 
     const cell = coordinationCell(coordinationMessages("send_message", childId).restored);
     const { container } = render(<><CollaborationCell cell={cell} conversationId={owner} /><SubagentsTab /></>);
     expect(container.textContent).not.toContain(childId);
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：子智能体" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 智能体" }));
     await waitFor(() => expect(readTranscript).toHaveBeenCalled());
-    expect(screen.getByRole("region", { name: "子智能体任务详情：子智能体" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "子智能体任务详情：智能体" })).toBeTruthy();
     expectAvatar(container.querySelector(".subagents-detail-header")!);
     expect(useAppStore.getState().subagents).toEqual([]);
   });
@@ -293,7 +293,7 @@ describe("confirmed coordination receipts without a live overview snapshot", () 
     readTranscript.mockReturnValueOnce(new Promise(done => { resolve = done; }));
     const cell = coordinationCell(coordinationMessages("send_message").restored);
     const { container } = render(<><CollaborationCell cell={cell} conversationId={owner} /><SubagentsTab /></>);
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Review" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Review" }));
     expect(readTranscript).toHaveBeenCalledTimes(1);
     act(() => useAppStore.setState(changedOwner === "conversation" ? { conversationId: "another-parent" } : { workingDirectory: "/other-workspace" }));
     expect(container.querySelector(".subagents-detail")).toBeNull();
@@ -311,7 +311,7 @@ describe("confirmed coordination receipts without a live overview snapshot", () 
       data: { seq: 0, messages: [], status, started_at: 0 } });
     const cell = coordinationCell(coordinationMessages("send_message").restored);
     render(<><CollaborationCell cell={cell} conversationId={owner} /><SubagentsTab /></>);
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Review" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Review" }));
     expect(await screen.findByText("子智能体正在启动，工作记录会实时显示在这里。")).toBeTruthy();
     expect(useAppStore.getState().subagents).toEqual([]);
     expect(screen.queryByText("开始工作")).toBeNull();
@@ -322,7 +322,7 @@ describe("confirmed coordination receipts without a live overview snapshot", () 
       message: "Actual journal read failure", data: { seq: 0, messages: [], status: "unknown", model: "gpt-6.1-sol" } });
     const cell = coordinationCell(coordinationMessages("interrupt_agent").restored);
     render(<><CollaborationCell cell={cell} conversationId={owner} /><SubagentsTab /></>);
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Review" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Review" }));
     expect(await screen.findByText("Actual journal read failure")).toBeTruthy();
     expect(screen.getByRole("region", { name: "子智能体任务详情：Review" })).toBeTruthy();
     expect(Boolean(screen.queryByText("GPT-6.1 Sol"))).toBe(level === "warning");

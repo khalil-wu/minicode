@@ -38,6 +38,8 @@ import type {
 import { codeModeToolKind, isImageViewToolRecord, isToolCallAwaitingApproval, isToolCallExecuting, type ToolCallRecord } from "../lib/tool-call-reducer";
 import { shallow } from "zustand/shallow";
 import { getRecordOutputText, isAgentSpawnTool, isAgentWaitTool, knownFilePathsForCell, recordInputTarget, recordOutcomeMeta, taskResultAgentIds } from "./cells/activity-cell-helpers";
+import { multiAgentActionStatusFromRecord, parseListedAgents } from "./cells/multi-agent-action-copy";
+import type { CollaborationCodexAction } from "./cells/cell-types";
 import { readableToolLabel } from "./tool-display-name";
 import { purifyToolErrorText } from "./error-messages";
 import { formatSourceMessage, getAppLocale, translateApp } from "../i18n";
@@ -703,7 +705,51 @@ const collaborationCells = (item: TurnActivityItem): CollaborationCellState[] =>
           ? translateApp("chatSurface.subagent") : collaborationAgentLabel(namedTarget),
           agentIdentity: namedTarget.startsWith("/") ? namedTarget : undefined,
           agentRecipientConfirmed: recipientConfirmed, content };
-      })));
+      }), codexCollaborationAction(name)));
+      continue;
+    }
+    if (name === "resume_agent") {
+      if (record.status !== "success") continue;
+      const requested = stringArg(record.args?.id ?? record.args?.target ?? record.args?.agent_id);
+      const target = record.recipientId || requested;
+      if (!target) continue;
+      cells.push(collaborationCell(record, "resumed", [{
+        agentId: target,
+        agentLabel: record.recipientId && (!requested || requested === target)
+          ? translateApp("chatSurface.subagent") : collaborationAgentLabel(requested || target),
+        agentIdentity: requested.startsWith("/") ? requested : undefined,
+        agentRecipientConfirmed: Boolean(record.recipientId),
+      }], "resumeAgent"));
+      continue;
+    }
+    if (name === "list_agents") {
+      if (record.status !== "success") continue;
+      const listed = parseListedAgents(getRecordOutputText(record) || record.outputPreview || record.contentPreview || "");
+      const entries = listed
+        .filter((agent) => agent.name !== "/root")
+        .map((agent) => ({
+          agentId: agent.name,
+          agentLabel: collaborationAgentLabel(agent.name),
+          agentIdentity: agent.name.startsWith("/") ? agent.name : undefined,
+          ...(agent.state ? { agentCodexState: agent.state } : {}),
+          ...(agent.message ? { agentCodexStateMessage: agent.message } : {}),
+        }));
+      cells.push(collaborationCell(record, "listed", entries, "listAgents"));
+      continue;
+    }
+    if (name === "wait_agent" || name === "multi_agent_v1__wait_agent") {
+      // Codex only renders waits that name at least one receiver/agent; empty
+      // wait receipts stay silent (see isHiddenAgentWaitRecord).
+      const waitRecipients = record.recipientIds?.length
+        ? record.recipientIds
+        : record.recipientId ? [record.recipientId] : [];
+      if (!waitRecipients.length) continue;
+      cells.push(collaborationCell(record, "waited", waitRecipients.map((recipient) => ({
+        agentId: recipient === "/root" || recipient === "team-lead" ? "parent" : recipient,
+        agentLabel: collaborationAgentLabel(recipient),
+        agentIdentity: recipient.startsWith("/") ? recipient : undefined,
+        agentRecipientConfirmed: true,
+      })), "wait"));
       continue;
     }
     if (name === "task_stop" || name === "interrupt_agent" || name === "close_agent") {
@@ -717,7 +763,7 @@ const collaborationCells = (item: TurnActivityItem): CollaborationCellState[] =>
         agentIdentity: requestedTarget.startsWith("/") ? requestedTarget : undefined,
         agentRecipientConfirmed: Boolean(record.recipientId),
         ...(record.args.reason ? { content: record.args.reason as string } : {}),
-      }]));
+      }], codexCollaborationAction(name)));
       continue;
     }
     if (name !== "task" && !isAgentSpawnTool(name)) continue;
@@ -732,7 +778,7 @@ const collaborationCells = (item: TurnActivityItem): CollaborationCellState[] =>
           : delegation.status === "partial" ? "partial" as const
           : delegation.status === "blocked" ? "blocked" as const : "running" as const,
       }));
-      if (entries.length) cells.push(collaborationCell(record, "delegated", entries));
+      if (entries.length) cells.push(collaborationCell(record, "delegated", entries, "spawnAgent"));
       continue;
     }
     if (record.status !== "success" || isAgentSpawnTool(name)) continue;
@@ -754,15 +800,45 @@ const collaborationCells = (item: TurnActivityItem): CollaborationCellState[] =>
       const labels = [...new Set([stringArg(args.name), stringArg(args.description)].filter(Boolean))];
       return [{ agentId: explicitId, agentLabel: labels.join(" · ") || stringArg(args.agent_type) || collaborationAgentLabel(explicitId), content }];
     });
-    if (entries.length > 0) cells.push(collaborationCell(record, "delegated", entries));
+    if (entries.length > 0) cells.push(collaborationCell(record, "delegated", entries, "spawnAgent"));
   }
   return cells;
+};
+
+const codexCollaborationAction = (name: string): CollaborationCodexAction | undefined => {
+  switch (name) {
+    case "spawn_agent":
+    case "multi_agent_v1__spawn_agent":
+    case "task":
+      return "spawnAgent";
+    case "send_input":
+      return "sendInput";
+    case "send_message":
+      return "sendMessage";
+    case "followup_task":
+      return "followupTask";
+    case "resume_agent":
+      return "resumeAgent";
+    case "close_agent":
+    case "task_stop":
+      return "closeAgent";
+    case "interrupt_agent":
+      return "interruptAgent";
+    case "wait_agent":
+    case "multi_agent_v1__wait_agent":
+      return "wait";
+    case "list_agents":
+      return "listAgents";
+    default:
+      return undefined;
+  }
 };
 
 const collaborationCell = (
   record: ToolCallRecord,
   action: CollaborationCellState["action"],
   entries: CollaborationCellState["entries"],
+  codexAction?: CollaborationCodexAction,
 ): CollaborationCellState => ({
   kind: "collaboration",
   id: `collaboration-${record.id}`,
@@ -776,6 +852,7 @@ const collaborationCell = (
         ? record.status
       : "failed",
   entries,
+  ...(codexAction ? { codexAction, codexStatus: multiAgentActionStatusFromRecord(record.status) } : {}),
   error: ["failed", "blocked", "timeout"].includes(record.status)
     ? getRecordOutputText(record) || record.errorInfo?.user_message || record.errorInfo?.user_summary || record.userSummary
     : undefined,

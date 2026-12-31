@@ -54,7 +54,7 @@ describe("real Source mailbox destination projection", () => {
     expect(container.textContent).not.toContain("Private coordination");
     expect(container.querySelectorAll(".mc-agent-avatar")).toHaveLength(recipientId === "parent" ? 0 : 1);
     if (recipientId !== "parent") {
-      fireEvent.click(screen.getByRole("button", { name: `打开子智能体：${label}` }));
+      fireEvent.click(screen.getByRole("button", { name: `打开子智能体 ${label}` }));
       expect(useAppStore.getState().focusedSubagentId).toBe(recipientId);
     }
   });
@@ -126,7 +126,7 @@ describe("real Source mailbox destination projection", () => {
       if (cell.kind !== "collaboration") throw new Error("Missing send_input receipt");
       const view = render(<CollaborationCell cell={cell} conversationId={captured.conversationId} />);
       expect(view.container.textContent).not.toMatch(/child-id|Private follow-up/);
-      fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Review" }));
+      fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Review" }));
       expect(useAppStore.getState().focusedSubagentId).toBe("child-id");
       view.unmount();
     }
@@ -145,7 +145,7 @@ describe("real Source mailbox destination projection", () => {
       expect(cell).toMatchObject({ kind: "collaboration", action: "closed", entries: [{ agentId: "child-id" }] });
       if (cell.kind !== "collaboration") throw new Error("Missing interrupt fact");
       const view = render(<CollaborationCell cell={cell} conversationId={captured.conversationId} />);
-      fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Review" }));
+      fireEvent.click(screen.getByRole("button", { name: "打开子智能体 Review" }));
       expect(useAppStore.getState().focusedSubagentId).toBe("child-id");
       view.unmount();
     }

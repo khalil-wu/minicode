@@ -208,10 +208,10 @@ describe("source-backed Codex activity disclosure transitions", () => {
     expect(cell).toMatchObject({ kind: "collaboration", action: "sent_message", entries: [{ agentId: "worker-real" }] });
     if (cell.kind !== "collaboration") throw new Error("Followup was projected as a new spawn");
     const view = render(<CollaborationCell cell={cell} conversationId="followup-owner" />);
-    expect(screen.getByRole("button", { name: "打开子智能体：真实工作者" }).textContent).toBe("真实工作者");
+    expect(screen.getByRole("button", { name: "打开子智能体 真实工作者" }).textContent).toBe("真实工作者");
     expect(view.container.textContent).not.toContain("内部委派正文");
     expect(view.container.textContent).not.toContain("开始工作");
-    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：真实工作者" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体 真实工作者" }));
     expect(useAppStore.getState().focusedSubagentId).toBe("worker-real");
   });
 
@@ -225,8 +225,8 @@ describe("source-backed Codex activity disclosure transitions", () => {
     expect(cell).toMatchObject({ kind: "collaboration", entries: [{ agentId: "worker-real" }, { agentId: "worker-second" }] });
     if (cell.kind !== "collaboration") throw new Error("Missing actual receiver identities");
     const view = render(<CollaborationCell cell={cell} conversationId="broadcast-owner" />);
-    expect(screen.getByRole("button", { name: "打开子智能体：真实工作者" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "打开子智能体：第二位工作者" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开子智能体 真实工作者" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开子智能体 第二位工作者" })).toBeTruthy();
     expect(view.container.querySelectorAll(".mc-agent-avatar")).toHaveLength(2);
     expect(view.container.textContent).not.toMatch(/所有智能体|内部广播正文|开始工作/);
   });

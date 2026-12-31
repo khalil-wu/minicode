@@ -970,7 +970,7 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                       key={agent.id}
                       type="button"
                       className="mc-chat-context-agent"
-                      aria-label={tr("打开子智能体：{v0}", { v0: agent.title })}
+                      aria-label={formatMessage({ id: "localConversation.subagentActivity.openSubagent", defaultMessage: "Open {displayName} subagent" }, { displayName: agent.title })}
                       title={`${agent.teammateName ? `${agent.teammateName} · ` : ""}${agent.title}\n${agent.statusLabel}${agent.summary && agent.summary !== agent.title ? ` · ${agent.summary}` : ""}`}
                       onClick={() => openAgent(agent.id)}
                     >
