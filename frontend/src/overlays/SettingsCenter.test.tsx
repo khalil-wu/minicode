@@ -1210,6 +1210,87 @@ describe("SettingsCenter reasoning effort visibility", () => {
     } finally { settingsNativeOverride.api = null; }
   });
 
+  it("guards sidebar, keyboard search and Back to app before leaving a dirty instructions page", async () => {
+    const request = vi.fn(async (host: string, action: string) => {
+      if (action === "read-memory") return memoryFixture.value;
+      if (action === "read-instructions") return { instructions: host + " original", path: "/fixture/AGENTS.md", exists: true };
+      throw new Error("Unexpected instruction mutation");
+    });
+    settingsNativeOverride.api = { listHosts: async () => [{ id: "local", displayName: "Local", kind: "local" }], request };
+    useAppStore.setState({ settingsTab: "personalization", draft: "chat draft" });
+    try {
+      render(<SettingsCenter />);
+      const open = async () => {
+        fireEvent.click(await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" }));
+        const editor = await screen.findByRole("textbox", { name: "自定义指令" });
+        expect(editor).toHaveProperty("value", "local original");
+        fireEvent.change(editor, { target: { value: "pending instructions" } });
+        return editor;
+      };
+      const decide = async (choice: "放弃更改" | "继续编辑") => {
+        const dialog = await screen.findByRole("dialog", { name: "放弃更改？" });
+        expect(useAppStore.getState()).toMatchObject({ settingsTab: "personalization", settingsOpen: true });
+        fireEvent.click(within(dialog).getByRole("button", { name: choice }));
+        await waitFor(() => expect(dialog.isConnected).toBe(false));
+      };
+      const editor = await open();
+      fireEvent.click(screen.getByRole("button", { name: "常规", exact: true }));
+      await decide("继续编辑");
+      expect(editor).toHaveProperty("value", "pending instructions");
+      expect(editor.isConnected).toBe(true);
+      fireEvent.keyDown(editor, { key: "f", metaKey: true });
+      const search = screen.getByRole("searchbox", { name: "搜索设置" });
+      expect(document.activeElement).toBe(search);
+      fireEvent.change(search, { target: { value: "AGENTS.md" } });
+      fireEvent.keyDown(search, { key: "ArrowDown" });
+      fireEvent.keyDown(search, { key: "Enter" });
+      await decide("放弃更改");
+      await waitFor(() => expect(document.activeElement?.id).toBe("personalization-codex-local-instructions"));
+      expect(document.activeElement?.classList.contains("settings-search-highlight")).toBe(true);
+      expect(editor.isConnected).toBe(false);
+      await open();
+      fireEvent.click(screen.getByRole("link", { name: "返回应用" }));
+      await decide("放弃更改");
+      await waitFor(() => expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, draft: "chat draft" }));
+      expect(request.mock.calls.some(([, action]) => action === "update-instructions")).toBe(false);
+    } finally { settingsNativeOverride.api = null; }
+  });
+
+  it("saves instructions from settings search without consuming modified Enter or navigating during the write", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const request = vi.fn(async (_host: string, action: string, _body?: unknown) => {
+      if (action === "read-memory") return memoryFixture.value;
+      if (action === "update-instructions") return pending;
+      return { instructions: "original", path: "/fixture/AGENTS.md", exists: true };
+    });
+    settingsNativeOverride.api = { listHosts: async () => [{ id: "local", displayName: "Local", kind: "local" }], request };
+    useAppStore.setState({ settingsTab: "personalization" });
+    try {
+      render(<SettingsCenter />);
+      fireEvent.click(await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" }));
+      const editor = await screen.findByRole("textbox", { name: "自定义指令" });
+      fireEvent.change(editor, { target: { value: "saved from search" } });
+      const search = screen.getByRole("searchbox", { name: "搜索设置" });
+      search.focus();
+      fireEvent.keyDown(search, { key: "Enter", ctrlKey: true });
+      fireEvent.keyDown(search, { key: "s", metaKey: true, shiftKey: true });
+      fireEvent.keyDown(search, { key: "s", ctrlKey: true, isComposing: true });
+      const writes = () => request.mock.calls.filter(([, action]) => action === "update-instructions");
+      expect(writes()).toEqual([]);
+      expect(fireEvent.keyDown(search, { key: "s", metaKey: true })).toBe(false);
+      fireEvent.keyDown(search, { key: "s", metaKey: true });
+      fireEvent.click(screen.getByRole("button", { name: "常规", exact: true }));
+      fireEvent.click(screen.getByRole("link", { name: "返回应用" }));
+      expect(writes()).toEqual([["local", "update-instructions", { instructions: "saved from search" }]]);
+      expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "personalization" });
+      expect(screen.queryByRole("dialog", { name: "放弃更改？" })).toBeNull();
+      expect(editor).toHaveProperty("disabled", true);
+      await act(async () => { finish(); await pending; });
+      expect(await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" })).toBe(document.activeElement);
+    } finally { settingsNativeOverride.api = null; }
+  });
+
   it("opens the local instructions page and returns only after the actual save completes", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;

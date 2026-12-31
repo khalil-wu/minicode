@@ -9,7 +9,7 @@ vi.mock("../protocol/settings-host", () => ({ currentSettingsHost: () => ({ id: 
   listSettingsHosts: mocks.list, settingsRequest: mocks.request }));
 vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../desktop/runtime")>(),
   desktop: () => ({ preferences: sidebarWidthHost, connections: { onChanged: mocks.onChanged } }) }));
-import { PersonalizationTab } from "./PersonalizationTab";
+import { PersonalizationTab, type InstructionsNavigation } from "./PersonalizationTab";
 import { useAppStore } from "../stores";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import { useRef } from "react";
@@ -281,6 +281,34 @@ it("loads a new shared host while the instruction page was hidden and keeps each
   await waitFor(() => expect(screen.getByRole("textbox", { name: "自定义指令" })).toHaveProperty("value", "remote authored draft"));
   expect(mocks.request.mock.calls.filter(([, action]) => action === "update-instructions")).toEqual([]);
   expect(useAppStore.getState().draft).toBe("unsent chat draft");
+});
+
+it("protects host changes with the current draft and ignores an obsolete discard response", async () => {
+  const guard = { current: null as InstructionsNavigation | null };
+  const first = deferred<boolean>();
+  mocks.confirm.mockReturnValueOnce(first.promise).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  mocks.request.mockImplementation(async (host, action) => action === "read-memory" ? memory() : instructions(host + " original"));
+  const changeHost = (host: string) => guard.current!.request(() => useSettingsHostStore.getState().selectHost(host), "host");
+  render(<PersonalizationTab instructionsNavigation={guard} />);
+  expect(guard.current).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "编辑 MiniCode 自定义指令" }));
+  const editor = await screen.findByRole("textbox", { name: "自定义指令" });
+  fireEvent.change(editor, { target: { value: "unsaved" } });
+  act(() => { changeHost("ssh-lab"); changeHost("ssh-lab"); });
+  expect(mocks.confirm).toHaveBeenCalledOnce();
+  fireEvent.change(editor, { target: { value: "newer draft" } });
+  await act(async () => { first.resolve(true); await first.promise; });
+  expect(useSettingsHostStore.getState().selectedHostId).toBe("local");
+  expect(editor).toHaveProperty("value", "newer draft");
+  await act(async () => { changeHost("ssh-lab"); });
+  expect(useSettingsHostStore.getState().selectedHostId).toBe("local");
+  expect(editor).toHaveProperty("value", "newer draft");
+  await act(async () => { changeHost("ssh-lab"); });
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "自定义指令" })).toHaveProperty("value", "ssh-lab original"));
+  await act(async () => { changeHost("local"); });
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "自定义指令" })).toHaveProperty("value", "local original"));
+  expect(mocks.confirm).toHaveBeenCalledTimes(3);
+  expect(mocks.request.mock.calls.some(([, action]) => action === "update-instructions")).toBe(false);
 });
 
 it("uses an explicit Edit button that keeps row copy non-interactive and restores focus on return", async () => {

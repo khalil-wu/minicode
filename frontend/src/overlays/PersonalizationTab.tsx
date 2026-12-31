@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { LoaderCircle } from "../lib/icons";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { SelectMenu } from "../components/SelectMenu";
@@ -28,7 +28,20 @@ function searchEntry(key: keyof typeof PERSONALIZATION_SETTING_IDS) {
   return { id, "data-settings-search-entry": id, tabIndex: -1 };
 }
 
-export const PersonalizationTab = ({ active = true, searchAvailabilityEnabled = false, instructionsRequest = 0, onMemorySearchAvailability }: { active?: boolean; searchAvailabilityEnabled?: boolean; instructionsRequest?: number; onMemorySearchAvailability?: (hostId: string, available: boolean) => void }) => {
+export type InstructionsNavigation = {
+  request: (navigate: () => void, destination?: "page" | "host") => void;
+  onSaveShortcut: (event: KeyboardEvent<HTMLElement>) => void;
+};
+
+type PersonalizationTabProps = {
+  active?: boolean;
+  searchAvailabilityEnabled?: boolean;
+  instructionsRequest?: number;
+  instructionsNavigation?: Ref<InstructionsNavigation | null>;
+  onMemorySearchAvailability?: (hostId: string, available: boolean) => void;
+};
+
+export const PersonalizationTab = ({ active = true, searchAvailabilityEnabled = false, instructionsRequest = 0, instructionsNavigation, onMemorySearchAvailability }: PersonalizationTabProps) => {
   const { t: tr, formatMessage, formatRichMessage } = useI18n();
   const { selectedHost, hostId, hosts, error: hostError, selectHost, loadHosts } = useSettingsHost(active);
   const currentHost = useRef(hostId);
@@ -94,30 +107,42 @@ export const PersonalizationTab = ({ active = true, searchAvailabilityEnabled = 
   useEffect(() => {
     if (active && editingInstructions && !pendingWrites.current.has(hostId)) void loadInstructions(hostId);
   }, [active, editingInstructions, hostId, loadInstructions]);
-  const closeInstructions = () => {
+  const closeInstructions = (restoreFocus = true) => {
     instructionEpoch.current[hostId] = (instructionEpoch.current[hostId] ?? 0) + 1;
     patchInstructions(hostId, { payload: undefined, draft: undefined, saveError: "", loadError: false, loading: false });
-    restoreEditFocusRef.current = true;
+    restoreEditFocusRef.current = restoreFocus;
     setEditingInstructions(false);
   };
-  const backToPersonalization = async () => {
-    if (editor.saving) return;
+  // 49173 eW / GxHV register a dirty editor with the settings navigation
+  // guard. Only the host and draft that opened the dialog can be discarded.
+  const pendingDiscard = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => { pendingDiscard.current = null; }, [active, editingInstructions, hostId, contents]);
+  const backToPersonalization = async (navigate?: () => void, destination: "page" | "host" = "page") => {
+    if (pendingWrites.current.has(hostId) || pendingDiscard.current) return;
     if (dirty) {
       const title = formatMessage({ id: "settings.unsavedChanges.discardTitle" });
-      const discard = await showConfirm({
-        title,
-        titleContent: <span className="personalization-discard-dialog-title">{title}</span>,
-        message: formatMessage({ id: "settings.unsavedChanges.discardDescription" }),
-        confirmLabel: formatMessage({ id: "settings.unsavedChanges.discard" }),
-        cancelLabel: formatMessage({ id: "settings.unsavedChanges.keepEditing" }),
-        danger: true,
-      });
-      if (!discard || currentHost.current !== hostId) return;
+      const token = Symbol();
+      pendingDiscard.current = token;
+      try {
+        const discard = await showConfirm({
+          title,
+          titleContent: <span className="personalization-discard-dialog-title">{title}</span>,
+          message: formatMessage({ id: "settings.unsavedChanges.discardDescription" }),
+          confirmLabel: formatMessage({ id: "settings.unsavedChanges.discard" }),
+          cancelLabel: formatMessage({ id: "settings.unsavedChanges.keepEditing" }),
+          danger: true,
+        });
+        if (!discard || pendingDiscard.current !== token) return;
+      } finally {
+        if (pendingDiscard.current === token) pendingDiscard.current = null;
+      }
     }
-    closeInstructions();
+    if (destination === "host") patchInstructions(hostId, { draft: undefined, saveError: "" });
+    else closeInstructions(!navigate);
+    navigate?.();
   };
   const save = async () => {
-    if (!dirty || pendingWrites.current.has(hostId)) return;
+    if (!dirty || pendingWrites.current.has(hostId) || pendingDiscard.current) return;
     const owner = hostId, submitted = contents;
     pendingWrites.current.add(owner);
     instructionEpoch.current[owner] = (instructionEpoch.current[owner] ?? 0) + 1;
@@ -141,9 +166,14 @@ export const PersonalizationTab = ({ active = true, searchAvailabilityEnabled = 
     }
   };
   const onEditorKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (!active || !dirty || editor.saving || isImeComposingEvent(event) || !(event.metaKey || event.ctrlKey) || !["s", "Enter"].includes(event.key)) return;
+    if (event.defaultPrevented || !active || !dirty || editor.saving || isImeComposingEvent(event) || !(event.metaKey || event.ctrlKey)) return;
+    if (event.key !== "Enter" && (event.key.toLowerCase() !== "s" || event.altKey || event.shiftKey)) return;
     event.preventDefault(); event.stopPropagation(); void save();
   };
+  useImperativeHandle(instructionsNavigation, () => active && editingInstructions ? {
+    request: backToPersonalization,
+    onSaveShortcut: onEditorKeyDown,
+  } : null);
   const updateMemory = async (updates: MemorySettingsUpdate) => {
     const owner = hostId;
     memoryEpoch.current[owner] = (memoryEpoch.current[owner] ?? 0) + 1;

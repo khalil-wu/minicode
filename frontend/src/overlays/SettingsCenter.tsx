@@ -50,6 +50,7 @@ import { useSettingsHost } from "../hooks/useSettingsHost";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { SelectMenu } from "../components/SelectMenu";
 import { SettingsHostIcon } from "./SettingsHostIcon";
+import type { InstructionsNavigation } from "./PersonalizationTab";
 import { AppearanceWindowCapabilitiesProvider, useAppearanceTranslucency } from "./appearance-window-capabilities";
 
 const OpenSourceLicenses = lazy(() => import("./OpenSourceLicenses").then(m => ({ default: memo(m.OpenSourceLicenses) })));
@@ -308,7 +309,18 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     s.mcpServers.some((server) => Boolean(server.pluginId) || Boolean(server.source?.startsWith("plugin:"))),
   );
   const [settingsQuery, setSettingsQuery] = useState("");
-  const { hosts: settingsHosts = [], selectedHost, hostId: settingsHostId, selectHost: selectSettingsHost, loadHosts: loadSettingsHosts } = useSettingsHost(settingsOpen);
+  // 49173 EwNp: eX guards the destination before changing the panel,
+  // settings host, or search anchor (including keyboard navigation).
+  const instructionsNavigation = useRef<InstructionsNavigation | null>(null);
+  const requestSettingsNavigation = useCallback((navigate: () => void, destination: "page" | "host" = "page") => {
+    const editor = instructionsNavigation.current;
+    if (editor) editor.request(navigate, destination);
+    else navigate();
+  }, []);
+  const { hosts: settingsHosts = [], selectedHost, hostId: settingsHostId, selectHost, loadHosts: loadSettingsHosts } = useSettingsHost(settingsOpen);
+  const selectSettingsHost = (id: string) => {
+    if (id !== settingsHostId) requestSettingsNavigation(() => selectHost(id), "host");
+  };
   const { fileTypeHandlersVisible, pluginLinks } = useViewerSettingsAvailability({
     active: settingsOpen,
     hostId: settingsHostId,
@@ -534,7 +546,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
           }
           if (!isRemoteSettingsHost || anchor !== STORAGE_SETTINGS.cleanup.settingId) {
             if (entry.tab === "shortcuts") setShortcutNavigationKey(key => key + 1);
-            setSearchTarget({ tab: entry.tab, title: entry.title, sourceTitle: entry.title, settingId: anchor });
+            const locate = () => setSearchTarget({ tab: entry.tab, title: entry.title, sourceTitle: entry.title, settingId: anchor });
+            if (entry.tab === "personalization") requestSettingsNavigation(locate);
+            else locate();
           }
           return;
         }
@@ -557,7 +571,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     };
     window.addEventListener("settings:deep-link", onSettingsDeepLink);
     return () => window.removeEventListener("settings:deep-link", onSettingsDeepLink);
-  }, [settingsOpen, activeTab, openLicenses, isRemoteSettingsHost]);
+  }, [settingsOpen, activeTab, openLicenses, isRemoteSettingsHost, requestSettingsNavigation]);
   const [marketplaceRequest, setMarketplaceRequest] = useState(0);
   const [pluginImportRequest, setPluginImportRequest] = useState<{ seq: number; mode: "folder" | "archive" } | null>(null);
   const [mcpEditorRequest, setMcpEditorRequest] = useState(0);
@@ -963,7 +977,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     if (highlightedSearchIndex < 0) return;
     (searchResultsRef.current?.children[highlightedSearchIndex] as HTMLElement | undefined)?.scrollIntoView?.({ block: "nearest" });
   }, [highlightedSearchIndex, matchingOptions.length]);
-  const selectSearchOption = (option: typeof matchingOptions[number]) => {
+  const selectSearchOption = (option: typeof matchingOptions[number]) => requestSettingsNavigation(() => {
     setExtraSection(null);
     if (option.tab === "provider" && option.target?.sourceTitle === "听写模型" && runtime()?.remoteHost) {
       void openDictationProviderSettings().catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
@@ -990,7 +1004,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     setActiveTab(option.tab);
     if (option.tab === "shortcuts" && option.target) setShortcutNavigationKey(key => key + 1);
     setSearchTarget(option.target ? { tab: option.tab, ...option.target } : null);
-  };
+  });
   const navigateSearchResults = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || !settingsQuery) return;
     if (event.key === "Escape") {
@@ -1055,6 +1069,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       aria-label={tr("设置")}
       tabIndex={-1}
       onKeyDown={event => {
+        // eW registers CmdOrCtrl+S at the page level. CmdOrCtrl+Enter
+        // belongs to the editor, so the settings search keeps its own Enter.
+        if (event.key.toLowerCase() === "s") instructionsNavigation.current?.onSaveShortcut(event);
         if (!event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229
           && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
           event.preventDefault(); event.stopPropagation(); focusSettingsSearch();
@@ -1065,10 +1082,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
         <nav className="settings-workspace-sidebar-content" aria-label={formatMessage({ id: "settings.nav.ariaLabel", defaultMessage: tr("设置") })}>
           <div className="settings-navigation-header">
             <button type="button" role="link" className="settings-center-tab settings-back-button"
-              onClick={() => {
-                if (pageRef.current && handleInstructionsHistory(pageRef.current, -1)) return;
-                toggleSettings();
-              }}>
+              onClick={() => requestSettingsNavigation(toggleSettings)}>
               <span className="settings-center-tab-icon" aria-hidden="true"><SettingsSourceIcon icon="settingsBack" /></span>
               <span className="settings-center-tab-label">{formatMessage({ id: "settings.nav.back" })}</span>
             </button>
@@ -1156,14 +1170,14 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
                         ref={visibleSelection === tab.id ? activeTabButtonRef : undefined}
                         aria-label={tab.label}
                         aria-current={visibleSelection === tab.id ? "page" : undefined}
-                        onClick={() => {
+                        onClick={() => requestSettingsNavigation(() => {
                           dismissModelsOverlayIfOpen();
                           if (tab.id === "browser") useAppStore.getState().setBrowserSettingsSection("general");
                           setExtraSection(null);
                           setPendingReturnFocus(null);
                           setSearchTarget(null);
                           setActiveTab(tab.id);
-                        }}
+                        })}
                       >
                         <span className="settings-center-tab-icon" aria-hidden="true">
                           {tab.id === "pets" && visibleSelection === tab.id ? <SourcePetIcon active size={16} /> : tab.icon}
@@ -1317,7 +1331,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
               {tab === "hooks" && <HooksTab active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} />}
               {tab === "storage" && <StorageTab active={settingsOpen && tab === activeTab} />}
               {tab === "worktrees" && <WorktreesTab active={settingsOpen && tab === activeTab} />}
-              {tab === "personalization" && <PersonalizationTab active={settingsOpen && tab === activeTab} searchAvailabilityEnabled={settingsOpen && Boolean(settingsQuery.trim())} instructionsRequest={instructionsRequest} onMemorySearchAvailability={reportPersonalizationMemorySearchReady} />}
+              {tab === "personalization" && <PersonalizationTab active={settingsOpen && tab === activeTab && !hasExtraSection && !activeCrossHostBlocked} searchAvailabilityEnabled={settingsOpen && Boolean(settingsQuery.trim())} instructionsRequest={instructionsRequest} instructionsNavigation={instructionsNavigation} onMemorySearchAvailability={reportPersonalizationMemorySearchReady} />}
               {tab === "shortcuts" && <ShortcutsTab key={shortcutNavigationKey} targetId={searchTarget?.tab === "shortcuts" ? searchTarget.settingId : undefined} active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} searchTarget={searchTarget?.tab === "shortcuts" && !searchTarget.settingId ? searchTarget.title : undefined} />}
               {tab === "general" && (
                 <><div hidden={licensesOpen}><GeneralTab active={settingsOpen && tab === activeTab && !licensesOpen}
