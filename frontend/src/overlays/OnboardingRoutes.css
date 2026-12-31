@@ -1,14 +1,22 @@
 /* Codex desktop 49173, SelectWorkspacePage and fNyK. */
+/* fNyK paints the surface below the fixed viewport. Keeping this layer
+   transparent also preserves the original antialiasing of its controls. */
+html[data-theme] #root:has(> .onboarding-route-page) {
+  background: light-dark(#f9f9f9, #000);
+}
+
 .onboarding-route-page {
   --onboarding-ink: #fff;
+  --onboarding-text-sm: 12px;
+  --onboarding-text-xs: 11px;
   --onboarding-solid: #ededed;
   --onboarding-hover: #dfdfdf;
-  --onboarding-bg: #000;
+  --onboarding-ghost-hover: color-mix(in oklab, #fff 8%, transparent);
+  --onboarding-ghost-active: color-mix(in oklab, var(--text-primary) 16%, transparent);
   --onboarding-description: color-mix(in oklab, var(--onboarding-ink) 50%, transparent);
   --onboarding-line: color-mix(in oklab, var(--onboarding-ink) 8%, transparent);
   position: fixed;
   inset: 0;
-  background: var(--onboarding-bg);
   color: var(--text-primary);
   font-size: 16px;
   font-weight: 400;
@@ -21,8 +29,21 @@
   --onboarding-ink: var(--text-primary);
   --onboarding-solid: var(--text-primary);
   --onboarding-hover: #303030;
-  --onboarding-bg: #f9f9f9;
+  --onboarding-ghost-hover: color-mix(in oklab, var(--onboarding-ink) 5%, transparent);
+  --onboarding-ghost-active: color-mix(in oklab, var(--text-primary) 12%, transparent);
 }
+
+/* Desktop 49173 c1686baad7bb.css. Electron changes the inherited body
+   weight, small type, menu gutter and row padding. */
+:root[data-minicode-window-type="electron"] .onboarding-route-page {
+  --onboarding-text-sm: 13px;
+  --onboarding-text-xs: 12px;
+  --onboarding-alert-line-height: calc(20 / 14);
+  font-weight: var(--font-ui-weight, 430);
+}
+
+:root[data-minicode-window-type="electron"] .onboarding-add-dropdown { padding: 6px; }
+:root[data-minicode-window-type="electron"] .onboarding-add-dropdown button { padding-block: 5px; }
 
 .onboarding-toolbar {
   height: 36px;
@@ -83,7 +104,7 @@
 .onboarding-controls { gap: 16px; }
 .onboarding-actions { gap: 12px; }
 .onboarding-skip { gap: 8px; }
-.onboarding-content [role="alert"] { color: var(--state-danger); font-size: 12px; line-height: 17px; }
+.onboarding-content [role="alert"] { color: var(--state-danger); font-size: var(--onboarding-text-sm); line-height: var(--onboarding-alert-line-height, 17px); }
 .onboarding-project-actions {
   display: grid;
   grid-auto-columns: minmax(0, 1fr);
@@ -119,11 +140,15 @@
   color: var(--text-primary);
 }
 
-.onboarding-content button:enabled:hover,
-.onboarding-add-dropdown button:focus-visible {
-  color: var(--text-primary);
-  background: color-mix(in oklab, var(--onboarding-ink) 5%, transparent);
+/* Desktop 49173 CcBj. Ghost buttons keep their tertiary text color on hover. */
+@media (hover: hover) {
+  .onboarding-content button:where(:not(.onboarding-primary)):enabled:hover {
+    background: var(--onboarding-ghost-hover);
+  }
 }
+
+.onboarding-add-dropdown button:enabled:focus { background: var(--onboarding-ghost-hover); }
+.onboarding-skip button:enabled:active { background: var(--onboarding-ghost-active); }
 
 .onboarding-content button.onboarding-primary {
   color: var(--surface-base);
@@ -131,7 +156,9 @@
   background: var(--onboarding-solid);
 }
 
-.onboarding-content button.onboarding-primary:enabled:hover,
+/* CcBj bordered-feedback uses press on Electron and hover on the web. */
+:root:not([data-minicode-window-type="electron"]) .onboarding-content button.onboarding-primary:enabled:hover,
+:root[data-minicode-window-type="electron"] .onboarding-content button.onboarding-primary:enabled:active,
 .onboarding-content button.onboarding-primary[aria-expanded="true"] {
   color: var(--surface-base);
   background: var(--onboarding-hover);
@@ -139,16 +166,24 @@
 
 .onboarding-content .onboarding-first-project {
   padding: 10px 8px;
-  font-size: 12px;
-  font-weight: 400;
+  font-size: var(--onboarding-text-sm);
+  font-weight: inherit;
 }
 
 .onboarding-content button:disabled { opacity: .4; }
 
-.onboarding-add-dropdown {
+.onboarding-menu-positioner {
   position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 50;
+  will-change: transform;
+}
+
+.onboarding-add-dropdown {
+  display: flex;
+  flex-direction: column;
+  margin: 1px;
   overflow: auto;
-  z-index: 1;
   width: min(220px, calc(100vw - 48px));
   padding: 4px;
   border-radius: 16px;
@@ -159,15 +194,22 @@
 }
 
 .onboarding-add-dropdown button {
+  flex: none;
   justify-content: flex-start;
   gap: 6px;
   padding: 4px 8px;
-  font-size: 12px;
-  line-height: calc(12px * 20 / 14);
-  font-weight: 400;
+  font-size: var(--onboarding-text-sm);
+  line-height: calc(20 / 14);
+  font-weight: inherit;
   color: var(--text-primary);
   border: 0;
   border-radius: 12px;
+}
+
+/* Desktop 49173, 900f986371e1.css itemBase-Uk8vyp:focus. */
+#root .onboarding-add-dropdown button:focus { outline: none; }
+@media (forced-colors: active) {
+  #root .onboarding-add-dropdown button:focus { outline: 2px solid transparent; outline-offset: 2px; }
 }
 
 .onboarding-add-dropdown svg { opacity: .75; }
@@ -186,7 +228,7 @@
   gap: 8px;
   justify-content: center;
   align-items: center;
-  font-size: 12px;
+  font-size: var(--onboarding-text-sm);
   color: var(--onboarding-description);
 }
 
@@ -218,7 +260,7 @@
 }
 
 .onboarding-project-list small {
-  font-size: 11px;
+  font-size: var(--onboarding-text-xs);
   line-height: 16px;
   color: var(--text-secondary);
 }

@@ -177,11 +177,104 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
+  it("toggles on primary press only once and still accepts non-pointer clicks", async () => {
+    renderOnboarding();
+    await screen.findByTestId("onboarding-empty");
+    const trigger = screen.getByTestId("onboarding-add-project");
+    const primary = { pointerType: "mouse", button: 0 };
+    fireEvent.pointerDown(trigger, { ...primary, button: 2 });
+    fireEvent.pointerDown(trigger, { ...primary, ctrlKey: true });
+    fireEvent.click(trigger, { detail: 1, ctrlKey: true });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    expect(fireEvent.pointerDown(trigger, primary)).toBe(false);
+    const menu = screen.getByRole("menu");
+    expect(document.activeElement).toBe(menu);
+    fireEvent.pointerUp(trigger, primary);
+    fireEvent.click(trigger, { detail: 1 });
+    expect(screen.getByRole("menu")).toBe(menu);
+
+    fireEvent.pointerDown(trigger, primary);
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.pointerUp(trigger, primary);
+    fireEvent.click(trigger, { detail: 1 });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    act(() => trigger.click());
+    expect(document.activeElement).toBe(screen.getByRole("menu"));
+    expect(mocks.pickSources).not.toHaveBeenCalled();
+    expect(createCalls()).toHaveLength(0);
+  });
+
+  it("opens onto the menu without a selection and keeps navigation within its boundaries", async () => {
+    renderOnboarding();
+    await screen.findByTestId("onboarding-empty");
+    const trigger = screen.getByTestId("onboarding-add-project");
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "ArrowUp" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    for (const key of ["Enter", " ", "ArrowDown"]) {
+      expect(fireEvent.keyDown(trigger, { key })).toBe(false);
+      const menu = screen.getByRole("menu");
+      const [first, last] = screen.getAllByRole("menuitem");
+      expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
+      expect(document.activeElement).toBe(menu);
+      expect(fireEvent.keyDown(menu, { key: "Tab" })).toBe(false);
+      expect(document.activeElement).toBe(menu);
+      fireEvent.keyDown(menu, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(last);
+      fireEvent.keyDown(last, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(last);
+      fireEvent.keyDown(last, { key: "PageUp" });
+      expect(document.activeElement).toBe(first);
+      fireEvent.keyDown(first, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(first);
+      fireEvent.keyDown(first, { key: "End" });
+      expect(document.activeElement).toBe(last);
+      fireEvent.keyDown(last, { key: "Home" });
+      expect(document.activeElement).toBe(first);
+      fireEvent.keyDown(first, { key: "PageDown" });
+      expect(document.activeElement).toBe(last);
+      expect(fireEvent.keyDown(last, { key: "Tab", shiftKey: true })).toBe(false);
+      expect(document.activeElement).toBe(last);
+      fireEvent.keyDown(last, { key: "Escape" });
+      expect(document.activeElement).toBe(trigger);
+      expect(trigger.hasAttribute("aria-controls")).toBe(false);
+    }
+    expect(mocks.pickSources).not.toHaveBeenCalled();
+    expect(createCalls()).toHaveLength(0);
+  });
+
+  it("moves focus with the mouse and resets menu search when reopened", async () => {
+    renderOnboarding();
+    await screen.findByTestId("onboarding-empty");
+    const trigger = screen.getByTestId("onboarding-add-project");
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("menu");
+    const [first, last] = screen.getAllByRole("menuitem");
+    expect(document.activeElement).toBe(menu);
+    fireEvent.pointerMove(last, { pointerType: "touch" });
+    expect(document.activeElement).toBe(menu);
+    fireEvent.pointerMove(last, { pointerType: "mouse" });
+    expect(document.activeElement).toBe(last);
+    fireEvent.pointerOut(last, { pointerType: "mouse", relatedTarget: menu });
+    expect(document.activeElement).toBe(menu);
+    fireEvent.keyDown(menu, { key: "新" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: "Escape" });
+    fireEvent.click(trigger);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "使" });
+    expect(document.activeElement).toBe(screen.getByTestId("onboarding-use-existing-folder"));
+  });
+
   it("closes on Escape and outside pointer, and never opens a second picker on cancel", async () => {
     const complete = renderOnboarding();
     await screen.findByTestId("onboarding-empty");
     const trigger = screen.getByTestId("onboarding-add-project");
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const menu = screen.getByRole("menu");
+    expect(document.activeElement).toBe(menu);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
     const first = await screen.findByRole("menuitem", { name: "新建空白项目" });
     await waitFor(() => expect(document.activeElement).toBe(first));
     fireEvent.keyDown(first, { key: "ArrowDown" });
@@ -192,9 +285,21 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     fireEvent.click(trigger);
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole("menu")).toBeNull();
+    let cancel!: (folders: string[]) => void;
+    mocks.pickSources.mockReturnValueOnce(new Promise<string[]>(done => { cancel = done; }));
     fireEvent.click(trigger);
-    fireEvent.click(screen.getByTestId("onboarding-use-existing-folder"));
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "End" });
+    fireEvent.keyDown(screen.getByTestId("onboarding-use-existing-folder"), { key: "Enter" });
+    expect(trigger).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    await act(async () => cancel([]));
     await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    fireEvent.keyDown(trigger, { key: " " });
+    expect(document.activeElement).toBe(screen.getByRole("menu"));
     expect(mocks.pickSources).toHaveBeenCalledExactlyOnceWith({ allowMultiple: false });
     expect(mocks.pickDirectory).not.toHaveBeenCalled();
     expect(mocks.fallbackPicker).not.toHaveBeenCalled();
@@ -371,7 +476,11 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     const complete = renderOnboarding();
     await screen.findByTestId("onboarding-empty");
     expect(screen.queryByTestId("onboarding-skip")).toBeNull();
-    fireEvent.click(screen.getByTestId("onboarding-add-project"));
+    const trigger = screen.getByTestId("onboarding-add-project");
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(mocks.fallbackPicker).not.toHaveBeenCalled();
+    fireEvent.click(trigger, { detail: 1 });
     await waitFor(() => expect(complete).toHaveBeenCalledOnce());
     expect(mocks.pickSources).not.toHaveBeenCalled();
     expect(mocks.trustDialog).toHaveBeenCalledExactlyOnceWith({ folderPath: "/remote/folder" });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./OnboardingRoutes.css";
 import { LoaderCircle } from "../lib/icons";
 import { SourceNavigationAddProject } from "../components/SourceNavigationButton";
@@ -314,13 +314,16 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
   // Desktop 49173, SelectWorkspacePage (n0AJ.el / eo, fNyK.c / S).
   // The no-roots page has its own folder visual and a single primary action.
   const empty = !loading && !loadError && options.length === 0;
+  const menuId = useId();
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuSearch = useRef({ text: "", time: 0 });
   const addRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!menuOpen) return;
     const trigger = addRef.current;
     const menu = menuRef.current?.querySelector<HTMLElement>('[role="menu"]');
-    if (!trigger || !menu) return;
+    const positioner = menu?.parentElement;
+    if (!trigger || !menu || !positioner) return;
     // Desktop 49173 G6yb. The popover has a 4px offset, 8px collision
     // padding and a 1px inset around its scrolling surface.
     const place = () => {
@@ -333,10 +336,12 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
       const rect = menu.getBoundingClientRect();
       const y = top ? anchor.top - rect.height - 5 : anchor.bottom + 5;
       const scale = window.devicePixelRatio || 1;
-      menu.style.top = Math.round(y * scale) / scale + "px";
-      menu.style.left = Math.max(9, Math.min(anchor.left + 1, window.innerWidth - rect.width - 9)) + "px";
+      const x = Math.max(8, Math.min(anchor.left, window.innerWidth - rect.width - 10));
+      positioner.style.transform = `translate(${Math.round(x * scale) / scale}px, ${Math.round(y * scale) / scale - 1}px)`;
     };
     place();
+    menuSearch.current.text = "";
+    menu.focus({ preventScroll: true });
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
     observer?.observe(trigger.closest(".onboarding-content") ?? trigger);
     observer?.observe(menu);
@@ -350,7 +355,6 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
   }, [menuOpen]);
   useEffect(() => {
     if (!menuOpen) return;
-    menuRef.current?.querySelector<HTMLElement>('[role="menu"]')?.focus({ preventScroll: true });
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !menuRef.current?.contains(event.target)) setMenuOpen(false);
     };
@@ -370,12 +374,54 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
   }, [menuOpen]);
 
   const blocked = Boolean(pendingAction) || loading;
-  const openMenuWithKeys = (last: boolean) => {
-    setMenuOpen(true);
-    requestAnimationFrame(() => {
-      const items = menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
-      items?.[last ? items.length - 1 : 0]?.focus();
-    });
+  // Desktop 49173, 182679 DropdownMenuTrigger / MenuContentImpl / RovingFocusGroupItem.
+  // Opening focuses the menu itself. Only a subsequent key picks the first or last item.
+  const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const { key, currentTarget, target } = event;
+    if (key === "Tab") {
+      event.preventDefault();
+      return;
+    }
+    const items = Array.from(currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:enabled'));
+    const current = items.findIndex(item => item === target);
+    const search = menuSearch.current;
+    if (event.timeStamp - search.time >= 1000) search.text = "";
+    if (current >= 0 && (key === "Enter" || (key === " " && !search.text))) {
+      event.preventDefault();
+      items[current].click();
+      return;
+    }
+    const modified = event.metaKey || event.ctrlKey || event.altKey;
+    if (!modified && key.length === 1) {
+      if (key === " ") event.preventDefault();
+      search.text += key.toLowerCase();
+      search.time = event.timeStamp;
+      const prefix = Array.from(search.text).every(char => char === search.text[0]) ? search.text[0] : search.text;
+      items.find(item => item.textContent?.trim().toLowerCase().startsWith(prefix))?.focus();
+      return;
+    }
+    if (current >= 0 && (modified || event.shiftKey)) return;
+    let next: number;
+    switch (key) {
+      case "ArrowDown": next = current + 1; break;
+      case "ArrowUp": next = current < 0 ? items.length - 1 : current - 1; break;
+      case "Home": case "PageUp": next = 0; break;
+      case "End": case "PageDown": next = items.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    items[next]?.focus();
+  };
+  const menuItemProps = {
+    role: "menuitem",
+    tabIndex: -1,
+    disabled: blocked,
+    onPointerMove(event: React.PointerEvent<HTMLButtonElement>) {
+      if (event.pointerType === "mouse" && !blocked) event.currentTarget.focus({ preventScroll: true });
+    },
+    onPointerLeave(event: React.PointerEvent<HTMLButtonElement>) {
+      if (event.pointerType === "mouse") event.currentTarget.parentElement?.focus({ preventScroll: true });
+    },
   };
   return (
     <main className="onboarding-route-page" data-testid="onboarding-route-page" data-onboarding-step={initialStep}>
@@ -433,40 +479,40 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
                   <button type="button" ref={addRef} data-testid="onboarding-add-project"
                     className={empty ? "onboarding-primary onboarding-first-project" : "onboarding-outline"}
                     aria-haspopup={remote ? undefined : "menu"} aria-expanded={remote ? undefined : menuOpen}
+                    aria-controls={menuOpen ? menuId : undefined}
                     disabled={blocked}
+                    onPointerDown={event => {
+                      if (remote || blocked || event.button !== 0 || event.ctrlKey) return;
+                      if (!menuOpen) event.preventDefault();
+                      setMenuOpen(open => !open);
+                    }}
                     onKeyDown={event => {
-                      if (remote || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
+                      if (remote || blocked || !["ArrowDown", "Enter", " "].includes(event.key)) return;
                       event.preventDefault();
-                      openMenuWithKeys(event.key === "ArrowUp");
+                      setMenuOpen(event.key === "ArrowDown" || !menuOpen);
                     }}
                     onClick={event => {
                       if (remote) void handleOpenFolder();
-                      else if (!menuOpen && event.detail === 0) openMenuWithKeys(false);
-                      else setMenuOpen(open => !open);
+                      // Pointer clicks already toggled on press. Keep assistive and scripted clicks.
+                      else if (event.detail === 0) setMenuOpen(open => !open);
                     }}>
                     {addProjectLabel}
                   </button>
                   {menuOpen && (
-                    <div role="menu" tabIndex={-1} className="onboarding-add-dropdown" aria-label={addProjectLabel}
-                      onKeyDown={event => {
-                        if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
-                        event.preventDefault();
-                        const items = Array.from(event.currentTarget.querySelectorAll("button"));
-                        const current = items.indexOf(document.activeElement as HTMLButtonElement);
-                        const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
-                          : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-                        items[next]?.focus();
-                      }}>
-                      <button type="button" role="menuitem" data-testid="onboarding-start-from-scratch"
-                        disabled={blocked} onClick={() => void handleCreateNewProject()}>
-                        <SourceNavigationAddProject size={16} aria-hidden="true" />
-                        {formatMessage({ id: "projectSetup.addProjectMenu.startFromScratch", defaultMessage: "Start from scratch" })}
-                      </button>
-                      <button type="button" role="menuitem" data-testid="onboarding-use-existing-folder"
-                        disabled={blocked} onClick={() => void handleOpenFolder()}>
-                        <SourceFolderIcon />
-                        {formatMessage({ id: "projectSetup.addProjectMenu.useExistingFolder", defaultMessage: "Use an existing folder" })}
-                      </button>
+                    <div className="onboarding-menu-positioner">
+                      <div id={menuId} role="menu" tabIndex={-1} className="onboarding-add-dropdown"
+                        aria-label={addProjectLabel} aria-orientation="vertical" onKeyDown={onMenuKeyDown}>
+                        <button type="button" {...menuItemProps} data-testid="onboarding-start-from-scratch"
+                          onClick={() => void handleCreateNewProject()}>
+                          <SourceNavigationAddProject size={16} aria-hidden="true" />
+                          {formatMessage({ id: "projectSetup.addProjectMenu.startFromScratch", defaultMessage: "Start from scratch" })}
+                        </button>
+                        <button type="button" {...menuItemProps} data-testid="onboarding-use-existing-folder"
+                          onClick={() => void handleOpenFolder()}>
+                          <SourceFolderIcon />
+                          {formatMessage({ id: "projectSetup.addProjectMenu.useExistingFolder", defaultMessage: "Use an existing folder" })}
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
