@@ -231,9 +231,14 @@ describe("openWorkspaceFolder", () => {
     });
     trustBtn.click();
     expect(await openPromise).toBe("C:/untrusted-local");
-    expect(runtimeMocks.trustWorkspace).toHaveBeenCalledWith("C:/untrusted-local");
+    expect(runtimeMocks.trustWorkspace).toHaveBeenCalledWith("C:/untrusted-local", { consent: true });
 
-    // Restricted mode path: does not call trustWorkspace and switches permissionMode to plan
+    // Restricted mode path: config.toml marks the folder untrusted, so Codex's
+    // untrusted consent variant offers "Open restricted" instead of trusting.
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const declared = String(input).includes("restricted-dir");
+      return Response.json({ path: "C:/restricted-dir", trustLevel: declared ? "untrusted" : null, trusted: false });
+    }));
     runtimeMocks.pickWorkspaceDirectory.mockResolvedValueOnce("C:/restricted-dir");
     vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({
       command: "workspace.set",

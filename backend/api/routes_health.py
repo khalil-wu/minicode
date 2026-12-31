@@ -133,9 +133,27 @@ async def doctor_structured_report(
     return {"report": report, "tags": doctor_report_tags(report)}
 
 
+def _default_feedback_save_path() -> Path:
+    """Native-save fallback for Web mode: Downloads when available, else home."""
+    import time
+    from pathlib import Path as _Path
+
+    home = _Path.home()
+    downloads = home / "Downloads"
+    directory = downloads if downloads.is_dir() else home
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    candidate = directory / f"minicode-feedback-{stamp}.zip"
+    counter = 1
+    while candidate.exists():
+        candidate = directory / f"minicode-feedback-{stamp}-{counter}.zip"
+        counter += 1
+    return candidate
+
+
 class FeedbackSaveHttpRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    savePath: str = Field(min_length=1, repr=False)
+    savePath: str | None = Field(default=None, repr=False)
     classification: str = "other"
     reason: str | None = Field(default=None, repr=False)
     threadId: str | None = None
@@ -159,7 +177,8 @@ async def save_feedback_archive_http(request: FeedbackSaveHttpRequest) -> dict[s
         snapshot_ring_logs,
     )
 
-    save_path = Path(request.savePath.strip())
+    raw_save_path = (request.savePath or "").strip()
+    save_path = Path(raw_save_path) if raw_save_path else _default_feedback_save_path()
     if not save_path.is_absolute():
         raise HTTPException(400, "feedback savePath must be an absolute host path")
     if save_path.exists():

@@ -5,6 +5,7 @@ import { isDesktop, trustWorkspace } from "../desktop/runtime";
 import { activateWorkspaceFolder } from "../workspace/open-workspace-folder";
 import { useAppStore } from "../stores";
 import { pushToast } from "../overlays/ToastContainer";
+import { restrictedTrustMessage, showFolderTrustDialog } from "../workspace/FolderTrustDialog";
 
 const UNTRUSTED_WORKSPACE_PATTERN =
   /outside the trusted workspace|workspace(?: folder)? is not trusted|workspace_untrusted|\bis not trusted\b|尚未受信任|未受信任/i;
@@ -32,7 +33,23 @@ export function WorkspaceTrustCard({
     setTrusting(true);
     try {
       if (isDesktop()) {
-        const trusted = await trustWorkspace(workspacePath);
+        // Codex ProjectFolderConsentDialog: never grant trust from a click on
+        // the inline card without the consent dialog (and config.toml
+        // untrusted folders can only open restricted).
+        const decision = await showFolderTrustDialog({ folderPath: workspacePath });
+        if (decision === "cancel") {
+          pushToast(
+            isEn ? `Workspace trust was cancelled for ${workspacePath}` : `未能信任工作区：${workspacePath}`,
+            "warning",
+          );
+          return;
+        }
+        if (decision === "restricted") {
+          useAppStore.getState().setPermissionMode("plan");
+          pushToast(restrictedTrustMessage(workspacePath), "info", 4500);
+          return;
+        }
+        const trusted = await trustWorkspace(workspacePath, { consent: true });
         if (!trusted) {
           pushToast(
             isEn ? `Workspace trust was cancelled for ${workspacePath}` : `未能信任工作区：${workspacePath}`,
@@ -56,7 +73,7 @@ export function WorkspaceTrustCard({
   return (
     <div
       role="region"
-      aria-label={isEn ? "Workspace trust required" : "此工作区尚未受信任"}
+      aria-label={isEn ? "Trust this folder?" : "信任此文件夹吗？"}
       data-testid="workspace-trust-card"
       style={{
         margin: compact ? "8px" : "12px",
@@ -74,12 +91,12 @@ export function WorkspaceTrustCard({
     >
       <div style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: 600, color: "var(--text-primary)" }}>
         <ShieldAlert size={15} style={{ color: "var(--state-warning)", flexShrink: 0 }} aria-hidden="true" />
-        <span>{isEn ? "This workspace is not trusted" : "此工作区尚未受信任"}</span>
+        <span>{isEn ? "Trust this folder?" : "信任此文件夹吗？"}</span>
       </div>
       <div style={{ color: "var(--text-secondary)" }}>
         {isEn
-          ? "Trust this folder to browse files, search workspace content, inspect Git changes, and run tests."
-          : "信任此文件夹后即可浏览文件、搜索内容、查看 Git 变更并运行测试。"}
+          ? "MiniCode can read, edit, and execute files here. Folder settings can also run code automatically, even without a model request. Continue only if you trust these files."
+          : "MiniCode 可以读取、编辑和运行此处的文件。即使模型未发出请求，文件夹设置也可能触发代码自动运行。请仅在你信任这些文件时继续。"}
       </div>
       {workspacePath && (
         <div
@@ -120,7 +137,7 @@ export function WorkspaceTrustCard({
         >
           {trusting
             ? (isEn ? "Trusting…" : "正在信任…")
-            : (isEn ? "Trust This Folder" : "信任此文件夹")}
+            : (isEn ? "Trust folder" : "信任文件夹")}
         </button>
       </div>
     </div>

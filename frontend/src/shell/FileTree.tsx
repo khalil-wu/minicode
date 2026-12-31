@@ -600,7 +600,8 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     try {
       if (isDesktop()) {
         const rootPath = workingDirectory;
-        if (!workspaceHasConversation()) await trustWorkspace(rootPath);
+        // Codex asks for consent through ProjectFolderConsentDialog (or the
+        // inline WorkspaceTrustCard) instead of trusting on directory read.
         const entries = await fsListTree(rootPath);
         let nextTree = entriesToTree(entries, rootPath, workspaceLabel(rootPath));
         const persistedExpanded = Array.from(normalizeDesktopExpandedPaths(rootPath, readExpandedPaths(rootPath)))

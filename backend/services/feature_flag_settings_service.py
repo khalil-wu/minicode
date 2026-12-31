@@ -16,6 +16,7 @@ from backend.config_layers import ConfigLayer, ConfigLayerSource
 from backend.application_network import reload_application_config
 from backend.feature_flags import (
     DEFAULT_FEATURE_FLAGS,
+    FEATURE_SPECS,
     coerce_feature_bool,
     feature_env_name,
     feature_flags_payload,
@@ -99,8 +100,13 @@ def get_feature_flag_settings() -> dict[str, Any]:
             overrides=overrides,
             env_name=env_name,
         )
+        spec = FEATURE_SPECS.get(name)
         flags.append({
             "name": name,
+            "stage": spec.stage if spec is not None else None,
+            "displayName": spec.display_name if spec is not None and spec.stage == "beta" else None,
+            "description": spec.description if spec is not None and spec.stage == "beta" else None,
+            "announcement": spec.announcement if spec is not None and spec.stage == "beta" else None,
             "default": DEFAULT_FEATURE_FLAGS[name],
             "enabled": bool(effective_item.get("enabled", DEFAULT_FEATURE_FLAGS[name])),
             "source": source,

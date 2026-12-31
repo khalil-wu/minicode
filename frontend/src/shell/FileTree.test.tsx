@@ -222,12 +222,16 @@ describe("FileTree directory request ownership", () => {
     });
   });
 
-  it("shows a trust failure without claiming an empty or readable workspace", async () => {
+  it("shows the Codex consent trust card when the desktop directory read is untrusted", async () => {
     mocks.isDesktop.mockReturnValue(true);
-    mocks.trustWorkspace.mockRejectedValue(new Error("EPERM: rename trusted_workspaces.json"));
+    mocks.fsListTree.mockRejectedValue(new Error("Workspace folder is not trusted"));
     render(<FileTree />);
-    expect((await screen.findByRole("alert")).textContent).toContain("EPERM: rename trusted_workspaces.json");
-    expect(mocks.fsListTree).not.toHaveBeenCalled();
+    const card = await screen.findByTestId("workspace-trust-card");
+    expect(card.getAttribute("aria-label")).toBe("信任此文件夹吗？");
+    expect(within(card).getByText(/MiniCode 可以读取、编辑和运行此处的文件/)).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "信任文件夹" })).toBeTruthy();
+    // Trust is never granted merely by reading the directory; it waits for the consent dialog.
+    expect(mocks.trustWorkspace).not.toHaveBeenCalled();
   });
 
   it("keeps exact whitespace file paths in Git badges and retires same-workspace owner replies", async () => {

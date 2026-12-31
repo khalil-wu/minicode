@@ -109,7 +109,9 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
       listDirectory: remoteDirectoryEntries,
     });
     if (!picked) return;
-    const trusted = await trustWorkspace(picked);
+    const decision = await showFolderTrustDialog({ folderPath: picked, hostName: activeRemoteHost.displayName });
+    if (decision !== "trust") return;
+    const trusted = await trustWorkspace(picked, { consent: true });
     const finalPath = trusted || picked;
     setCreationMode("existing");
     setFolders(current => [...new Set([...current, finalPath])]);
@@ -153,7 +155,7 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
       );
       return;
     }
-    const trusted = isDesktop() ? await trustWorkspace(candidate) : candidate;
+    const trusted = isDesktop() ? await trustWorkspace(candidate, { consent: true }) : candidate;
     if (isDesktop() && !trusted) {
       setError(isEn ? `Unable to trust folder: ${candidate}` : `无法信任文件夹：${candidate}`);
       return;
@@ -276,7 +278,7 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
       onClose();
       return;
     }
-    const trusted = await trustWorkspace(targetPath);
+    const trusted = await trustWorkspace(targetPath, { consent: true });
     if (!trusted) {
       setError(isEn ? `Desktop denied trust request for ${targetPath}` : `桌面端拒绝信任文件夹：${targetPath}`);
       return;

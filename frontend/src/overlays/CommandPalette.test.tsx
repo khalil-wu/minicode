@@ -1438,23 +1438,19 @@ describe("CommandPalette pending user action guard", () => {
     paletteView.unmount();
     closeFeedbackDiagnosticsModal();
 
-    // 2. FeedbackDiagnosticsModal end-to-end: progress -> retry on failure -> export -> copy ID -> reveal archive -> safe GitHub Issue link
-    let progressCb: ((ev: { reportId: string; phase: string; progress: number; message: string }) => void) | null = null;
-    const exportMock = vi.fn()
-      .mockRejectedValueOnce(new Error("disk busy"))
-      .mockImplementationOnce(async () => {
-        progressCb?.({ reportId: "mc-diag-20261205-abcd", phase: "archiving", progress: 0.75, message: "Building bounded ZIP" });
-        return {
-          reportId: "mc-diag-20261205-abcd",
-          path: "/tmp/diag/mc-diag-20261205-abcd.zip",
-          archivePath: "/tmp/diag/mc-diag-20261205-abcd.zip",
-          format: "zip",
-          sizeBytes: 4096,
-          uncompressedBytes: 12000,
-          entryCount: 4,
-          redacted: true,
-        };
-      });
+    // 2. FeedbackDiagnosticsModal end-to-end: system save dialog -> failure -> retry -> saved -> copy ID -> reveal -> safe GitHub Issue link
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/api/feedback/save") && init?.method === "POST") {
+        if (fetchMock.mock.calls.filter(([, call]) => String((call as RequestInit | undefined)?.body || "").length > 0).length === 1) {
+          return new Response("disk busy", { status: 500, statusText: "disk busy" });
+        }
+        const body = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({ savedPath: body.savePath, threadId: "conv-1", promptHash: "abc123def4567890" }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const pickSavePath = vi.fn(async () => "/tmp/diag/mc-diag-20261205-abcd.zip");
     const revealDiagnosticArchive = vi.fn(async (p: string) => ({ revealed: true, path: p }));
     const openExternalMock = vi.fn(async (_url: string) => true);
     const prevRuntime = window.__MINICODE_RUNTIME__;
@@ -1464,11 +1460,8 @@ describe("CommandPalette pending user action guard", () => {
         ...(prevRuntime?.desktop ?? {}),
         platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
         openExternal: openExternalMock,
-        diagnostics: {
-          export: exportMock,
-          revealDiagnosticArchive,
-          onProgress: (cb: typeof progressCb) => { progressCb = cb; return () => { progressCb = null; }; },
-        },
+        feedback: { pickSavePath },
+        diagnostics: { revealDiagnosticArchive },
       } as never,
     };
 
@@ -1478,15 +1471,17 @@ describe("CommandPalette pending user action guard", () => {
       fireEvent.change(screen.getByTestId("feedback-summary-input"), { target: { value: "Freeze when switching tab" } });
       fireEvent.click(screen.getByTestId("feedback-export-btn"));
       expect(await screen.findByTestId("feedback-error-panel")).toBeTruthy();
+      expect(pickSavePath).toHaveBeenCalledTimes(1);
 
-      // Retry succeeds and renders desktop sizeBytes (4.0 KB) + reveals archivePath
+      // Retry succeeds with the chosen system path and renders the saved archive
       fireEvent.click(screen.getByTestId("feedback-retry-btn"));
       expect(await screen.findByTestId("feedback-archive-ready")).toBeTruthy();
-      expect(screen.getByTestId("feedback-report-id").textContent).toBe("mc-diag-20261205-abcd");
-      expect(screen.getByTestId("feedback-archive-meta").textContent).toContain("4.0 KiB");
+      expect(pickSavePath).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("feedback-report-id").textContent).toBe("fb-abc123def456");
+      expect(screen.getByTestId("feedback-saved-path").textContent).toBe("/tmp/diag/mc-diag-20261205-abcd.zip");
 
       fireEvent.click(screen.getByTestId("feedback-copy-report-id"));
-      expect(writeText).toHaveBeenCalledWith("mc-diag-20261205-abcd");
+      expect(writeText).toHaveBeenCalledWith("fb-abc123def456");
 
       fireEvent.click(screen.getByTestId("feedback-reveal-archive"));
       await waitFor(() => expect(revealDiagnosticArchive).toHaveBeenCalledWith("/tmp/diag/mc-diag-20261205-abcd.zip"));
@@ -1507,11 +1502,12 @@ describe("CommandPalette pending user action guard", () => {
       const issue = new URL(vi.mocked(openExternalMock).mock.calls[0]![0]);
       expect(issue.searchParams.get("title")).toContain("Freeze when switching tab");
       expect(issue.searchParams.get("body")).toContain("status=409");
-      expect(issue.searchParams.get("body")).toContain("mc-diag-20261205-abcd");
+      expect(issue.searchParams.get("body")).toContain("fb-abc123def456");
       expect(issue.href.includes("only-fixture")).toBe(false);
       expect((screen.getByTestId("feedback-summary-input") as HTMLTextAreaElement).value).toBe(text);
     } finally {
       window.__MINICODE_RUNTIME__ = prevRuntime;
+      vi.unstubAllGlobals();
     }
   });
 
@@ -1614,29 +1610,42 @@ describe("CommandPalette pending user action guard", () => {
     view.unmount();
   });
 
-  it("ENV-10: saves redacted feedback ZIP via POST /api/feedback/save in Web mode with editable savePath and Copy path", async () => {
+  it("ENV-10: saves redacted feedback ZIP without exposing backend paths or /tmp placeholders in Web mode", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/api/feedback/save") && init?.method === "POST") {
         const body = JSON.parse(String(init.body));
-        return new Response(JSON.stringify({ savedPath: body.savePath, threadId: "conv-1", promptHash: "abc123" }), { status: 200 });
+        expect(body.savePath).toBeUndefined();
+        expect(body.classification).toBe("bug");
+        return new Response(JSON.stringify({ savedPath: "/Users/example/Downloads/minicode-feedback.zip", threadId: "conv-1", promptHash: "abc123" }), { status: 200 });
       }
       return new Response("{}", { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
-    const { FeedbackDiagnosticsModal } = await import("./FeedbackDiagnosticsModal");
-    render(<FeedbackDiagnosticsModal onClose={vi.fn()} />);
+    try {
+      const { FeedbackDiagnosticsModal } = await import("./FeedbackDiagnosticsModal");
+      render(<FeedbackDiagnosticsModal onClose={vi.fn()} />);
 
-    const pathInput = screen.getByTestId("feedback-save-path-input") as HTMLInputElement;
-    fireEvent.change(pathInput, { target: { value: "/tmp/minicode-redacted-feedback.zip" } });
-    const summaryTextarea = document.querySelector("textarea") as HTMLTextAreaElement;
-    fireEvent.change(summaryTextarea, { target: { value: "Repro steps for export" } });
-    fireEvent.click(screen.getByTestId("feedback-export-btn"));
+      // F160: no editable save path, no backend route or /tmp placeholder in the UI.
+      expect(screen.queryByTestId("feedback-save-path-input")).toBeNull();
+      expect(document.body.textContent).not.toContain("/api/feedback/save");
+      expect(document.body.textContent).not.toContain("/tmp/");
+      expect((screen.getByTestId("feedback-export-btn") as HTMLButtonElement).disabled).toBe(true);
+      const summaryTextarea = document.querySelector("textarea") as HTMLTextAreaElement;
+      expect(summaryTextarea.placeholder).toBe("填写详情（必填）");
+      fireEvent.change(summaryTextarea, { target: { value: "Repro steps for export" } });
+      expect(screen.getByText("错误")).toBeTruthy();
+      expect(screen.getByText("结果异常")).toBeTruthy();
+      expect(screen.getByText("RAM 用量过高")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("feedback-export-btn"));
 
-    await waitFor(() => {
-      expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith("/api/feedback/save") && init?.method === "POST")).toBe(true);
-    });
-    expect(await screen.findByTestId("feedback-copy-path")).toBeTruthy();
-    expect(screen.getByText(/\/tmp\/minicode-redacted-feedback\.zip/)).toBeTruthy();
+      await waitFor(() => {
+        expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith("/api/feedback/save") && init?.method === "POST")).toBe(true);
+      });
+      expect(await screen.findByTestId("feedback-copy-path")).toBeTruthy();
+      expect(screen.getByText("/Users/example/Downloads/minicode-feedback.zip")).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("W10APP-14: filters Code & Images scopes and persists Recent searches with click-to-fill and clear", async () => {

@@ -57,7 +57,7 @@ function fixture(t) {
   moduleBox.exports.registerIpcHandlers();
   const invoke = (action, payload, sender = event) => handlers.get(`minicode:vscodeWorkbench:${action}`)(sender, payload);
   const pick = (options, sender = event) => handlers.get("minicode:workspace:pickDirectory")(sender, options);
-  const trust = target => handlers.get("minicode:workspace:trust")(event, target);
+  const trust = (target, options) => handlers.get("minicode:workspace:trust")(event, target, options);
   return { root, workspace, outside, win, event, record, nativeState, menuState, calls, invoke, host, dialog, pick, trust };
 }
 
@@ -148,12 +148,20 @@ test("Code folder selection on first open belongs to the new window's own live p
   }
 });
 
-test("an ordinary project picker still admits its own selection without a Code request", async t => {
+test("an ordinary project picker returns its selection without granting trust until ProjectFolderConsentDialog confirms", async t => {
   const f = folderPickerFixture(t);
   const pending = f.pick();
   assert.equal(f.opened[0].config.defaultPath, undefined);
+  assert.equal(f.opened[0].config.title, "新建或选择项目文件夹");
+  assert.equal(f.opened[0].config.buttonLabel, "选择项目");
   f.close(f.outside);
   assert.equal(await pending, f.outside);
+  // Codex picks a folder first and asks in ProjectFolderConsentDialog; the
+  // native selection alone never writes the workspace trust ledger.
+  assert.deepEqual(f.roots(), [f.workspace]);
+  assert.equal(await f.trust(f.outside), "");
+  assert.deepEqual(f.roots(), [f.workspace]);
+  assert.equal(await f.trust(f.outside, { consent: true }), f.outside);
   assert.deepEqual(f.roots(), [f.outside, f.workspace].sort());
 });
 

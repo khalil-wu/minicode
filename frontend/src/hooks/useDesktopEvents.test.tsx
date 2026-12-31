@@ -2050,9 +2050,10 @@ describe("useDesktopEvents open actions", () => {
       act(() => {
         window.dispatchEvent(new CustomEvent("send-feedback", { detail: { params: { category: "performance", summary: "slow scroll" } } }));
       });
+      // Legacy "performance" maps onto Codex's high-ram-usage feedback option.
       expect(getFeedbackDiagnosticsState()).toMatchObject({
         open: true,
-        initialCategory: "performance",
+        initialCategory: "high-ram-usage",
         initialSummary: "slow scroll",
       });
     } finally {

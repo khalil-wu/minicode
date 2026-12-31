@@ -8,6 +8,7 @@ import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import "./ConfigTab.css";
 import { managedSources, readSettingsAgentConfig as readConfig, updateSettingsAgentConfig as updateConfig, type AgentConfigFields, type AgentConfigSnapshot, type ConfigDiagnostic, type ConfigScope, type WriteField } from "../protocol/agent-config-settings";
 import { currentSettingsHost } from "../protocol/settings-host";
+import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { useSettingsHost } from "../hooks/useSettingsHost";
 
 const SANDBOX_TABLE_ERROR_RE = /sandbox_workspace_write|inline[\s_-]?sandbox[\s_-]?table/i;
@@ -20,6 +21,39 @@ type ConfigPage = { snapshot: AgentConfigSnapshot | null; scopeId: string | null
   overrides: Record<string, Partial<Record<Field, WriteField>>> };
 const newPage = (): ConfigPage => ({ snapshot: null, scopeId: null, loading: false, loadError: "", openError: null,
   pending: {}, errors: {}, errorCodes: {}, overrides: {} });
+
+// Codex 210604/399441 Experimental features (Beta): FeatureFlag entries with
+// stage "beta" are listed below the agent defaults and persisted through the
+// existing /api/settings/feature-flags route.
+type BetaFeatureFlag = {
+  name: string; stage?: string | null; displayName?: string | null; description?: string | null;
+  default?: boolean; enabled?: boolean; override?: boolean | null; source?: string;
+  env_var?: string; env_override?: boolean | null; managed_value?: boolean | null;
+};
+const BETA_FEATURE_COPY: Record<string, { title: string; enTitle: string; description: string; enDescription: string }> = {
+  default_mode_request_user_input: {
+    title: "请求用户输入", enTitle: "Request user input",
+    description: "允许 MiniCode 在计划模式之外提问。更改仅适用于新聊天",
+    enDescription: "Allow MiniCode to ask questions outside plan mode. Changes apply to new chats only.",
+  },
+  prevent_idle_sleep: {
+    title: "运行时防止系统休眠", enTitle: "Prevent sleep while running",
+    description: "执行任务时保持电脑唤醒。", enDescription: "Keep your computer awake while a task is running.",
+  },
+  network_proxy: {
+    title: "网络代理", enTitle: "Network proxy",
+    description: "对已允许联网的沙盒会话应用网络代理限制。", enDescription: "Apply network proxy restrictions to sandboxed sessions that already have network access.",
+  },
+  respect_system_proxy: {
+    title: "系统代理", enTitle: "System proxy",
+    description: "对 MiniCode 请求使用 macOS 或 Windows 的系统代理设置。", enDescription: "Use macOS or Windows system proxy settings for MiniCode requests.",
+  },
+  login_shell_package_path: {
+    title: "登录 Shell 中的捆绑工具", enTitle: "Bundled tools in login shells",
+    description: "当登录 Shell 启动重置 PATH 时，保持捆绑工具（如 ripgrep）可用。", enDescription: "Keep bundled tools such as ripgrep available when login shell startup resets PATH.",
+  },
+};
+const betaFeatureSearchId = (name: string): string => name === "default_mode_request_user_input" ? "agent-request-user-input" : `agent-beta-${name}`;
 const modelDefault = "model-default";
 const errorText = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
 const pageHostId = (key: string): string | null => {
@@ -44,6 +78,17 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
   const [hostInvalidationRevision, setHostInvalidationRevision] = useState<Record<string, number>>({});
   const invalidationRevision = hostInvalidationRevision[hostId] ?? 0;
   const isEn = locale === "en-US";
+  const [betaOverride, setBetaOverride] = useState<BetaFeatureFlag[] | null>(null);
+  const [betaError, setBetaError] = useState("");
+  const [betaPending, setBetaPending] = useState("");
+  const betaTitle = (flag: BetaFeatureFlag) => {
+    const copy = BETA_FEATURE_COPY[flag.name];
+    return copy ? (isEn ? copy.enTitle : copy.title) : (flag.displayName || flag.name.replace(/_/g, " "));
+  };
+  const betaDescription = (flag: BetaFeatureFlag) => {
+    const copy = BETA_FEATURE_COPY[flag.name];
+    return copy ? (isEn ? copy.enDescription : copy.description) : (flag.description || "");
+  };
   const openDiagnosticFile = (diag: ConfigDiagnostic) => {
     const filePath = diag.path?.trim();
     const line = diag.line ?? diag.range?.start?.line ?? undefined;
@@ -73,6 +118,29 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
   const effective = config?.effective;
   const values = scope?.values;
   const value = <K extends Field>(field: K): AgentConfigFields[K] | undefined => values?.[field] ?? effective?.[field];
+  const betaFlags = betaOverride ?? config?.experimental_features ?? [];
+  const betaLoading = Boolean(page?.loading) && !config;
+  useEffect(() => { setBetaOverride(null); }, [config]);
+  const toggleBetaFlag = async (flag: BetaFeatureFlag, nextEnabled: boolean) => {
+    if (betaPending || flag.source === "managed" || flag.source === "env") return;
+    setBetaPending(flag.name);
+    setBetaError("");
+    try {
+      const response = await fetchWithTimeout(new URL("/api/settings/feature-flags", apiBase()), {
+        method: "PUT",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ flags: { [flag.name]: nextEnabled } }),
+      });
+      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+      const payload = await response.json() as { flags?: BetaFeatureFlag[] };
+      setBetaOverride((payload.flags ?? []).filter(item => item.stage === "beta"));
+    } catch (reason) {
+      setBetaError(errorText(reason));
+      pushToast(isEn ? `Couldn't save ${betaTitle(flag)}. Try again` : `未能保存 ${betaTitle(flag)}。请重试`, "error");
+    } finally {
+      setBetaPending("");
+    }
+  };
 
   useEffect(() => {
     const onApplyConfig = () => {
@@ -372,11 +440,83 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
               aria-checked={value("network_access") ?? false} data-active={value("network_access") ?? false}
               onClick={() => { void save("network_access", !value("network_access")); }}><span /></button>
           </div>)}
-        {choice("web_search", t("网页搜索"), webOptions)}
-        {choice("model_verbosity", t("回复详细程度"), [modelDefault, "low", "medium", "high"])}
-        {choice("model_reasoning_summary", t("推理摘要"), ["auto", "concise", "detailed", "none"])}
+        {choice("web_search", t("网页搜索"), webOptions, {
+          disabled: isEn ? "Web search is not allowed" : "不允许网页搜索",
+          cached: isEn ? "Use the built-in search index" : "使用内置搜索索引",
+          indexed: isEn ? "Allow access to indexed external web pages" : "允许访问已索引的外部网页",
+          live: isEn ? "Allow unrestricted access to the live web" : "允许不受限制地访问当前网页",
+        })}
+        {choice("model_verbosity", t("回复详细程度"), [modelDefault, "low", "medium", "high"], {
+          [modelDefault]: isEn ? "Use the model's default verbosity" : "使用模型默认的详细程度",
+          low: isEn ? "Keep responses concise" : "保持回复简洁",
+          medium: isEn ? "Balance detail and conciseness" : "兼顾细节与简洁",
+          high: isEn ? "Include more detail in responses" : "在回复中包含更多细节",
+        })}
+        {choice("model_reasoning_summary", t("推理摘要"), ["auto", "concise", "detailed", "none"], {
+          auto: isEn ? "Let the model choose how detailed summaries are" : "让模型选择摘要详细程度",
+          concise: isEn ? "Show brief reasoning summaries" : "显示简要推理摘要",
+          detailed: isEn ? "Show more detailed reasoning summaries" : "显示更详细的推理摘要",
+          none: isEn ? "Don't show reasoning summaries" : "不显示推理摘要",
+        })}
       </div>
     </section>
+    {(config?.permission_profiles?.length ?? 0) > 0 && <section className="settings-group">
+      <h3 className="settings-group-title">{isEn ? "Permissions" : "权限"}</h3>
+      <div className="settings-card">
+        {config!.permission_profiles!.map((profile) => {
+          const rules = profile.rules ?? {};
+          const filesystem = rules.filesystem && typeof rules.filesystem === "object" ? rules.filesystem as Record<string, unknown> : {};
+          const network = rules.network && typeof rules.network === "object" ? rules.network as Record<string, unknown> : {};
+          const summary = [
+            ...Object.entries(filesystem).map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(", ") : String(value)}`),
+            ...Object.keys(network).map((key) => `network.${key}`),
+          ].join(" · ");
+          const isDefault = config?.default_permission_profile === profile.id;
+          const title = isEn ? "Permissions profile" : "权限配置档";
+          return <div className="settings-row" key={profile.id} id={profile.id === config?.permission_profiles?.[0]?.id ? "agent-permission-profile" : undefined}
+            data-settings-search-entry={profile.id === config?.permission_profiles?.[0]?.id ? "agent-permission-profile" : undefined} tabIndex={-1}>
+            <div className="settings-row-copy">
+              <div className="settings-row-title">{title}: {profile.id}{isDefault ? (isEn ? " (default)" : "（默认）") : ""}</div>
+              <div className="settings-row-description">
+                <div>{profile.description || (isEn ? "Custom permission profile defined in config.toml" : "在 config.toml 中定义的自定义权限配置档")}</div>
+                {summary && <code style={{ fontSize: 11, wordBreak: "break-all" }}>{summary}</code>}
+              </div>
+            </div>
+            <button type="button" className="settings-action-button" disabled={!scope?.path} onClick={openConfig}>
+              {isEn ? "Edit in config.toml" : "在 config.toml 中编辑"}
+            </button>
+          </div>;
+        })}
+      </div>
+    </section>}
+    {hostId === "local" && <section className="settings-group" id="agent-experimental-features" data-settings-search-entry="agent-experimental-features">
+      <h3 className="settings-group-title">{isEn ? "Experimental features (Beta)" : "实验性质功能（测试版）"}</h3>
+      <div className="settings-card">
+        {betaLoading && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-description" role="status">{isEn ? "Loading experimental features…" : "正在加载实验性质功能…"}</div></div></div>}
+        {betaError && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-description" role="alert">{betaError}</div></div></div>}
+        {!betaLoading && betaFlags.length === 0 && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-description">{isEn ? "No experimental features are available" : "没有可用的测试版实验性功能"}</div></div></div>}
+        {!betaLoading && betaFlags.map((flag) => {
+          const title = betaTitle(flag);
+          const description = betaDescription(flag);
+          const locked = flag.source === "managed" || flag.source === "env";
+          return <div className="settings-row" key={flag.name} id={betaFeatureSearchId(flag.name)} data-settings-search-entry={betaFeatureSearchId(flag.name)} tabIndex={-1}>
+            <div className="settings-row-copy">
+              <div className="settings-row-title">{title}</div>
+              {description && <div className="settings-row-description">{description}</div>}
+            </div>
+            <div className="settings-row-control">
+              <button type="button" className="settings-toggle" role="switch" aria-label={title}
+                aria-checked={Boolean(flag.enabled)} data-active={Boolean(flag.enabled)}
+                disabled={locked || betaPending === flag.name}
+                onClick={() => void toggleBetaFlag(flag, !Boolean(flag.enabled))}><span /></button>
+            </div>
+          </div>;
+        })}
+        {!betaLoading && betaFlags.length > 0 && <div className="settings-row"><div className="settings-row-copy">
+          <div className="settings-row-description">{isEn ? "Restart MiniCode to apply experimental feature changes" : "重启 MiniCode 以应用实验性功能更改"}</div>
+        </div></div>}
+      </div>
+    </section>}
     {children}
   </>;
 }

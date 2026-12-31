@@ -663,10 +663,44 @@ it("matches 49173 settings.agent sections by omitting non-49173 redirect cards",
   render(<LanguageProvider locale="zh-CN"><ConfigTab active /></LanguageProvider>);
   await ready();
   const headings = Array.from(document.querySelectorAll<HTMLElement>(".settings-group > .settings-group-title")).map(node => node.textContent);
-  expect(headings).toEqual(["智能体配置", "智能体默认设置"]);
+  expect(headings).toEqual(["智能体配置", "智能体默认设置", "实验性质功能（测试版）"]);
   expect(screen.queryByText("自定义智能体")).toBeNull();
   expect(screen.queryByText("智能体编辑器")).toBeNull();
   expect(screen.queryByText("实验功能")).toBeNull();
   const toggle = screen.getByRole("switch", { name: "允许网络访问" });
   expect(toggle.closest(".settings-row-control")).toBeTruthy();
+});
+
+it("F95: renders Codex option descriptions, custom permission profiles, and beta experimental features", async () => {
+  const config = snapshot({ web_search: "cached", model_verbosity: "medium", model_reasoning_summary: "auto" });
+  config.permission_profiles = [{ id: "review", description: "Review profile", allowed: true,
+    rules: { filesystem: { read: ["src"], write: ["docs"] }, network: { allowed_domains: ["example.com"] } } }];
+  config.default_permission_profile = "review";
+  config.experimental_features = [
+    { name: "default_mode_request_user_input", stage: "beta", enabled: true, source: "settings", override: true },
+    { name: "network_proxy", stage: "beta", enabled: false, source: "default" },
+    { name: "shell_tool", stage: "stable", enabled: true, source: "default" },
+  ];
+  mocks.fetch.mockImplementation(async (_url: string, init?: RequestInit) => {
+    if (init?.method === "PUT") {
+      return Response.json({ flags: [
+        { name: "default_mode_request_user_input", stage: "beta", enabled: false, source: "settings", override: false },
+        { name: "network_proxy", stage: "beta", enabled: false, source: "default" },
+      ] });
+    }
+    return Response.json(config);
+  });
+  render(<LanguageProvider locale="zh-CN"><ConfigTab active /></LanguageProvider>);
+  await ready();
+  expect(screen.getByText(/权限配置档: review（默认）/)).toBeTruthy();
+  expect(screen.getByText(/read: src/)).toBeTruthy();
+  expect(screen.getByRole("switch", { name: "请求用户输入" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("switch", { name: "网络代理" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.queryByRole("switch", { name: "shell_tool" })).toBeNull();
+  fireEvent.click(screen.getByRole("switch", { name: "请求用户输入" }));
+  await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith(expect.any(URL), expect.objectContaining({ method: "PUT" })));
+  await waitFor(() => expect(screen.getByRole("switch", { name: "请求用户输入" }).getAttribute("aria-checked")).toBe("false"));
+  fireEvent.click(button("网页搜索"));
+  expect(screen.getByText("使用内置搜索索引")).toBeTruthy();
+  expect(screen.getByText("允许不受限制地访问当前网页")).toBeTruthy();
 });

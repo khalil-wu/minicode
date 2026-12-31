@@ -4626,7 +4626,6 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       ["通知", "轮次完成通知，通知", "notifications"],
       ["通知提示音", "通知提示音，通知", "notifications"],
       ["轮次完成通知", "轮次完成通知，通知", "notifications"],
-      ["关闭窗口前确认", "关闭窗口前确认，常规", "general"],
       ["自动归档不活跃的聊天", "自动归档不活跃的聊天，常规", "general"],
       ["网页搜索", "网页搜索，配置", "config"],
       ["语言", "应用语言，常规", "general"],
@@ -4643,7 +4642,8 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     }
     expect(screen.getByRole("button", { name: /^发送消息，当前：/ })).toBeTruthy();
 
-    // Platform gate (linux mock) hides darwin/win32 only entries; bottomPanel gate hides defaultTerminalLocation when off
+    // Platform gate (linux mock) hides darwin/win32 only entries; F175 removes the
+    // MiniCode-only bottom-panel and terminal-location rows from Codex parity search.
     fireEvent.change(search, { target: { value: "在菜单栏中显示" } });
     expect(within(nav).queryByRole("button", { name: /在菜单栏中显示/ })).toBeNull();
     desktopPreferences.value = { ...desktopPreferences.value!, showBottomPanel: false };
@@ -4651,6 +4651,9 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     view.rerender(<SettingsCenter />);
     fireEvent.change(search, { target: { value: "默认终端位置" } });
     expect(within(nav).queryByRole("button", { name: /默认终端位置/ })).toBeNull();
+    fireEvent.change(search, { target: { value: "底部面板" } });
+    // Only the keyboard-shortcut command ("切换底部面板") remains; the removed General row must not appear.
+    expect(within(nav).queryByRole("button", { name: /^底部面板/ })).toBeNull();
     fireEvent.change(search, { target: { value: "智能体编辑器" } });
     expect(within(nav).queryByRole("button", { name: /智能体编辑器/ })).toBeNull();
 
@@ -5236,8 +5239,8 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       expect(await screen.findByRole("heading", { name: "打开源许可证", level: 2 })).toBeTruthy();
 
       const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
-      fireEvent.change(searchInput, { target: { value: "关闭窗口前确认" } });
-      const resultBtn = await screen.findByRole("button", { name: /关闭窗口前确认/ });
+      fireEvent.change(searchInput, { target: { value: "启动界面" } });
+      const resultBtn = await screen.findByRole("button", { name: /启动界面/ });
       fireEvent.click(resultBtn);
 
       await waitFor(() => expect(screen.queryByRole("heading", { name: "打开源许可证", level: 2 })).toBeNull());
@@ -5246,8 +5249,8 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       expect(hiddenWrapper?.hidden).toBe(false);
       expect(screen.getByRole("heading", { name: "常规", level: 1 })).toBeTruthy();
 
-      const targetRow = within(generalPane).getByText("关闭窗口前确认").closest(".settings-row")! as HTMLElement;
-      const targetTrigger = within(targetRow).getByRole("button", { name: /^关闭窗口前确认，当前：/ }) as HTMLButtonElement;
+      const targetRow = within(generalPane).getByText("启动界面").closest(".settings-row")! as HTMLElement;
+      const targetTrigger = within(targetRow).getByRole("button", { name: /^启动界面，当前：/ }) as HTMLButtonElement;
       await waitFor(() => {
         expect(targetRow.classList.contains("settings-search-highlight")).toBe(true);
         expect(targetTrigger.disabled).toBe(false);
@@ -5866,17 +5869,21 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     await flushSettingsAct();
   });
 
-  it("W8FE1-05: advances OnboardingRoutes across /welcome, /select-workspace, and /first-run steps", async () => {
+  it("W8FE1-05: renders the Codex SelectWorkspacePage for onboarding entry steps", async () => {
     const { OnboardingRoutes } = await import("./OnboardingRoutes");
-    const onComplete = vi.fn();
-    render(<OnboardingRoutes initialStep="welcome" onComplete={onComplete} />);
-    expect(screen.getByTestId("onboarding-step-welcome")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("onboarding-import-continue"));
-    expect(screen.getByTestId("onboarding-step-select-workspace")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("onboarding-start-scratch"));
-    expect(await screen.findByTestId("onboarding-step-first-run")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("onboarding-finish"));
-    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => (
+      new URL(String(input)).pathname === "/api/projects" ? Response.json({ projects: [] }) : Response.json({})
+    )));
+    try {
+      // Codex SelectWorkspacePage replaced the old multi-step welcome/import flow;
+      // the full continue/skip transitions are covered by OnboardingRoutes.test.tsx.
+      render(<OnboardingRoutes initialStep="welcome" onComplete={vi.fn()} />);
+      expect(await screen.findByRole("heading", { name: "选择项目" })).toBeTruthy();
+      expect(screen.getByTestId("onboarding-empty")).toBeTruthy();
+      expect(screen.getByTestId("onboarding-add-project")).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("F92: normalizes Codex 26.1218 settings slugs and opens open-source licenses from its deep link", async () => {

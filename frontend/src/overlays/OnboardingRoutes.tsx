@@ -11,6 +11,7 @@ import {
 } from "../lib/project-registry";
 import { workspaceDisplayName } from "../lib/workspace-display";
 import { activateWorkspaceFolder } from "../workspace/open-workspace-folder";
+import { restrictedTrustMessage, showFolderTrustDialog } from "../workspace/FolderTrustDialog";
 import type { WorkspaceRecentProjectPayload } from "../protocol/workspace-types";
 import type { RecentWorkspaceProjection } from "../stores/types";
 import { useAppStore } from "../stores";
@@ -56,6 +57,8 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
   const [autoContinueRoot, setAutoContinueRoot] = useState<string | null>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
   const continueRef = useRef<(() => Promise<void>) | null>(null);
+  // Roots that already passed the ProjectFolderConsentDialog in this flow.
+  const consentedRootsRef = useRef<Set<string>>(new Set());
 
   const finish = useCallback(() => {
     if (onComplete) onComplete();
@@ -149,12 +152,22 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
       if (!picked) return;
       let root = picked;
       if (isDesktop()) {
-        const trusted = await trustWorkspace(picked).catch(() => null);
+        // Codex ProjectFolderConsentDialog must confirm trust before the folder
+        // is written to the workspace trust ledger.
+        const decision = await showFolderTrustDialog({ folderPath: picked });
+        if (decision === "cancel") return;
+        if (decision === "restricted") {
+          useAppStore.getState().setPermissionMode("plan");
+          pushToast(restrictedTrustMessage(picked), "info", 4500);
+          return;
+        }
+        const trusted = await trustWorkspace(picked, { consent: true }).catch(() => null);
         if (!trusted) {
           setConsentError(consentText);
           pushToast(consentText, "error", 4500);
           return;
         }
+        consentedRootsRef.current.add(rootKey(trusted));
         root = trusted;
       }
       const key = rootKey(root);
@@ -191,8 +204,18 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
           if (!project) {
             let root = option.root;
             if (isDesktop()) {
-              const trusted = await trustWorkspace(root).catch(() => null);
+              if (!consentedRootsRef.current.has(rootKey(root))) {
+                const decision = await showFolderTrustDialog({ folderPath: root });
+                if (decision === "cancel") throw new Error(consentText);
+                if (decision === "restricted") {
+                  useAppStore.getState().setPermissionMode("plan");
+                  pushToast(restrictedTrustMessage(root), "info", 4500);
+                  throw new Error(consentText);
+                }
+              }
+              const trusted = await trustWorkspace(root, { consent: true }).catch(() => null);
               if (!trusted) throw new Error(consentText);
+              consentedRootsRef.current.add(rootKey(trusted));
               root = trusted;
             }
             project = await saveProject({

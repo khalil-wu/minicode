@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   activate: vi.fn(),
   pickDirectory: vi.fn(),
   trustWorkspace: vi.fn(),
+  trustDialog: vi.fn(),
   toast: vi.fn(),
 }));
 
@@ -24,6 +25,10 @@ vi.mock("../desktop/runtime", async load => ({
   trustWorkspace: mocks.trustWorkspace,
 }));
 vi.mock("../workspace/open-workspace-folder", () => ({ activateWorkspaceFolder: mocks.activate }));
+vi.mock("../workspace/FolderTrustDialog", () => ({
+  showFolderTrustDialog: mocks.trustDialog,
+  restrictedTrustMessage: (path: string) => `restricted:${path}`,
+}));
 vi.mock("./ToastContainer", () => ({ pushToast: mocks.toast }));
 
 import { LanguageProvider } from "../i18n";
@@ -41,6 +46,7 @@ beforeEach(() => {
   failCreate = false;
   mocks.activate.mockImplementation(async (path: string) => path);
   mocks.pickDirectory.mockResolvedValue(null);
+  mocks.trustDialog.mockResolvedValue("trust");
   mocks.trustWorkspace.mockImplementation(async (path: string) => path);
   mocks.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -151,6 +157,8 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     fireEvent.click(screen.getByTestId("onboarding-add-project"));
     fireEvent.click(screen.getByTestId("onboarding-use-existing-folder"));
     await waitFor(() => expect(mocks.activate).toHaveBeenCalledWith("/picked/folder", "cowork"));
+    expect(mocks.trustDialog).toHaveBeenCalledWith({ folderPath: "/picked/folder" });
+    expect(mocks.trustWorkspace).toHaveBeenCalledWith("/picked/folder", { consent: true });
     const post = mocks.fetch.mock.calls.find(([, init]) => init?.method === "POST");
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({
       name: "folder",

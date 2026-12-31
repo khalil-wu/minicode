@@ -665,7 +665,7 @@ const runtimeConfig = {
       countFolderFiles: folderPath => ipcRenderer.invoke("minicode:attachments:countFolderFiles", folderPath),
       importRemoteFile: request => ipcRenderer.invoke("minicode:attachments:importRemoteFile", request),
     },
-    trustWorkspace: (path) => ipcRenderer.invoke("minicode:workspace:trust", path),
+    trustWorkspace: (path, options) => ipcRenderer.invoke("minicode:workspace:trust", path, options),
     openExternal: (target) => ipcRenderer.invoke("minicode:openExternal", target),
     openPath: (target) => ipcRenderer.invoke("minicode:openPath", target),
     revealPath: (target) => ipcRenderer.invoke("minicode:revealPath", target),
@@ -708,6 +708,9 @@ const runtimeConfig = {
       reveal: request => ipcRenderer.invoke("minicode:skills:reveal", request),
     },
     openDeepLink: (target) => ipcRenderer.invoke("minicode:deepLink:open", target),
+    feedback: {
+      pickSavePath: (defaultName) => ipcRenderer.invoke("minicode:feedback:pickSavePath", defaultName),
+    },
     diagnostics: {
       export: (options) => (
         options === undefined

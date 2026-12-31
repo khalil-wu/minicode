@@ -53,6 +53,7 @@ let disposeAccessInputsSubscriptions = () => {};
 
 // Dependencies injected via init()
 let ctx = {};
+let lastNativePickedWorkspaceRoot = "";
 
 // ---------------------------------------------------------------------------
 // Initialization
@@ -1957,6 +1958,17 @@ function registerIpcHandlers() {
     return true;
   }));
 
+  ipcMain.handle("minicode:feedback:pickSavePath", withMainSender("minicode:feedback:pickSavePath", async (event, defaultName) => {
+    const name = typeof defaultName === "string" && defaultName.trim() ? path.basename(defaultName.trim()) : "minicode-feedback.zip";
+    const result = await dialog.showSaveDialog(getWin(event), {
+      title: "保存诊断信息",
+      defaultPath: path.join(app.getPath("downloads"), name),
+      filters: [{ name: "ZIP", extensions: ["zip"] }],
+    });
+    if (result.canceled || !result.filePath) return "";
+    return path.resolve(result.filePath);
+  }));
+
   ipcMain.handle("minicode:pickDirectory", withMainSender("minicode:pickDirectory", async (event) => {
     const owner = getWin(event);
     const result = await dialog.showOpenDialog(owner, {
@@ -1999,8 +2011,8 @@ function registerIpcHandlers() {
     if (selection !== undefined && !current) return "";
     const frame = event.senderFrame;
     const result = await dialog.showOpenDialog(owner, {
-      title: current ? "是否信任此文件夹？" : "新建或选择项目文件夹",
-      buttonLabel: current ? "信任此文件夹" : "选择项目",
+      title: current ? "选择项目文件夹" : "新建或选择项目文件夹",
+      buttonLabel: current ? "选择文件夹" : "选择项目",
       ...(current ? { defaultPath: selection.workspaceRoot } : {}),
       properties: ["openDirectory"],
     });
@@ -2013,12 +2025,16 @@ function registerIpcHandlers() {
       try {
         if (!isSamePath(fs.realpathSync.native(selected), selection.workspaceRoot)) return "";
       } catch { return ""; }
+      // The caller already showed the ProjectFolderConsentDialog and confirmed trust.
       return rememberTrustedWorkspaceRoot(selection.workspaceRoot);
     }
+    lastNativePickedWorkspaceRoot = selected;
     if (typeof setLastPickedWorkspaceRoot === "function") {
       setLastPickedWorkspaceRoot(selected);
     }
-    return rememberTrustedWorkspaceRoot(selected);
+    // Codex picks the folder first and asks for consent in ProjectFolderConsentDialog;
+    // a native picker selection alone never grants workspace trust.
+    return selected;
   }));
 
   ipcMain.handle("minicode:workspace:directoryEntries", withMainSender("minicode:workspace:directoryEntries", () => {
@@ -2098,18 +2114,21 @@ function registerIpcHandlers() {
     return picked;
   }));
 
-  ipcMain.handle("minicode:workspace:trust", withMainSender("minicode:workspace:trust", (_event, targetPath) => {
+  ipcMain.handle("minicode:workspace:trust", withMainSender("minicode:workspace:trust", (_event, targetPath, options) => {
     if (typeof targetPath !== "string" || !targetPath.trim()) {
       return "";
     }
     const resolved = path.resolve(targetPath);
-    const lastPicked = typeof getLastPickedWorkspaceRoot === "function" ? getLastPickedWorkspaceRoot() : "";
+    const lastPicked = typeof getLastPickedWorkspaceRoot === "function" ? getLastPickedWorkspaceRoot() : lastNativePickedWorkspaceRoot;
     const cameFromNativePicker = isSamePath(resolved, lastPicked);
     const alreadyInsideTrustedRoot = isWithinTrustedWorkspace(resolved);
-    if (!cameFromNativePicker && !alreadyInsideTrustedRoot) {
-      return restoreTrustedWorkspaceRoot(resolved);
-    }
-    return rememberTrustedWorkspaceRoot(resolved);
+    // Granting trust to a freshly picked folder requires the renderer's
+    // ProjectFolderConsentDialog confirmation flag; without it only already
+    // persisted roots are restored.
+    const consentConfirmed = options?.consent === true;
+    if (alreadyInsideTrustedRoot) return rememberTrustedWorkspaceRoot(resolved);
+    if (cameFromNativePicker && consentConfirmed) return rememberTrustedWorkspaceRoot(resolved);
+    return restoreTrustedWorkspaceRoot(resolved);
   }));
 
   ipcMain.handle("minicode:openExternal", withMainSender("minicode:openExternal", async (_event, target) => {
@@ -3272,7 +3291,11 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:update:download", withMainSender("minicode:update:download", () => ctx.updater?.download?.() ?? false));
   ipcMain.handle("minicode:update:activity", withMainSender("minicode:update:activity", (_event, payload) => ctx.updater?.updateActivity?.(getWindowInstanceId(_event), payload) ?? { accepted: false, revision: 0 }));
   ipcMain.handle("minicode:update:preflight", withMainSender("minicode:update:preflight", (_event, payload) => ctx.updater?.preflight?.(payload) ?? { allowed: false, checks: [], fingerprint: "", version: "" }));
-  ipcMain.handle("minicode:update:install", withMainSender("minicode:update:install", (_event, payload) => ctx.updater?.install?.(payload) ?? { installed: false, reason: "unavailable" }));
+  ipcMain.handle("minicode:update:install", withMainSender("minicode:update:install", (event, payload) => (
+    typeof ctx.installUpdateWithConfirmation === "function"
+      ? ctx.installUpdateWithConfirmation(getWin(event), payload)
+      : (ctx.updater?.install?.(payload) ?? { installed: false, reason: "unavailable" })
+  )));
   ipcMain.handle("minicode:update:status:get", withMainSender("minicode:update:status:get", () => ctx.updater?.getStatus?.() ?? { status: "idle" }));
 
   ipcMain.handle("minicode:pty:ackExit", withMainSender("minicode:pty:ackExit", (_event, sessionId, conversationId) => {
