@@ -88,10 +88,10 @@ export function UserQuestionResult({ record, text }: { record: ToolCallRecord; t
         return (
           <div key={question.id} className="tool-question-result-item">
             {question.question && <div className="tool-question-result-question">{question.question}</div>}
-            {response ? <div className="tool-question-result-answer">{record.name !== "request_user_input" && <span>你的回答</span>}<p>{response}</p></div>
+            {response ? <div className="tool-question-result-answer">{record.name !== "request_user_input" && <span>{t("你的回答")}</span>}<p>{response}</p></div>
               : canonicalResponse || record.name === "request_user_input" && record.status === "cancelled" ? <div className="tool-question-result-status">{t("未提供回答")}</div>
-              : unanswered ? <div className="tool-question-result-status">{dismissed ? "已关闭，未作答" : "未作答"}</div>
-                : record.status === "pending" || record.status === "running" ? <div className="tool-question-result-status">等待你回复</div>
+              : unanswered ? <div className="tool-question-result-status">{dismissed ? t("已关闭，未作答") : t("未作答")}</div>
+                : record.status === "pending" || record.status === "running" ? <div className="tool-question-result-status">{t("等待你回复")}</div>
                   : <div className="tool-result-text">{text}</div>}
           </div>
         );

@@ -2,6 +2,7 @@ import { Check, Circle, LoaderCircle } from "../../lib/icons";
 import { useEffect, useId, useRef, useState } from "react";
 import { hasActiveFocusTrap, isImeComposingEvent } from "../../hooks/useFocusTrap";
 import { useAppStore } from "../../stores";
+import { useI18n } from "../../i18n";
 import type { TurnPlanStep } from "../../protocol/events";
 import type { ChatMessage, PlanState } from "../../stores/types";
 import "./turn-plan-progress.css";
@@ -18,6 +19,7 @@ interface TurnPlanProgressProps {
  * progress records. Child agents have their own transcript/detail surface.
  */
 export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
+  const { t } = useI18n();
   const plan = useAppStore((state) => state.plan);
   const currentTurnId = useAppStore((state) => state.isStreaming && state.plan?.threadId === state.conversationId
     ? streamingTurnId(state.messages) : undefined);
@@ -75,8 +77,9 @@ export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
 
   if (!visible) return null;
 
+  const progressLabel = progress ? t("已完成 {completed} / {total} 项", { completed: progress.completed, total: progress.total }) : "";
   const ariaLabel = [
-    progress ? `已完成 ${progress.completed} / ${progress.total} 项` : "",
+    progressLabel,
     progress?.activeStep,
   ].filter(Boolean).join(" · ");
 
@@ -108,7 +111,7 @@ export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
         </span>
         {progress && (
           <span className="turn-plan-pill-count">
-            已完成 {progress.completed} / {progress.total} 项
+            {progressLabel}
           </span>
         )}
         {progress?.activeStep && <span className="turn-plan-pill-current">{progress.activeStep}</span>}
@@ -119,7 +122,7 @@ export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
           className="turn-plan-popover"
           data-composer-overlay="true"
           role="dialog"
-          aria-label="当前计划"
+          aria-label={t("当前计划")}
         >
           {explanation && (
             <div className="turn-plan-popover-explanation">{explanation}</div>
