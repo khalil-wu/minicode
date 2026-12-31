@@ -15,7 +15,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { formatComposerAppshots } from "./appshots";
 import type { AppshotShortcut, AppshotThreadTarget, AppshotsComposerApi } from "./runtime";
 
-type Snapshot = { queued: boolean; submitting: boolean; error: string };
+type Snapshot = { queued: boolean; submitting: boolean; error: string; conversationId: string | null; submittedAt: number };
 type Operation = { allowWithoutAttachment: boolean; captureGeneration?: number };
 type QueuedSubmit = { rawPrompt: string; revision: number };
 
@@ -24,7 +24,7 @@ export const quickChatThreadTarget = (attachments: readonly ComposerAttachment[]
 
 /** Quid.nR / nE: the Mini input scope lives independently of its task target. */
 export function createMiniQuickChatOwner(api: AppshotsComposerApi) {
-  let snapshot: Snapshot = { queued: false, submitting: false, error: "" };
+  let snapshot: Snapshot = { queued: false, submitting: false, error: "", conversationId: null, submittedAt: 0 };
   let inputOwner: CapturedComposerOwner | undefined;
   let queued: QueuedSubmit | undefined;
   let scheduled: ReturnType<typeof setTimeout> | undefined;
@@ -38,7 +38,8 @@ export function createMiniQuickChatOwner(api: AppshotsComposerApi) {
   const publish = (patch: Partial<Snapshot>) => {
     if (patch.error) pushToast(patch.error, "error");
     const next = { ...snapshot, ...patch };
-    if (next.queued === snapshot.queued && next.submitting === snapshot.submitting && next.error === snapshot.error) return;
+    if (next.queued === snapshot.queued && next.submitting === snapshot.submitting && next.error === snapshot.error
+      && next.conversationId === snapshot.conversationId && next.submittedAt === snapshot.submittedAt) return;
     snapshot = next; for (const listener of listeners) listener();
   };
   const errorText = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
@@ -139,7 +140,7 @@ export function createMiniQuickChatOwner(api: AppshotsComposerApi) {
     const captured = { ...composerDraftOf(state), draft: rawPrompt };
     const submittedAttachments = new Map(captured.attachments.map(item => [item.id, { allowWithoutAttachment: false }]));
     submissionAttachments = submittedAttachments;
-    publish({ submitting: true, error: "" });
+    publish({ submitting: true, error: "", submittedAt: Date.now() });
     let claim: ReturnType<typeof claimSubmittedDraft> | undefined;
     let consumed = false;
     let submitted = false;
@@ -164,6 +165,7 @@ export function createMiniQuickChatOwner(api: AppshotsComposerApi) {
     try {
       targetOwner = await captureTargetOwner();
       if (!targetOwner) return false;
+      publish({ conversationId: targetOwner.conversationId });
       // A first Appshot can target an existing thread after earlier file
       // uploads began. Transfer their actual local bytes to that real owner.
       for (const item of captured.attachments) if (item.conversationId !== targetOwner.conversationId) {
@@ -301,6 +303,9 @@ export function createMiniQuickChatOwner(api: AppshotsComposerApi) {
         });
       }
       reconcile();
+    },
+    selectConversation(conversationId: string | null) {
+      publish({ conversationId: conversationId && conversationId.trim() ? conversationId.trim() : null });
     },
     requestSubmit(): boolean | Promise<boolean> {
       const rawPrompt = useAppStore.getState().draft;

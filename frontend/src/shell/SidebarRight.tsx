@@ -871,8 +871,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       state.setRightPanelExpanded(false);
       return;
     }
-    if (!state.rightPanelOpen) state.toggleRightPanel();
-    useAppStore.getState().setRightPanelExpanded(true);
+    useAppStore.setState(state.rightPanelOpen ? { rightPanelExpanded: true } : { rightPanelOpen: true, rightPanelExpanded: true });
   };
   const renameFor = (key: string): PanelTabRenameState | undefined => {
     if (renamingTab?.scope !== tabScopeKey || renamingTab.key !== key) return undefined;
@@ -888,12 +887,6 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     "data-workspace-tab-key": key,
     style: { touchAction: "none" },
     onDoubleClick: () => toggleTabFullSplitLayout(),
-    onKeyDown: event => {
-      if (event.key !== "F2" || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      event.preventDefault();
-      event.stopPropagation();
-      beginTabRename(key);
-    },
     onMouseDown: event => {
       cancelTabFocus();
       if (event.button !== 0 || (event.ctrlKey && isMacShortcutPlatform())
@@ -937,6 +930,12 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       suppressTabClick.current = false;
     },
     onKeyDown: event => {
+      if (event.key === "F2" && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        beginTabRename(key);
+        return;
+      }
       cancelTabFocus();
       if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey) return;
       const button = event.target;

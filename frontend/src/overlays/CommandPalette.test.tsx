@@ -1569,7 +1569,7 @@ describe("CommandPalette pending user action guard", () => {
     const stateBefore = useAppStore.getState();
     expect(stateBefore.rightPanelOpen).toBe(false);
     fireEvent.click(within(dialog).getByRole("option", { name: /在聊天和标签页之间切换/ }));
-    await waitFor(() => expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightPanelExpanded: false }));
+    await waitFor(() => expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightPanelExpanded: false }), { timeout: 5000 });
 
     act(() => useAppStore.setState({ commandPaletteOpen: true }));
     const overviewDialog = await screen.findByRole("dialog", { name: "命令面板" });

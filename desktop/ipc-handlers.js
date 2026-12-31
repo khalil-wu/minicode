@@ -650,6 +650,16 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:miniQuickChat:unload:resume", withMiniSender("minicode:miniQuickChat:unload:resume", (event, id) => ctx.resumeUnload(getMiniWin(event), id)));
   ipcMain.handle("minicode:miniQuickChat:hide", withMiniSender("minicode:miniQuickChat:hide", () => ctx.miniQuickChat.hide()));
   ipcMain.handle("minicode:miniQuickChat:resize", withMiniSender("minicode:miniQuickChat:resize", (_event, bounds) => ctx.miniQuickChat.resize(bounds)));
+  ipcMain.handle("minicode:miniQuickChat:openInMain", withMiniSender("minicode:miniQuickChat:openInMain", (_event, request) => {
+    const conversationId = request && typeof request === "object" && typeof request.conversationId === "string" ? request.conversationId.trim() : "";
+    const target = request && request.target === "right-panel" ? "right-panel" : "tab";
+    const mainWindow = (ctx.getMainWindows?.() || []).find(win => win && !win.isDestroyed?.() && !ctx.getWindowRecord?.(win)?.remoteHostId)
+      || (ctx.getMainWindows?.() || []).find(win => win && !win.isDestroyed?.());
+    if (!mainWindow) return false;
+    try { mainWindow.show(); mainWindow.focus(); } catch { /* ignore focus errors */ }
+    if (conversationId) mainWindow.webContents.send("minicode:menu:open-thread-in-main", { conversationId, target });
+    return true;
+  }));
   ipcMain.handle("minicode:miniQuickChat:appshots:get", withMiniSender("minicode:miniQuickChat:appshots:get", () => ctx.appshots.get()));
   ipcMain.handle("minicode:miniQuickChat:appshots:route", withMiniSender("minicode:miniQuickChat:appshots:route", (event, next) => {
     ctx.miniQuickChat.publishRoute(next);

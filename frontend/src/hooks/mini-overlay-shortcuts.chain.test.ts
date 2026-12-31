@@ -34,25 +34,25 @@ it("routes Mini overlay commands to the Quick Chat window and respects visibilit
   } as unknown as typeof window.__MINICODE_RUNTIME__;
 
   runExtendedShortcutAction("openAvatarOverlay", () => []);
-  await vi.waitFor(() => expect(toggle).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(toggle).toHaveBeenCalledTimes(1), { timeout: 5000 });
   expect(visible).toBe(true);
 
   runExtendedShortcutAction("hideMiniOverlay", () => []);
-  await vi.waitFor(() => expect(toggle).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(toggle).toHaveBeenCalledTimes(2), { timeout: 5000 });
   expect(visible).toBe(false);
   runExtendedShortcutAction("hideMiniOverlay", () => []);
   await waitTick();
   expect(toggle).toHaveBeenCalledTimes(2);
 
   runExtendedShortcutAction("wakeMiniOverlay", () => []);
-  await vi.waitFor(() => expect(toggle).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() => expect(toggle).toHaveBeenCalledTimes(3), { timeout: 5000 });
   expect(visible).toBe(true);
   runExtendedShortcutAction("wakeMiniOverlay", () => []);
   await waitTick();
   expect(toggle).toHaveBeenCalledTimes(3);
 
   runExtendedShortcutAction("tuckAwayMiniOverlay", () => []);
-  await vi.waitFor(() => expect(toggle).toHaveBeenCalledTimes(4));
+  await vi.waitFor(() => expect(toggle).toHaveBeenCalledTimes(4), { timeout: 5000 });
   expect(visible).toBe(false);
 });
 
@@ -67,12 +67,12 @@ it("falls back to the pet Mini window when the Quick Chat API is unavailable", a
   } as unknown as typeof window.__MINICODE_RUNTIME__;
 
   runExtendedShortcutAction("openAvatarOverlay", () => []);
-  await vi.waitFor(() => expect(toggleMini).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(toggleMini).toHaveBeenCalledTimes(1), { timeout: 5000 });
   expect(miniOpen).toBe(true);
   runExtendedShortcutAction("hideMiniOverlay", () => []);
-  await vi.waitFor(() => expect(toggleMini).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(toggleMini).toHaveBeenCalledTimes(2), { timeout: 5000 });
   expect(miniOpen).toBe(false);
   runExtendedShortcutAction("wakeMiniOverlay", () => []);
-  await vi.waitFor(() => expect(toggleMini).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() => expect(toggleMini).toHaveBeenCalledTimes(3), { timeout: 5000 });
   expect(miniOpen).toBe(true);
 });

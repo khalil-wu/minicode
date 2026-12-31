@@ -91,15 +91,13 @@ export function toggleWorkspaceTabsLayout(): void {
   const state = useAppStore.getState();
   if (!state.rightPanelOpen) {
     // Chat-only view -> show tabs beside Chat in split view.
-    state.toggleRightPanel();
-    state.setRightPanelExpanded(false);
+    useAppStore.setState({ rightPanelExpanded: false, rightPanelOpen: true });
   } else if (state.rightPanelExpanded) {
     // Full view on tabs -> switch to Chat full view.
-    state.setRightPanelExpanded(false);
-    state.toggleRightPanel();
+    useAppStore.setState({ rightPanelExpanded: false, rightPanelOpen: false });
   } else {
     // Split view -> hide tabs beside Chat.
-    state.toggleRightPanel();
+    useAppStore.setState({ rightPanelOpen: false });
   }
 }
 
