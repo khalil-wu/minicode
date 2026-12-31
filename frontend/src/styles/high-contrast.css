@@ -1,0 +1,23 @@
+/* Codex 26.1218.102019 high-contrast mode.
+   Source: 509236.6d399853fc.js writes `data-contrast=high|normal` on <html>;
+   953835.37b8cf3858.js iF8Z boosts tertiary text/icon contrast, button
+   outlines, focus borders and focus rings when high contrast is active.
+   The preference is System / On / Off (default System), resolved through
+   `prefers-contrast: more` when set to System. */
+html[data-contrast="high"] {
+  --text-secondary: color-mix(in srgb, var(--text-primary) 82%, transparent);
+  --text-muted: color-mix(in srgb, var(--text-primary) 72%, transparent);
+  --text-tertiary: var(--text-secondary);
+  --codex-text-foreground-secondary: rgb(from var(--codex-base-ink) r g b / .86);
+  --codex-text-foreground-tertiary: rgb(from var(--codex-base-ink) r g b / .74);
+  --border-subtle: color-mix(in srgb, var(--text-primary) 20%, transparent);
+  --border-default: color-mix(in srgb, var(--text-primary) 30%, transparent);
+  --border-soft: color-mix(in srgb, var(--text-primary) 32%, transparent);
+  --border-strong: color-mix(in srgb, var(--text-primary) 52%, transparent);
+  --border-focus: var(--text-primary);
+  --focus-ring: var(--border-focus);
+  --color-ring: var(--text-primary);
+  --codex-border-subtle: color-mix(in srgb, var(--codex-base-ink) 16%, transparent);
+  --codex-border-default: color-mix(in srgb, var(--codex-base-ink) 28%, transparent);
+  --codex-border-strong: color-mix(in srgb, var(--codex-base-ink) 48%, transparent);
+}

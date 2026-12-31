@@ -586,4 +586,78 @@ it("B7-W5: renders upstream advanced appearance descriptions in zh-CN and en-US 
   expect(wtKeep.get("border-radius")).toBe("var(--radius-md-base)");
 });
 
+it("F93: renders the Codex three-state high contrast control, applies data-contrast and resets with appearance defaults", async () => {
+  render(<AppearanceTab />);
+  const group = screen.getByRole("radiogroup", { name: "高对比度模式" });
+  const row = group.closest(".settings-row")! as HTMLElement;
+  expect(row.id).toBe("accessibility-high-contrast");
+  expect(row.getAttribute("data-settings-search-entry")).toBe("accessibility-high-contrast");
+  expect(row.textContent).toContain("让颜色较淡的文本、图标和控件更清晰易辨");
+  expect(within(group).getAllByRole("radio").map(radio => radio.textContent)).toEqual(["系统", "开启", "关闭"]);
+  expect(within(group).getByRole("radio", { name: "系统" }).getAttribute("aria-checked")).toBe("true");
+  expect(document.documentElement.dataset.contrast).toBe("normal");
+
+  fireEvent.click(within(group).getByRole("radio", { name: "开启" }));
+  expect(useAppStore.getState().highContrastPreference).toBe("on");
+  expect(useAppStore.getState().highContrast).toBe(true);
+  expect(document.documentElement.dataset.contrast).toBe("high");
+  expect(localStorage.getItem("minicode.appearanceHighContrast")).toBe("on");
+
+  fireEvent.click(within(group).getByRole("radio", { name: "关闭" }));
+  expect(useAppStore.getState().highContrastPreference).toBe("off");
+  expect(document.documentElement.dataset.contrast).toBe("normal");
+  expect(localStorage.getItem("minicode.appearanceHighContrast")).toBe("off");
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })); });
+  expect(useAppStore.getState().highContrastPreference).toBe("system");
+  expect(document.documentElement.dataset.contrast).toBe("normal");
+  expect(within(group).getByRole("radio", { name: "系统" }).getAttribute("aria-checked")).toBe("true");
+});
+
+it("F93: follows prefers-contrast: more for System while On and Off override the OS preference", () => {
+  const original = globalThis.matchMedia;
+  globalThis.matchMedia = ((query: string) => ({ matches: query === "(prefers-contrast: more)", addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+  try {
+    useAppStore.getState().setHighContrastPreference("system");
+    expect(document.documentElement.dataset.contrast).toBe("high");
+    useAppStore.getState().setHighContrastPreference("off");
+    expect(document.documentElement.dataset.contrast).toBe("normal");
+    useAppStore.getState().setHighContrastPreference("on");
+    expect(document.documentElement.dataset.contrast).toBe("high");
+  } finally {
+    globalThis.matchMedia = original;
+    useAppStore.getState().setHighContrastPreference("system");
+  }
+});
+
+it("F93: persists high contrast through the desktop preference owner and resets it via the platform patch", async () => {
+  const bridge = bindAppearanceNative();
+  render(<AppearanceTab />);
+  const group = screen.getByRole("radiogroup", { name: "高对比度模式" });
+  await waitFor(() => expect(within(group).getByRole("radio", { name: "开启" }).hasAttribute("disabled")).toBe(false));
+  await act(async () => { fireEvent.click(within(group).getByRole("radio", { name: "开启" })); });
+  expect(bridge.set).toHaveBeenCalledWith({ highContrast: "on" });
+  expect((bridge.getPreferences() as unknown as Record<string, unknown>).highContrast).toBe("on");
+  await waitFor(() => expect(within(group).getByRole("radio", { name: "开启" }).getAttribute("aria-checked")).toBe("true"));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })); });
+  expect(bridge.set).toHaveBeenLastCalledWith({ highContrast: "system" });
+  await waitFor(() => expect(within(group).getByRole("radio", { name: "系统" }).getAttribute("aria-checked")).toBe("true"));
+});
+
+it("F93: applies the desktop high contrast preference through useDesktopBehaviorPreferences", async () => {
+  const bridge = bindAppearanceNative();
+  bridge.publish({ ...bridge.getPreferences(), highContrast: "on" } as DesktopPreferences);
+  function Harness() {
+    useDesktopBehaviorPreferences();
+    return null;
+  }
+  render(<Harness />);
+  await waitFor(() => expect(useAppStore.getState().highContrastPreference).toBe("on"));
+  expect(useAppStore.getState().highContrast).toBe(true);
+  expect(document.documentElement.dataset.contrast).toBe("high");
+  act(() => { bridge.publish({ ...bridge.getPreferences(), highContrast: "off" } as DesktopPreferences); });
+  await waitFor(() => expect(useAppStore.getState().highContrastPreference).toBe("off"));
+  expect(document.documentElement.dataset.contrast).toBe("normal");
+});
+
 

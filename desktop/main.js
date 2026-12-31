@@ -71,6 +71,7 @@ const { createArtifactSessionHost } = require("./artifact-session-host");
 const { createCodexAppPipe } = require("./codex-app-pipe");
 const { createNativeExecPolicyRuntime } = require("./native-execpolicy");
 const { createDictationSetupWindow } = require("./dictation-setup-window");
+const { createDictationPlaybackDucker } = require("./dictation-playback-ducking");
 const { createAppshots, createWindowsAppshotBridge, createRegionScreenshotController } = require("./appshots");
 const { createCuaPipWindowController } = require("./cua-pip-window");
 const { createMiniQuickChat } = require("./mini-quick-chat");
@@ -835,6 +836,8 @@ const realtimeVoiceHotkey = new RealtimeVoiceHotkey({
   getFocusedMainWindow: windowManager.getFocusedMainWindow,
   logger: appendDesktopLog,
 });
+
+const dictationPlaybackDucker = createDictationPlaybackDucker({ logger: appendDesktopLog });
 
 async function releaseLocalEditorWindow(record, runtime) {
   // A preloaded renderer may close before its managed sidecar finishes booting.
@@ -2586,6 +2589,7 @@ ipcHandlers.init({
   realtimeVoiceHotkey,
   dictationHotkeys,
   dictationSetup,
+  dictationPlaybackDucker,
   getBackendRuntimeConfig,
   getPendingBackendLaunch: backendSidecar.getPendingBackendLaunch,
   browserPersonalData,
@@ -2961,6 +2965,7 @@ async function drainDesktopResources() {
     taskPresence.dispose();
     if (typeof dictationSetup !== "undefined" && dictationSetup?.dispose) dictationSetup.dispose();
     await dictationHotkeys.dispose();
+    await dictationPlaybackDucker.setActive(false);
     realtimeVoiceHotkey.dispose();
     await miniQuickChat.dispose();
     await appshots.dispose();

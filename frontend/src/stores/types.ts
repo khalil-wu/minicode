@@ -488,6 +488,8 @@ export interface UISlice {
   codeFontBase: 12 | 14;
   reducedMotion: boolean;
   reducedMotionPreference: "system" | "on" | "off";
+  highContrast: boolean;
+  highContrastPreference: "system" | "on" | "off";
   pointerCursors: boolean;
   diffMarkerStyle: "color" | "symbols";
   viewMode: ViewMode;
@@ -583,6 +585,7 @@ export interface UISlice {
   setCodeTextScale: (s: number) => void;
   setReducedMotion: (reduced: boolean) => void;
   setReducedMotionPreference: (preference: "system" | "on" | "off") => void;
+  setHighContrastPreference: (preference: "system" | "on" | "off") => void;
   setPointerCursors: (enabled: boolean) => void;
   setDiffMarkerStyle: (style: "color" | "symbols") => void;
   resetAdvancedAppearance: (supportsTranslucency: boolean) => void;

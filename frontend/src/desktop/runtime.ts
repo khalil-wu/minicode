@@ -940,6 +940,7 @@ export interface DesktopPreferences extends DictationPreferences {
   dockIconPreference: "app-default" | "minicode-system";
   useFontSmoothing: boolean;
   usePointerCursors: boolean;
+  highContrast: "system" | "on" | "off";
   localeOverride: string | null;
   systemLocale: string;
   fileOpenTarget: FileOpenTargetId;
@@ -1848,6 +1849,9 @@ export interface MiniCodeDesktop {
   };
   chatSearch?: {
     query(payload: { query: string; hostIds?: string[]; includeArchived?: boolean; limit?: number }): Promise<{ query: string; results: Array<Record<string, unknown>> }>;
+  };
+  playbackDucking?: {
+    setActive(active: boolean): Promise<{ paused?: string[] } | void>;
   };
   realtimeVoice?: {
     claim(payload: { threadId: string; transferId?: string }): Promise<DesktopVoiceClaim>;

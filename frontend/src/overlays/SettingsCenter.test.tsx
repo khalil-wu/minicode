@@ -648,7 +648,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
       expect(rootStyle.getPropertyValue("--font-ui-size")).toBe("14px");
       expect(rootStyle.getPropertyValue("--text-sm")).toBe("13px");
       const rows = visual.querySelectorAll<HTMLElement>(".settings-row");
-      expect(rows).toHaveLength(6);
+      expect(rows).toHaveLength(7);
       for (const row of rows) {
         for (const text of row.querySelectorAll<HTMLElement>(".settings-row-title, .settings-row-description")) {
           const computed = getComputedStyle(text);

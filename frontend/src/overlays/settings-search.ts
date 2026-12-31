@@ -67,6 +67,16 @@ export const APPEARANCE_SETTING_IDS = {
   spellCheck: "general-composer-spell-check",
   diffMarkers: "appearance-diff-markers",
   separateModes: "appearance-separate-modes",
+  // 950469.01942da596.js dsv6 / 210604.3d30f3a878.js dsv6.
+  highContrast: "accessibility-high-contrast",
+} as const;
+
+// 86746.29b39dbf81.js X / 766753.fa071afa4d.js: Voice section search entries.
+export const VOICE_SETTING_IDS = {
+  realtimeVoice: "voice-realtime-voice",
+  screenContext: "voice-screen-context",
+  realtimeHotkey: "voice-realtime-hotkey",
+  playbackDucking: "voice-playback-ducking",
 } as const;
 
 // 193643.a83ed1265d.js, Hu5Z.B / Hu5Z.f. Mini mode registers the
@@ -371,6 +381,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["界面字号", "调整 MiniCode 的基础字号", "字号 字体 px"],
     ["代码字体大小", "调整聊天和差异视图中代码使用的基础字号", "字号 代码 字体 px diff"],
     ["减少动态效果", "减少动画效果或匹配系统设置", "减少动画 动效 无动画 system on off"],
+    ["高对比度模式", "让颜色较淡的文本、图标和控件更清晰易辨", "high contrast accessibility 高对比 对比度 系统 开启 关闭 system on off", { settingId: APPEARANCE_SETTING_IDS.highContrast, titleId: "settings.accessibility.highContrast.label", descriptionId: "settings.accessibility.highContrast.description", enTitle: "High contrast mode", enDescription: "Make muted text, icons, and controls easier to see" }],
     ["分别设置浅色和深色模式", "分别选择各自的主题、颜色和字体", "light dark separate 浅色 深色", { settingId: APPEARANCE_SETTING_IDS.separateModes }],
     // Installed LEaj.vx/L2: these entries target the existing AppearanceColors rows.
     ["强调色", "设置高亮显示和选中控件的颜色", ""],
@@ -391,6 +402,10 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["听写词典", "听写应能识别的词语或短语", "语音 dictionary 词汇"],
     ["听写快捷键", "按住即可进行语音输入，或连按两次启用免提模式", "dictation hold double tap global 免提"],
     ["单击听写快捷键", "按一次开始，再按一次结束", "dictation single tap toggle shortcut 快捷键 高级"],
+    ["语音", "选择用于新语音聊天的语音", "voice chat realtime 语音聊天 音色 试听 preview", { settingId: VOICE_SETTING_IDS.realtimeVoice, titleId: "settings.general.realtimeVoice.voice.label", descriptionId: "settings.general.realtimeVoice.voice.description", enTitle: "Voice", enDescription: "Choose the voice for new voice chats" }],
+    ["屏幕上下文", "当你提到屏幕上的内容时，允许 ChatGPT 查看你正在使用的应用。ChatGPT 首次需要访问时，macOS 会请求授权。", "screen context 屏幕 上下文 语音聊天", { settingId: VOICE_SETTING_IDS.screenContext, titleId: "settings.general.realtimeVoiceScreenContext.label", descriptionId: "settings.general.realtimeVoiceScreenContext.description", enTitle: "Screen context", enDescription: "Let ChatGPT see the app you’re using when you refer to what’s on screen. macOS asks for permission the first time ChatGPT needs access." }],
+    ["语音聊天快捷键", "在桌面端任意位置启动语音聊天", "voice chat hotkey 快捷键 语音聊天", { settingId: VOICE_SETTING_IDS.realtimeHotkey, titleId: "settings.general.realtimeVoiceHotkey.label", descriptionId: "settings.general.realtimeVoiceHotkey.description", enTitle: "Voice chat hotkey", enDescription: "Start voice chat from anywhere on desktop" }],
+    ["降低其他应用的音量", "语音输入时，自动调低其他应用的音量", "playback ducking pause 暂停 播放 降低音量 听写 语音 Spotify Apple Music", { settingId: VOICE_SETTING_IDS.playbackDucking, titleId: "settings.voice.dictationPlaybackDucking.label", descriptionId: "settings.voice.dictationPlaybackDucking.description", enTitle: "Lower other app audio", enDescription: "Lower the volume of other apps while dictating" }],
   ]),
   ...options("computerUse", [
     ["始终允许的应用", "管理 MiniCode 如何使用电脑上的其他应用。", "computer use apps approvals always allow 电脑 应用 授权 始终允许"],

@@ -403,9 +403,13 @@ it("renders the Voice chat unavailable fallback and real capability status plus 
       } as never,
     });
   });
-  expect(view.getByText("实时语音会话")).toBeTruthy();
+  await waitFor(() => expect((screen.getByTestId("voice-realtime-voice-choose") as HTMLButtonElement).disabled).toBe(false));
+  const voiceRow = screen.getByText("选择用于新语音聊天的语音").closest(".settings-row")! as HTMLElement;
+  expect(voiceRow.id).toBe("voice-realtime-voice");
+  expect(voiceRow.getAttribute("data-settings-search-entry")).toBe("voice-realtime-voice");
+  expect(view.getAllByText("语音").some(element => voiceRow.contains(element))).toBe(true);
   expect(screen.getByTestId("voice-realtime-hotkey-input")).toBeTruthy();
-  expect(view.getByText(/gpt-realtime/)).toBeTruthy();
+  expect(view.queryByText("实时语音会话")).toBeNull();
 });
 
 
@@ -664,8 +668,13 @@ it("DTX-08: renders Share screen context toggle on desktop and persists screenCo
   });
   try {
     render(<VoiceSettings />);
-    const toggle = await screen.findByRole("switch", { name: "共享屏幕上下文" });
+    const toggle = await screen.findByRole("switch", { name: "为语音聊天启用屏幕上下文" });
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+    const row = toggle.closest(".settings-row")!;
+    expect(row.id).toBe("voice-screen-context");
+    expect(row.getAttribute("data-settings-search-entry")).toBe("voice-screen-context");
+    expect(row.textContent).toContain("屏幕上下文");
+    expect(row.textContent).toContain("当你提到屏幕上的内容时，允许 ChatGPT 查看你正在使用的应用。ChatGPT 首次需要访问时，macOS 会请求授权。");
     fireEvent.click(toggle);
     await waitFor(() => expect(setPrefs).toHaveBeenCalledWith({ screenContextEnabled: false }));
   } finally {
@@ -1217,4 +1226,131 @@ it("F168: shows the realtime voice hotkey error state when registration fails", 
   await waitFor(() => expect(pushToast).toHaveBeenCalledWith("未能更新语音聊天快捷键", "error"));
   expect(screen.getByTestId("voice-realtime-hotkey-error").textContent).toBe("未能更新语音聊天快捷键");
   expect(useAppStore.getState().workbenchPreferences.voiceRealtimeHotkey).toBe("");
+});
+
+it("F104: uses Codex macOS pause-playback copy for dictation playback ducking and persists the toggle", async () => {
+  Object.defineProperty(window, "__MINICODE_RUNTIME__", {
+    configurable: true,
+    value: { desktop: { platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" } } },
+  });
+  try {
+    render(<VoiceSettings />);
+    const toggle = await screen.findByRole("switch", { name: "语音输入时暂停播放" });
+    expect(screen.getByText("在消息输入框中进行语音输入时，暂停 Spotify 或 Apple Music 的播放")).toBeTruthy();
+    expect(screen.queryByRole("switch", { name: "降低其他应用的音量" })).toBeNull();
+    const row = toggle.closest(".settings-row")!;
+    expect(row.id).toBe("voice-playback-ducking");
+    expect(row.getAttribute("data-settings-search-entry")).toBe("voice-playback-ducking");
+    fireEvent.click(toggle);
+    expect(useAppStore.getState().workbenchPreferences.voicePlaybackDucking).toBe(false);
+    expect(localStorage.getItem("minicode.dictation.playbackDucking")).toBe("0");
+  } finally {
+    delete (window as { __MINICODE_RUNTIME__?: unknown }).__MINICODE_RUNTIME__;
+    localStorage.clear();
+  }
+});
+
+it("F172: shows the loading label while the realtime voice catalog request is in flight", async () => {
+  enableVoiceChat();
+  let resolveVoices!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => { resolveVoices = resolve; });
+  const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((input, init) => String(input).includes("/api/settings/voices") ? pending : baseFetch(input, init));
+  render(<VoiceSettings />);
+  const choose = await screen.findByTestId("voice-realtime-voice-choose");
+  await waitFor(() => expect(choose.textContent).toBe("正在加载…"));
+  expect((choose as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => {
+    resolveVoices(new Response(JSON.stringify({ selected: "alloy", voices: [{ voice: "alloy", name: "Alloy", description: "Neutral and balanced" }] })));
+  });
+  await waitFor(() => expect(choose.textContent).toBe("Alloy"));
+  expect((choose as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("F172: lists the realtime voice catalog, previews a voice, and persists the selection from the settings dialog", async () => {
+  enableVoiceChat();
+  const previewPlay = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((input, init) => {
+    if (String(input).includes("/api/settings/voices")) {
+      return Promise.resolve(new Response(JSON.stringify({
+        selected: "coral",
+        voices: [
+          { voice: "alloy", name: "Alloy", description: "Neutral and balanced", preview_url: "/api/voices/alloy.mp3" },
+          { voice: "coral", name: "Coral", description: "Bright and conversational", preview_url: "/api/voices/coral.mp3" },
+        ],
+      })));
+    }
+    return baseFetch(input, init);
+  });
+  render(<VoiceSettings />);
+  const choose = await screen.findByTestId("voice-realtime-voice-choose");
+  await waitFor(() => expect(choose.textContent).toBe("Coral"));
+  expect((choose as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByText("选择用于新语音聊天的语音")).toBeTruthy();
+  expect(choose.closest(".settings-row")!.id).toBe("voice-realtime-voice");
+
+  fireEvent.click(choose);
+  expect(await screen.findByRole("dialog", { name: "语音" })).toBeTruthy();
+  const alloy = screen.getByRole("radio", { name: "Alloy：Neutral and balanced" });
+  const coral = screen.getByRole("radio", { name: "Coral：Bright and conversational" });
+  expect(coral.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(alloy);
+  expect(alloy.getAttribute("aria-checked")).toBe("true");
+  expect(previewPlay).toHaveBeenCalled();
+  const audio = screen.getByTestId("voice-realtime-preview-audio") as HTMLAudioElement;
+  expect(audio.getAttribute("src")).toBe("/api/voices/alloy.mp3");
+
+  fireEvent.click(screen.getByTestId("voice-realtime-dialog-done"));
+  await waitFor(() => expect(screen.queryByTestId("voice-realtime-voice-dialog")).toBeNull());
+  expect(localStorage.getItem("minicode.realtime.voice")).toBe("alloy");
+  expect(screen.getByTestId("voice-realtime-voice-choose").textContent).toBe("Alloy");
+
+  // Cancel discards the pending selection and keeps the saved voice.
+  fireEvent.click(screen.getByTestId("voice-realtime-voice-choose"));
+  fireEvent.click(await screen.findByRole("radio", { name: "Coral：Bright and conversational" }));
+  fireEvent.click(screen.getByTestId("voice-realtime-dialog-cancel"));
+  await waitFor(() => expect(screen.queryByTestId("voice-realtime-voice-dialog")).toBeNull());
+  expect(localStorage.getItem("minicode.realtime.voice")).toBe("alloy");
+  expect(screen.getByTestId("voice-realtime-voice-choose").textContent).toBe("Alloy");
+});
+
+it("F172: shows realtime voice load errors, retries, and surfaces save errors inside the dialog", async () => {
+  enableVoiceChat();
+  let failVoices = true;
+  const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((input, init) => {
+    if (String(input).includes("/api/settings/voices")) {
+      if (failVoices) return Promise.reject(new Error("voices offline"));
+      return Promise.resolve(new Response(JSON.stringify({
+        selected: "alloy",
+        voices: [
+          { voice: "alloy", name: "Alloy", description: "Neutral and balanced" },
+          { voice: "sage", name: "Sage", description: "Steady and thoughtful" },
+        ],
+      })));
+    }
+    return baseFetch(input, init);
+  });
+  render(<VoiceSettings />);
+  const loadError = await screen.findByTestId("voice-realtime-load-error");
+  expect(loadError.textContent).toBe("无法加载语音设置");
+  failVoices = false;
+  fireEvent.click(screen.getByTestId("voice-realtime-retry"));
+  const choose = await screen.findByTestId("voice-realtime-voice-choose");
+  await waitFor(() => expect(choose.textContent).toBe("Alloy"));
+  expect(screen.queryByTestId("voice-realtime-load-error")).toBeNull();
+
+  const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("storage full"); });
+  try {
+    fireEvent.click(choose);
+    fireEvent.click(await screen.findByRole("radio", { name: "Sage：Steady and thoughtful" }));
+    fireEvent.click(screen.getByTestId("voice-realtime-dialog-done"));
+    const saveError = await screen.findByTestId("voice-realtime-save-error");
+    expect(saveError.textContent).toBe("无法保存语音");
+    expect(screen.getByTestId("voice-realtime-voice-dialog")).toBeTruthy();
+  } finally {
+    setItemSpy.mockRestore();
+  }
 });

@@ -79,7 +79,7 @@ export const REALTIME_VOICES: readonly RealtimeVoiceCatalogItem[] = [
   { id: "verse", slug: "verse", label: "Verse", name: "Verse", description: "Dynamic and natural" },
 ] as const;
 
-const SPEECH_SYNTHESIS_VOICE_PROFILES: Record<string, { pitch: number; rate: number; hints: string[] }> = {
+export const SPEECH_SYNTHESIS_VOICE_PROFILES: Record<string, { pitch: number; rate: number; hints: string[] }> = {
   alloy: { pitch: 1.0, rate: 1.0, hints: ["samantha", "aria", "google us english"] },
   ash: { pitch: 0.88, rate: 0.96, hints: ["daniel", "alex", "guy"] },
   ballad: { pitch: 1.05, rate: 0.94, hints: ["karen", "moira", "serena"] },
@@ -135,6 +135,8 @@ export async function fetchRealtimeVoiceCatalog(options?: {
   voiceMode?: string;
   spokenLanguage?: string;
   signal?: AbortSignal;
+  /** Settings voice picker surfaces load failures as `settings.general.realtimeVoice.loadError`. */
+  throwOnError?: boolean;
 }): Promise<SelectedRealtimeVoiceCatalog | null> {
   if (typeof fetch !== "function") return null;
   const base = apiBase();
@@ -144,12 +146,21 @@ export async function fetchRealtimeVoiceCatalog(options?: {
   if (options?.spokenLanguage && options.spokenLanguage !== "auto") {
     url.searchParams.set("spoken_language", options.spokenLanguage);
   }
-  const response = await fetchWithTimeout(url, {
-    headers: authHeaders(),
-    signal: options?.signal,
-    cache: "no-store",
-  });
-  if (!response.ok) return null;
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(url, {
+      headers: authHeaders(),
+      signal: options?.signal,
+      cache: "no-store",
+    });
+  } catch (error) {
+    if (options?.throwOnError) throw error;
+    return null;
+  }
+  if (!response.ok) {
+    if (options?.throwOnError) throw new Error(`Voice catalog request failed: ${response.status}`);
+    return null;
+  }
   const payload = await response.json() as RawRealtimeVoiceCatalogResponse;
   return selectRealtimeVoiceCatalog(payload);
 }
@@ -163,14 +174,24 @@ export function hasCompletedRealtimeOnboarding(): boolean {
 }
 
 export function getSelectedRealtimeVoice(): string {
+  return readStoredRealtimeVoice() || "alloy";
+}
+
+/** Raw stored slug, or "" when the user has never chosen a voice. */
+export function readStoredRealtimeVoice(): string {
   try {
-    return localStorage.getItem(REALTIME_VOICE_STORAGE_KEY) || "alloy";
+    return localStorage.getItem(REALTIME_VOICE_STORAGE_KEY)?.trim() || "";
   } catch {
-    return "alloy";
+    return "";
   }
 }
 
-function resolveAuthenticatedSampleUrl(previewUrl: string): boolean {
+/** Persists the chosen realtime voice for new voice chats (throws when storage is unavailable). */
+export function storeRealtimeVoice(voice: string): void {
+  localStorage.setItem(REALTIME_VOICE_STORAGE_KEY, voice);
+}
+
+export function resolveAuthenticatedSampleUrl(previewUrl: string): boolean {
   if (!runtimeToken()) return false;
   if (previewUrl.startsWith("/api/")) return true;
   try {
@@ -182,7 +203,7 @@ function resolveAuthenticatedSampleUrl(previewUrl: string): boolean {
   }
 }
 
-function selectSystemSpeechVoice(
+export function selectSystemSpeechVoice(
   synth: SpeechSynthesis,
   voiceId: string,
   isEn: boolean,

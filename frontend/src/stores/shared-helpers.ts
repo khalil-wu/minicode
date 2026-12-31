@@ -57,6 +57,7 @@ export const LS = {
   codeTextScale: "minicode.codeTextScale",
   codeFontBase: "minicode.codeFontBase",
   reducedMotion: "minicode.reducedMotion",
+  highContrast: "minicode.appearanceHighContrast",
   pointerCursors: "minicode.usePointerCursors",
   diffMarkerStyle: "minicode.appearanceDiffMarkerStyle",
   viewMode: "minicode.activity.viewMode",
@@ -232,6 +233,10 @@ export const applyCodeTextScale = (s: number, base = initialCodeFontBase()) => {
 
 export const applyReducedMotion = (reduced: boolean) => {
   document.documentElement.setAttribute("data-reduced-motion", reduced ? "true" : "false");
+};
+/** Codex 26.1218.102019 509236.6d399853fc.js writes `data-contrast=high|normal` on <html>. */
+export const applyHighContrast = (enabled: boolean) => {
+  document.documentElement.setAttribute("data-contrast", enabled ? "high" : "normal");
 };
 export const applyPointerCursors = (enabled: boolean) => {
   document.documentElement.setAttribute("data-pointer-cursors", String(enabled));
@@ -941,10 +946,18 @@ export const programmaticScrollBehavior = (
   return reducedMotionFor("system") ? "instant" : "smooth";
 };
 export const initialReducedMotion = (): boolean => reducedMotionFor(initialReducedMotionPreference());
+export const initialHighContrastPreference = (): UISlice["highContrastPreference"] => {
+  const stored = readLS(LS.highContrast);
+  return stored === "1" || stored === "on" ? "on" : stored === "0" || stored === "off" ? "off" : "system";
+};
+export const highContrastFor = (preference: UISlice["highContrastPreference"]): boolean => preference === "on"
+  || preference === "system" && typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-contrast: more)").matches;
+export const initialHighContrast = (): boolean => highContrastFor(initialHighContrastPreference());
 export const initialPointerCursors = (): boolean => !desktop()?.preferences && readLS(LS.pointerCursors) === "1";
 export const readAppearancePreferences = () => ({
   textScale: initialTextScale(), codeTextScale: initialCodeTextScale(), codeFontBase: initialCodeFontBase(),
   reducedMotionPreference: initialReducedMotionPreference(), reducedMotion: initialReducedMotion(),
+  highContrastPreference: initialHighContrastPreference(), highContrast: initialHighContrast(),
   pointerCursors: initialPointerCursors(), diffMarkerStyle: readLS(LS.diffMarkerStyle) === "symbols" ? "symbols" as const : "color" as const,
 });
 

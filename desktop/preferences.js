@@ -89,6 +89,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   dockIconPreference: "app-default",
   useFontSmoothing: true,
   usePointerCursors: false,
+  highContrast: "system",
   speechEnabled: false,
   speechProvider: "",
   speechModel: "",
@@ -140,6 +141,7 @@ const OPTIONS = {
   dockIconPreference: ["app-default", "minicode-system"],
   useFontSmoothing: [true, false],
   usePointerCursors: [true, false],
+  highContrast: ["system", "on", "off"],
   speechEnabled: [true, false],
   speechProvider: ["", "openai", "anthropic", "custom"],
 };

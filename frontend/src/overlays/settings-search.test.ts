@@ -325,4 +325,36 @@ describe("Native Settings search destinations", () => {
     const enableMemory = catalog.find(entry => entry.settingId === PERSONALIZATION_SETTING_IDS.enable);
     expect(enableMemory?.description).toBe("根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验");
   });
+
+  it("F93/F104/F172: registers the Codex high contrast, realtime voice, screen context and playback ducking destinations", () => {
+    const highContrast = catalog.find(entry => entry.tab === "appearance" && entry.settingId === "accessibility-high-contrast");
+    expect(highContrast).toMatchObject({
+      title: "高对比度模式",
+      description: "让颜色较淡的文本、图标和控件更清晰易辨",
+      enTitle: "High contrast mode",
+      enDescription: "Make muted text, icons, and controls easier to see",
+      settingId: "accessibility-high-contrast",
+    });
+    expect(rankSettingsSearchResults(panels, catalog, "高对比度模式")).toContainEqual({
+      tab: "appearance", panelTab: "appearance", panelLabel: "外观", label: "高对比度模式",
+      target: { title: "高对比度模式", sourceTitle: "高对比度模式", settingId: "accessibility-high-contrast" },
+    });
+
+    const voice = catalog.find(entry => entry.tab === "voice" && entry.settingId === "voice-realtime-voice");
+    expect(voice).toMatchObject({ title: "语音", description: "选择用于新语音聊天的语音", enTitle: "Voice", enDescription: "Choose the voice for new voice chats" });
+    const screenContext = catalog.find(entry => entry.tab === "voice" && entry.settingId === "voice-screen-context");
+    expect(screenContext).toMatchObject({
+      title: "屏幕上下文",
+      description: "当你提到屏幕上的内容时，允许 ChatGPT 查看你正在使用的应用。ChatGPT 首次需要访问时，macOS 会请求授权。",
+      enTitle: "Screen context",
+    });
+    const hotkey = catalog.find(entry => entry.tab === "voice" && entry.settingId === "voice-realtime-hotkey");
+    expect(hotkey).toMatchObject({ title: "语音聊天快捷键", description: "在桌面端任意位置启动语音聊天", enTitle: "Voice chat hotkey" });
+    const ducking = catalog.find(entry => entry.tab === "voice" && entry.settingId === "voice-playback-ducking");
+    expect(ducking).toMatchObject({ title: "降低其他应用的音量", description: "语音输入时，自动调低其他应用的音量", enTitle: "Lower other app audio" });
+    const voicePanels: SettingsSearchPanel[] = [...panels, { tab: "voice", label: "语音" }];
+    expect(rankSettingsSearchResults(voicePanels, catalog, "屏幕上下文").some(result => result.target?.settingId === "voice-screen-context")).toBe(true);
+    expect(rankSettingsSearchResults(voicePanels, catalog, "voice-realtime-voice").some(result => result.target?.settingId === "voice-realtime-voice")).toBe(false);
+    expect(rankSettingsSearchResults(voicePanels, catalog, "语音聊天快捷键").some(result => result.target?.settingId === "voice-realtime-hotkey")).toBe(true);
+  });
 });

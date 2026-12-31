@@ -319,6 +319,9 @@ const runtimeConfig = {
         return () => ipcRenderer.removeListener("minicode:realtimeVoice:controlState", listener);
       },
     },
+    playbackDucking: {
+      setActive: active => ipcRenderer.invoke("minicode:playbackDucking:setActive", Boolean(active)),
+    },
     help: {
       openAbout: () => ipcRenderer.invoke("minicode:help:openAbout"),
       openTaskManager: () => ipcRenderer.invoke("minicode:help:openTaskManager"),
