@@ -96,7 +96,8 @@
 }
 
 .mc-folder-trust-close:hover,
-.mc-folder-trust-btn:hover {
+:root:not([data-minicode-window-type="electron"]) .mc-folder-trust-btn:hover,
+:root[data-minicode-window-type="electron"] .mc-folder-trust-btn:enabled:active {
   background: color-mix(in oklab, var(--text-primary) 5%, transparent);
 }
 
@@ -105,8 +106,15 @@
   background: var(--text-primary);
 }
 
-.mc-folder-trust-btn[data-primary="true"]:enabled:hover {
+:root:not([data-minicode-window-type="electron"]) .mc-folder-trust-btn[data-primary="true"]:enabled:hover,
+:root[data-minicode-window-type="electron"] .mc-folder-trust-btn[data-primary="true"]:enabled:active {
   background: light-dark(#303030, #ededed);
 }
 
 .mc-folder-trust-btn:disabled { opacity: .4; }
+
+/* 49173 c1686baad7bb.css, Electron heading-md and body weight. */
+:root[data-minicode-window-type="electron"] .mc-folder-trust-dialog {
+  font-weight: var(--font-ui-weight);
+}
+:root[data-minicode-window-type="electron"] .mc-folder-trust-dialog h2 { font-size: 18px; }

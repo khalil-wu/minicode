@@ -76,9 +76,16 @@
   user-select: none;
 }
 
-.worktree-onboarding-actions button:hover {
-  color: var(--text-primary);
+.worktree-onboarding-actions button:not(.worktree-onboarding-primary):hover {
   background: color-mix(in oklab, var(--text-primary) 5%, transparent);
+}
+
+.worktree-onboarding-actions .worktree-onboarding-dismiss:hover {
+  color: var(--text-primary);
+}
+
+:root[data-minicode-window-type="electron"] .worktree-onboarding-actions button:not(.worktree-onboarding-primary):active {
+  background: color-mix(in oklab, var(--text-primary) 12%, transparent);
 }
 
 .worktree-onboarding-actions .worktree-onboarding-primary {
@@ -87,9 +94,13 @@
   border-color: color-mix(in oklab, var(--text-primary) 8%, transparent);
 }
 
-.worktree-onboarding-actions .worktree-onboarding-primary:hover {
+:root:not([data-minicode-window-type="electron"]) .worktree-onboarding-actions .worktree-onboarding-primary:hover {
   color: var(--surface-base);
   background: color-mix(in oklab, var(--text-primary) 85%, var(--surface-base));
+}
+
+:root[data-minicode-window-type="electron"] .worktree-onboarding-actions .worktree-onboarding-primary:active {
+  background: light-dark(#303030, #dfdfdf);
 }
 
 .worktree-onboarding-actions .worktree-onboarding-dismiss {
@@ -114,3 +125,15 @@
   .worktree-onboarding-body { align-items: flex-start; }
   .worktree-onboarding-actions button:not(.worktree-onboarding-dismiss) { flex: 1; }
 }
+
+/* 49173 c1686baad7bb.css, desktop hairline, text-sm and compact buttons. */
+:root[data-minicode-window-type="electron"] .worktree-onboarding aside {
+  border-width: var(--hairline-width, 1px);
+  font-size: 13px;
+  font-weight: var(--font-ui-weight);
+}
+:root[data-minicode-window-type="electron"] .worktree-onboarding-actions button {
+  height: 28px;
+  gap: 4px;
+}
+:root[data-minicode-window-type="electron"] .worktree-onboarding-dismiss { width: 28px; }

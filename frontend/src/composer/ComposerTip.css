@@ -106,6 +106,16 @@
 }
 
 .composer-tip-dismiss:hover {
-  background: var(--workbench-hover, var(--surface-hover));
+  background: color-mix(in oklab, var(--text-primary) 10%, transparent);
   color: var(--text-primary);
+}
+
+/* 49173 c1686baad7bb.css, Electron text-xs / text-sm. */
+:root[data-minicode-window-type="electron"] .composer-tip {
+  font-weight: var(--font-ui-weight);
+}
+:root[data-minicode-window-type="electron"] .composer-tip-badge { font-size: 12px; }
+:root[data-minicode-window-type="electron"] .composer-tip-copy {
+  font-size: 13px;
+  line-height: calc(20 / 14);
 }
