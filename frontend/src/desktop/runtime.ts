@@ -1140,6 +1140,7 @@ export interface QuickChatHotkeyState {
   enabled: boolean;
   configuredHotkey: string | null;
   registeredAccelerator: string | null;
+  visible?: boolean;
   conflict?: { desired: string; conflicts?: string[]; reason?: string } | null;
   platform?: string;
 }
@@ -2404,6 +2405,7 @@ export interface MiniQuickChatDesktop {
   miniQuickChat: {
     hide(): Promise<void>;
     resize(bounds: { width: number; height: number }): Promise<void>;
+    openInMain?(request: { conversationId: string | null; target: "right-panel" | "tab" }): Promise<boolean>;
     onFocus(callback: () => void): () => void;
     onVisibilityChanged(callback: (visible: boolean) => void): () => void;
     onOverlayAction?(callback: (event: MiniQuickChatOverlayAction) => void): () => void;

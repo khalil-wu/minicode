@@ -65,6 +65,7 @@ export interface WorkspaceTabThumbnailItem {
   };
   conversationMeta?: {
     status: "working" | "failed" | "needsInput" | "idle";
+    waitingReason?: "approval" | "input";
     subagentsLoadedCount: number;
     conversationId: string;
   };
@@ -123,42 +124,25 @@ function deriveLocalSourcesCounters(
   return counters;
 }
 
-function reviewScopeLabel(scope: ReviewScopeTag, isEn: boolean): string {
-  switch (scope) {
-    case "branch":
-      return isEn ? "Branch" : "分支对比";
-    case "cloud":
-      return isEn ? "Cloud" : "云端审阅";
-    case "commit":
-      return isEn ? "Commit" : "提交审阅";
-    case "lastTurn":
-      return isEn ? "Last turn" : "上一回合";
-    case "staged":
-      return isEn ? "Staged" : "已暂存";
-    case "unstaged":
-      return isEn ? "Unstaged" : "未暂存";
-    case "uncommitted":
-    default:
-      return isEn ? "Uncommitted" : "未提交改动";
-  }
-}
+// Codex 49173 tabThumbnail.* source messages (231887/475834/104277/626184/841775 chunks).
+const REVIEW_SCOPE_MESSAGES: Record<ReviewScopeTag, { id: string; defaultMessage: string }> = {
+  branch: { id: "tabThumbnail.review.scope.branch", defaultMessage: "Branch changes" },
+  cloud: { id: "tabThumbnail.review.scope.cloud", defaultMessage: "Cloud changes" },
+  commit: { id: "tabThumbnail.review.scope.commit", defaultMessage: "Commit changes" },
+  lastTurn: { id: "tabThumbnail.review.scope.lastTurn", defaultMessage: "Last turn" },
+  staged: { id: "tabThumbnail.review.scope.staged", defaultMessage: "Staged changes" },
+  unstaged: { id: "tabThumbnail.review.scope.unstaged", defaultMessage: "Unstaged changes" },
+  uncommitted: { id: "tabThumbnail.review.scope.uncommitted", defaultMessage: "Uncommitted changes" },
+};
 
-function prReviewLabel(status: PullRequestReviewStatus, isEn: boolean): string {
-  switch (status) {
-    case "approved":
-      return isEn ? "Approved" : "已批准";
-    case "changesRequested":
-      return isEn ? "Changes requested" : "需修改";
-    case "required":
-      return isEn ? "Review required" : "待审阅";
-    case "pending":
-    default:
-      return isEn ? "No active PR" : "待关联 PR";
-  }
-}
+const PR_REVIEW_MESSAGES: Record<Exclude<PullRequestReviewStatus, "pending">, { id: string; defaultMessage: string }> = {
+  approved: { id: "tabThumbnail.pullRequest.reviews.approved", defaultMessage: "Approved" },
+  changesRequested: { id: "tabThumbnail.pullRequest.reviews.changesRequested", defaultMessage: "Changes requested" },
+  required: { id: "tabThumbnail.pullRequest.reviews.required", defaultMessage: "Review required" },
+};
 
 export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTabsOverviewProps) {
-  const { locale } = useI18n();
+  const { locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const close = onClose ?? closeWorkspaceTabsOverview;
   const dialogRef = useFocusTrap(true);
@@ -174,6 +158,7 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
   const conversationId = useAppStore((s) => s.conversationId);
   const conversations = useAppStore((s) => s.conversations);
   const messages = useAppStore((s) => s.messages);
+  const conversationMessages = useAppStore((s) => s.conversationMessages);
   const isStreaming = useAppStore((s) => s.isStreaming);
   const subagents = useAppStore((s) => s.subagents);
   const turnDiffs = useAppStore((s) => s.turnDiffs);
@@ -211,6 +196,8 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
     const activeTurnDiff = conversationId ? turnDiffs[conversationId] : undefined;
     const activeConv = conversations.find((c) => c.id === conversationId);
     const counters = deriveLocalSourcesCounters(messages, attachments.length);
+    const localSourceTotal = counters.read + counters.created + counters.updated + counters.searched
+      + counters.fileAttached + counters.webMcpCalls + counters.webPages;
     const reviewScope: ReviewScopeTag = gitReviewRequest?.source === "staged"
       ? "staged"
       : gitReviewRequest?.source === "unstaged"
@@ -231,7 +218,7 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
       if (desc.kind === "file") {
         const editorTab = desc.editorTabPath ? openTabs.find((t) => t.path === desc.editorTabPath) : undefined;
         const lineCount = editorTab?.content ? editorTab.content.split(/\r?\n/).length : 0;
-        const language = editorTab?.language || guessLanguageFromPath(desc.subtitle || desc.title) || "plaintext";
+        const language = editorTab?.language || guessLanguageFromPath(desc.subtitle || desc.title) || "";
         return {
           id: desc.id,
           kind: "file",
@@ -251,8 +238,8 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
         return {
           id: desc.id,
           kind: "review",
-          title: isEn ? "Workspace Review" : "工作区代码审阅",
-          subtitle: workingDirectory || (isEn ? "Current changes" : "当前工作区改动"),
+          title: formatMessage({ id: "tabThumbnail.review.title", defaultMessage: "Changes" }),
+          subtitle: formatMessage(REVIEW_SCOPE_MESSAGES[reviewScope]),
           active: desc.active,
           shortcutIndex: desc.index <= 9 ? desc.index : undefined,
           reviewMeta: {
@@ -294,11 +281,22 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
         const isCurrent = Boolean(cid && cid === conversationId) || (!cid && !conversationId);
         const working = isCurrent ? isStreaming : Boolean(cid && conversationStreaming[cid]);
         const needsInput = isCurrent && Boolean(pendingApproval || pendingAskUser);
+        const conversationMessagesList = isCurrent ? messages : (cid ? conversationMessages[cid] ?? [] : []);
+        let lastAssistant: (typeof messages)[number] | undefined;
+        for (let index = conversationMessagesList.length - 1; index >= 0; index -= 1) {
+          if (conversationMessagesList[index].role === "assistant") {
+            lastAssistant = conversationMessagesList[index];
+            break;
+          }
+        }
+        const failed = !working && !needsInput && lastAssistant?.terminalStatus === "failed";
         const convStatus: "working" | "failed" | "needsInput" | "idle" = needsInput
           ? "needsInput"
           : working
             ? "working"
-            : "idle";
+            : failed
+              ? "failed"
+              : "idle";
         return {
           id: desc.id,
           kind: "conversation",
@@ -308,6 +306,7 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
           shortcutIndex: desc.index <= 9 ? desc.index : undefined,
           conversationMeta: {
             status: convStatus,
+            ...(needsInput ? { waitingReason: pendingApproval ? "approval" as const : "input" as const } : {}),
             subagentsLoadedCount: isCurrent ? subagents.length : 0,
             conversationId: cid,
           },
@@ -318,8 +317,11 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
         return {
           id: desc.id,
           kind: "localSources",
-          title: isEn ? "Local Sources & Context" : "本地来源与上下文",
-          subtitle: isEn ? "Files, search & web/MCP activity" : "文件读写、搜索与 Web/MCP 活动",
+          title: formatMessage({ id: "codex.localConversation.sources.title", defaultMessage: "Sources" }),
+          subtitle: formatMessage(
+            { id: "tabThumbnail.localSources.count", defaultMessage: "{count, plural, one {# source} other {# sources}}" },
+            { count: localSourceTotal },
+          ),
           active: desc.active,
           shortcutIndex: desc.index <= 9 ? desc.index : undefined,
           localSourcesMeta: counters,
@@ -361,10 +363,12 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
     attachments.length,
     close,
     conversationId,
+    conversationMessages,
     conversationStreaming,
     conversations,
     currentModel,
     extraThumbnails,
+    formatMessage,
     gitChanges,
     gitReviewRequest?.source,
     isEn,
@@ -546,21 +550,38 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
                     <span
                       className="mc-wtabs-unsaved-dot"
                       data-testid="tab-thumbnail-unsaved"
-                      title={isEn ? "Unsaved changes" : "未保存更改"}
+                      title={formatMessage({ id: "tabThumbnail.file.unsaved", defaultMessage: "Unsaved changes" })}
+                      aria-label={formatMessage({ id: "tabThumbnail.file.unsaved", defaultMessage: "Unsaved changes" })}
                     />
                   )}
                   <span>{item.title}</span>
                 </div>
+                {item.subtitle && (
+                  <div className="mc-wtabs-card-subtitle" title={item.subtitle}>{item.subtitle}</div>
+                )}
 
                 {item.fileMeta && (
                   <div className="mc-wtabs-card-meta">
-                    <span className="mc-wtabs-chip">{item.fileMeta.language}</span>
-                    <span className="mc-wtabs-chip">
-                      {isEn ? `${item.fileMeta.lineCount} lines` : `${item.fileMeta.lineCount} 行`}
+                    <span className="mc-wtabs-chip" data-file-metadata="true">
+                      {formatMessage(
+                        {
+                          id: "tabThumbnail.file.metadata",
+                          defaultMessage: "{hasLanguage, select, true {{language} · } other {}}{lineCount, plural, one {# line} other {# lines}}",
+                        },
+                        {
+                          hasLanguage: item.fileMeta.language ? "true" : "false",
+                          language: item.fileMeta.language,
+                          lineCount: item.fileMeta.lineCount,
+                        },
+                      )}
                     </span>
                     {item.fileMeta.unsaved && (
-                      <span className="mc-wtabs-chip" data-tone="warning">
-                        {isEn ? "Unsaved" : "未保存"}
+                      <span
+                        className="mc-wtabs-chip"
+                        data-tone="warning"
+                        title={formatMessage({ id: "tabThumbnail.file.unsaved", defaultMessage: "Unsaved changes" })}
+                      >
+                        {formatMessage({ id: "tabThumbnail.file.unsaved", defaultMessage: "Unsaved changes" })}
                       </span>
                     )}
                   </div>
@@ -568,13 +589,21 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
 
                 {item.reviewMeta && (
                   <div className="mc-wtabs-card-meta">
-                    <span className="mc-wtabs-chip" data-tone="accent" data-review-scope={item.reviewMeta.scope}>
-                      {reviewScopeLabel(item.reviewMeta.scope, isEn)}
+                    <span
+                      className="mc-wtabs-chip"
+                      data-tone="accent"
+                      data-review-scope={item.reviewMeta.scope}
+                    >
+                      {formatMessage(REVIEW_SCOPE_MESSAGES[item.reviewMeta.scope])}
                     </span>
                     <span className="mc-wtabs-chip">
-                      {isEn
-                        ? `${item.reviewMeta.changedFiles} changed files`
-                        : `${item.reviewMeta.changedFiles} 个改动文件`}
+                      {formatMessage(
+                        {
+                          id: "tabThumbnail.review.changedFiles",
+                          defaultMessage: "{count, plural, =0 {No changes} one {# changed file} other {# changed files}}",
+                        },
+                        { count: item.reviewMeta.changedFiles },
+                      )}
                     </span>
                   </div>
                 )}
@@ -597,7 +626,9 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
                               : undefined
                       }
                     >
-                      {prReviewLabel(item.pullRequestMeta.reviewState, isEn)}
+                      {item.pullRequestMeta.reviewState === "pending"
+                        ? (isEn ? "No active PR" : "待关联 PR")
+                        : formatMessage(PR_REVIEW_MESSAGES[item.pullRequestMeta.reviewState])}
                     </span>
                     {item.pullRequestMeta.branch && (
                       <span className="mc-wtabs-chip">{item.pullRequestMeta.branch}</span>
@@ -607,74 +638,79 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
 
                 {item.conversationMeta && (
                   <div className="mc-wtabs-card-meta">
-                    <span
-                      className="mc-wtabs-chip"
-                      data-conversation-status={item.conversationMeta.status}
-                      data-tone={
-                        item.conversationMeta.status === "working"
-                          ? "accent"
+                    {item.conversationMeta.status !== "idle" && (
+                      <span
+                        className="mc-wtabs-chip"
+                        data-conversation-status={item.conversationMeta.status}
+                        data-tone={
+                          item.conversationMeta.status === "working"
+                            ? "accent"
+                            : item.conversationMeta.status === "failed"
+                              ? "danger"
+                              : item.conversationMeta.status === "needsInput"
+                                ? "warning"
+                                : undefined
+                        }
+                      >
+                        {item.conversationMeta.status === "working"
+                          ? formatMessage({ id: "tabThumbnail.conversation.working", defaultMessage: "Working" })
                           : item.conversationMeta.status === "failed"
-                            ? "danger"
-                            : item.conversationMeta.status === "needsInput"
-                              ? "warning"
-                              : undefined
-                      }
-                    >
-                      {item.conversationMeta.status === "working"
-                        ? (isEn ? "Working" : "运行中")
-                        : item.conversationMeta.status === "failed"
-                          ? (isEn ? "Failed" : "失败")
-                          : item.conversationMeta.status === "needsInput"
-                            ? (isEn ? "Needs input" : "等待确认")
-                            : (isEn ? "Ready" : "就绪")}
-                    </span>
-                    <span className="mc-wtabs-chip" data-subagents-loaded={item.conversationMeta.subagentsLoadedCount}>
-                      {isEn
-                        ? `${item.conversationMeta.subagentsLoadedCount} subagents`
-                        : `${item.conversationMeta.subagentsLoadedCount} 个子智能体`}
-                    </span>
+                            ? formatMessage({ id: "tabThumbnail.conversation.failed", defaultMessage: "Chat failed" })
+                            : item.conversationMeta.waitingReason === "approval"
+                              ? formatMessage({ id: "codex.localTaskRow.awaitingApproval", defaultMessage: "Awaiting approval" })
+                              : formatMessage({ id: "codex.localTaskRow.needsInput", defaultMessage: "Needs input" })}
+                      </span>
+                    )}
+                    {item.conversationMeta.subagentsLoadedCount > 0 && (
+                      <span className="mc-wtabs-chip" data-subagents-loaded={item.conversationMeta.subagentsLoadedCount}>
+                        {formatMessage(
+                          {
+                            id: "tabThumbnail.subagents.loadedCount",
+                            defaultMessage: "{count, plural, one {# loaded agent} other {# loaded agents}}",
+                          },
+                          { count: item.conversationMeta.subagentsLoadedCount },
+                        )}
+                      </span>
+                    )}
                   </div>
                 )}
 
-                {item.localSourcesMeta && (
-                  <div className="mc-wtabs-metrics" data-testid="local-sources-metrics">
-                    <span className="mc-wtabs-metric-row">
-                      <span>{isEn ? "Read" : "读取"}</span>
-                      <strong>{item.localSourcesMeta.read}</strong>
-                    </span>
-                    <span className="mc-wtabs-metric-row">
-                      <span>{isEn ? "Created" : "新建"}</span>
-                      <strong>{item.localSourcesMeta.created}</strong>
-                    </span>
-                    <span className="mc-wtabs-metric-row">
-                      <span>{isEn ? "Updated" : "更新"}</span>
-                      <strong>{item.localSourcesMeta.updated}</strong>
-                    </span>
-                    <span className="mc-wtabs-metric-row">
-                      <span>{isEn ? "Searched" : "搜索"}</span>
-                      <strong>{item.localSourcesMeta.searched}</strong>
-                    </span>
-                    <span className="mc-wtabs-metric-row">
-                      <span>{isEn ? "Attached" : "附件"}</span>
-                      <strong>{item.localSourcesMeta.fileAttached}</strong>
-                    </span>
-                    <span className="mc-wtabs-metric-row">
-                      <span>{isEn ? "Web/MCP" : "Web/MCP"}</span>
-                      <strong>{item.localSourcesMeta.webMcpCalls}</strong>
-                    </span>
-                    <span className="mc-wtabs-metric-row">
-                      <span>{isEn ? "Web pages" : "网页"}</span>
-                      <strong>{item.localSourcesMeta.webPages}</strong>
-                    </span>
-                  </div>
-                )}
+                {item.localSourcesMeta && (() => {
+                  const rows = [
+                    { id: "read", count: item.localSourcesMeta.read, label: formatMessage({ id: "tabThumbnail.localSources.read", defaultMessage: "Read" }), value: String(item.localSourcesMeta.read) },
+                    { id: "created", count: item.localSourcesMeta.created, label: formatMessage({ id: "tabThumbnail.localSources.created", defaultMessage: "Created" }), value: String(item.localSourcesMeta.created) },
+                    { id: "updated", count: item.localSourcesMeta.updated, label: formatMessage({ id: "tabThumbnail.localSources.updated", defaultMessage: "Updated" }), value: String(item.localSourcesMeta.updated) },
+                    { id: "searched", count: item.localSourcesMeta.searched, label: formatMessage({ id: "tabThumbnail.localSources.searched", defaultMessage: "Searched" }), value: String(item.localSourcesMeta.searched) },
+                    { id: "fileAttached", count: item.localSourcesMeta.fileAttached, label: formatMessage({ id: "tabThumbnail.localSources.fileAttached", defaultMessage: "Attached" }), value: String(item.localSourcesMeta.fileAttached) },
+                    { id: "webMcpCalls", count: item.localSourcesMeta.webMcpCalls, label: "Web/MCP", value: formatMessage({ id: "tabThumbnail.localSources.webMcpCalls", defaultMessage: "{count, plural, one {# call} other {# calls}}" }, { count: item.localSourcesMeta.webMcpCalls }) },
+                    { id: "webPages", count: item.localSourcesMeta.webPages, label: formatMessage({ id: "codex.localConversation.sources.webSearch", defaultMessage: "Web search" }), value: formatMessage({ id: "tabThumbnail.localSources.webPages", defaultMessage: "{count, plural, one {# page} other {# pages}}" }, { count: item.localSourcesMeta.webPages }) },
+                  ].filter((row) => row.count > 0);
+                  return (
+                    <div className="mc-wtabs-metrics" data-testid="local-sources-metrics">
+                      {rows.map((row) => (
+                        <span className="mc-wtabs-metric-row" key={row.id} data-local-source-activity={row.id}>
+                          <span>{row.label}</span>
+                          <strong>{row.value}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 {item.automationMeta && (
-                  <div className="mc-wtabs-card-meta">
-                    <span className="mc-wtabs-chip">{item.automationMeta.schedule}</span>
-                    <span className="mc-wtabs-chip">{item.automationMeta.modelLabel}</span>
-                    <span className="mc-wtabs-chip">{item.automationMeta.reasoning}</span>
-                    <span className="mc-wtabs-chip">{item.automationMeta.destination}</span>
+                  <div className="mc-wtabs-card-meta" data-automation-meta="true">
+                    <span className="mc-wtabs-chip" data-automation-field="schedule">
+                      {formatMessage({ id: "tabThumbnail.automation.schedule", defaultMessage: "Schedule" })}: {item.automationMeta.schedule}
+                    </span>
+                    <span className="mc-wtabs-chip" data-automation-field="destination">
+                      {formatMessage({ id: "tabThumbnail.automation.destination", defaultMessage: "Runs in" })}: {item.automationMeta.destination}
+                    </span>
+                    <span className="mc-wtabs-chip" data-automation-field="model">
+                      {formatMessage({ id: "tabThumbnail.automation.modelLabel", defaultMessage: "Model" })}: {item.automationMeta.modelLabel}
+                    </span>
+                    <span className="mc-wtabs-chip" data-automation-field="reasoning">
+                      {formatMessage({ id: "tabThumbnail.automation.reasoning", defaultMessage: "Reasoning" })}: {item.automationMeta.reasoning}
+                    </span>
                   </div>
                 )}
               </button>

@@ -51,7 +51,7 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "toggleDiff", label: "切换差异面板", description: "打开或收起代码变更审阅。", action: "Toggle diff panel", defaultBinding: "", codeOnly: true },
   { id: "openReviewTab", group: "panels", label: "打开审阅标签", description: "在任意工作模式下打开工作区变更审阅标签。", action: "Open review tab", defaultBinding: "Ctrl+Shift+G" },
   { id: "toggleReviewTab", group: "panels", label: "切换审阅标签", description: "在任意工作模式下显示或隐藏工作区变更审阅标签。", action: "Toggle review tab", defaultBinding: "" },
-  { id: "toggleWorkspaceTabs", group: "navigation", label: "工作区标签总览", description: "打开或关闭工作区 6 类标签页缩略图总览。", action: "Toggle workspace tabs overview", defaultBinding: "" },
+  { id: "toggleWorkspaceTabs", group: "navigation", label: "在聊天和标签页之间切换", description: "在完整视图下切换聊天与标签页，或在分屏视图下显示或隐藏标签页", action: "Switch between Chat and tabs", defaultBinding: "" },
   { id: "stepWorkspaceLayout", group: "panels", label: "循环切换工作区布局", description: "在全屏视图、分屏视图、隐藏标签页与侧边标签页之间循环切换。", action: "Cycle workspace layout", defaultBinding: "Mod+Shift+B" },
   { id: "showWorkspaceTabView", group: "panels", label: "完整标签视图", description: "进入或退出右侧栏完整标签视图。", action: "Full view", defaultBinding: "Mod+Shift+F" },
   { id: "closeOtherTabs", group: "panels", label: "关闭其他标签页", description: "关闭除当前标签页外的全部打开标签页。", action: "Close other tabs", defaultBinding: "Mod+Alt+W" },
@@ -103,7 +103,10 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "mcpSettings", group: "configure", label: "打开 MCP 设置", description: "直达设置中心 MCP 服务器配置页。", action: "MCP settings", defaultBinding: "" },
   { id: "personalitySettings", group: "configure", label: "打开个性化设置", description: "直达设置中心个性化与回复风格配置页。", action: "Personalization settings", defaultBinding: "Mod+Shift+I" },
   { id: "importExternalAgent", group: "configure", label: "导入外部智能体配置", description: "打开设置中心导入外部配置/智能体向导。", action: "Import external agent", defaultBinding: "" },
-  { id: "openAvatarOverlay", group: "app", label: "打开桌面伴侣浮窗", description: "打开或切换桌面伴侣/快捷悬浮窗。", action: "Open avatar overlay", defaultBinding: "" },
+  { id: "openAvatarOverlay", group: "app", label: "显示迷你界面", description: "在任意位置显示迷你界面", action: "Show Mini", defaultBinding: "" },
+  { id: "hideMiniOverlay", group: "app", label: "隐藏迷你界面", description: "隐藏迷你界面", action: "Hide Mini", defaultBinding: "" },
+  { id: "wakeMiniOverlay", group: "app", label: "唤醒 Mini", description: "唤醒 Mini", action: "Wake Mini", defaultBinding: "" },
+  { id: "tuckAwayMiniOverlay", group: "app", label: "收起 Mini", description: "收起 Mini", action: "Tuck away Mini", defaultBinding: "" },
   { id: "openPreview", label: "打开预览", description: "切换到代码工作区并显示预览。", action: "Open preview", defaultBinding: "", codeOnly: true },
   { id: "permissionMenu", label: "权限菜单", description: "在当前对话中打开权限选项。", action: "Permission menu", defaultBinding: "" },
   { id: "modelMenu", label: "模型菜单", description: "在当前对话中打开模型选项。", action: "Model menu", defaultBinding: "" },
@@ -169,7 +172,7 @@ const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string
   goToLine: "Jump to a specific line number in the active code editor.",
   openReviewTab: "Open the workspace changes review tab in any mode.",
   toggleReviewTab: "Show or hide the workspace changes review tab in any mode.",
-  toggleWorkspaceTabs: "Toggle the workspace tabs thumbnail overview across files, reviews, PRs, chats, sources, and automations.",
+  toggleWorkspaceTabs: "Switch between Chat and tabs in full view, or show or hide tabs in split view",
   togglePlanMode: "Toggle plan mode in the composer (Shift+Tab inside composer).",
   toggleFastMode: "Toggle Fast speed tier for the active model.",
   increaseReasoningEffort: "Increase reasoning effort by one step.",
@@ -245,7 +248,10 @@ const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string
   mcpSettings: "Open MCP server settings.",
   personalitySettings: "Open personalization and tone settings.",
   importExternalAgent: "Open the external agent import wizard.",
-  openAvatarOverlay: "Toggle the desktop avatar / quick chat overlay.",
+  openAvatarOverlay: "Show Mini from anywhere",
+  hideMiniOverlay: "Hide Mini",
+  wakeMiniOverlay: "Wake Mini",
+  tuckAwayMiniOverlay: "Tuck away Mini",
 };
 
 export const translateShortcutLabel = (
@@ -293,6 +299,8 @@ export const getDefaultShortcutBindings = (): ShortcutBindings => Object.fromEnt
       : definition.id === "browserBack" ? [defaultBrowserBackBinding()]
       : definition.id === "browserForward" ? [defaultBrowserForwardBinding()]
       // Codex 49173 (270627.66703f211d.js) platform defaults.
+      : definition.id === "openAvatarOverlay"
+        ? (isMacNavigatorPlatform() ? ["Alt+Space"] : ["Super+Alt+P"])
       : definition.id === "copyWorkingDirectory"
         ? isMacNavigatorPlatform() ? ["Mod+Shift+C", "Mod+Alt+Shift+C"] : ["Mod+Shift+C"]
       : definition.id === "composerToggleDictation"

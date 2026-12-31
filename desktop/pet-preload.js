@@ -14,4 +14,9 @@ contextBridge.exposeInMainWorld("miniPet", {
     ipcRenderer.on("minicode:pets:mini-error", handler);
     return () => ipcRenderer.removeListener("minicode:pets:mini-error", handler);
   },
+  onFocusFollowup: listener => {
+    const handler = (_event, taskId) => listener(taskId);
+    ipcRenderer.on("minicode:pets:mini-focus-followup", handler);
+    return () => ipcRenderer.removeListener("minicode:pets:mini-focus-followup", handler);
+  },
 });

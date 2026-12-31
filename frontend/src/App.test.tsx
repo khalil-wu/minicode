@@ -423,9 +423,19 @@ it("W11DESK-10 + W10FW9A-07: deduplicates focus-tab/focus-tab-N, aligns 1..9 ove
   expect(useAppStore.getState().rightStackTab).toBe("diff");
   expect(useAppStore.getState().rightPanelOpen).toBe(true);
 
-  // toggle-workspace-tabs opens lazy WorkspaceTabsOverview with all 6 card kinds
+  // toggle-workspace-tabs is the Codex layout command: split view hides/shows tabs.
   act(() => {
     window.dispatchEvent(new Event("toggle-workspace-tabs"));
+  });
+  expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: false, rightPanelExpanded: false });
+  act(() => {
+    window.dispatchEvent(new Event("toggle-workspace-tabs"));
+  });
+  expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightPanelExpanded: false });
+
+  // The MiniCode-local overview command/event opens the lazy WorkspaceTabsOverview with all 6 card kinds.
+  act(() => {
+    window.dispatchEvent(new Event("toggle-workspace-tabs-overview"));
   });
   const overview = await screen.findByTestId("workspace-tabs-overview");
   for (const kind of ["file", "review", "pullRequest", "conversation", "localSources", "automation"]) {
@@ -442,6 +452,42 @@ it("W11DESK-10 + W10FW9A-07: deduplicates focus-tab/focus-tab-N, aligns 1..9 ove
   expect(overview.querySelector('[data-pr-review="pending"]')).toBeTruthy();
   expect(overview.querySelector('[data-pr-review="approved"]')).toBeNull();
   expect(overview.querySelector('[data-testid="local-sources-metrics"]')).toBeTruthy();
+
+  // F154: card copy/labels use Codex tabThumbnail.* messages and only real activity rows.
+  const reviewCard = overview.querySelector('[data-tab-thumbnail-kind="review"]');
+  expect(reviewCard?.textContent).toContain("变更");
+  expect(reviewCard?.textContent).toContain("未提交的更改");
+  expect(reviewCard?.textContent).toContain("3 个已更改的文件");
+  const fileCard = overview.querySelector('[data-tab-thumbnail-kind="file"]');
+  expect(fileCard?.querySelector('[data-file-metadata="true"]')?.textContent).toMatch(/·\s*2 行/);
+  expect(fileCard?.textContent).toContain("未保存的更改");
+  const sourcesCard = overview.querySelector('[data-tab-thumbnail-kind="localSources"]');
+  expect(sourcesCard?.textContent).toContain("来源");
+  expect(sourcesCard?.textContent).toContain("2 个来源");
+  expect(sourcesCard?.querySelector('[data-local-source-activity="read"]')).toBeTruthy();
+  expect(sourcesCard?.querySelector('[data-local-source-activity="searched"]')).toBeTruthy();
+  expect(sourcesCard?.querySelector('[data-local-source-activity="updated"]')).toBeNull();
+  expect(sourcesCard?.querySelector('[data-local-source-activity="webPages"]')).toBeNull();
+  // Conversation card has no status and no zero-agent chip when idle.
+  expect(overview.querySelector('[data-tab-thumbnail-kind="conversation"] [data-subagents-loaded]')).toBeNull();
+  expect(overview.querySelector('[data-tab-thumbnail-kind="conversation"] [data-conversation-status]')).toBeNull();
+  const automationCard = overview.querySelector('[data-tab-thumbnail-kind="automation"]');
+  expect(automationCard?.textContent).toContain("计划");
+  expect(automationCard?.textContent).toContain("运行于");
+  expect(automationCard?.textContent).toContain("模型");
+  expect(automationCard?.textContent).toContain("推理");
+
+  // F154: 0 changed files renders Codex's "No changes"; waiting/subagent chips use Codex copy and counts.
+  act(() => useAppStore.setState({
+    gitChanges: undefined,
+    pendingApproval: { requestId: "approval-1", conversationId: "conv-wt-1", turnId: "turn-1", messageId: "msg-1", toolName: "run_command", args: {} } as never,
+    subagents: [{ id: "sub-1", agentPath: "/root/sub", status: "running" }] as never,
+  }));
+  expect(overview.querySelector('[data-tab-thumbnail-kind="review"]')?.textContent).toContain("无更改");
+  const conversationCard = overview.querySelector('[data-tab-thumbnail-kind="conversation"]');
+  expect(conversationCard?.querySelector('[data-conversation-status="needsInput"]')?.textContent).toBe("等待批准");
+  expect(conversationCard?.querySelector('[data-subagents-loaded="1"]')?.textContent).toBe("已加载 1 个智能体");
+  act(() => useAppStore.setState({ pendingApproval: null, subagents: [] }));
 
   // Clicking Automation card opens Automations page (not Settings -> Hooks)
   fireEvent.click(overview.querySelector('[data-tab-thumbnail-kind="automation"]')!);

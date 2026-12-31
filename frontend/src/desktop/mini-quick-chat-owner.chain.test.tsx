@@ -374,3 +374,76 @@ it("W11DESK-11 & SKL-03: MiniQuickChat consumes miniQuickChat.onOverlayAction fo
     window.removeEventListener("composer:focus", focusSpy);
   }
 });
+
+it("F158: MiniQuickChat exposes history, new chat, status, response preview, options and minimize-to-corner", async () => {
+  const { act, fireEvent, render, screen, waitFor } = await import("@testing-library/react");
+  const { MiniQuickChat } = await import("./MiniQuickChat");
+  const hide = vi.fn(async () => {});
+  const switchSpy = vi.fn();
+  const f = fixture();
+  useAppStore.setState({
+    draft: "Draft text",
+    conversations: [
+      { id: "existing-a", title: "Task A", workspaceRoot: "/a" },
+      { id: "existing-b", title: "Task B", workspaceRoot: "/b" },
+    ],
+    conversationMessages: {
+      "existing-a": [{ id: "a1", role: "assistant", content: "Completed mini response", timestamp: 1, artifacts: [] } as never],
+    },
+    conversationStreaming: {},
+    requestConversationSwitch: switchSpy,
+  });
+  const view = render(
+    <MiniQuickChat
+      api={{
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        preferences: { get: vi.fn(async () => ({}) as never), onChanged: () => () => {} },
+        windowControls: { captureUnloadIntent: () => ({ id: "1", action: "close", ignoreCache: false }), resumeUnload: async () => true },
+        appshots: f.api,
+        miniQuickChat: {
+          hide,
+          resize: vi.fn(async () => {}),
+          onFocus: () => () => {},
+          onVisibilityChanged: () => () => {},
+          onOverlayAction: () => () => {},
+        },
+      }}
+    />,
+  );
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "查看聊天历史记录，当前聊天：新聊天" }));
+    expect(screen.getByRole("region", { name: "历史记录" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Task A" }));
+    expect(screen.getByRole("button", { name: "查看聊天历史记录，当前聊天：Task A" })).toBeTruthy();
+
+    expect(await screen.findByTestId("mini-quick-chat-response")).toBeTruthy();
+    expect(screen.getByText("Completed mini response")).toBeTruthy();
+    expect(screen.getByTestId("mini-quick-chat-status").textContent).toBe("回复已就绪");
+
+    act(() => useAppStore.setState({ conversationStreaming: { "existing-a": true } }));
+    await waitFor(() => expect(screen.getByTestId("mini-quick-chat-status").textContent).toBe("处理中…"));
+    expect(screen.queryByTestId("mini-quick-chat-response")).toBeNull();
+    act(() => useAppStore.setState({ conversationStreaming: {} }));
+    await waitFor(() => expect(screen.getByTestId("mini-quick-chat-response")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭并标记为已读" }));
+    expect(screen.queryByTestId("mini-quick-chat-response")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "聊天选项" }));
+    expect(screen.getByRole("menuitem", { name: "在右侧面板中打开聊天" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "在完整视图中打开" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: "将聊天最小化到角落" }));
+    expect(await screen.findByRole("button", { name: "恢复浮动聊天：Task A" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "恢复浮动聊天：Task A" }));
+    fireEvent.click(screen.getByRole("button", { name: "聊天选项" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "在完整视图中打开" }));
+    await waitFor(() => expect(switchSpy).toHaveBeenCalledWith("existing-a"));
+    expect(hide).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "新聊天" }));
+    expect(useAppStore.getState().draft).toBe("");
+    expect(screen.getByRole("button", { name: "查看聊天历史记录，当前聊天：新聊天" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});

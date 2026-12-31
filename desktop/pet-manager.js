@@ -97,6 +97,44 @@ function readCustomPet(directory, folder) {
 
 const PET_VISIBILITY_MODES = new Set(["always-visible", "on-demand"]);
 
+
+// Codex 49173 avatarOverlay.* / petOverlay.* source messages used by Mini menus and passed to the Mini renderer.
+const PET_OVERLAY_COPY = {
+  zh: {
+    "avatarOverlay.muteThreadNotifications": "将聊天静音",
+    "avatarOverlay.enablePetNotifications": "取消聊天静音",
+    "avatarOverlay.replyNotification": "回复 {title}",
+    "avatarOverlay.stopNotification": "停止{title}",
+    "avatarOverlay.dismissNotification": "关闭“{title}”",
+    "avatarOverlay.notificationActions": "{title} 的通知操作",
+    "avatarOverlay.openNotification": "打开通知",
+    "avatarOverlay.notificationList": "动态通知",
+    "petOverlay.settings": "设置",
+    "petOverlay.hideMini": "隐藏迷你界面",
+    "petOverlay.closeMini": "关闭 Mini",
+  },
+  en: {
+    "avatarOverlay.muteThreadNotifications": "Mute chat",
+    "avatarOverlay.enablePetNotifications": "Unmute chat",
+    "avatarOverlay.replyNotification": "Reply to {title}",
+    "avatarOverlay.stopNotification": "Stop {title}",
+    "avatarOverlay.dismissNotification": "Dismiss {title}",
+    "avatarOverlay.notificationActions": "Notification actions for {title}",
+    "avatarOverlay.openNotification": "Open notification",
+    "avatarOverlay.notificationList": "Activity notifications",
+    "petOverlay.settings": "Settings",
+    "petOverlay.hideMini": "Hide Mini",
+    "petOverlay.closeMini": "Close Mini",
+  },
+};
+function petOverlayCopy(locale) {
+  return { ...(/^zh/i.test(String(locale || "")) ? PET_OVERLAY_COPY.zh : PET_OVERLAY_COPY.en) };
+}
+function formatPetOverlayCopy(locale, key, values = {}) {
+  const template = petOverlayCopy(locale)[key] ?? PET_OVERLAY_COPY.en[key] ?? key;
+  return template.replace(/\{(\w+)\}/g, (_, name) => values[name] === undefined ? "" : String(values[name]));
+}
+
 function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenSettings, onOpenMain, onOpenTask, onTaskAction, onTaskFollowup, onStateChanged, onNotificationMutedChanged = null, globalShortcut = null, initialPetVisibility = null, initialOpenAvatarOverlayShortcut = null, onShortcutPersisted = null, watchDebounceMs = 150, getLocale = () => app.getLocale(), platform = (typeof process === "object" && process ? process.platform : os.platform()) }) {
   const petDirectory = path.join(configRoot, "pets");
   const preferencesFile = path.join(configRoot, "pets-settings.json");
@@ -197,6 +235,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     reducedMotion,
     issues,
     mutedConversationIds: [...preferences.mutedConversationIds],
+    copy: petOverlayCopy(getLocale()),
   });
   const notify = () => {
     if (disposed) return getState();
@@ -770,11 +809,43 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     if (action === "task-context-menu") {
       const task = point && activity.tasks.find(task => task.id === point.taskId);
       if (!task) throw new Error("Mini notification is no longer available.");
-      const chinese = /^zh/i.test(getLocale());
-      Menu.buildFromTemplate([{ label: chinese ? "静音聊天" : "Mute chat", click: () => {
-        try { setNotificationMuted({ conversationId: task.id, muted: true }); }
-        catch (error) { miniWindow.webContents.send("minicode:pets:mini-error", error instanceof Error ? error.message : String(error)); }
-      } }]).popup({ window: miniWindow });
+      const locale = getLocale();
+      const sendMenuError = error => {
+        try { miniWindow.webContents.send("minicode:pets:mini-error", error instanceof Error ? error.message : String(error)); } catch { /* ignore */ }
+      };
+      const muted = preferences.mutedConversationIds.includes(task.id);
+      const stopAction = (task.actions ?? []).find(action => action.id.includes('"interrupt"'));
+      const items = [
+        {
+          label: formatPetOverlayCopy(locale, "avatarOverlay.replyNotification", { title: task.title }),
+          click: () => {
+            miniWindow.setFocusable(true);
+            miniWindow.focus();
+            miniWindow.webContents.send("minicode:pets:mini-focus-followup", task.id);
+          },
+        },
+        ...(stopAction ? [{
+          label: formatPetOverlayCopy(locale, "avatarOverlay.stopNotification", { title: task.title }),
+          click: () => {
+            Promise.resolve(onTaskAction(taskOwners.get(task.id), task.id, stopAction.id)).catch(sendMenuError);
+          },
+        }] : []),
+        {
+          label: formatPetOverlayCopy(locale, muted ? "avatarOverlay.enablePetNotifications" : "avatarOverlay.muteThreadNotifications"),
+          click: () => {
+            try { setNotificationMuted({ conversationId: task.id, muted: !muted }); }
+            catch (error) { sendMenuError(error); }
+          },
+        },
+        {
+          label: formatPetOverlayCopy(locale, "avatarOverlay.dismissNotification", { title: task.title }),
+          click: () => {
+            dismissedTurns.set(task.id, task.turnKey);
+            publishOwners();
+          },
+        },
+      ];
+      Menu.buildFromTemplate(items).popup({ window: miniWindow });
       return;
     }
     if (action === "focus-followup") {
@@ -793,11 +864,22 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       return;
     }
     if (action === "context-menu") {
-      const chinese = /^zh/i.test(getLocale());
-      Menu.buildFromTemplate([
-        { label: chinese ? "设置" : "Settings", click: () => onOpenSettings(getMainWindow()) },
-        { label: chinese ? "关闭 Mini" : "Close Mini", click: hideMini },
-      ]).popup({ window: miniWindow });
+      const locale = getLocale();
+      const copy = petOverlayCopy(locale);
+      const items = [
+        { label: copy["petOverlay.settings"], click: () => onOpenSettings(getMainWindow()) },
+        { label: copy["petOverlay.hideMini"], click: hideMini },
+        { label: copy["petOverlay.closeMini"], click: hideMini },
+      ];
+      if (preferences.mutedConversationIds.length > 0) {
+        items.push({
+          label: copy["avatarOverlay.enablePetNotifications"],
+          click: () => {
+            for (const conversationId of [...preferences.mutedConversationIds]) setNotificationMuted({ conversationId, muted: false });
+          },
+        });
+      }
+      Menu.buildFromTemplate(items).popup({ window: miniWindow });
       return;
     }
     if (!["drag-start", "drag-move", "drag-end"].includes(action) || !point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) throw new Error("Unknown Mini drag action.");

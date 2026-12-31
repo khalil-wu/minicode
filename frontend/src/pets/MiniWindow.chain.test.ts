@@ -26,7 +26,7 @@ it("preserves Mini follow-up text and focus through updates, rejection, and edit
   const source = readFileSync(resolve("../desktop/pet-window.js"), "utf8");
   new Function("window", "document", "requestAnimationFrame", "setTimeout", "clearTimeout", source)(
     { miniPet, matchMedia: window.matchMedia }, document, (callback: () => void) => callback(), () => 0, () => {});
-  const input = await screen.findByRole("textbox", { name: "Follow up…" }) as HTMLTextAreaElement;
+  const input = await screen.findByRole("textbox", { name: "Follow up on Actual task" }) as HTMLTextAreaElement;
   fireEvent.input(input, { target: { value: "Unsent Mini message" } }); input.focus(); input.setSelectionRange(4, 4);
   update({ ...state, size: 120 });
   expect(document.activeElement).toBe(screen.getByRole("textbox"));
@@ -55,7 +55,7 @@ it("keeps IME composition alive through activity updates and sends the complete 
   const miniPet = { act, getState: async () => state, getSprite: async () => "data:image/png;base64,fixture", onState: (callback: typeof update) => { update = callback; }, onError() {} };
   new Function("window", "document", "requestAnimationFrame", "setTimeout", "clearTimeout", readFileSync(resolve("../desktop/pet-window.js"), "utf8"))(
     { miniPet, matchMedia: window.matchMedia }, document, (callback: () => void) => callback(), () => 0, () => {});
-  const input = await screen.findByRole("textbox", { name: "Follow up…" }) as HTMLTextAreaElement;
+  const input = await screen.findByRole("textbox", { name: "Follow up on Actual task" }) as HTMLTextAreaElement;
   input.focus(); fireEvent.compositionStart(input); fireEvent.input(input, { target: { value: "中文候选" } });
   update({ ...state, size: 120 });
   expect(screen.getByRole("textbox")).toBe(input);

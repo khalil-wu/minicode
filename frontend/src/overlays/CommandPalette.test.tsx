@@ -1559,8 +1559,17 @@ describe("CommandPalette pending user action guard", () => {
     expect(within(dialog).getByRole("option", { name: /切换审阅标签/ })).toBeTruthy();
     expect(within(dialog).getByRole("option", { name: /聚焦工作区标签页 1/ })).toBeTruthy();
     expect(within(dialog).getByRole("option", { name: /聚焦工作区标签页 9/ })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: /在聊天和标签页之间切换/ })).toBeTruthy();
 
-    fireEvent.click(within(dialog).getByRole("option", { name: /工作区标签页总览/ }));
+    // toggleWorkspaceTabs is the Codex layout command, not the thumbnail overview.
+    const stateBefore = useAppStore.getState();
+    expect(stateBefore.rightPanelOpen).toBe(false);
+    fireEvent.click(within(dialog).getByRole("option", { name: /在聊天和标签页之间切换/ }));
+    await waitFor(() => expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightPanelExpanded: false }), { timeout: 5000 });
+
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    const overviewDialog = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.click(within(overviewDialog).getByRole("option", { name: /工作区标签页总览/ }));
     expect(getWorkspaceTabsOverviewState().open).toBe(true);
     closeWorkspaceTabsOverview();
 

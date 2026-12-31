@@ -393,6 +393,19 @@ export const useDesktopEvents = () => {
         if (!store.skillsMarketplaceOpen) store.toggleSkillsMarketplace();
         useAppStore.setState({ skillsMarketplaceTab: "plugins" });
       },
+      "open-thread-in-main": (event: Event) => {
+        const detail = (event as CustomEvent<{ conversationId?: string; target?: string } | undefined>).detail;
+        const conversationId = typeof detail?.conversationId === "string" ? detail.conversationId.trim() : "";
+        if (!conversationId) return;
+        const store = useAppStore.getState();
+        if (store.conversationId !== conversationId) store.requestConversationSwitch(conversationId);
+        if (detail?.target === "right-panel" && !useAppStore.getState().rightPanelOpen) {
+          useAppStore.setState({ rightPanelOpen: true });
+        }
+        requestAnimationFrame(() => {
+          document.querySelector<HTMLElement>("[data-composer-input]")?.focus();
+        });
+      },
       "send-feedback": (event: Event) => {
         const detail = (event as CustomEvent<{ params?: Record<string, string>; category?: string; summary?: string } | undefined>).detail;
         const rawCategory = (detail?.params?.category || detail?.category || "").trim().toLowerCase();
