@@ -4,7 +4,7 @@ import { ProjectSearchOptions } from "./ProjectSearchOptions";
 import { WorkLocationMenu } from "./WorkLocationMenu";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Check, Folder, GitBranch, Laptop, LoaderCircle, X } from "../lib/icons";
+import { AlertTriangle, Check, Folder, GitBranch, Laptop, LoaderCircle, X } from "../lib/icons";
 import { openWorkspaceGitView } from "../shell/code-sidebar-store";
 import { Tip } from "../components/Tooltip";
 import { useAppStore } from "../stores";
@@ -18,9 +18,9 @@ import { useCodeSourceThemeStyle } from "../shell/code-source-theme";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { toBackendPermissionMode } from "../protocol/permissions";
-import { fetchWorkspaceGitWorktree, switchWorkspaceGitWorktree, type WorkspaceGitWorktreeResponse } from "../protocol/workspace";
+import { fetchWorkspaceGitWorktree, listWorkspaceTree, switchWorkspaceGitWorktree, type WorkspaceGitWorktreeResponse } from "../protocol/workspace";
 import { pushToast } from "../overlays/ToastContainer";
-import { getDraftExtendedOptions, readSelectedLocalEnvironment, setDraftExtendedOptions } from "../stores/conversation-drafts";
+import { getDraftExtendedOptions, readSelectedLocalEnvironment, setDraftExtendedOptions, writeSelectedLocalEnvironment } from "../stores/conversation-drafts";
 import {
   clearConsumedIncludeUncommitted,
   getDraftMemoryOverride,
@@ -72,6 +72,12 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
   const [includeUncommitted, setIncludeUncommitted] = useState<boolean>(() =>
     readSelectedIncludeUncommitted(workspaceRoot, draftId),
   );
+  const [environmentSelection, setEnvironmentSelection] = useState<string>(() =>
+    getDraftExtendedOptions(draftId)?.environmentName || readSelectedLocalEnvironment(workspaceRoot),
+  );
+  const [environments, setEnvironments] = useState<string[]>([]);
+  const [environmentsLoading, setEnvironmentsLoading] = useState(false);
+  const [hasSubmodules, setHasSubmodules] = useState(false);
   const targetTriggerRef = useRef<HTMLButtonElement | null>(null);
   const targetMenuRef = useRef<HTMLDivElement | null>(null);
   const [targetPos, setTargetPos] = useState<ProjectMenuPosition | null>(null);
@@ -328,6 +334,24 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
     />
   </div>, document.body) : null;
 
+  useEffect(() => {
+    if (!targetOpen || !visible || !workspaceRoot) return;
+    setEnvironmentSelection(getDraftExtendedOptions(draftId)?.environmentName || readSelectedLocalEnvironment(workspaceRoot));
+    let cancelled = false;
+    setEnvironmentsLoading(true);
+    void Promise.all([
+      listWorkspaceTree(workspaceRoot, ".").catch(() => null),
+      listWorkspaceTree(workspaceRoot, ".codex/environments").catch(() => null),
+    ]).then(([rootTree, envTree]) => {
+      if (cancelled) return;
+      setHasSubmodules((rootTree?.children ?? []).some((node) => node.name === ".gitmodules"));
+      setEnvironments((envTree?.children ?? [])
+        .filter((node) => !node.is_dir && /\.(toml|json|ya?ml)$/i.test(node.name))
+        .map((node) => node.name.replace(/\.(toml|json|ya?ml)$/i, "")));
+    }).finally(() => { if (!cancelled) setEnvironmentsLoading(false); });
+    return () => { cancelled = true; };
+  }, [targetOpen, visible, workspaceRoot, draftId]);
+
   if (variant === "hero") {
     return (
       <>
@@ -351,6 +375,17 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
       </>
     );
   }
+
+  const selectEnvironment = (envName: string) => {
+    setEnvironmentSelection(envName);
+    writeSelectedLocalEnvironment(workspaceRoot, envName);
+    const state = useAppStore.getState();
+    const targetDraftId = state.activeConversationDraftId
+      ?? (typeof state.startConversationDraft === "function"
+        ? state.startConversationDraft({ bindWorkspace: true, workspaceRoot, appMode: state.appMode })
+        : PENDING_DRAFT_SLOT_ID);
+    setDraftExtendedOptions(targetDraftId, { environmentName: envName || undefined });
+  };
 
   const createIsolatedWorktreeSession = async () => {
     if (!workspaceRoot || targetBusyStage) return;
@@ -378,7 +413,7 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
       const draftExt = getDraftExtendedOptions(state.activeConversationDraftId) ?? getDraftExtendedOptions(PENDING_DRAFT_SLOT_ID);
       const draftOverride = getDraftMemoryOverride(state.activeConversationDraftId);
       const effectiveIncludeUncommitted = includeUncommitted || readSelectedIncludeUncommitted(workspaceRoot, state.activeConversationDraftId);
-      const selectedEnv = draftExt?.environmentName || readSelectedLocalEnvironment(workspaceRoot);
+      const selectedEnv = environmentSelection || draftExt?.environmentName || readSelectedLocalEnvironment(workspaceRoot);
       const effectiveMemoryMode = draftExt?.ephemeral
         ? "disabled"
         : draftExt?.memoryMode
@@ -576,6 +611,57 @@ export function ProjectScopePicker({ variant = "composer", children }: ProjectSc
             ))}
           </select>
         </label>
+      )}
+      {!conversationId && (
+        <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted)", padding: "0 4px" }}>
+          <span>{formatMessage({ id: "composer.worktreeOptions.environment", defaultMessage: "Environment" })}</span>
+          <select
+            aria-label={formatMessage({ id: "composer.worktreeEnvironment.title", defaultMessage: "Environment" })}
+            value={environmentSelection}
+            disabled={Boolean(targetBusyStage) || environmentsLoading}
+            onChange={(event) => selectEnvironment(event.target.value)}
+            style={{
+              padding: "4px 6px",
+              borderRadius: "6px",
+              border: "1px solid var(--border-subtle)",
+              background: "var(--surface-base)",
+              color: "var(--text-primary)",
+              fontSize: "12px",
+            }}
+          >
+            <option value="">{formatMessage({ id: "composer.worktreeEnvironment.noEnvironmentOption", defaultMessage: "Work without environment" })}</option>
+            {environmentSelection && !environments.includes(environmentSelection) && (
+              <option value={environmentSelection}>{environmentSelection}</option>
+            )}
+            {environments.map((envName) => (
+              <option key={envName} value={envName}>{envName}</option>
+            ))}
+          </select>
+          {environments.length === 0 && !environmentsLoading && (
+            <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
+              {formatMessage({ id: "composer.worktreeEnvironment.default", defaultMessage: "Default environment" })}
+            </span>
+          )}
+        </label>
+      )}
+      {!conversationId && hasSubmodules && (
+        <div
+          role="status"
+          data-testid="worktree-submodule-warning"
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: "6px",
+            padding: "6px 8px",
+            borderRadius: "6px",
+            background: "color-mix(in oklch, var(--state-warning, #f59e0b) 12%, var(--surface-page))",
+            fontSize: "11px",
+            lineHeight: 1.4,
+          }}
+        >
+          <AlertTriangle size={13} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>{formatMessage({ id: "composer.mode.worktree.submoduleWarning", defaultMessage: "This repo has git submodules. Worktree creation may fail" })}</span>
+        </div>
       )}
       {!conversationId && (
         <label

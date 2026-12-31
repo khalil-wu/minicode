@@ -52,10 +52,10 @@ function LazyComposerAddMenu(props: ComposerAddMenuProps) {
 }
 
 const APPSHOT_CONSENT_KEY = "minicode:appshot-consent:v1";
-const NON_VISION_MODEL_RE = /^(?:deepseek-reasoner|o1-mini|o3-mini|codex-mini|gpt-3\.5)/i;
 
 import { applyServiceTierSetting, resolveModelServiceTiers, selectedServiceTier, serviceTierDisplayLabel, serviceTierIconKind, useServiceTier, type ServiceTierValue } from "./service-tier-state";
 import type { SendButtonState } from "../lib/send-state";
+import { modelSupportsImageInputs } from "./image-input-support";
 import { useAppStore } from "../stores";
 import { RealtimeComposerActions } from "./RealtimeComposerActions";
 import { OfficialAccountIcon } from "../components/OfficialAccountIcon";
@@ -510,7 +510,11 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     if (!isCurrentSelection) {
       const targetModelId = selection.mode === "model" ? selection.model : (defaultModelSelection?.model ?? "");
       const hasImageAttachment = owner.attachments.some((item) => item.type.startsWith("image/"));
-      if (hasImageAttachment && targetModelId && NON_VISION_MODEL_RE.test(targetModelId)) {
+      const targetSupportsImages = !targetModelId || modelSupportsImageInputs(targetModelId, {
+        providerCapabilities: owner.runtimeCapabilities?.provider_capabilities,
+        availableModelOptions: owner.availableModelOptions,
+      });
+      if (hasImageAttachment && targetModelId && !targetSupportsImages) {
         const { showConfirm } = await import("../overlays/DialogService");
         const ok = await showConfirm({
           title: pick("所选模型不支持图片输入", "Selected model does not support image inputs"),
@@ -1300,7 +1304,9 @@ const SendIconBtn = memo(({ sendState, followUpBehavior, isStopping, onSend, dis
         : formatMessage({ id: "composer.submitButtonTooltip.queue", defaultMessage: "Queue" })
       : sendState === "offline-queue"
          ? tr("连接恢复后发送")
-         : formatMessage({ id: "composer.submitButtonTooltip.send", defaultMessage: "Send" });
+         : sendState === "dictation"
+           ? formatMessage({ id: "composer.dictation.submitInput", defaultMessage: "Finish dictation and submit" })
+           : formatMessage({ id: "composer.submitButtonTooltip.send", defaultMessage: "Send" });
   const title = disabledReason || (sendState === "stop" ? `${label} (Esc)` : label);
   return (
     <Button variant="ghost" onClick={onSend} disabled={disabled} loading={loading} aria-disabled={disabled || loading || undefined}

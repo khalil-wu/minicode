@@ -110,6 +110,7 @@ import {
 } from "../lib/runtime-commands";
 import { buildInterruptCommand, hasInterruptFence } from "../lib/interrupt-command";
 import { dictationController } from "./dictation-controller";
+import { isImageComposerAttachment, modelSupportsImageInputs } from "./image-input-support";
 import { workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { hasBlockingComposerPrompt, hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
@@ -366,6 +367,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const permissionMode = useAppStore((s) => s.permissionMode);
   const [fullAccessWarningSuppressed, setFullAccessWarningSuppressed] = useState(() => isFullAccessWarningSuppressed());
   const emptyConversation = useAppStore((s) => s.messages.length === 0);
+  const dictationPhase = useSyncExternalStore(dictationController.subscribe, () => dictationController.getSnapshot().phase);
+  const dictationActive = dictationPhase === "recording" || dictationPhase === "transcribing";
   const isConnected = useAppStore((s) => s.isConnected);
   const slashPanelOpen = useAppStore((s) => s.slashPanelOpen);
   const mentionPanelOpen = useAppStore((s) => s.mentionPanelOpen);
@@ -913,6 +916,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     isConnected,
     hasModel: activeSlashCommand === "/compact" || currentModel.trim().length > 0 || hasOfficialModelBinding,
     handoffRunning,
+    dictationActive,
   });
   // Both work modes use the code-mode chat presentation. Mode-specific tools
   // remain separate; transcript and composer geometry do not change.
@@ -1407,8 +1411,17 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
 
   const submit = () => {
     if (hasPendingApproval) return;
+    // Codex 647747 send-dictation: Enter or the send button while dictating
+    // finishes the dictation and submits once the transcript is inserted.
+    const liveDictationPhase = dictationController.getSnapshot().phase;
+    if (liveDictationPhase === "recording" || liveDictationPhase === "transcribing") {
+      dictationController.finishAndSubmit();
+      return;
+    }
     return runSubmission(() => submitCurrentDraft(useAppStore.getState().followUpBehavior));
   };
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
 
   const browserAnnotationOwner = useAppStore(browserOwnerId);
   const annotationInputsReady = useAppStore(state => state.composerDraftsReady
@@ -1629,6 +1642,19 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       return;
     }
     const sendConversationId = attachmentConversationId || currentConversationId;
+    if (
+      readyComposerAttachments.some(isImageComposerAttachment)
+      && !modelSupportsImageInputs(String(liveAtSubmit.currentModel || ""), {
+        providerCapabilities: liveAtSubmit.runtimeCapabilities?.provider_capabilities,
+        availableModelOptions: liveAtSubmit.availableModelOptions,
+      })
+    ) {
+      pushToast(formatMessage({
+        id: "composer.submit.imageInputsUnsupported",
+        defaultMessage: "Remove images or switch models to send this message",
+      }), "error");
+      return;
+    }
     const readyAttachments = readyComposerAttachments.map((a) => a.attachment as Record<string, unknown>);
     const attachmentRefs = readyComposerAttachments.map((a) => {
       const payload = a.attachment as Record<string, unknown>;
@@ -2712,6 +2738,13 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const onSubmitBackground = () => {
       submitInBackgroundRef.current();
     };
+    let dictationSubmitTimer = 0;
+    const onDictationSubmit = () => {
+      // Let the composer re-render after the dictation phase returns to idle
+      // before submitting the inserted transcript.
+      window.clearTimeout(dictationSubmitTimer);
+      dictationSubmitTimer = window.setTimeout(() => { submitRef.current(); }, 0);
+    };
     const onToggleDictation = () => {
       if (minimal) return;
       if (dictationController.getSnapshot().phase !== "idle") dictationController.stop();
@@ -2733,6 +2766,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         .catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
     };
     window.addEventListener("composer:open-slash-card", onOpenSlashCard);
+    window.addEventListener("composer:dictation-submit", onDictationSubmit);
     window.addEventListener("composer:add-photos", onAddPhotos);
     window.addEventListener("composer:open-sketch", onOpenSketch);
     window.addEventListener("composer:toggle-audio-record", onToggleAudioRecord);
@@ -2744,7 +2778,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     window.addEventListener("start-voice", onStartVoiceMode);
     window.addEventListener("composer:capture-region-screenshot", onCaptureRegion);
     return () => {
+      window.clearTimeout(dictationSubmitTimer);
       window.removeEventListener("composer:open-slash-card", onOpenSlashCard);
+      window.removeEventListener("composer:dictation-submit", onDictationSubmit);
       window.removeEventListener("composer:add-photos", onAddPhotos);
       window.removeEventListener("composer:open-sketch", onOpenSketch);
       window.removeEventListener("composer:toggle-audio-record", onToggleAudioRecord);

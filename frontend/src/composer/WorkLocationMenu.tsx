@@ -1,6 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
+import { desktop, type RemoteDesktopConnection } from "../desktop/runtime";
+import { pushToast } from "../overlays/ToastContainer";
+import { openSettings } from "../lib/settings-navigation";
 import "./WorkLocationMenu.css";
 
 // Local-only MDxK.ep → zx49.P/ACoE.m + ZgGf.Ab/ms + MDxK.er/ev port.
@@ -65,6 +68,11 @@ export function WorkLocationMenu({ open, onOpenChange, onLocalSelected }: WorkLo
   const local = message("composer.newTask.thisComputer", "This computer", "此计算机");
   const searchLabel = message("composer.newTask.searchLocations", "Search locations", "搜索位置");
   const placeholder = message("composer.newTask.searchCloudPlaceholder", "Work in", "工作位置");
+  const workViaSsh = message("composer.newTask.workViaSsh", "Work via SSH", "通过 SSH 工作");
+  const remoteGroup = message("composer.newTask.remoteGroup", "Remote", "远程");
+  const sshGroup = message("composer.newTask.sshGroup", "SSH", "SSH");
+  const manageSsh = message("composer.newTask.manageSsh", "Manage", "管理");
+  const noMatchingSshHosts = message("composer.newTask.noMatchingSshHosts", "No matching SSH hosts", "未找到匹配的 SSH 主机");
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -73,8 +81,25 @@ export function WorkLocationMenu({ open, onOpenChange, onLocalSelected }: WorkLo
   const [query, setQuery] = useState("");
   const [position, setPosition] = useState<MenuPosition | null>(null);
   const [localTabStop, setLocalTabStop] = useState(false);
+  const [connections, setConnections] = useState<RemoteDesktopConnection[]>([]);
   const fixedSearchSpace = query.trim() !== "";
-  const matchesLocal = local.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const matchesLocal = local.toLocaleLowerCase().includes(normalizedQuery);
+  const matchesWorkViaSsh = workViaSsh.toLocaleLowerCase().includes(normalizedQuery);
+  const visibleConnections = connections.filter((connection) => {
+    if (!normalizedQuery) return true;
+    return `${connection.displayName} ${connection.kind} ${connection.alias || ""} ${connection.sshHost || ""} ${connection.distribution || ""}`
+      .toLocaleLowerCase().includes(normalizedQuery);
+  });
+  useEffect(() => {
+    if (!open) return;
+    const api = desktop()?.connections;
+    if (!api) { setConnections([]); return; }
+    let active = true;
+    void api.list().then((items) => { if (active && Array.isArray(items)) setConnections(items); }).catch(() => {});
+    const unsubscribe = api.onChanged?.((items) => { if (active && Array.isArray(items)) setConnections(items); });
+    return () => { active = false; unsubscribe?.(); };
+  }, [open]);
   const close = (restoreFocus = true) => {
     setQuery("");
     onOpenChange(false);
@@ -153,6 +178,18 @@ export function WorkLocationMenu({ open, onOpenChange, onLocalSelected }: WorkLo
       row.current.focus(); event.preventDefault();
     }
   };
+  const openSshSettings = () => {
+    close(false);
+    openSettings("connections");
+  };
+  const openRemoteConnection = (connection: RemoteDesktopConnection) => {
+    const api = desktop()?.connections;
+    if (!api) return;
+    close(false);
+    void api.open(connection.id).catch((error) => {
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    });
+  };
   const surface = open ? createPortal(<div className="work-location-popper" style={{
     transform: `translate(${(position?.left ?? 1) - 1}px, ${(position?.top ?? 1) - 1}px)`, visibility: position ? undefined : "hidden",
   }}><div ref={menu} id={menuId} role="menu" aria-orientation="vertical" aria-labelledby={triggerId}
@@ -196,6 +233,51 @@ export function WorkLocationMenu({ open, onOpenChange, onLocalSelected }: WorkLo
         </div>}
       </div>
     </div>
+    {(matchesWorkViaSsh || visibleConnections.length > 0) && (
+      <>
+        <div className="work-location-separator"><div /></div>
+        <div className="work-location-section" data-search-space="unbounded" data-testid="work-location-remote-section">
+          <div className="work-location-section-label" style={{ fontSize: 10, fontWeight: 600, color: "var(--text-muted)", padding: "3px 8px 1px" }}>{remoteGroup}</div>
+          {matchesWorkViaSsh && (
+            <div role="menuitem" tabIndex={-1} className="work-location-item" data-orientation="vertical"
+              onClick={openSshSettings} onKeyDown={event => {
+                if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openSshSettings(); }
+              }}>
+              <div data-menu-row-content="true" className="work-location-row">
+                <span data-leading-icon-slot="menu" className="work-location-leading-icon work-location-item-icon"><LaptopArtwork /></span>
+                <span className="work-location-item-label">{workViaSsh}</span>
+                <span style={{ marginLeft: "auto", fontSize: 10, color: "var(--text-muted)" }}>{sshGroup}</span>
+              </div>
+            </div>
+          )}
+          {visibleConnections.map((connection) => (
+            <div key={connection.id} role="menuitem" tabIndex={-1} className="work-location-item" data-orientation="vertical"
+              onClick={() => openRemoteConnection(connection)} onKeyDown={event => {
+                if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openRemoteConnection(connection); }
+              }}>
+              <div data-menu-row-content="true" className="work-location-row">
+                <span data-leading-icon-slot="menu" className="work-location-leading-icon work-location-item-icon"><LaptopArtwork /></span>
+                <span className="work-location-item-label">{connection.displayName}</span>
+                <span style={{ marginLeft: "auto", fontSize: 10, color: "var(--text-muted)" }}>
+                  {connection.kind === "ssh" ? sshGroup : "WSL"}
+                </span>
+              </div>
+            </div>
+          ))}
+          {normalizedQuery && visibleConnections.length === 0 && (
+            <div className="work-location-empty" style={{ padding: "4px 8px", fontSize: 11, color: "var(--text-muted)" }}>{noMatchingSshHosts}</div>
+          )}
+          <div role="menuitem" tabIndex={-1} className="work-location-item" data-orientation="vertical" data-testid="work-location-manage-ssh"
+            onClick={openSshSettings} onKeyDown={event => {
+              if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openSshSettings(); }
+            }}>
+            <div data-menu-row-content="true" className="work-location-row">
+              <span className="work-location-item-label" style={{ color: "var(--accent-primary)" }}>{manageSsh}</span>
+            </div>
+          </div>
+        </div>
+      </>
+    )}
   </div></div>, document.body) : null;
 
   return <>

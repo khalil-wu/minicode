@@ -14,6 +14,7 @@ import { workspaceFilePathsEqual } from "../lib/workspace-path";
 import { inlineComposerReferences } from "./rich-composer-document";
 import { composerDraftAttachments, composerDraftOf, updateComposerDraftAttachment, type ComposerDraft } from "../stores/composer-drafts";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
+import { modelSupportsImageInputs } from "./image-input-support";
 
 const activeUploads = new Map<string, AbortController>();
 const cancelledUploads = new Set<string>();
@@ -365,8 +366,20 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
     return () => {};
   }
 
+  // Codex 498882/504810: gate pasted/dropped/picked images on model input modalities.
+  const imageInputsSupported = modelSupportsImageInputs(String(initialState.currentModel || ""), {
+    providerCapabilities: initialState.runtimeCapabilities?.provider_capabilities,
+    availableModelOptions: initialState.availableModelOptions,
+  });
+  const filteredInputs = imageInputsSupported
+    ? inputs
+    : inputs.filter(input => !("file" in input && input.file.type.startsWith("image/")));
+  if (filteredInputs.length !== inputs.length) {
+    pushToast(translateApp("此模型不支持图像输入。请尝试其他模型"), "error");
+    if (filteredInputs.length === 0) return () => {};
+  }
   const oversized: ComposerAttachment[] = [];
-  const created: ComposerAttachment[] = inputs.map((input) => {
+  const created: ComposerAttachment[] = filteredInputs.map((input) => {
     const file = "file" in input ? input.file : undefined;
     const folder = "folder" in input ? input.folder : undefined;
     const isImage = Boolean(file?.type.startsWith("image/"));

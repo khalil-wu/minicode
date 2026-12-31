@@ -1031,5 +1031,7 @@
   "恢复目标？": "composer.threadGoal.resumeConfirmation.resumableTitle",
   "聊天处于空闲状态时，ChatGPT 会继续推进此目标": "composer.threadGoal.resumeConfirmation.subtitle",
   "以后再说": "composer.threadGoal.resumeConfirmation.notNow",
-  "继续目标": "composer.threadGoal.resumeConfirmation.resume"
+  "继续目标": "composer.threadGoal.resumeConfirmation.resume",
+  "此模型不支持图像输入。请尝试其他模型": "composer.imageInputsUnsupported",
+  "请移除图像或切换模型后再发送此消息。": "composer.submit.imageInputsUnsupported"
 }
