@@ -24,7 +24,8 @@ function availableSounds(platform = process.platform) {
 
 function isNotificationSound(value, platform = process.platform) {
   return availableSounds(platform).includes(value)
-    || value !== null && typeof value === "object" && CUSTOM_SOUND_NAME.test(value.fileName)
+    || value !== null && typeof value === "object" && !Array.isArray(value)
+      && typeof value.fileName === "string" && CUSTOM_SOUND_NAME.test(value.fileName)
       && typeof value.name === "string" && value.name.length > 0;
 }
 
@@ -134,6 +135,8 @@ function stopPreview(origin) {
 }
 
 async function previewSound(sound, userData, origin) {
+  // 49173 previewSound rejects a bad request before stopping a valid preview.
+  if (!isNotificationSound(sound)) return false;
   stopPreview(origin);
   if (sound === "none" || origin.isDestroyed?.()) return true;
   const file = soundPath(sound, userData);
@@ -166,6 +169,7 @@ function soundCommand(file) {
 
 function prepareNotificationSound(sound, userData, { platform = process.platform, home = os.homedir(), resourcesPath = process.resourcesPath } = {}) {
   if (platform !== "darwin") return { options: { silent: true } };
+  if (!isNotificationSound(sound, platform)) sound = "default";
   if (sound === "none") return { options: { silent: true, sound: "none" } };
   if (typeof sound === "string" && MACOS_SYSTEM_SOUNDS.includes(sound)) return { options: { silent: false, sound } };
   const fileName = typeof sound === "object" ? sound.fileName : BUILTIN_SOUNDS[sound];
@@ -199,6 +203,7 @@ function prepareNotificationSound(sound, userData, { platform = process.platform
 }
 
 function playSound(sound, userData) {
+  if (!isNotificationSound(sound)) return Promise.resolve(false);
   if (sound === "none") return Promise.resolve(true);
   if (playing) return Promise.resolve(false);
   const file = soundPath(sound, userData);

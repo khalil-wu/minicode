@@ -139,6 +139,27 @@ test("native import validates the temporary original with bounded afinfo and lea
   await assert.rejects(sounds.importSound(payload, directory, { platform: "win32" }), /Unsupported/);
 });
 
+test("invalid sound requests leave the active preview alone and use the default macOS notification asset", async () => {
+  const child = new EventEmitter();
+  let launches = 0;
+  child.kill = () => assert.fail("invalid preview stopped the current sound");
+  const native = nativeModule({ spawn() { launches++; return child; } });
+  const origin = new EventEmitter();
+  const preview = native.previewSound("Ping", "fixture-user-data", origin);
+  const options = { platform: "darwin", resourcesPath: null };
+  for (const sound of [null, undefined, "missing", {}, { name: "Invalid", fileName: [`codex-custom-${"a".repeat(64)}.wav`] }]) {
+    assert.equal(native.isNotificationSound(sound), false);
+    assert.equal(await native.previewSound(sound, "fixture-user-data", origin), false);
+    assert.equal(await native.playSound(sound, "fixture-user-data"), false);
+    const delivery = native.prepareNotificationSound(sound, "fixture-user-data", options);
+    assert.equal(delivery.options.sound, "codex-alert-codex-notification.wav");
+    assert.equal(delivery.ready, undefined);
+  }
+  assert.equal(launches, 1);
+  child.emit("close", 0, null);
+  assert.equal(await preview, true);
+});
+
 test("native preview belongs to its originating webContents and cannot interrupt delivery or another window", async () => {
   const children = [];
   const native = nativeModule({ spawn(command, args) {

@@ -306,6 +306,14 @@ function init(file, defaults = {}) {
     validate: parsed => Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed)),
   });
   preferences = { ...DEFAULT_PREFERENCES, ...defaults, defaultTaskDirectory: null, ...loaded };
+  // 49173 settings.getEffective falls back per key. A valid JSON document
+  // can still contain an obsolete value or a partial custom sound.
+  if (!isNotificationSound(preferences.notificationSound)) {
+    preferences.notificationSound = DEFAULT_PREFERENCES.notificationSound;
+  }
+  if (!OPTIONS.annotationScreenshotsMode.includes(preferences.annotationScreenshotsMode)) {
+    preferences.annotationScreenshotsMode = DEFAULT_PREFERENCES.annotationScreenshotsMode;
+  }
   if (!isPlainStringMap(preferences.preferredViewers)) preferences.preferredViewers = {};
   if (!isPlainStringMap(preferences.preferredUrlViewers, key => key.startsWith(MCP_DEEP_LINK_SERVER_PREFIX) && key.length > MCP_DEEP_LINK_SERVER_PREFIX.length)) {
     preferences.preferredUrlViewers = {};

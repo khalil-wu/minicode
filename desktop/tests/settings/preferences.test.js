@@ -18,6 +18,39 @@ function fixture() {
   return { directory, file };
 }
 
+test("a malformed notification sound or browser screenshot mode defaults independently on restart", (t) => {
+  const { directory, file } = fixture();
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  const saved = { fileName: `codex-custom-${"a".repeat(64)}.wav`, name: "My sound" };
+  for (const [notificationSound, annotationScreenshotsMode, expectedSound, expectedMode] of [
+    [null, null, "default", "always"],
+    ["missing", "necessary", "default", "necessary"],
+    [{ name: "Missing file" }, "always", "default", "always"],
+    [{ ...saved, fileName: [saved.fileName] }, "necessary", "default", "necessary"],
+    [saved, "sometimes", saved, "always"],
+    ["none", ["necessary"], "none", "always"],
+    ["classic", false, "classic", "always"],
+  ]) {
+    const raw = JSON.stringify({ notificationSound, annotationScreenshotsMode, startScreen: "chat" });
+    fs.writeFileSync(file, raw);
+    preferences.init(file);
+    const restored = preferences.getPreferences();
+    assert.deepEqual(restored.notificationSound, expectedSound);
+    assert.equal(restored.annotationScreenshotsMode, expectedMode);
+    assert.equal(restored.startScreen, "chat");
+    assert.equal(fs.readFileSync(file, "utf8"), raw, "reading must not rewrite the user's file");
+  }
+  preferences.setPreferences({ notificationSound: saved, annotationScreenshotsMode: "necessary" });
+  for (const patch of [{ notificationSound: null }, { notificationSound: { ...saved, fileName: [saved.fileName] } },
+    { annotationScreenshotsMode: null }, { annotationScreenshotsMode: "sometimes" }]) {
+    assert.throws(() => preferences.setPreferences(patch), /Unsupported desktop preference/);
+  }
+  preferences.init(file);
+  assert.deepEqual(preferences.getPreferences().notificationSound, saved);
+  assert.equal(preferences.getPreferences().annotationScreenshotsMode, "necessary");
+  assert.equal(preferences.getPreferences().startScreen, "chat");
+});
+
 test("Dock, font smoothing and composer spell check preserve committed defaults, restart values and rejected writes", (t) => {
   const { directory, file } = fixture();
   t.after(() => fs.rmSync(directory, { recursive: true }));
