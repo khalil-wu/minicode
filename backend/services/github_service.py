@@ -1469,6 +1469,23 @@ async def get_pull_request_detail(
     except Exception:
         pass
 
+    # Enrich comments with aggregate reaction counts and the viewer's reaction state.
+    try:
+        comments = detail.get("comments") if isinstance(detail.get("comments"), list) else []
+        node_ids = [_github_comment_node_id(c) for c in comments if isinstance(c, dict)]
+        node_ids = [nid for nid in node_ids if nid]
+        if node_ids:
+            reactions_by_node = await _fetch_github_comment_reactions(root, node_ids, host=repo_host)
+            for comment in comments:
+                if not isinstance(comment, dict):
+                    continue
+                state = reactions_by_node.get(_github_comment_node_id(comment))
+                if state is not None:
+                    comment["reactions"] = state["reactions"]
+                    comment["viewerReactions"] = state["viewerReactions"]
+    except Exception:
+        pass
+
     return detail
 
 
@@ -4451,3 +4468,436 @@ async def discard_gitlab_merge_request_pending_review(
         )
         deleted_ids.append(cid)
     return {"ok": True, "provider": "gitlab", "number": number, "discarded": bool(deleted_ids), "deletedIds": deleted_ids}
+
+
+# ---------------------------------------------------------------------------
+# Code Review: repository label catalog, reviewer search, and comment reactions
+# (Codex 26.1218.102019 codeReview.labels.* / codeReview.reactions.* parity)
+# ---------------------------------------------------------------------------
+
+# GraphQL ReactionContent enum values keyed by the emoji chips shown in the composer.
+_REACTION_CONTENT_BY_EMOJI: dict[str, str] = {
+    "👍": "THUMBS_UP",
+    "👎": "THUMBS_DOWN",
+    "😄": "LAUGH",
+    "🎉": "HOORAY",
+    "😕": "CONFUSED",
+    "❤️": "HEART",
+    "🚀": "ROCKET",
+    "👀": "EYES",
+}
+_REACTION_EMOJI_BY_CONTENT: dict[str, str] = {
+    "THUMBS_UP": "👍",
+    "THUMBS_DOWN": "👎",
+    "LAUGH": "😄",
+    "HOORAY": "🎉",
+    "CONFUSED": "😕",
+    "HEART": "❤️",
+    "ROCKET": "🚀",
+    "EYES": "👀",
+}
+_REACTION_GROUP_SELECTION = "reactionGroups { content reactors { totalCount } viewerHasReacted }"
+
+
+def _normalize_reaction_emoji(raw: object) -> str:
+    text = str(raw or "").strip().replace("\ufe0f", "")
+    for emoji in _REACTION_CONTENT_BY_EMOJI:
+        if emoji.replace("\ufe0f", "") == text:
+            return emoji
+    return text
+
+
+def _reaction_groups_to_state(groups: object) -> tuple[dict[str, int], list[str]]:
+    counts: dict[str, int] = {}
+    viewer: list[str] = []
+    if not isinstance(groups, list):
+        return counts, viewer
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        emoji = _REACTION_EMOJI_BY_CONTENT.get(str(group.get("content") or "").upper())
+        if not emoji:
+            continue
+        reactors = group.get("reactors") if isinstance(group.get("reactors"), dict) else {}
+        total = reactors.get("totalCount")
+        count = int(total) if isinstance(total, (int, float)) and not isinstance(total, bool) else 0
+        if count > 0:
+            counts[emoji] = count
+        if group.get("viewerHasReacted") is True and emoji not in viewer:
+            viewer.append(emoji)
+    return counts, viewer
+
+
+def _parse_graphql_payload(out_text: str) -> dict:
+    parsed = _parse_json_output(out_text)
+    if not isinstance(parsed, dict):
+        raise GitHubCommandError("GitHub returned an unreadable GraphQL response")
+    errors = parsed.get("errors")
+    if isinstance(errors, list) and errors:
+        first = errors[0]
+        message = str(first.get("message") if isinstance(first, dict) else first or "GitHub GraphQL error")
+        raise GitHubCommandError(message)
+    data = parsed.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+async def _fetch_github_comment_reactions(
+    root: Path | None,
+    node_ids: list[str] | tuple[str, ...],
+    *,
+    host: str | None = None,
+) -> dict[str, dict[str, object]]:
+    """Fetch aggregate reaction counts + viewer state for comment node IDs in one GraphQL query."""
+    ids = [item for item in dict.fromkeys(str(value or "").strip() for value in node_ids) if item]
+    result: dict[str, dict[str, object]] = {}
+    for offset in range(0, len(ids), 50):
+        chunk = ids[offset:offset + 50]
+        query = (
+            "query{nodes(ids:" + json.dumps(chunk, ensure_ascii=False) + "){"
+            f"... on IssueComment {{ id {_REACTION_GROUP_SELECTION} }}"
+            f"... on PullRequestReviewComment {{ id {_REACTION_GROUP_SELECTION} }}"
+            "}}"
+        )
+        rc, out_text, _err = await _run_gh(
+            root, "api", "graphql", "-f", f"query={query}", timeout=20, host=host,
+        )
+        if rc or not out_text:
+            continue
+        try:
+            data = _parse_graphql_payload(out_text)
+        except GitHubCommandError:
+            continue
+        nodes = data.get("nodes")
+        if not isinstance(nodes, list):
+            continue
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            node_id = str(node.get("id") or "").strip()
+            if not node_id:
+                continue
+            counts, viewer = _reaction_groups_to_state(node.get("reactionGroups"))
+            result[node_id] = {"reactions": counts, "viewerReactions": viewer}
+    return result
+
+
+def _github_comment_node_id(comment: dict) -> str:
+    node_id = str(comment.get("nodeId") or "").strip()
+    if node_id:
+        return node_id
+    raw_id = str(comment.get("id") or "").strip()
+    if raw_id and not _NUMERIC_ID_RE.match(raw_id):
+        return raw_id
+    return ""
+
+
+async def _resolve_github_comment_node_id(
+    root: Path | None,
+    comment_id: str,
+    *,
+    comment_type: str,
+    node_id: str | None,
+    repo_slug: str,
+    host: str | None,
+) -> str:
+    provided = str(node_id or "").strip()
+    if provided and not _NUMERIC_ID_RE.match(provided):
+        return provided
+    candidate = provided or str(comment_id or "").strip()
+    if candidate and not _NUMERIC_ID_RE.match(candidate):
+        return candidate
+    numeric = candidate or (provided if _NUMERIC_ID_RE.match(provided or "") else "")
+    if not numeric:
+        raise ValueError("comment_id is required")
+    path = (
+        f"repos/{repo_slug}/pulls/comments/{numeric}"
+        if comment_type == "review"
+        else f"repos/{repo_slug}/issues/comments/{numeric}"
+    )
+    rc, out_text, err_text = await _run_gh(root, "api", path, timeout=15, host=host)
+    if rc:
+        raise GitHubCommandError(err_text or out_text or f"无法读取评论 {numeric}。")
+    parsed = _parse_json_output(out_text)
+    resolved = str(parsed.get("node_id") or "").strip() if isinstance(parsed, dict) else ""
+    if not resolved:
+        raise GitHubCommandError(f"评论 {numeric} 缺少 node id，无法更新表情回应。")
+    return resolved
+
+
+async def set_pull_request_comment_reaction(
+    root: Path | None,
+    number: int,
+    comment_id: str,
+    *,
+    emoji: str,
+    action: str,
+    comment_type: str = "issue",
+    node_id: str | None = None,
+    target_host: str | None = None,
+    target_owner: str | None = None,
+    target_repo: str | None = None,
+) -> dict:
+    """Add or remove the viewer's reaction on a GitHub PR comment via GraphQL mutations."""
+    _validate_pr_number(number)
+    normalized_action = str(action or "").strip().lower()
+    if normalized_action not in {"add", "remove"}:
+        raise ValueError(f"Invalid reaction action: {action!r}")
+    emoji_key = _normalize_reaction_emoji(emoji)
+    content = _REACTION_CONTENT_BY_EMOJI.get(emoji_key)
+    if not content:
+        raise ValueError(f"Unsupported reaction: {emoji!r}")
+    normalized_type = "review" if str(comment_type or "").strip().lower() == "review" else "issue"
+    target = await _resolve_github_target(
+        root,
+        target_host=target_host,
+        target_owner=target_owner,
+        target_repo=target_repo,
+    )
+    host = str(target["host"])
+    resolved_node_id = await _resolve_github_comment_node_id(
+        root,
+        comment_id,
+        comment_type=normalized_type,
+        node_id=node_id,
+        repo_slug=str(target["repository"]),
+        host=host,
+    )
+    field = "addReaction" if normalized_action == "add" else "removeReaction"
+    selection = (
+        "subject {"
+        f"... on IssueComment {{ {_REACTION_GROUP_SELECTION} }}"
+        f"... on PullRequestReviewComment {{ {_REACTION_GROUP_SELECTION} }}"
+        "}"
+    )
+    mutation = (
+        "mutation($subjectId:ID!,$content:ReactionContent!){"
+        f"{field}(input:{{subjectId:$subjectId,content:$content}}){{{selection}}}"
+        "}"
+    )
+    rc, out_text, err_text = await _run_gh(
+        root,
+        "api",
+        "graphql",
+        "-f", f"query={mutation}",
+        "-f", f"subjectId={resolved_node_id}",
+        "-f", f"content={content}",
+        timeout=20,
+        host=host,
+    )
+    if rc:
+        raise GitHubCommandError(err_text or out_text or "更新表情回应失败。")
+    data = _parse_graphql_payload(out_text)
+    payload = data.get(field)
+    if not isinstance(payload, dict):
+        raise GitHubCommandError("GitHub did not return the updated reaction state")
+    subject = payload.get("subject") if isinstance(payload.get("subject"), dict) else {}
+    counts, viewer = _reaction_groups_to_state(subject.get("reactionGroups"))
+    return {
+        "ok": True,
+        "number": number,
+        "comment_id": comment_id,
+        "node_id": resolved_node_id,
+        "emoji": emoji_key,
+        "reactions": counts,
+        "viewerReactions": viewer,
+    }
+
+
+async def list_pull_request_label_catalog(
+    root: Path | None,
+    *,
+    page: int = 1,
+    per_page: int = 100,
+    target_host: str | None = None,
+    target_owner: str | None = None,
+    target_repo: str | None = None,
+) -> dict:
+    """List repository labels for the PR label picker (Codex codeReview.labels.*)."""
+    target = await _resolve_github_target(
+        root,
+        target_host=target_host,
+        target_owner=target_owner,
+        target_repo=target_repo,
+    )
+    page_num = max(1, int(page))
+    page_size = min(100, max(1, int(per_page)))
+    rc, out_text, err_text = await _run_gh(
+        root,
+        "api",
+        f"repos/{target['repository']}/labels?per_page={page_size}&page={page_num}",
+        timeout=20,
+        host=str(target["host"]),
+    )
+    if rc:
+        raise GitHubCommandError(err_text or out_text or "读取仓库标签失败。")
+    raw = _parse_json_output(out_text)
+    items: list[dict] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "").strip()
+            if not name:
+                continue
+            item: dict = {"name": name}
+            color = str(entry.get("color") or "").strip()
+            if color:
+                item["color"] = color if color.startswith("#") else f"#{color}"
+            description = str(entry.get("description") or "").strip()
+            if description:
+                item["description"] = description
+            items.append(item)
+    return {"provider": "github", "items": items, "page": page_num, "hasMore": len(items) >= page_size}
+
+
+async def search_pull_request_reviewers(
+    root: Path | None,
+    query: str = "",
+    *,
+    limit: int = 20,
+    target_host: str | None = None,
+    target_owner: str | None = None,
+    target_repo: str | None = None,
+) -> dict:
+    """Search assignable repository users for the PR reviewer picker."""
+    target = await _resolve_github_target(
+        root,
+        target_host=target_host,
+        target_owner=target_owner,
+        target_repo=target_repo,
+    )
+    max_results = min(50, max(1, int(limit)))
+    gql = (
+        "query($owner:String!,$name:String!,$q:String!,$first:Int!){repository(owner:$owner,name:$name){"
+        "assignableUsers(query:$q,first:$first){nodes{login name avatarUrl}}}}"
+    )
+    rc, out_text, err_text = await _run_gh(
+        root,
+        "api",
+        "graphql",
+        "-f", f"owner={target['owner']}",
+        "-f", f"name={target['repo']}",
+        "-f", f"q={str(query or '').strip()}",
+        "-F", f"first={max_results}",
+        "-f", f"query={gql}",
+        timeout=20,
+        host=str(target["host"]),
+    )
+    if rc:
+        raise GitHubCommandError(err_text or out_text or "搜索审阅者失败。")
+    data = _parse_graphql_payload(out_text)
+    repository = data.get("repository") if isinstance(data.get("repository"), dict) else {}
+    connection = repository.get("assignableUsers") if isinstance(repository.get("assignableUsers"), dict) else {}
+    nodes = connection.get("nodes") if isinstance(connection.get("nodes"), list) else []
+    items: list[dict] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        login = str(node.get("login") or "").strip()
+        if not login:
+            continue
+        item: dict = {"login": login}
+        if node.get("name"):
+            item["name"] = str(node["name"])
+        if node.get("avatarUrl"):
+            item["avatarUrl"] = str(node["avatarUrl"])
+        items.append(item)
+    return {"provider": "github", "items": items, "incomplete": False}
+
+
+async def list_gitlab_label_catalog(
+    root: Path | None,
+    *,
+    page: int = 1,
+    per_page: int = 100,
+    target_host: str | None = None,
+    target_owner: str | None = None,
+    target_repo: str | None = None,
+) -> dict:
+    """List project labels for the GitLab MR label picker."""
+    target = await _resolve_gitlab_target(
+        root,
+        target_host=target_host,
+        target_owner=target_owner,
+        target_repo=target_repo,
+    )
+    page_num = max(1, int(page))
+    page_size = min(100, max(1, int(per_page)))
+    rc, out_text, err_text = await _run_glab(
+        root,
+        "api",
+        f"projects/{target['encoded_project']}/labels?per_page={page_size}&page={page_num}",
+        timeout=20,
+        host=str(target["host"]),
+    )
+    if rc:
+        raise GitHubCommandError(err_text or out_text or "读取代码仓库标签失败。")
+    raw = _parse_json_output(out_text)
+    items: list[dict] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "").strip()
+            if not name:
+                continue
+            item: dict = {"name": name}
+            color = str(entry.get("color") or "").strip()
+            if color:
+                item["color"] = color if color.startswith("#") else f"#{color}"
+            description = str(entry.get("description") or "").strip()
+            if description:
+                item["description"] = description
+            items.append(item)
+    return {"provider": "gitlab", "items": items, "page": page_num, "hasMore": len(items) >= page_size}
+
+
+async def search_gitlab_merge_request_reviewers(
+    root: Path | None,
+    query: str = "",
+    *,
+    limit: int = 20,
+    target_host: str | None = None,
+    target_owner: str | None = None,
+    target_repo: str | None = None,
+) -> dict:
+    """Search project members for the GitLab MR reviewer picker."""
+    target = await _resolve_gitlab_target(
+        root,
+        target_host=target_host,
+        target_owner=target_owner,
+        target_repo=target_repo,
+    )
+    max_results = min(50, max(1, int(limit)))
+    rc, out_text, err_text = await _run_glab(
+        root,
+        "api",
+        f"projects/{target['encoded_project']}/members/all?per_page=100",
+        timeout=20,
+        host=str(target["host"]),
+    )
+    if rc:
+        raise GitHubCommandError(err_text or out_text or "搜索 GitLab 用户失败。")
+    raw = _parse_json_output(out_text)
+    needle = str(query or "").strip().lower()
+    items: list[dict] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            username = str(entry.get("username") or "").strip()
+            name = str(entry.get("name") or "").strip()
+            if not username:
+                continue
+            if needle and needle not in username.lower() and needle not in name.lower():
+                continue
+            item: dict = {"login": username}
+            if name:
+                item["name"] = name
+            avatar = str(entry.get("avatar_url") or "").strip()
+            if avatar:
+                item["avatarUrl"] = avatar
+            items.append(item)
+            if len(items) >= max_results:
+                break
+    return {"provider": "gitlab", "items": items, "incomplete": False}

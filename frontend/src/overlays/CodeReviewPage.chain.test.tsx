@@ -687,6 +687,8 @@ describe("CodeReviewPage full call-chain parity (FE-018 ~ FE-023)", () => {
       const item = { number: 42, title: "Review", state: "OPEN", headRefName: "review", baseRefName: "main" };
       if (url.pathname.endsWith("/prs")) return Response.json({ items: [item] });
       if (url.pathname.endsWith("/pending-review")) return Response.json({ comments: [] });
+      if (url.pathname.endsWith("/labels/catalog")) return Response.json({ items: [], page: 1, hasMore: false });
+      if (url.pathname.endsWith("/reviewers/search")) return Response.json({ items: [] });
       reads.push(root);
       return Response.json({ ...item, body: root, files: [], comments: [] });
     }));
