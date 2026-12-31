@@ -71,6 +71,7 @@ _NATIVE_MESSAGE_TYPES = {
     "model_messages": {"apps": "apps", "plugins": "plugins", "tools": "tools", "approvals": "approvals",
         "collaboration_modes": "collaboration_modes", "auto_review": "auto_review", "permissions": "permissions",
         "multi_agent": "multi_agent", "token_budget": "token_budget", "guardian_v2": "guardian_v2",
+        "persistent_turn_budget": "persistent_turn_budget",
         "confirmation_policies": "confirmation_policies", **dict.fromkeys(("content_filter_guidance",
             "persistent_instructions", "instructions_template"), "string")},
     "apps": {"usage_instructions": "string"},
@@ -115,6 +116,8 @@ _NATIVE_MESSAGE_TYPES = {
     "token_budget": {"enabled": "bool", "use_history_notes_extension": "bool",
         "reminder_threshold_tokens": "i64", "reminder_message_template": "string", "guidance_message": "string",
         "auto_compact_fallback_prompt": "string", "auto_compact_fallback_buffer_tokens": "i64"},
+    "persistent_turn_budget": {"instructions": "string", "deadline_template": "string",
+        "budget_seconds": "u32", "refresh_interval_seconds": "u32"},
     "guardian_v2": {"async_classifier_mode": "classifier_mode", "classifier_instructions": "string",
         "review_threshold_basis_points": "u16", "reasoning_effort": "reasoning_effort", "transcript": "transcript",
         "reuse_parent_compaction": "bool", **dict.fromkeys(("async_classifier_conversation_token_limit",
@@ -139,6 +142,10 @@ def _decode_native_message(value: Any, kind: str) -> dict[str, Any]:
         if any(key not in value or value[key] is None for key in required):
             raise invalid
         value = {"enabled": False, "use_history_notes_extension": False, **value}
+    if kind == "persistent_turn_budget":
+        # Desktop 49173 PersistentTurnBudget has one optional refresh interval.
+        if any(value.get(key) is None for key in fields.keys() - {"refresh_interval_seconds"}):
+            raise invalid
     decoded = {}
     for key, item in value.items():
         field_type = fields.get(key)
@@ -155,7 +162,7 @@ def _decode_native_message(value: Any, kind: str) -> dict[str, Any]:
             raise invalid
         elif field_type == "i64" and not is_model_info_i64(item):
             raise invalid
-        elif field_type in {"u16", "u64"} and (type(item) is not int or not 0 <= item < 2**int(field_type[1:])):
+        elif field_type in {"u16", "u32", "u64"} and (type(item) is not int or not 0 <= item < 2**int(field_type[1:])):
             raise invalid
         elif field_type == "strings" and (not isinstance(item, list) or any(not isinstance(v, str) for v in item)):
             raise invalid
