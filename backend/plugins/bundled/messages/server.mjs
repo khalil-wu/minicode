@@ -6,9 +6,9 @@
  * - macOS-only (`darwin`). Non-macOS calls fail closed with `macos_only`.
  * - Reads `~/Library/Messages/chat.db` (or `MINICODE_MESSAGES_DB_PATH` for isolated testing)
  *   STRICTLY in read-only mode via parameterized queries.
- * - Enforces per-chat allowlist persisted in `${MINICODE_HOME:-~/.minicode}/messages-permissions.json`.
+ * - Enforces defaults and per-chat decisions persisted in `${MINICODE_HOME:-~/.minicode}/messages-permissions.json`.
  *   Missing/empty/corrupt permissions file denies ALL chat reads and sends.
- * - `messages_send_message` requires BOTH `approvedChats[chatIdentifier].send === true`
+ * - `messages_send_message` requires BOTH a saved send grant (individual or all chats)
  *   AND `userConfirmed === true`, and uses injection-safe `osascript -e ... -- <argv>` delivery.
  */
 import { execFile } from 'node:child_process';
@@ -70,19 +70,26 @@ function loadPermissions() {
     if (!raw || typeof raw !== 'object') {
       return { ...base, exists: true, parseError: 'Permissions file is not a JSON object.' };
     }
-    const approvedChats = {};
-    const source =
-      raw.approvedChats && typeof raw.approvedChats === 'object' && !Array.isArray(raw.approvedChats)
-        ? raw.approvedChats
-        : raw.chats && typeof raw.chats === 'object' && !Array.isArray(raw.chats)
-          ? raw.chats
-          : {};
-    for (const [rawId, rawPerm] of Object.entries(source)) {
-      const id = String(rawId || '').trim();
-      if (!id || !rawPerm || typeof rawPerm !== 'object') continue;
+    const approvedChats = Object.create(null);
+    const source = raw.approvedChats ?? raw.chats ?? {};
+    const readDefault = raw.readDefault ?? 'ask';
+    const sendDefault = raw.sendDefault ?? 'ask';
+    if ((raw.version ?? 1) !== 1 || Array.isArray(raw) || typeof source !== 'object' || Array.isArray(source)
+        || !['ask', 'allow', 'allow_all'].includes(readDefault) || !['ask', 'allow_all'].includes(sendDefault)) {
+      throw new Error('Invalid Messages policy');
+    }
+    const seen = new Set();
+    for (const [id, rawPerm] of Object.entries(source)) {
+      if (!id || id !== id.trim() || seen.has(id.toLowerCase()) || !rawPerm || typeof rawPerm !== 'object'
+          || Array.isArray(rawPerm) || ['read', 'send'].some(key => key in rawPerm && typeof rawPerm[key] !== 'boolean')
+          || ('readDecision' in rawPerm && !['ask', 'allow', 'never'].includes(rawPerm.readDecision))) {
+        throw new Error('Invalid Messages chat permission');
+      }
+      seen.add(id.toLowerCase());
+      const decision = rawPerm.readDecision ?? (rawPerm.read === true ? 'allow' : rawPerm.read === false ? 'never' : null);
       approvedChats[id] = {
-        read: rawPerm.read === true,
-        send: rawPerm.send === true,
+        read: readDefault === 'allow_all' || decision === 'allow' || (decision === null && readDefault === 'allow'),
+        send: sendDefault === 'allow_all' || rawPerm.send === true,
         displayName:
           typeof rawPerm.displayName === 'string' && rawPerm.displayName.trim()
             ? rawPerm.displayName.trim()
@@ -94,6 +101,7 @@ function loadPermissions() {
       defaultPolicy: 'deny',
       permissionsPath,
       exists: true,
+      readDefault, sendDefault,
       approvedChats,
     };
   } catch (error) {
@@ -117,7 +125,10 @@ function lookupChatPermission(permissions, chatIdentifier) {
       return { ...perm, matchedKey: key };
     }
   }
-  return { read: false, send: false, displayName: null, matchedKey: null };
+  return {
+    read: permissions.readDefault === 'allow' || permissions.readDefault === 'allow_all',
+    send: permissions.sendDefault === 'allow_all', displayName: null, matchedKey: null,
+  };
 }
 
 function appleDateToIso(rawDate) {
@@ -249,7 +260,8 @@ function handleListPermissions() {
           ok: true,
           platform,
           platformSupported: platform === 'darwin',
-          defaultPolicy: 'deny',
+          defaultPolicy: permissions.readDefault ?? 'deny',
+          sendDefault: permissions.sendDefault ?? 'ask',
           permissionsPath: permissions.permissionsPath,
           permissionsFileExists: permissions.exists,
           ...(permissions.parseError ? { parseError: permissions.parseError } : {}),
@@ -270,11 +282,13 @@ async function handleListChats(args) {
     return failClosedResult('macos_only', 'The native Messages plugin is only supported on macOS.');
   }
   const permissions = loadPermissions();
-  const readableIds = Object.entries(permissions.approvedChats)
-    .filter(([, perm]) => perm.read === true)
+  // Apply the same policy before LIMIT as for a direct read. A saved "ask"
+  // or "never" excludes that chat under Allow by default.
+  const byDefault = permissions.readDefault === 'allow' || permissions.readDefault === 'allow_all';
+  const ids = Object.entries(permissions.approvedChats)
+    .filter(([, perm]) => perm.read !== byDefault)
     .map(([id]) => id);
-
-  if (readableIds.length === 0) {
+  if (!byDefault && ids.length === 0) {
     return {
       isError: false,
       content: [
@@ -306,7 +320,10 @@ async function handleListChats(args) {
 
   const rawLimit = Number(args.limit ?? 50);
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.round(rawLimit)) : 50;
-  const placeholders = readableIds.map(() => '?').join(', ');
+  const placeholders = ids.map(() => '?').join(', ');
+  const predicate = ids.length
+    ? `c.chat_identifier COLLATE NOCASE ${byDefault ? 'NOT IN' : 'IN'} (${placeholders})`
+    : 'c.chat_identifier IS NOT NULL';
   const sql = `
     SELECT
       c.ROWID AS chatRowId,
@@ -319,15 +336,15 @@ async function handleListChats(args) {
     FROM chat c
     LEFT JOIN chat_message_join cmj ON cmj.chat_id = c.ROWID
     LEFT JOIN message m ON m.ROWID = cmj.message_id
-    WHERE c.chat_identifier IN (${placeholders})
+    WHERE ${predicate}
     GROUP BY c.ROWID
     ORDER BY COALESCE(MAX(m.date), 0) DESC
     LIMIT ?
   `;
 
   try {
-    const rows = await queryReadOnlySqlite(dbPath, sql, [...readableIds, limit]);
-    const chats = rows.map((row) => {
+    const rows = await queryReadOnlySqlite(dbPath, sql, [...ids, limit]);
+    const chats = rows.filter(row => lookupChatPermission(permissions, row.chatIdentifier).read).map((row) => {
       const perm = lookupChatPermission(permissions, row.chatIdentifier);
       return {
         chatIdentifier: row.chatIdentifier,
@@ -346,8 +363,8 @@ async function handleListChats(args) {
           type: 'text',
           text: JSON.stringify({
             ok: true,
-            defaultPolicy: 'deny',
-            approvedChatCount: readableIds.length,
+            defaultPolicy: permissions.readDefault ?? 'deny',
+            approvedChatCount: byDefault ? chats.length : ids.length,
             chats,
           }),
         },
@@ -500,7 +517,7 @@ async function handleSendMessage(args) {
     );
   }
 
-  // Guard 2: per-chat send permission MUST be explicitly approved.
+  // Guard 2: the saved Messages policy must allow this recipient.
   const permissions = loadPermissions();
   const perm = lookupChatPermission(permissions, chatIdentifier);
   if (!perm.send) {
@@ -627,7 +644,7 @@ const TOOLS = [
   {
     name: 'messages_send_message',
     description:
-      'Send a message or local attachment through native macOS Messages. Fail-closed: requires BOTH send-approved chat allowlist entry AND userConfirmed: true.',
+      'Send a message or local attachment through native macOS Messages. Fail-closed: requires BOTH saved send permission AND userConfirmed: true.',
     inputSchema: {
       type: 'object',
       properties: {

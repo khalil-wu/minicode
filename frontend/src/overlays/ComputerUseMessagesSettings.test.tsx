@@ -7,12 +7,38 @@ import { useAppStore } from "../stores";
 import { defaultWorkbenchPreferences } from "../lib/workbench-preferences";
 import type { useComputerUseSettings } from "../hooks/useComputerUseSettings";
 
+const owner = { session_id: "test-session", conversation_id: "quick", workspace_root: "/fixture" };
+const requests = vi.fn(async (input: URL, init: RequestInit) => {
+  const policy = structuredClone(useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy);
+  expect(input.pathname).toBe("/api/settings/computer-use/messages");
+  if (init.method === "POST") {
+    const body = JSON.parse(String(init.body));
+    expect(body).toMatchObject({ ...owner, revision: "server-revision" });
+    const { change } = body;
+    switch (change.action) {
+      case "setReadPolicy": policy.readDefault = change.policy; break;
+      case "setSendPolicy": policy.sendDefault = change.policy; break;
+      case "setReadDecision":
+        policy.rules.push({ id: change.contact, contact: change.contact, read: change.decision, send: "ask" }); break;
+      case "removeReadDecision":
+      case "removeSendApproval":
+        policy.rules = policy.rules.filter(rule => rule.contact !== change.contact); break;
+      default: throw new Error("Unexpected mutation");
+    }
+  }
+  return Response.json({ ...policy, revision: "server-revision" });
+});
+async function renderConnected() {
+  render(<ComputerUseMessagesSettings owner={owner} onBack={vi.fn()} />);
+  await waitFor(() => expect(screen.getByTestId("computer-use-messages-add").hasAttribute("disabled")).toBe(false));
+}
 const mocks = vi.hoisted(() => ({ confirm: vi.fn() }));
 vi.mock("./DialogService", () => ({ showConfirm: mocks.confirm }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "test-session" }) }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubGlobal("fetch", requests);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
   useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, computerUseMessagesPolicy: { readDefault: "ask", sendDefault: "ask", rules: [] } } });
   mocks.confirm.mockResolvedValue(true);
@@ -22,8 +48,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("renders the Codex Messages subpage with read policy, per-chat list and send access", () => {
-  render(<ComputerUseMessagesSettings onBack={vi.fn()} />);
+it("renders the Codex Messages subpage with read policy, per-chat list and send access", async () => {
+  await renderConnected();
   expect(screen.getByRole("heading", { name: "消息" })).toBeTruthy();
   expect(screen.getByText("允许 MiniCode 读取和发送消息")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "读取权限" })).toBeTruthy();
@@ -35,30 +61,31 @@ it("renders the Codex Messages subpage with read policy, per-chat list and send 
   expect(screen.getAllByText("暂无").length).toBe(2);
 });
 
-it("updates the read default and the send-all switch in workbench preferences", () => {
-  render(<ComputerUseMessagesSettings onBack={vi.fn()} />);
+it("updates the read default and the send-all switch in workbench preferences", async () => {
+  await renderConnected();
   fireEvent.click(screen.getByRole("button", { name: /读取方式，当前/ }));
   fireEvent.click(screen.getByRole("option", { name: /允许读取所有聊天/ }));
-  expect(useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy.readDefault).toBe("allow_all");
+  await waitFor(() => expect(useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy.readDefault).toBe("allow_all"));
   expect(screen.getByTestId("computer-use-messages-read-policy-description").textContent)
     .toBe("MiniCode 可以读取所有聊天内容，以回应你的请求");
 
   const toggle = screen.getByTestId("computer-use-messages-send-allow-all");
   fireEvent.click(toggle);
-  expect(useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy.sendDefault).toBe("allow_all");
+  await waitFor(() => expect(useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy.sendDefault).toBe("allow_all"));
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(toggle);
-  expect(useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy.sendDefault).toBe("ask");
+  await waitFor(() => expect(useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy.sendDefault).toBe("ask"));
 });
 
-it("adds a per-chat read permission through the Add a chat dialog", () => {
-  render(<ComputerUseMessagesSettings onBack={vi.fn()} />);
+it("adds a per-chat read permission through the Add a chat dialog", async () => {
+  await renderConnected();
   fireEvent.click(screen.getByTestId("computer-use-messages-add"));
   const dialog = screen.getByRole("dialog", { name: "添加聊天" });
   expect(within(dialog).getByText("选择是否允许 MiniCode 使用特定聊天中的消息来回复你的请求")).toBeTruthy();
   fireEvent.change(within(dialog).getByRole("textbox", { name: "聊天" }), { target: { value: "Alice" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
   expect(screen.queryByRole("dialog", { name: "添加聊天" })).toBeNull();
+  await screen.findByText("Alice");
   const policy = useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy;
   expect(policy.rules).toHaveLength(1);
   expect(policy.rules[0]).toMatchObject({ contact: "Alice", read: "allow", send: "ask" });
@@ -79,12 +106,12 @@ it("removes a saved read permission and a saved send approval after confirmation
       },
     },
   });
-  render(<ComputerUseMessagesSettings onBack={vi.fn()} />);
+  await renderConnected();
   fireEvent.click(screen.getByRole("button", { name: "移除 Alice 的读取权限" }));
   await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
   expect(mocks.confirm.mock.calls[0][0]).toMatchObject({
     title: "要移除“Alice”已保存的读取权限吗？",
-    message: "MiniCode 将无需询问即可读取此聊天",
+    message: "MiniCode 使用此聊天中的消息前会先询问",
     confirmLabel: "移除",
     cancelLabel: "取消",
   });
@@ -135,4 +162,29 @@ it("opens the Messages subpage from the computer-use control row when a messages
   fireEvent.click(screen.getByTestId("computer-use-messages-manage"));
   expect(screen.getByTestId("computer-use-messages-subpage")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "读取权限" })).toBeTruthy();
+});
+
+it("describes the default that will apply after removal and preserves the choice on cancel", async () => {
+  useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, computerUseMessagesPolicy: {
+    readDefault: "allow", sendDefault: "ask", rules: [{ id: "c", contact: "Alice", read: "never", send: "ask" }],
+  } } });
+  mocks.confirm.mockResolvedValueOnce(false);
+  await renderConnected();
+  fireEvent.click(screen.getByRole("button", { name: "移除 Alice 的读取权限" }));
+  expect(mocks.confirm.mock.calls[0][0].message).toBe("MiniCode 将无需询问即可读取此聊天");
+  expect(screen.getByText("Alice")).toBeTruthy();
+  expect(requests).toHaveBeenCalledOnce();
+});
+
+it("keeps unacknowledged send access disabled on a conflict and reloads the server revision", async () => {
+  await renderConnected();
+  requests.mockResolvedValueOnce(Response.json({ detail: "stale policy" }, { status: 409 }));
+  const toggle = screen.getByTestId("computer-use-messages-send-allow-all");
+  fireEvent.click(toggle);
+  expect((await screen.findByRole("alert")).textContent).toContain("stale policy");
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy.sendDefault).toBe("ask");
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+  expect(requests).toHaveBeenCalledTimes(3);
 });

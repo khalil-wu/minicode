@@ -15,6 +15,7 @@ export type ComputerUseSettingsSnapshot = {
   provider_id: "minicode-win32" | "minicode-macos" | "minicode-native" | "installed-source" | null;
   selection_id: string | null;
   navigation_visible: boolean;
+  messages_available?: boolean;
   available: boolean;
   status: "ready" | "not_configured" | "disabled" | "policy_denied" | "unsupported" | "unavailable";
   reason: string | null;
@@ -52,4 +53,28 @@ export function updateComputerUsePlugin(owner: ComputerUseSettingsOwner, snapsho
     body: JSON.stringify({ ...owner, provider_id: snapshot.provider_id, selection_id: snapshot.selection_id,
       control_id: control.id, ...action }),
   }, { timeoutMs: LONG_HTTP_TIMEOUT_MS }).then(settingsResponse);
+}
+
+export type MessagesSnapshot = import("../lib/workbench-preferences").ComputerUseMessagesPolicy & { revision: string };
+export type MessagesChange =
+  | { action: "setReadPolicy"; policy: MessagesSnapshot["readDefault"] }
+  | { action: "setSendPolicy"; policy: "ask" | "allow_all" }
+  | { action: "setReadDecision"; contact: string; decision: "allow" | "never" | "ask" }
+  | { action: "removeReadDecision" | "removeSendApproval"; contact: string };
+
+export async function requestMessagesPermissions(owner: ComputerUseSettingsOwner, signal: AbortSignal,
+  update?: { revision: string; change: MessagesChange }): Promise<MessagesSnapshot> {
+  const url = new URL("/api/settings/computer-use/messages", apiBase());
+  if (!update) {
+    url.searchParams.set("session_id", owner.session_id);
+    if (owner.conversation_id) url.searchParams.set("conversation_id", owner.conversation_id);
+    if (owner.workspace_root) url.searchParams.set("workspace_root", owner.workspace_root);
+  }
+  const response = await fetchWithTimeout(url, {
+    signal, cache: "no-store", method: update ? "POST" : "GET",
+    headers: authHeaders(update ? { "Content-Type": "application/json" } : {}),
+    body: update ? JSON.stringify({ ...owner, ...update }) : undefined,
+  });
+  if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+  return response.json();
 }

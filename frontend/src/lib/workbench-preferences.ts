@@ -41,6 +41,8 @@ export interface ChroniclePreferences {
 export type MessagesPermissionRuleValue = "allow" | "ask" | "never";
 export type MessagesDefaultPolicy = "ask" | "allow" | "allow_all";
 export interface ComputerUseMessagesRule {
+  displayName?: string;
+  hasReadDecision?: boolean;
   id: string;
   contact: string;
   read: MessagesPermissionRuleValue;

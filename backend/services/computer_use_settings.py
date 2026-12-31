@@ -295,13 +295,19 @@ def _payload(owner, selected, selection_id, receiving_ids, receiving_known):
         "approved_apps": [{key: app[key] for key in ("app_id", "display_name", "icon_data_url")} for app in store.list_apps()]}
 
 
+def messages_available(receiving_known, receiving_ids) -> bool:
+    return sys.platform == "darwin" and receiving_known and all(identity == "local" for identity in receiving_ids)
+
+
 def _settings_snapshot(manager, *, session_id, conversation_id=None, workspace_root=None, session_state: dict | None = None):
     owner, selected, identity, receiving_ids, receiving_known, controls = _selection(
         manager, session_id, conversation_id, workspace_root, session_state=session_state,
     )
     payload = _payload(owner, selected, identity, receiving_ids, receiving_known)
     payload["controls"] = controls
-    if controls:
+    if messages_available(receiving_known, receiving_ids) and (selected is None or selected.environment_id == "local"):
+        payload["messages_available"] = True
+    if controls or payload.get("messages_available"):
         payload["navigation_visible"] = True
     return payload
 

@@ -267,3 +267,93 @@ await app.getState();
         assert not [row for row in rows if row.get("method") == "grant_app_approval"]
         authorized = [row for row in rows if row.get("method") == "authorize"]
         assert len(authorized) == 1 and authorized[0]["args"]["scope"] == "session"
+
+
+@pytest.mark.asyncio
+async def test_messages_api_and_bundled_server_share_permissions(tmp_path, monkeypatch):
+    import sqlite3
+    from backend.services import computer_use_settings
+    from backend.tests.plugins.test_plugin_catalog_scope_chain import _run_jsonrpc_stdio
+
+    monkeypatch.setattr(computer_use_settings, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setenv("MINICODE_HOME", str(tmp_path / "settings"))
+    server = Path(__file__).parents[2] / "plugins/bundled/messages/server.mjs"
+    db = tmp_path / "fixture.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript("""
+            CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT, chat_identifier TEXT, display_name TEXT, service_name TEXT);
+            CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT, handle_id INTEGER,
+                                  is_from_me INTEGER, date INTEGER, service TEXT);
+            CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+            CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+            INSERT INTO chat VALUES (1,'a','Alice','Alice','iMessage'), (2,'b','Bob','Bob','iMessage');
+            INSERT INTO message VALUES (10,'m','fixture reply',1,0,750000000000000000,'iMessage');
+            INSERT INTO chat_message_join VALUES (1,10);
+        """)
+    conn.close()
+
+    def invoke(name, **args):
+        result = _run_jsonrpc_stdio(["node", str(server)], [
+            {"id": 1, "jsonrpc": "2.0", "method": "tools/call", "params": {"name": name, "arguments": args}}
+        ], env={**os.environ, "MINICODE_MESSAGES_DB_PATH": str(db), "MINICODE_MESSAGES_PLATFORM": "darwin"},
+            cwd=server.parent)
+        return json.loads(result[0]["result"]["content"][0]["text"])
+
+    def listed():
+        return {item["chatIdentifier"] for item in invoke("messages_list_chats")["chats"]}
+
+    client, query, session, _ = settings_client(monkeypatch, tmp_path, None)
+    url = "/api/settings/computer-use/messages"
+    async with client:
+        initial = (await client.get(url, params=query)).json()
+        assert initial["rules"] == [] and initial["readDefault"] == "ask"
+        assert (await client.get("/api/settings/computer-use", params=query)).json()["messages_available"]
+        state = initial
+
+        async def update(action, **params):
+            nonlocal state
+            response = await client.post(url, json={**query, "revision": state["revision"],
+                                                    "change": {"action": action, **params}})
+            assert response.status_code == 200, response.text
+            state = response.json()
+            assert (await client.get(url, params=query)).json() == state
+
+        assert listed() == set()
+        await update("setReadDecision", contact="Alice", decision="allow")
+        assert listed() == {"Alice"}
+        assert invoke("messages_read_messages", chatIdentifier="Alice")["messages"][0]["text"] == "fixture reply"
+        stale = {**query, "revision": initial["revision"], "change": {"action": "setReadPolicy", "policy": "allow_all"}}
+        assert (await client.post(url, json=stale)).status_code == 409
+        await update("removeReadDecision", contact="Alice")
+        assert invoke("messages_read_messages", chatIdentifier="Alice")["code"] == "chat_not_approved"
+        await update("setReadPolicy", policy="allow")
+        await update("setReadDecision", contact="Alice", decision="never")
+        assert listed() == {"Bob"}
+        await update("setReadDecision", contact="alice", decision="ask")
+        assert listed() == {"Bob"}
+        assert len(state["rules"]) == 1
+        await update("setReadPolicy", policy="allow_all")
+        assert listed() == {"Alice", "Bob"}
+        await update("setSendPolicy", policy="allow_all")
+        assert invoke("messages_send_message", chatIdentifier="Alice", text="fixture", userConfirmed=False)["code"] == "confirmation_required"
+        await update("setSendPolicy", policy="ask")
+        assert (await client.get(url, params={**query, "session_id": "other"})).status_code == 404
+        session.active_conversation_id = "another"
+        assert (await client.post(url, json={**stale, "revision": state["revision"]})).status_code == 409
+
+
+def test_messages_legacy_approvals_and_corrupt_document(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from backend.services.messages_permissions import messages_permissions, RemoveApproval
+    monkeypatch.setenv("MINICODE_HOME", str(tmp_path))
+    path = tmp_path / "messages-permissions.json"
+    path.write_text(json.dumps({"approvedChats": {"id": {"read": True, "send": True, "displayName": "Alice"}}}))
+    state = messages_permissions()
+    state = messages_permissions(RemoveApproval(action="removeReadDecision", contact="id"), state["revision"])
+    assert state["rules"][0]["send"] == "allow" and not state["rules"][0]["hasReadDecision"]
+    state = messages_permissions(RemoveApproval(action="removeSendApproval", contact="id"), state["revision"])
+    assert state["rules"] == []
+    path.write_text("{broken")
+    with pytest.raises(HTTPException):
+        messages_permissions(RemoveApproval(action="removeSendApproval", contact="id"), state["revision"])
+    assert path.read_text() == "{broken"

@@ -128,7 +128,7 @@ export function ComputerUseSettings({
 
   if (!active) return null;
   if (subView === "messages") {
-    return <ComputerUseMessagesSettings active={active} onBack={closeSubView} />;
+    return <ComputerUseMessagesSettings key={JSON.stringify(data?.owner)} owner={data?.owner} active={active} onBack={closeSubView} />;
   }
   if (subView) {
     return <BrowserExtensionPage key={`${browser.hostId}:${subView}`} family={subView} browser={browser} onBack={closeSubView} />;
@@ -209,7 +209,7 @@ export function ComputerUseSettings({
   }
 
   const approvedApps = data.approved_apps;
-  const hasMessagesControl = data.controls.some(control =>
+  const hasMessagesControl = data.messages_available || data.controls.some(control =>
     String(control.id) === "messages"
     || String(control.plugin_id || "").split("@")[0] === "messages"
     || control.display_name?.toLowerCase() === "messages");

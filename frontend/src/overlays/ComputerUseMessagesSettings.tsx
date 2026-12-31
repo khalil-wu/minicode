@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "../components/Button";
 import { SelectMenu } from "../components/SelectMenu";
@@ -8,12 +8,12 @@ import { useI18n } from "../i18n";
 import { ChevronLeft, Plus, Trash2 } from "../lib/icons";
 import {
   defaultComputerUseMessagesPolicy,
-  type ComputerUseMessagesPolicy,
   type ComputerUseMessagesRule,
   type MessagesDefaultPolicy,
   type MessagesPermissionRuleValue,
 } from "../lib/workbench-preferences";
 import { useAppStore } from "../stores";
+import { requestMessagesPermissions, type ComputerUseSettingsOwner, type MessagesChange, type MessagesSnapshot } from "../protocol/computer-use-settings";
 import { showConfirm } from "./DialogService";
 import "./ComputerUseSettings.css";
 
@@ -142,22 +142,61 @@ function AddChatDialog({ onCancel, onAdd }: {
 /**
  * Codex 26.1218.102019 Settings › Computer use › Messages
  * (401470.d297675e64.js + 210604.3d30f3a878.js, settings.computerUse.messages.*).
- * Local MiniCode persists the policy in workbenchPreferences.computerUseMessagesPolicy.
+ * The plugin owns grants. A renderer preference alone must never grant access.
  */
-export function ComputerUseMessagesSettings({ active = true, onBack }: { active?: boolean; onBack: () => void }) {
-  const { formatMessage, locale } = useI18n();
+export function ComputerUseMessagesSettings({ active = true, owner, onBack }: {
+  active?: boolean; owner?: ComputerUseSettingsOwner; onBack: () => void;
+}) {
+  const { formatMessage, locale, t } = useI18n();
   const isEn = locale === "en-US";
-  const workbenchPreferences = useAppStore((state) => state.workbenchPreferences);
-  const setWorkbenchPreferences = useAppStore((state) => state.setWorkbenchPreferences);
-  const policy = workbenchPreferences.computerUseMessagesPolicy ?? defaultComputerUseMessagesPolicy;
-  const rules = Array.isArray(policy.rules) ? policy.rules : [];
-  const sendRules = rules.filter((rule) => rule.send === "allow");
+  const [snapshot, setSnapshot] = useState<MessagesSnapshot | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
   const [adding, setAdding] = useState(false);
+  const scope = useRef<AbortController | null>(null);
+  const saving = useRef(false);
+  useEffect(() => {
+    if (!owner || !active) return;
+    const controller = new AbortController();
+    scope.current = controller;
+    setBusy(true);
+    setError("");
+    void requestMessagesPermissions(owner, controller.signal).then(result => {
+      if (!controller.signal.aborted) setSnapshot(result);
+    }).catch(reason => {
+      if (!controller.signal.aborted) setError(String(reason));
+    }).finally(() => {
+      if (!controller.signal.aborted) setBusy(false);
+    });
+    return () => { controller.abort(); scope.current = null; saving.current = false; };
+  }, [owner, active, retry]);
+
+  const policy = snapshot ?? defaultComputerUseMessagesPolicy;
+  const rules = policy.rules;
+  const readRules = rules.filter(rule => rule.hasReadDecision !== false);
+  const sendRules = rules.filter(rule => rule.send === "allow");
+  const disabled = !active || !snapshot || busy || Boolean(error);
   const fm = (id: string, defaultMessage: string, values?: Record<string, string | number>) =>
     localize(formatMessage, id, defaultMessage, values);
 
-  const updatePolicy = (patch: Partial<ComputerUseMessagesPolicy>) => {
-    setWorkbenchPreferences({ computerUseMessagesPolicy: { ...policy, rules, ...patch } });
+  const updatePolicy = async (change: MessagesChange) => {
+    const controller = scope.current;
+    if (!owner || !controller || disabled || !snapshot || saving.current) return;
+    saving.current = true;
+    setBusy(true);
+    try {
+      const updated = await requestMessagesPermissions(owner, controller.signal, { revision: snapshot.revision, change });
+      if (controller.signal.aborted) return;
+      setSnapshot(updated);
+      // Keep the existing workbench projection in sync only after the plugin store acknowledges the change.
+      const { readDefault, sendDefault, rules } = updated;
+      useAppStore.getState().setWorkbenchPreferences({ computerUseMessagesPolicy: { readDefault, sendDefault, rules } });
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(String(reason));
+    } finally {
+      if (!controller.signal.aborted) { saving.current = false; setBusy(false); }
+    }
   };
 
   const selectedReadOption = READ_DEFAULT_OPTIONS.find((option) => option.value === policy.readDefault) ?? READ_DEFAULT_OPTIONS[0];
@@ -173,8 +212,8 @@ export function ComputerUseMessagesSettings({ active = true, onBack }: { active?
 
   const removeRead = async (rule: ComputerUseMessagesRule) => {
     const confirmed = await showConfirm({
-      title: fm("settings.computerUse.messages.readAccess.removeDialog.title", "Remove saved read permission for “{displayName}”?", { displayName: rule.contact }),
-      message: rule.read === "allow"
+      title: fm("settings.computerUse.messages.readAccess.removeDialog.title", "Remove saved read permission for “{displayName}”?", { displayName: rule.displayName || rule.contact }),
+      message: policy.readDefault !== "ask"
         ? fm("settings.computerUse.messages.readAccess.removeDialog.allowSubtitle", "ChatGPT will be able to read this chat without asking")
         : fm("settings.computerUse.messages.readAccess.removeDialog.subtitle", "ChatGPT will ask before using messages from this chat"),
       confirmLabel: fm("settings.computerUse.messages.removePermissionDialog.confirm", "Remove"),
@@ -182,32 +221,24 @@ export function ComputerUseMessagesSettings({ active = true, onBack }: { active?
       danger: true,
     });
     if (!confirmed) return;
-    updatePolicy({
-      rules: rules.flatMap((entry) => entry.id !== rule.id ? [entry] : (entry.send === "ask" ? [] : [{ ...entry, read: "ask" as const }])),
-    });
+    await updatePolicy({ action: "removeReadDecision", contact: rule.contact });
   };
 
   const removeSend = async (rule: ComputerUseMessagesRule) => {
     const confirmed = await showConfirm({
-      title: fm("settings.computerUse.messages.allowedChats.removeDialog.title", "Remove saved send permission for “{displayName}”?", { displayName: rule.contact }),
+      title: fm("settings.computerUse.messages.allowedChats.removeDialog.title", "Remove saved send permission for “{displayName}”?", { displayName: rule.displayName || rule.contact }),
       message: fm("settings.computerUse.messages.allowedChats.removeDialog.subtitle", "ChatGPT will ask before sending messages to this chat"),
       confirmLabel: fm("settings.computerUse.messages.removePermissionDialog.confirm", "Remove"),
       cancelLabel: fm("settings.computerUse.messages.removePermissionDialog.cancel", "Cancel"),
       danger: true,
     });
     if (!confirmed) return;
-    updatePolicy({
-      rules: rules.flatMap((entry) => entry.id !== rule.id ? [entry] : (entry.read === "ask" ? [] : [{ ...entry, send: "ask" as const }])),
-    });
+    await updatePolicy({ action: "removeSendApproval", contact: rule.contact });
   };
 
   const addRule = (contact: string, read: MessagesPermissionRuleValue) => {
-    const existing = rules.find((entry) => entry.contact.toLowerCase() === contact.toLowerCase());
-    const nextRules = existing
-      ? rules.map((entry) => entry.id === existing.id ? { ...entry, read } : entry)
-      : [...rules, { id: `messages-rule-${Date.now().toString(36)}-${rules.length}`, contact, read, send: "ask" as const }];
     setAdding(false);
-    updatePolicy({ rules: nextRules });
+    void updatePolicy({ action: "setReadDecision", contact, decision: read });
   };
 
   return (
@@ -222,7 +253,11 @@ export function ComputerUseMessagesSettings({ active = true, onBack }: { active?
       </div>
       <p className="settings-note">{fm("settings.computerUse.messages.description", "Let ChatGPT read and send messages")}</p>
 
-      <section className="settings-group" aria-labelledby="computer-use-messages-read-access">
+      {error && <div role="alert" className="settings-inline-error">{error}
+        <button className="settings-action-button" type="button" onClick={() => setRetry(value => value + 1)}>{t("重试")}</button>
+      </div>}
+      {!owner && <p role="status">{t("尚未连接")}</p>}
+      <section className="settings-group" aria-labelledby="computer-use-messages-read-access" aria-busy={busy}>
         <h3 className="settings-group-title" id="computer-use-messages-read-access">
           {fm("settings.computerUse.messages.readAccess.title", "Read access")}
         </h3>
@@ -239,9 +274,9 @@ export function ComputerUseMessagesSettings({ active = true, onBack }: { active?
                 align="end"
                 menuWidth={280}
                 value={policy.readDefault}
-                disabled={!active}
+                disabled={disabled}
                 optionDescriptions={optionDescriptions}
-                onValueChange={(value) => updatePolicy({ readDefault: value as MessagesDefaultPolicy })}
+                onValueChange={(value) => void updatePolicy({ action: "setReadPolicy", policy: value as MessagesDefaultPolicy })}
               >
                 {READ_DEFAULT_OPTIONS.map((option) => (
                   <option key={option.value} value={option.value}>
@@ -256,20 +291,20 @@ export function ComputerUseMessagesSettings({ active = true, onBack }: { active?
               <div className="settings-row-title">{fm("settings.computerUse.messages.readAccess.savedPermissions", "Per-chat permissions")}</div>
             </div>
             <div className="settings-row-control">
-              <button type="button" className="settings-action-button" data-testid="computer-use-messages-add" disabled={!active} onClick={() => setAdding(true)}>
+              <button type="button" className="settings-action-button" data-testid="computer-use-messages-add" disabled={disabled} onClick={() => setAdding(true)}>
                 <Plus size={14} aria-hidden="true" />
                 {fm("settings.computerUse.messages.readAccess.add", "Add")}
               </button>
             </div>
           </div>
-          {rules.length === 0 ? (
+          {readRules.length === 0 ? (
             <div className="settings-row settings-computer-use-empty">
               <span className="settings-note">{fm("settings.computerUse.messages.readAccess.empty", "None yet")}</span>
             </div>
-          ) : rules.map((rule) => (
+          ) : readRules.map((rule) => (
             <div className="settings-row settings-computer-use-messages-rule" key={`read-${rule.id}`} data-messages-read-rule={rule.id}>
               <div className="settings-row-copy">
-                <div className="settings-row-title">{rule.contact}</div>
+                <div className="settings-row-title">{rule.displayName || rule.contact}</div>
                 <div className="settings-row-description">{ruleLabel(rule.read)}</div>
               </div>
               <div className="settings-row-control">
@@ -277,8 +312,8 @@ export function ComputerUseMessagesSettings({ active = true, onBack }: { active?
                   type="button"
                   className="settings-action-button settings-computer-use-remove"
                   data-danger="true"
-                  disabled={!active}
-                  aria-label={fm("settings.computerUse.messages.readAccess.removeAriaLabel", "Remove read permission for {displayName}", { displayName: rule.contact })}
+                  disabled={disabled}
+                  aria-label={fm("settings.computerUse.messages.readAccess.removeAriaLabel", "Remove read permission for {displayName}", { displayName: rule.displayName || rule.contact })}
                   onClick={() => void removeRead(rule)}
                 >
                   <span><Trash2 size={16} aria-hidden="true" /></span>
@@ -310,8 +345,8 @@ export function ComputerUseMessagesSettings({ active = true, onBack }: { active?
                 aria-checked={policy.sendDefault === "allow_all"}
                 data-active={policy.sendDefault === "allow_all"}
                 data-testid="computer-use-messages-send-allow-all"
-                disabled={!active}
-                onClick={() => updatePolicy({ sendDefault: policy.sendDefault === "allow_all" ? "ask" : "allow_all" })}
+                disabled={disabled}
+                onClick={() => void updatePolicy({ action: "setSendPolicy", policy: policy.sendDefault === "allow_all" ? "ask" : "allow_all" })}
               >
                 <span />
               </button>
@@ -329,15 +364,15 @@ export function ComputerUseMessagesSettings({ active = true, onBack }: { active?
           ) : sendRules.map((rule) => (
             <div className="settings-row settings-computer-use-messages-rule" key={`send-${rule.id}`} data-messages-send-rule={rule.id}>
               <div className="settings-row-copy">
-                <div className="settings-row-title">{rule.contact}</div>
+                <div className="settings-row-title">{rule.displayName || rule.contact}</div>
               </div>
               <div className="settings-row-control">
                 <button
                   type="button"
                   className="settings-action-button settings-computer-use-remove"
                   data-danger="true"
-                  disabled={!active}
-                  aria-label={fm("settings.computerUse.messages.allowedChats.removeAriaLabel", "Remove {displayName}", { displayName: rule.contact })}
+                  disabled={disabled}
+                  aria-label={fm("settings.computerUse.messages.allowedChats.removeAriaLabel", "Remove {displayName}", { displayName: rule.displayName || rule.contact })}
                   onClick={() => void removeSend(rule)}
                 >
                   <span><Trash2 size={16} aria-hidden="true" /></span>

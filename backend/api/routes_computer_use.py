@@ -1,11 +1,14 @@
 """Computer Use settings stay bound to the requesting window's WS owner."""
-from fastapi import APIRouter, Body, Response
+from fastapi import APIRouter, Body, HTTPException, Response
 from pydantic import BaseModel, ConfigDict
 from typing import Annotated, Literal
 
 from backend.api import _state
 from backend.async_cleanup import to_thread_cancel_safe
+from backend.owner_scope import canonical_workspace_root
+from backend.services.messages_permissions import Change, messages_permissions
 from backend.services.computer_use_settings import (
+    messages_available,
     capture_ws_session_state,
     get_computer_use_settings,
     remove_computer_use_app_approval,
@@ -34,6 +37,41 @@ async def get_settings(response: Response, session_id: str, conversation_id: str
         from fastapi import HTTPException
         raise HTTPException(409, "The settings conversation or workspace has changed")
     return payload
+
+
+def _check_messages_owner(session_id, conversation_id, workspace_root):
+    state = capture_ws_session_state(_state.ws_manager, session_id)
+    if (state["active"] != (conversation_id or None)
+            or canonical_workspace_root(state["root"]) != canonical_workspace_root(workspace_root)):
+        raise HTTPException(409, "The settings conversation or workspace has changed")
+    if not messages_available(state["receiving_known"], state["receiving_ids"]):
+        raise HTTPException(403, "Messages permissions require a local macOS session")
+
+
+@router.get("/api/settings/computer-use/messages")
+async def read_messages_permissions(response: Response, session_id: str, conversation_id: str | None = None,
+                                    workspace_root: str | None = None):
+    response.headers["Cache-Control"] = "no-store"
+    _check_messages_owner(session_id, conversation_id, workspace_root)
+    result = await to_thread_cancel_safe(messages_permissions)
+    _check_messages_owner(session_id, conversation_id, workspace_root)
+    return result
+
+
+class MessagesMutation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str
+    conversation_id: str | None = None
+    workspace_root: str | None = None
+    revision: str
+    change: Change
+
+
+@router.post("/api/settings/computer-use/messages")
+async def update_messages_permissions(request: MessagesMutation, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    _check_messages_owner(request.session_id, request.conversation_id, request.workspace_root)
+    return await to_thread_cancel_safe(messages_permissions, request.change, request.revision)
 
 
 class RemoveAppApproval(BaseModel):
