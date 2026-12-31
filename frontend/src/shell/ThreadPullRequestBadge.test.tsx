@@ -80,10 +80,18 @@ it("does not celebrate the first observation of an already merged PR", async () 
   expect(fireConfetti).not.toHaveBeenCalled();
 });
 
+it("labels an open non-draft PR with no checks as No CI checks", () => {
+  render(<ThreadPullRequestBadge pr={pr(1)} />);
+  expect(screen.getByRole("button", { name: "开放的 PR (无 CI 检查): Actual PR 1" })).toBeTruthy();
+});
+
 it.each([
-  [pr(1), "开放的 PR"], [pr(2, "OPEN", true), "草稿 PR"], [pr(3, "MERGED"), "已合并 PR"], [pr(4, "CLOSED"), "已关闭 PR"],
-] as const)("renders the upstream status and opens its original URL: %s", (status, label) => {
+  [pr(1), "开放的 PR", "开放的 PR (无 CI 检查): Actual PR 1"],
+  [pr(2, "OPEN", true), "草稿 PR", "草稿 PR: Actual PR 2"],
+  [pr(3, "MERGED"), "已合并 PR", "已合并 PR: Actual PR 3"],
+  [pr(4, "CLOSED"), "已关闭 PR", "已关闭 PR: Actual PR 4"],
+] as const)("renders the upstream status and opens its original URL: %s", (status, _label, name) => {
   render(<ThreadPullRequestBadge pr={status} />);
-  fireEvent.click(screen.getByRole("button", { name: `${label}: ${status.title}` }));
+  fireEvent.click(screen.getByRole("button", { name }));
   expect(mocks.open).toHaveBeenCalledExactlyOnceWith(status.url);
 });

@@ -198,7 +198,7 @@ export function ThreadPullRequestBadge({
   loading?: boolean;
   error?: string;
 }) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   if (!pr) {
     if (!fallbackUrl) return null;
@@ -225,15 +225,18 @@ export function ThreadPullRequestBadge({
     : pr.isDraft ? GitPullRequestDraft : GitPullRequest;
   const baseLabel = pr.state === "MERGED" ? t("已合并 PR") : pr.state === "CLOSED" ? t("已关闭 PR")
     : pr.isDraft ? t("草稿 PR") : t("开放的 PR");
+  const noChecks = checkStatus === null && pr.state === "OPEN" && !pr.isDraft;
   const checkLabel = checkStatus === "conflicts"
     ? (isEn ? "Merge conflicts" : "存在合并冲突")
     : checkStatus === "failing"
-      ? (isEn ? "Checks failing" : "检查未通过")
+      ? formatMessage({ id: "localConversation.pullRequest.actions.checksFailing", defaultMessage: "Checks failing" })
       : checkStatus === "pending"
-        ? (isEn ? "Checks pending" : "检查运行中")
+        ? formatMessage({ id: "localConversation.pullRequest.actions.checksPending", defaultMessage: "Checks pending" })
         : checkStatus === "passing"
-          ? (isEn ? "Checks passing" : "检查全部通过")
-          : null;
+          ? formatMessage({ id: "localConversation.pullRequest.actions.checksSuccessful", defaultMessage: "Checks successful" })
+          : noChecks
+            ? formatMessage({ id: "localConversation.pullRequest.actions.noCiChecks", defaultMessage: "No CI checks" })
+            : null;
   const ariaLabel = checkLabel
     ? `${baseLabel} (${checkLabel}): ${pr.title}`
     : `${baseLabel}: ${pr.title}`;
@@ -242,7 +245,8 @@ export function ThreadPullRequestBadge({
       : pr.isDraft ? "var(--text-muted)"
         : checkStatus === "conflicts" || checkStatus === "failing" ? "var(--state-danger)"
           : checkStatus === "pending" ? "var(--state-warning)"
-            : "var(--state-success)";
+            : noChecks ? "var(--text-muted)"
+              : "var(--state-success)";
   return <Tip content={<span style={{ display: "inline-flex", flexDirection: "column", gap: 2 }}>
     <span>{pr.title || baseLabel}</span>
     {checkLabel && <span style={{ fontSize: "11px", color: badgeColor }}>{checkLabel}</span>}

@@ -4,6 +4,8 @@ import type { DesktopPetState } from "../desktop/runtime";
 import { desktop } from "../desktop/runtime";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
+import { SlidersHorizontal } from "../lib/icons";
+import { openSettings } from "../lib/settings-navigation";
 import { BrowserLinkIcon, ExternalLinkIcon } from "../lib/destination-icons";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
@@ -106,6 +108,11 @@ export function ProfileAccountMenu({
     });
   }
   items.push({
+    id: "personalization",
+    label: t("个性化"),
+    icon: <SlidersHorizontal size={16} aria-hidden="true" />,
+    onClick: () => openSettings("personalization"),
+  }, {
     id: "settings",
     label: formatMessage({ id: "codex.profileDropdown.settingsPage", defaultMessage: "Settings" }),
     icon: <MenuSourceIcon kind="settings" />,

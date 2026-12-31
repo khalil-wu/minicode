@@ -239,7 +239,7 @@ describe("SubagentsTab", () => {
 
     const { container } = render(<SubagentsTab />);
 
-    expect(screen.getByText("运行中")).toBeTruthy();
+    expect(screen.getByText("处理中")).toBeTruthy();
     expect(container.querySelector('.subagents-glyph[data-status="running"]')).toBeTruthy();
   });
 
@@ -425,9 +425,9 @@ describe("SubagentsTab", () => {
 
     render(<SubagentsTab />);
 
-    expect(screen.getByText("已开启 · 0")).toBeTruthy();
+    expect(screen.getByText("活跃 · 0")).toBeTruthy();
     expect(screen.getByText("没有已开启的子智能体")).toBeTruthy();
-    expect(screen.queryByText("完成 · 0")).toBeNull();
+    expect(screen.queryByText("已结束 · 0")).toBeNull();
   });
 
   it("groups task rows by state while retaining published objectives", () => {
@@ -442,8 +442,8 @@ describe("SubagentsTab", () => {
     expect(doneRow.getAttribute("data-preview")).toBe("true");
     expect(within(doneRow).getAllByText("定位界面问题")).toHaveLength(2);
     expect(screen.queryByRole("heading", { name: "结论" })).toBeNull();
-    expect(screen.getByText("已开启 · 1")).toBeTruthy();
-    expect(screen.getByText("完成 · 1")).toBeTruthy();
+    expect(screen.getByText("活跃 · 1")).toBeTruthy();
+    expect(screen.getByText("已结束 · 1")).toBeTruthy();
     expect(screen.queryByText("已找到主要问题")).toBeNull();
   });
 
@@ -526,7 +526,7 @@ describe("SubagentsTab", () => {
     expect(result.closest(".subagents-transcript")).toBeNull();
     expect(screen.getByText("此任务保留了结果，暂无可回放的工作记录。")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "返回子智能体列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回子代理列表" }));
     expect(screen.getByRole("region", { name: "进行中，1 项" })).toBeTruthy();
   });
 
@@ -1357,7 +1357,7 @@ describe("SubagentsTab", () => {
     expect(screen.getByText("actual provider response")).toBeTruthy();
     expect(screen.queryByText("失败")).toBeNull();
     await waitFor(() => expect(sendClientCommandAwaitResultMock).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: "返回子智能体列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回子代理列表" }));
     fireEvent.click(screen.getByRole("button", { name: "打开子智能体任务：Cancelled child" }));
     expect(await screen.findByText("实际中断前的工作")).toBeTruthy();
     expect(screen.queryByText("已取消")).toBeNull();

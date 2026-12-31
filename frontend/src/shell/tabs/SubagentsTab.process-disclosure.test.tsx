@@ -64,7 +64,7 @@ describe("real child transcript process disclosure", () => {
     expect(screen.queryByText("检查第一轮文件。")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "展开处理步骤" }));
     expect(screen.getByText("检查第一轮文件。")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "返回子智能体列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回子代理列表" }));
     fireEvent.click(screen.getByRole("button", { name: "打开子智能体任务：Ada" }));
     expect(await screen.findByText("检查第一轮文件。")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "收起处理步骤" }));
@@ -155,7 +155,7 @@ describe("real child transcript process disclosure", () => {
     if (terminalStatus === "failed") expect(within(screen.getByRole("alert")).getByText("真实文件读取失败")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "展开处理步骤" }));
     expect(screen.getByText("检查第一轮文件。")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "返回子智能体列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回子代理列表" }));
     fireEvent.click(screen.getByRole("button", { name: "打开子智能体任务：Ada" }));
     expect(await screen.findByText("检查第一轮文件。")).toBeTruthy();
     expect(useAppStore.getState().draft).toBe("用户主聊天草稿");

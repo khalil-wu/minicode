@@ -41,11 +41,11 @@ import { SidebarLeft } from "./SidebarLeft";
 import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 
 const chooseMode = (name: "代码" | "协作") => {
-  fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
+  fireEvent.click(screen.getByRole("button", { name: /切换模式，当前模式：/ }));
   fireEvent.click(screen.getByRole("menuitem", { name: name === "代码" ? "Code" : "MiniCode", exact: true }));
 };
 const expectCodeSelected = () => {
-  fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
+  fireEvent.click(screen.getByRole("button", { name: /切换模式，当前模式：/ }));
   expect(screen.getByRole("menuitem", { name: "Code", exact: true }).getAttribute("aria-current")).toBe("true");
   fireEvent.keyDown(screen.getByRole("menu", { name: "工作模式" }), { key: "Escape" });
 };
@@ -308,7 +308,7 @@ describe("MainSlots", () => {
 
     expect(await screen.findByText("Editor pane")).toBeTruthy();
     expect(screen.getByText("Chat pane").closest<HTMLElement>('[data-panel-slot-kind="chat"]')?.style.display).toBe("none");
-    expect(screen.getByRole("button", { name: "切换工作模式" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /切换模式，当前模式：/ })).toBeTruthy();
     expect(screen.queryByRole("tablist", { name: "主工作区" })).toBeNull();
     chooseMode("协作");
 

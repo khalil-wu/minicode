@@ -225,7 +225,7 @@ describe("production Code entry", () => {
     act(() => sourceCallbacks.current.onChromeChange?.({ height: 35, titleBackground: "#f8f8fc", panelBackground: "#fff", foreground: "#222", border: "#ddd" }));
     expect(container.querySelector('[data-source-chrome="integrated"]')).toBeTruthy();
     expect(screen.queryByRole("banner")).toBeNull();
-    expect(screen.queryByRole("button", { name: "切换工作模式" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /切换模式，当前模式：/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "关闭右侧栏" })).toBeNull();
     expect(chatInputOwner).not.toHaveBeenCalled();
     act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
@@ -341,7 +341,7 @@ describe("production Code entry", () => {
     expect(screen.queryByRole("main", { name: "original source workbench" })).toBeNull();
 
     sourceProps.mockClear();
-    const trigger = screen.getByRole("button", { name: "切换工作模式" });
+    const trigger = screen.getByRole("button", { name: /切换模式，当前模式：/ });
     fireEvent.pointerDown(trigger, { button: 0 });
     fireEvent.pointerUp(trigger, { button: 0 });
     fireEvent.click(trigger, { detail: 1 });

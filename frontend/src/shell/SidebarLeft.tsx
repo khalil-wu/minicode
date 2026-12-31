@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent, ReactNode, Ref } from "react";
 import { FloatingSidebarContext, useFloatingSidebar, useFloatingSidebarMotion } from "./floating-sidebar";
 import { AppearanceDisclosureDown } from "../lib/appearance-disclosure-source-icons";
@@ -33,7 +33,9 @@ import { SettingsSourceIcon } from "../overlays/SettingsSourceIcon";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
 import { scheduledMarkReadIcon, SidebarPluginsIcon, SidebarProjectsIcon, SidebarScheduledIcon } from "./SidebarDestinationIcons";
 import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
-import { SidebarMoreMenu } from "./SidebarMoreMenu";
+import { SidebarMoreMenu, type SidebarMoreMenuItem } from "./SidebarMoreMenu";
+import { SidebarCustomizationPanel } from "./SidebarCustomizationPanel";
+import { orderedPinnedDestinations, orderedUnpinnedDestinations, reorderSidebarDestinations, resetSidebarCustomization, setSidebarDestinationPinned, useSidebarCustomization, type SidebarDestinationId } from "./sidebar-customization";
 import { HeaderShortcutTip } from "./HeaderShortcutTip";
 import { SidebarSearchIcon } from "./SidebarSearchIcon";
 import { AccountRailAvatar, ProfileAccountMenu } from "./AccountMenu";
@@ -128,6 +130,10 @@ export const SidebarLeft = ({
   const [pinnedAppMenu, setPinnedAppMenu] = useState<{ x: number; y: number; server: string; toolName: string } | null>(null);
   const [projectActionsHost, setProjectActionsHost] = useState<HTMLSpanElement | null>(null);
   const [projectNavigationVisible, setProjectNavigationVisible] = useState(false);
+  const customization = useSidebarCustomization();
+  const [sidebarCustomizing, setSidebarCustomizing] = useState(false);
+  const [customizePosition, setCustomizePosition] = useState<{ left: number; top: number; width: number } | null>(null);
+  const customizeReturnFocus = useRef<HTMLElement | null>(null);
   const [catalogQuery, setCatalogQuery] = useState<string | null>(null);
   const catalogSearchTrigger = useRef<HTMLButtonElement>(null);
   const catalogSearchInput = useRef<HTMLInputElement>(null);
@@ -226,6 +232,76 @@ export const SidebarLeft = ({
   const ActivityIcon = !activityView && needsAttention ? ActivityFilterBadge : ActivityFilter;
   const scheduledLabel = formatMessage({ id: "sidebarElectron.inboxRouteNavLink" });
   const sidebarWidth = embedded ? "100%" : isOpen || floating ? navigationWidth : "0px";
+  const closeSidebarCustomization = useCallback(() => {
+    setSidebarCustomizing(false);
+    const target = customizeReturnFocus.current;
+    customizeReturnFocus.current = null;
+    if (target?.isConnected) target.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => {
+    if (skillsMarketplaceOpen) setSidebarCustomizing(false);
+  }, [skillsMarketplaceOpen]);
+  const destinationLabels: Record<SidebarDestinationId, string> = {
+    codeReview: formatMessage({ id: "sidebarElectron.codeReviewRouteNavLink" }),
+    plugins: formatMessage({ id: "sidebarElectron.skillsAppsRouteNavLink" }),
+    projects: formatMessage({ id: "sidebarElectron.projectsNavLink" }),
+    automations: scheduledLabel,
+  };
+  const destinationIcons: Record<SidebarDestinationId, ReactNode> = {
+    codeReview: <GitPullRequest size={16} />,
+    plugins: <SidebarPluginsIcon />,
+    projects: <SidebarProjectsIcon />,
+    automations: <SidebarScheduledIcon />,
+  };
+  const openProjectsPanel = () => navigate(() => { closeCodeReview(); visitNavigationRoot("projects"); });
+  const openPluginsPanel = () => navigate(() => { closeCodeReview(); visitNavigationRoot("plugins"); });
+  const destinationNodes: Record<SidebarDestinationId, ReactNode> = {
+    codeReview: reviewAvailable ? <SidebarAction
+      icon={<GitPullRequest size={16} />}
+      label={destinationLabels.codeReview}
+      active={reviewOpen}
+      fadeLabel
+      onClick={openCodeReviewPanel}
+    /> : null,
+    automations: <SidebarAction
+      icon={<SidebarScheduledIcon />}
+      label={scheduledLabel}
+      fadeLabel
+      active={automationsOpen}
+      unread={hasUnreadAutomations}
+      badge={hasUnreadAutomations ? <span className="mc-sidebar-unread-dot" aria-hidden="true" /> : undefined}
+      onClick={openAutomationsPanel}
+      onContextMenu={event => {
+        event.preventDefault();
+        showAutomationsMenu(event.currentTarget, event.clientX, event.clientY);
+      }}
+    />,
+    plugins: <SidebarAction fadeLabel icon={<SidebarPluginsIcon />} label={destinationLabels.plugins} active={skillsMarketplaceOpen} onClick={openPluginsPanel} />,
+    projects: <div className="mc-sidebar-project-destination">
+      {(appMode === "code" || projectNavigationVisible) && <SidebarAction icon={<SidebarProjectsIcon />} label={destinationLabels.projects} active={projectsOpen} onClick={openProjectsPanel} />}
+      <span ref={setProjectActionsHost} className="mc-sidebar-project-actions" />
+    </div>,
+  };
+  const destinationAvailable: Record<SidebarDestinationId, boolean> = {
+    codeReview: reviewAvailable,
+    plugins: true,
+    projects: true,
+    automations: true,
+  };
+  const moreItems: SidebarMoreMenuItem[] = orderedUnpinnedDestinations(customization)
+    .filter((id) => destinationAvailable[id])
+    .map((id) => ({
+      id,
+      label: destinationLabels[id],
+      icon: destinationIcons[id],
+      active: id === "automations" ? automationsOpen : id === "codeReview" ? reviewOpen : id === "plugins" ? skillsMarketplaceOpen : projectsOpen,
+      unread: id === "automations" && hasUnreadAutomations,
+      onClick: id === "automations" ? openAutomationsPanel
+        : id === "codeReview" ? openCodeReviewPanel
+          : id === "plugins" ? openPluginsPanel
+            : openProjectsPanel,
+      onContextMenu: id === "automations" ? showAutomationsMenu : undefined,
+    }));
 
   return (
     <FloatingSidebarContext.Provider value={hover.open ? hover.retain : null}>
@@ -258,7 +334,7 @@ export const SidebarLeft = ({
       <div className="mc-sidebar-left-inner" style={{ width: embedded ? "100%" : navigationWidth }}>
       <div className="mc-sidebar-heading">
       <span className="mc-sidebar-brand">{skillsMarketplaceOpen ? tr("sidebar.customize") : (
-        <SourceNavigationButton ref={modeTrigger} className="mc-sidebar-mode-toggle" aria-label={tr("切换工作模式")} {...modeTriggerProps}>
+        <SourceNavigationButton ref={modeTrigger} className="mc-sidebar-mode-toggle" aria-label={formatMessage({ id: "sidebarElectron.productMode.trigger", defaultMessage: "Switch mode, current mode: {mode}" }, { mode: appMode === "code" ? "Code" : "MiniCode" })} {...modeTriggerProps}>
           <span>{appMode === "code" ? "Code" : "MiniCode"}</span><AppearanceDisclosureDown size={14} />
         </SourceNavigationButton>
       )}</span>
@@ -299,26 +375,34 @@ export const SidebarLeft = ({
         <div className="mc-sidebar-primary-actions">
           <SidebarAction excludeFromNavigation active={newChatActive} icon={<SidebarNewChatIcon />} label={tr("新聊天")} onClick={startSession} />
         </div>
-        {reviewAvailable && <SidebarAction
-          icon={<GitPullRequest size={16} />}
-          label={formatMessage({ id: "sidebarElectron.codeReviewRouteNavLink" })}
-          active={reviewOpen}
-          fadeLabel
-          onClick={openCodeReviewPanel}
-        />}
-        {appMode === "code" && <SidebarAction
-          icon={<SidebarScheduledIcon />}
-          label={scheduledLabel}
-          fadeLabel
-          active={automationsOpen}
-          unread={hasUnreadAutomations}
-          badge={hasUnreadAutomations ? <span className="mc-sidebar-unread-dot" aria-hidden="true" /> : undefined}
-          onClick={openAutomationsPanel}
-          onContextMenu={event => {
-            event.preventDefault();
-            showAutomationsMenu(event.currentTarget, event.clientX, event.clientY);
-          }}
-        />}
+        {appMode === "code" ? (
+          <>
+            {destinationNodes.codeReview}
+            {destinationNodes.automations}
+            {destinationNodes.plugins}
+            {destinationNodes.projects}
+          </>
+        ) : (
+          <>
+            {orderedPinnedDestinations(customization).map((id) => <Fragment key={id}>{destinationNodes[id]}</Fragment>)}
+            {isOpen && (
+              <SidebarMoreMenu
+                label={formatMessage({ id: "sidebarCustomization.moreDestinations" })}
+                contextMenuOpen={automationsMenu !== null}
+                items={moreItems}
+                customizeLabel={formatMessage({ id: "sidebarCustomization.contextMenu.customize" })}
+                onCustomize={() => {
+                  customizeReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                  const rect = sidebarRef.current?.getBoundingClientRect();
+                  setCustomizePosition(rect
+                    ? { left: rect.left + 8, top: rect.top + 52, width: Math.max(200, rect.width - 16) }
+                    : { left: 16, top: 80, width: 240 });
+                  setSidebarCustomizing(true);
+                }}
+              />
+            )}
+          </>
+        )}
         {isOpen && automationsMenu && (
           <DesktopContextMenu
             anchor={automationsMenu.anchor}
@@ -335,20 +419,6 @@ export const SidebarLeft = ({
             ]}
           />
         )}
-        <SidebarAction fadeLabel icon={<SidebarPluginsIcon />} label={formatMessage({ id: "sidebarElectron.skillsAppsRouteNavLink" })} active={skillsMarketplaceOpen} onClick={() => navigate(() => { closeCodeReview(); visitNavigationRoot("plugins"); })} />
-        <div className="mc-sidebar-project-destination">
-          {(appMode === "code" || projectNavigationVisible) && <SidebarAction icon={<SidebarProjectsIcon />} label={formatMessage({ id: "sidebarElectron.projectsNavLink" })} active={projectsOpen} onClick={() => navigate(() => { closeCodeReview(); visitNavigationRoot("projects"); })} />}
-          <span ref={setProjectActionsHost} className="mc-sidebar-project-actions" />
-        </div>
-        {appMode === "cowork" && isOpen && !skillsMarketplaceOpen && <SidebarMoreMenu
-          label={formatMessage({ id: "sidebarCustomization.moreDestinations" })}
-          contextMenuOpen={automationsMenu !== null}
-          scheduledLabel={scheduledLabel}
-          active={automationsOpen}
-          unread={hasUnreadAutomations}
-          onScheduled={openAutomationsPanel}
-          onScheduledContextMenu={showAutomationsMenu}
-        />}
         {pinnedMcpApps.map((pinned) => {
           const isCurrent = activeStandaloneRoute?.kind === "mcp-app"
             && activeStandaloneRoute.server === pinned.server
@@ -461,6 +531,18 @@ export const SidebarLeft = ({
             setConfirmDialog(null);
             action();
           }}
+        />
+      )}
+      {sidebarCustomizing && customizePosition && (
+        <SidebarCustomizationPanel
+          items={customization.order.map((id) => ({ id, label: destinationLabels[id], icon: destinationIcons[id] }))}
+          pinned={customization.pinned}
+          position={customizePosition}
+          returnFocusTo={customizeReturnFocus.current}
+          onToggle={setSidebarDestinationPinned}
+          onReorder={reorderSidebarDestinations}
+          onReset={resetSidebarCustomization}
+          onClose={closeSidebarCustomization}
         />
       )}
     </aside>

@@ -527,3 +527,12 @@ describe("agent view model", () => {
     expect(parent.children.map((item) => item.id)).toEqual(["child-via-task"]);
   });
 });
+
+it("derives Codex 26.1218.102019 live subagent statuses from the running tool", () => {
+  const base = { id: "live", role: "explore", status: "running" as const, startedAt: 100 };
+  expect(projectAgentViews([base])[0].liveStatus).toBe("working");
+  expect(projectAgentViews([{ ...base, currentTool: "shell" }])[0].liveStatus).toBe("usingTool");
+  expect(projectAgentViews([{ ...base, currentTool: "web__run" }])[0].liveStatus).toBe("webSearch");
+  expect(projectAgentViews([{ ...base, status: "done" as const }])[0].liveStatus).toBeUndefined();
+  expect(projectAgentViews([{ ...base, isIdle: true }])[0].liveStatus).toBeUndefined();
+});

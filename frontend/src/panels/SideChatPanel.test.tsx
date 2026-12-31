@@ -1079,7 +1079,7 @@ describe("SideChatPanel server lifecycle", () => {
     expect(banner).toBeTruthy();
     expect(banner?.textContent).toContain("父会话已切换分支");
 
-    fireEvent.click(screen.getByRole("button", { name: "新建侧边聊天" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始新的侧边聊天" }));
     await waitFor(() => {
       const nextId = useAppStore.getState().activeSideChatId;
       expect(nextId).toBeTruthy();

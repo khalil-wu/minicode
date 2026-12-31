@@ -49,16 +49,16 @@ function mount(locale: "zh-CN" | "en-US" = "en-US") {
 }
 
 it.each([
-  ["en-US", ["Settings", "Help"], ["What's new", "Keyboard shortcuts", "User guide"]],
-  ["zh-CN", ["设置", "帮助"], ["新功能", "键盘快捷键", "用户指南"]],
+  ["en-US", ["Personalization", "Settings", "Help"], ["What's new", "Keyboard shortcuts", "User guide"]],
+  ["zh-CN", ["个性化", "设置", "帮助"], ["新功能", "键盘快捷键", "用户指南"]],
 ] as const)("uses the PehK footer fallback and original descriptors in %s", (locale, rootLabels, helpLabels) => {
   mount(locale);
   const root = screen.getByRole("menu");
   expect(within(root).getAllByRole("menuitem").map(item => item.querySelector(".flex-fill.truncate")?.textContent)).toEqual(rootLabels);
-  const help = within(root).getByRole("menuitem", { name: rootLabels[1] });
+  const help = within(root).getByRole("menuitem", { name: rootLabels[2] });
   expect(help.getAttribute("aria-haspopup")).toBe("menu");
   help.focus(); fireEvent.keyDown(help, { key: "ArrowRight" });
-  const flyout = screen.getByRole("menu", { name: rootLabels[1] });
+  const flyout = screen.getByRole("menu", { name: rootLabels[2] });
   expect(within(flyout).getAllByRole("menuitem").map(item => item.querySelector(".flex-fill.truncate")?.textContent)).toEqual(helpLabels);
   expect(document.activeElement).toBe(within(flyout).getAllByRole("menuitem")[0]);
   expect(screen.queryByTestId("whats-new-timeline")).toBeNull();

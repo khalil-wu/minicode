@@ -534,7 +534,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
               <div
                 className="chat-archived-readonly-banner"
                 role="region"
-                aria-label={tr("已归档的聊天")}
+                aria-label={formatMessage({ id: "localConversation.archived.title", defaultMessage: "This chat is archived" })}
                 data-testid="archived-conversation-readonly-banner"
               >
                 <div className="chat-archived-readonly-copy">
@@ -544,9 +544,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
                       {archivedPreview.title || formatMessage({ id: "settings.dataControls.archivedChats.untitled", defaultMessage: "Untitled chat" })}
                     </strong>
                     <span className="chat-archived-readonly-desc">
-                      {isEn
-                        ? "This chat is archived. Unarchive it to continue."
-                        : "此会话已归档。取消归档后可继续对话。"}
+                      {formatMessage({ id: "localConversation.archived.previewDescription", defaultMessage: "This chat is archived. To continue, unarchive it first" })}
                     </span>
                   </div>
                 </div>
@@ -557,7 +555,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
                     disabled={unarchivingPreview || deletingPreview}
                     onClick={closeArchivedConversationPreview}
                   >
-                    {isEn ? "Close" : "返回"}
+                    {formatMessage({ id: "localConversation.archived.previewDone", defaultMessage: "Done" })}
                   </button>
                   <button
                     type="button"
@@ -574,7 +572,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
                     disabled={unarchivingPreview || deletingPreview}
                     onClick={() => void handleUnarchivePreview()}
                   >
-                    <span>{unarchivingPreview ? tr("正在取消聊天归档…") : formatMessage({ id: "settings.dataControls.archivedChats.unarchive", defaultMessage: isEn ? "Unarchive" : "取消归档" })}</span>
+                    <span>{unarchivingPreview ? formatMessage({ id: "localConversation.archived.restoringDescription", defaultMessage: "Restoring chat…" }) : formatMessage({ id: "localConversation.archived.unarchive", defaultMessage: "Unarchive and open" })}</span>
                   </button>
                 </div>
               </div>

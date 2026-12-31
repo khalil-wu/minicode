@@ -177,7 +177,7 @@ describe("durable child avatar identity across native render sites", () => {
     expectAvatar(screen.getByTestId("panel").querySelector(".subagents-detail-header")!);
     expectAvatar(within(screen.getByTestId("summary")).getByRole("button", { name: "打开子智能体：Continued review" }));
     expect(useAppStore.getState().subagents.find(agent => agent.id === childId)).toMatchObject({ id: childId, agentPath: childPath, mailboxEpoch: 2 });
-    fireEvent.click(within(screen.getByTestId("panel")).getByRole("button", { name: "返回子智能体列表" }));
+    fireEvent.click(within(screen.getByTestId("panel")).getByRole("button", { name: "返回子代理列表" }));
     expectAvatar(within(screen.getByTestId("panel")).getByRole("button", { name: "打开子智能体任务：Continued review" }));
   });
 
@@ -240,7 +240,7 @@ describe("confirmed coordination receipts without a live overview snapshot", () 
       expectAvatar(screen.getByTestId("receipt"));
       expectAvatar(document.querySelector(".subagents-detail-header")!);
       expect(useAppStore.getState().subagents[0]).toMatchObject({ id: childId, status: "done", displayName: "Verified review" });
-      fireEvent.click(screen.getByRole("button", { name: "返回子智能体列表" }));
+      fireEvent.click(screen.getByRole("button", { name: "返回子代理列表" }));
       expect(useAppStore.getState().focusedSubagentRequest).toBeNull();
       expect(useAppStore.getState().draft).toBe("Main unsaved draft");
       expect(useAppStore.getState().attachments).toBe(attachments);
