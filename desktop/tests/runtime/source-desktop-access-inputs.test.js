@@ -7,7 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { EventEmitter } = require("node:events");
 
-function fixture() {
+function fixture(readGuidedDiagnosticsStatus) {
   const handlers = new Map(), listeners = new Set(), calls = [], deliveries = [];
   const makeWindow = id => {
     const sender = Object.assign(new EventEmitter(), { id, mainFrame: {}, isDestroyed: () => sender.destroyed === true, send: (channel, value) => deliveries.push({ id, channel, value }) });
@@ -19,14 +19,14 @@ function fixture() {
   for (const method of ["readLocalChatGptAuth", "readAccountInfo", "readAccounts", "readWorkspaceSettings", "publishChatGptRequestProfile", "invalidate", "invalidateWorkspaceSettings", "invalidateQueryCache"]) inputs[method] = async (...args) => { calls.push({ method, args }); return method.startsWith("read") ? { status: "ready", data: null } : method === "publishChatGptRequestProfile" ? true : undefined; };
   const box = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(desktopRoot, "ipc-handlers.js"), "utf8"), { module: box, process, console, require: name => name === "electron" ? { ipcMain: { on() {}, handle: (channel, handler) => handlers.set(channel, handler) } } : requireDesktop(name) });
-  box.exports.init({ getWindowForSender: sender => [main, other].find(win => win.webContents === sender) ?? null,
+  box.exports.init({ readGuidedDiagnosticsStatus, getWindowForSender: sender => [main, other].find(win => win.webContents === sender) ?? null,
     getRemoteDesktop: () => ({ invokes: () => false }),
     getWindowRecord: win => ({ windowInstanceId: "source-window", remoteHostId: win === other ? "remote" : "" }), getAccessInputs: () => inputs });
   box.exports.registerIpcHandlers();
   let runtime;
   const ipcRenderer = Object.assign(new EventEmitter(), { send() {}, sendSync: () => null, invoke: async (channel, ...args) => handlers.get(channel)(event(main), ...args) });
   vm.runInNewContext(fs.readFileSync(path.join(desktopRoot, "preload.js"), "utf8"), { process: { env: {}, argv: [], platform: process.platform, contextIsolated: true }, console, URL, window: { addEventListener() {}, dispatchEvent() {}, postMessage() {} }, require: name => { assert.equal(name, "electron"); return { contextBridge: { exposeInMainWorld: (_name, value) => { runtime = value; } }, ipcRenderer }; } });
-  return { main, other, event, handlers, inputs, listeners, calls, deliveries, api: runtime.desktop.accessInputs, ipcRenderer, dispose: () => box.exports.disposeAccessInputsSubscriptions() };
+  return { main, other, event, handlers, inputs, listeners, calls, deliveries, desktop: runtime.desktop, api: runtime.desktop.accessInputs, ipcRenderer, dispose: () => box.exports.disposeAccessInputsSubscriptions() };
 }
 
 test("actual preload and guarded main IPC carry only the source account-input projection and exact request arguments", async () => {
@@ -84,4 +84,44 @@ test("multiple preload listeners share one native subscription and each webConte
     const final = f.api.onEvent(() => {}); await Promise.resolve(); assert.equal(f.listeners.size, 1);
     f.dispose(); assert.equal(f.listeners.size, 0); final();
   } finally { f.dispose(); }
+});
+
+test("guided diagnostics uses only the managed public summary from a trusted main frame", async () => {
+  const { createDesktopAccessInputs } = requireDesktop("./source-desktop-access-inputs");
+  const url = "https://status.openai.com/api/v2/summary.json";
+  const summary = { incidents: [] };
+  let blocked = false, fail = false, checks = 0, requests = 0;
+  const owner = createDesktopAccessInputs({
+    executablePath: "unused", env: {}, spawnProcess() { throw new Error("must not sign in"); },
+    applicationNetwork: {
+      assertAllowed(target) {
+        assert.equal(target, url);
+        checks++;
+        if (blocked) throw new Error("blocked");
+      },
+      async fetch(target, options) {
+        assert.equal(target, url);
+        assert.equal(checks, ++requests);
+        assert.ok(options.signal instanceof AbortSignal);
+        assert.deepEqual(options, {
+          method: "GET", credentials: "omit", redirect: "error", cache: "no-store", signal: options.signal,
+        });
+        return Response.json(summary, { status: fail ? 503 : 200 });
+      },
+    },
+  });
+  const f = fixture(owner.readGuidedDiagnosticsStatus);
+  try {
+    const handler = f.handlers.get("minicode:diagnostics:status");
+    assert.throws(() => handler({ ...f.event(f.main), senderFrame: {} }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+    assert.deepEqual(await f.desktop.readGuidedDiagnosticsStatus("https://example.invalid/"), summary);
+    fail = true;
+    await assert.rejects(f.desktop.readGuidedDiagnosticsStatus(), /unavailable/);
+    blocked = true;
+    await assert.rejects(f.desktop.readGuidedDiagnosticsStatus(), /blocked/);
+    assert.equal(requests, 2);
+  } finally {
+    f.dispose();
+    await owner.dispose();
+  }
 });

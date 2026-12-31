@@ -2074,6 +2074,7 @@ export interface MiniCodeDesktop {
   openPath(target: string): Promise<boolean>;
   revealPath(target: string): Promise<boolean>;
   accessInputs?: DesktopAccessInputs;
+  readGuidedDiagnosticsStatus?(): Promise<unknown>;
   threadReadState?: DesktopThreadReadState;
   settings: {
     listHosts(): Promise<SettingsHost[]>;

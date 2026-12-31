@@ -1,5 +1,6 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { ChevronDown, ChevronUp, CircleAlert, Copy } from "../../lib/icons";
+import { desktop } from "../../desktop/runtime";
 import { copyText } from "../../lib/clipboard";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores";
@@ -31,9 +32,8 @@ export interface GuidedDiagnosticsProps {
 /**
  * Codex guided diagnostics entry + result panel (`WGkK.GuidedDiagnosticsContent`).
  *
- * A local deterministic classifier runs over the visible error and app-provided
- * details; no network call is made. OpenAI public status is reported as
- * unavailable, exactly as Codex does when its status check cannot run.
+ * Only expanding the panel requests the public status summary. The error,
+ * account context and time stay local.
  */
 export function GuidedDiagnostics({
   errorMessage,
@@ -55,8 +55,8 @@ export function GuidedDiagnostics({
   const trimmedMessage = errorMessage.trim();
   const enabled = capabilityFeatureEnabled(runtimeCapabilities, "guided_diagnostics", true);
 
-  const diagnosis: GuidedDiagnosis | null = useMemo(() => {
-    if (!expanded || !trimmedMessage) return null;
+  const request = useMemo(() => {
+    if (!enabled || !expanded || !trimmedMessage) return null;
     const state = useAppStore.getState();
     const permission = state.runtimeCapabilities?.permission;
     const failureContext = guidedFailureContextFromTurnError({
@@ -65,20 +65,34 @@ export function GuidedDiagnostics({
       sandboxMode: permission?.sandbox_mode,
       approvalMode: permission?.approval_policy,
     });
-    return buildGuidedDiagnosis({
+    const occurredAt = occurredAtMs == null ? null : new Date(occurredAtMs);
+    return {
+      readStatus: desktop()?.readGuidedDiagnosticsStatus,
       errorMessage: trimmedMessage,
       additionalDetails,
       failureContext,
       context: {
         conversationId: conversationId ?? null,
         messageId: messageId ?? null,
-        occurredAt: typeof occurredAtMs === "number" && Number.isFinite(occurredAtMs) ? new Date(occurredAtMs) : null,
+        occurredAt: occurredAt && Number.isFinite(occurredAt.getTime()) ? occurredAt : null,
         requestId: null,
-        surface: "codex",
+        surface: "codex" as const,
         turnId: turnId ?? null,
       },
+    };
+  }, [enabled, expanded, trimmedMessage, additionalDetails, turnError, conversationId, turnId, messageId, occurredAtMs]);
+
+  const [result, setResult] = useState<{ request: typeof request; diagnosis: GuidedDiagnosis } | null>(null);
+  useEffect(() => {
+    if (!request) return;
+    let current = true;
+    void buildGuidedDiagnosis(request).then((diagnosis) => {
+      if (current) setResult({ request, diagnosis });
     });
-  }, [expanded, trimmedMessage, additionalDetails, turnError, conversationId, turnId, messageId, occurredAtMs]);
+    return () => { current = false; };
+  }, [request]);
+  const diagnosis = result?.request === request ? result.diagnosis : null;
+  const status = diagnosis && guidedStatusMessage(diagnosis.statusSignal, "result");
 
   if (!trimmedMessage || !enabled) return null;
 
@@ -105,7 +119,10 @@ export function GuidedDiagnostics({
           ? formatMessage({ id: "localConversation.guidedDiagnostics.inline.hideDiagnostics" })
           : formatMessage({ id: "localConversation.guidedDiagnostics.inline.viewDiagnostics" })}
       </button>
-      {diagnosis && (
+      {request && !diagnosis && (
+        <div id={panelId} role="status">{formatMessage({ id: "localConversation.guidedDiagnostics.inline.running" })}</div>
+      )}
+      {diagnosis && status && (
         <section id={panelId} className="guided-diagnostics-result" data-testid="guided-diagnostics-panel">
           <div className="guided-diagnostics-summary">
             <div className="guided-diagnostics-category">
@@ -124,7 +141,7 @@ export function GuidedDiagnostics({
             </div>
             <div className="guided-diagnostics-fact">
               <dt>{formatMessage({ id: "localConversation.guidedDiagnostics.result.status" })}</dt>
-              <dd>{formatMessage(guidedStatusMessage(diagnosis.statusSignal, "result"))}</dd>
+              <dd>{formatMessage(status, status.values)}</dd>
             </div>
           </dl>
 

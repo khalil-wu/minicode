@@ -6,6 +6,7 @@ import {
   guidedEvidenceSignal,
   guidedFailureContextFromTurnError,
   guidedSupportItems,
+  matchGuidedStatus,
   sanitizeGuidedDiagnosticEvidence,
   sanitizeGuidedFailureContext,
 } from "./guided-diagnostics";
@@ -138,8 +139,8 @@ describe("guided failure context", () => {
 });
 
 describe("buildGuidedDiagnosis + handoff", () => {
-  it("produces the Codex diagnosis shape with an unavailable status signal", () => {
-    const diagnosis = buildGuidedDiagnosis({
+  it("produces the Codex diagnosis shape with an unavailable status signal", async () => {
+    const diagnosis = await buildGuidedDiagnosis({
       errorMessage: "HTTP 401 Unauthorized",
       additionalDetails: "Provider request details",
       failureContext: guidedFailureContextFromTurnError({
@@ -182,8 +183,8 @@ describe("buildGuidedDiagnosis + handoff", () => {
     });
   });
 
-  it("builds the Copy diagnostic details handoff in Codex order", () => {
-    const diagnosis = buildGuidedDiagnosis({
+  it("builds the Copy diagnostic details handoff in Codex order", async () => {
+    const diagnosis = await buildGuidedDiagnosis({
       errorMessage: "HTTP 401 Unauthorized",
       failureContext: { source: "codex_turn", stage: "turn_execution" },
       context: {
@@ -215,5 +216,50 @@ describe("buildGuidedDiagnosis + handoff", () => {
       'localConversation.guidedDiagnostics.handoff.recommendedStep {"category":"auth"}',
       "localConversation.guidedDiagnostics.handoff.unavailableEvidence",
     ]);
+  });
+});
+
+describe("guided diagnostics public status", () => {
+  const time = new Date("2026-12-31T10:00:00Z");
+  const incident = { name: "Codex delays", status: "monitoring", created_at: "2026-12-31T10:15:00+00:00" };
+  const context = { conversationId: null, messageId: null, occurredAt: time, requestId: null, surface: "codex" as const, turnId: null };
+
+  it("uses components and impact, preserving order, excluding resolved or late events", () => {
+    const body = { incidents: [
+      incident,
+      { ...incident, name: "Recovered", impact: "API", status: "resolved" },
+      { ...incident, name: "Routing", components: [{ name: "GATEWAY" }] },
+      { ...incident, name: "Slow", impact: "Platform" },
+      { ...incident, name: "Codex later", created_at: "2026-12-31T10:15:00.001Z" },
+    ] };
+    expect(matchGuidedStatus(body, "network", time)).toEqual({ type: "active_incident", incidentNames: ["Codex delays", "Routing", "Slow"] });
+    expect(matchGuidedStatus(body, "auth", time)).toEqual({ type: "active_incident", incidentNames: ["Codex delays"] });
+    expect(matchGuidedStatus({ incidents: [{ ...incident, name: "API errors" }] }, "auth", time)).toEqual({ type: "no_matching_incident" });
+  });
+
+  it("distinguishes missing or invalid incident data from an empty list", () => {
+    for (const body of [{}, { incidents: [{ ...incident, status: "other" }] }, { incidents: [{ ...incident, created_at: "yesterday" }] }]) {
+      expect(matchGuidedStatus(body, "unknown", time)).toEqual({ type: "unavailable" });
+    }
+    expect(matchGuidedStatus({ incidents: [] }, "unknown", time)).toEqual({ type: "no_matching_incident" });
+  });
+
+  it("skips absent or invalid times, tolerates timeouts and only promotes unknown errors", async () => {
+    let calls = 0;
+    const readStatus = async () => { calls++; return { incidents: [incident] }; };
+    for (const occurredAt of [null, new Date(NaN)]) {
+      const result = await buildGuidedDiagnosis({ errorMessage: "oops", readStatus, context: { ...context, occurredAt } });
+      expect(result.statusSignal).toEqual({ type: "skipped", reason: "missing_failure_time" });
+    }
+    expect(calls).toBe(0);
+    expect(await buildGuidedDiagnosis({ errorMessage: "oops", readStatus, context })).toMatchObject({
+      category: "platform_incident", confidence: "medium", matchedSignal: null,
+    });
+    expect(await buildGuidedDiagnosis({ errorMessage: "HTTP 401 Unauthorized", readStatus, context })).toMatchObject({
+      category: "auth", statusSignal: { type: "active_incident" },
+    });
+    expect(calls).toBe(2);
+    const failed = await buildGuidedDiagnosis({ errorMessage: "oops", context, readStatus: async () => { throw new Error("timeout"); } });
+    expect(failed.statusSignal.type).toBe("unavailable");
   });
 });

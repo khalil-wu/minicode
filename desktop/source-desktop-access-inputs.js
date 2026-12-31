@@ -29,6 +29,17 @@ function createDesktopAccessInputs({ applicationNetwork, env = process.env, cwd,
   let disposed = false;
   return {
     inputs, registry, connection, transport, context,
+    // Public, fixed endpoint from Codex WGkK. Never attach an account or error context.
+    async readGuidedDiagnosticsStatus() {
+      const url = "https://status.openai.com/api/v2/summary.json";
+      applicationNetwork.assertAllowed(url);
+      const response = await applicationNetwork.fetch(url, {
+        method: "GET", credentials: "omit", redirect: "error", cache: "no-store",
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!response.ok) throw new Error("OpenAI status unavailable");
+      return response.json();
+    },
     setSystemSuspended(suspended) { registry.setSystemSuspended(suspended); },
     async dispose() {
       if (disposed) return;

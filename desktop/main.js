@@ -2640,6 +2640,7 @@ ipcHandlers.init({
   vscodeWorkbenchHost,
   getWindowMenuState: win => applicationMenuStates.get(win),
   getAccessInputs: () => desktopAccessInputs?.inputs ?? null,
+  readGuidedDiagnosticsStatus: () => desktopAccessInputs?.readGuidedDiagnosticsStatus(),
   getThreadReadState: () => desktopThreadReadState,
   appshots,
   miniQuickChat,

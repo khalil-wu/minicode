@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCell } from "./ErrorCell";
@@ -13,6 +13,7 @@ vi.mock("../../lib/clipboard", () => ({ copyText: links.copy }));
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
@@ -154,6 +155,29 @@ describe("ErrorCell", () => {
     expect(screen.getByText("Something failed")).toBeTruthy();
   });
 
+  it("checks only on expansion, ignores stale results and copies the same incident shown in the panel", async () => {
+    let finish!: (body: unknown) => void;
+    const readStatus = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValue({ incidents: [{ name: "Codex latency", status: "identified", created_at: "2026-12-31T10:00:00Z" }] });
+    vi.stubGlobal("__MINICODE_RUNTIME__", { desktop: { readGuidedDiagnosticsStatus: readStatus } });
+    render(<ErrorCell cell={base({ source: "agent", message: "Something odd", createdAt: Date.UTC(2026, 11, 31, 10) })} />);
+    expect(readStatus).not.toHaveBeenCalled();
+    const open = () => fireEvent.click(screen.getByRole("button", { name: "查看诊断信息" }));
+    open();
+    expect(screen.getByText("正在检查诊断信息…")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "隐藏诊断信息" }));
+    open();
+    const panel = await screen.findByTestId("guided-diagnostics-panel");
+    expect(readStatus.mock.calls).toEqual([[], []]);
+    finish({ incidents: [] });
+    await Promise.resolve();
+    expect(panel.textContent).toContain("平台故障");
+    expect(panel.textContent).toContain("OpenAI 状态可能存在相关事件：Codex latency");
+    fireEvent.click(screen.getByRole("button", { name: /复制诊断详情/ }));
+    await waitFor(() => expect(links.copy).toHaveBeenCalledTimes(1));
+    expect((links.copy.mock.calls[0] as unknown as [string])[0]).toContain("OpenAI 状态：可能相关的事件：Codex latency");
+  });
+
   it("renders Codex guided diagnostics with local classification, technical details and handoff copy", async () => {
     render(
       <ErrorCell
@@ -170,7 +194,7 @@ describe("ErrorCell", () => {
     fireEvent.click(toggle);
     const hide = screen.getByRole("button", { name: "隐藏诊断信息" });
     expect(hide.getAttribute("aria-expanded")).toBe("true");
-    const panel = screen.getByTestId("guided-diagnostics-panel");
+    const panel = await screen.findByTestId("guided-diagnostics-panel");
     expect(panel.textContent).toContain("身份验证");
     expect(panel.textContent).toContain("你可能需要重新登录或切换工作空间");
     expect(panel.textContent).toContain("退出登录后重新登录");
@@ -279,8 +303,9 @@ describe("ErrorCell", () => {
       // until requested and its sanitized evidence never leaks secrets or paths.
       fireEvent.click(screen.getByRole("button", { name: /查看诊断信息/ }));
       expect(screen.getByRole("button", { name: /隐藏诊断信息/ })).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "技术详情" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       const guidedPanel = screen.getByTestId("guided-diagnostics-panel");
+      fireEvent.click(screen.getByRole("button", { name: "技术详情" }));
       expect(guidedPanel.textContent).toContain("原因未知");
       expect(guidedPanel.textContent).not.toContain("sk-secret");
       expect(guidedPanel.textContent).not.toContain("/Users/alice");

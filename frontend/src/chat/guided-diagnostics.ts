@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { StructuredTurnError } from "./turn-error-registry";
 import { stringifyErrorField } from "./error-diagnostics";
 
@@ -7,9 +8,7 @@ import { stringifyErrorField } from "./error-diagnostics";
  * so the category, evidence signal, sanitized evidence, failure context and
  * diagnostic handoff stay byte-for-byte compatible with Codex's copy.
  *
- * OpenAI public status is not reachable from the local harness, so the status
- * signal is always `unavailable` (Codex's own failure mode when the status
- * check cannot be performed).
+ * The desktop supplies only the public status response. All matching stays local.
  */
 
 export type GuidedDiagnosticCategory =
@@ -364,20 +363,65 @@ export function guidedFailureContextFromTurnError(options: {
 
 // ── Diagnosis + support items ───────────────────────────────────────────────
 
-export function buildGuidedDiagnosis(input: {
+// Codex 26.1218.102019, webview 509236 (OJNr.C). Invalid summaries are
+// unavailable, distinct from a valid summary with no matching active incident.
+const statusSummary = z.object({
+  incidents: z.array(z.object({
+    name: z.string().catch("OpenAI incident"),
+    status: z.enum(["investigating", "identified", "monitoring", "resolved"]),
+    created_at: z.iso.datetime({ offset: true }),
+    impact: z.string().catch(""),
+    components: z.array(z.object({ name: z.string().catch("") })).catch([]),
+  })),
+});
+
+const statusKeywords: Record<GuidedDiagnosticCategory, string[]> = {
+  auth: ["auth", "login", "sign in", "signin", "session", "codex"],
+  network: ["api", "platform", "gateway", "network", "codex"],
+  quota_rate_limit: ["codex", "api", "rate limit", "quota", "usage"],
+  permissions: ["codex", "chatgpt"],
+  workspace_setup: ["codex", "chatgpt"],
+  sandbox_approval: ["codex", "chatgpt"],
+  platform_incident: ["codex", "api", "chatgpt", "platform"],
+  unknown: ["codex", "api", "chatgpt", "platform"],
+};
+
+export function matchGuidedStatus(body: unknown, category: GuidedDiagnosticCategory, occurredAt: Date): GuidedDiagnosticStatusSignal {
+  const result = statusSummary.safeParse(body);
+  const time = occurredAt.getTime();
+  if (!result.success || !Number.isFinite(time)) return { type: "unavailable" };
+  const incidentNames = result.data.incidents.filter((incident) => {
+    if (incident.status === "resolved" || Date.parse(incident.created_at) - 900_000 > time) return false;
+    const text = [incident.name, incident.impact, ...incident.components.map((item) => item.name)].join(" ").toLowerCase();
+    return statusKeywords[category].some((word) => text.includes(word));
+  }).map((incident) => incident.name).filter((name) => name.trim().length > 0);
+  return incidentNames.length ? { type: "active_incident", incidentNames } : { type: "no_matching_incident" };
+}
+
+export async function buildGuidedDiagnosis(input: {
+  readStatus?: () => Promise<unknown>;
   errorMessage: string;
   additionalDetails?: string;
   failureContext?: Partial<GuidedFailureContext>;
   context: GuidedDiagnosticContext;
-}): GuidedDiagnosis {
+}): Promise<GuidedDiagnosis> {
   const classification = classifyGuidedDiagnostic(input.errorMessage, input.additionalDetails ?? "", input.context.surface);
   const additionalDetails = input.additionalDetails ?? "";
-  const statusSignal: GuidedDiagnosticStatusSignal = { type: "unavailable" };
-  // Codex promotes an unknown category when the OpenAI status check reports a
-  // matching active incident. The local harness cannot check status, so the
-  // `unavailable` signal leaves the classification untouched.
+  const { occurredAt } = input.context;
+  let statusSignal: GuidedDiagnosticStatusSignal;
+  if (!occurredAt || !Number.isFinite(occurredAt.getTime())) {
+    statusSignal = { type: "skipped", reason: "missing_failure_time" };
+  } else {
+    try {
+      statusSignal = matchGuidedStatus(await input.readStatus?.(), classification.category, occurredAt);
+    } catch {
+      statusSignal = { type: "unavailable" };
+    }
+  }
   return {
-    ...classification,
+    ...(classification.category === "unknown" && statusSignal.type === "active_incident"
+      ? { category: "platform_incident" as const, confidence: "medium" as const, matchedSignal: null }
+      : classification),
     failureContext: sanitizeGuidedFailureContext(input.failureContext),
     additionalDetailsChecked: additionalDetails.trim().length > 0,
     sanitizedEvidence: sanitizeGuidedDiagnosticEvidence(input.errorMessage),

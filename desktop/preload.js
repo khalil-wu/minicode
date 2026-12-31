@@ -473,6 +473,7 @@ const runtimeConfig = {
     sidebar: {
       getInitialBootstrap: () => ipcRenderer.sendSync("minicode:sidebar:bootstrap"),
     },
+    readGuidedDiagnosticsStatus: () => ipcRenderer.invoke("minicode:diagnostics:status"),
     threadReadState: {
       read: expectedGeneration => ipcRenderer.invoke("minicode:threadReadState:read", expectedGeneration),
       set: (threadId, hasUnreadTurn) => ipcRenderer.invoke("minicode:threadReadState:set", threadId, hasUnreadTurn),

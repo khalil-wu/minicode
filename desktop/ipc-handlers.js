@@ -555,6 +555,7 @@ function registerIpcHandlers() {
   const resolveFallbackValue = (fallbackValue) =>
     typeof fallbackValue === "function" ? fallbackValue() : fallbackValue;
 
+  ipcMain.handle("minicode:diagnostics:status", withMainSender("minicode:diagnostics:status", () => ctx.readGuidedDiagnosticsStatus?.()));
   disposeAccessInputsSubscriptions = registerAccessInputsIpc({ ipcMain, withMainSender, getAccessInputs: () => ctx.getAccessInputs?.(),
     isLocalSender: event => {
       const record = getWindowRecord(getWin(event));
