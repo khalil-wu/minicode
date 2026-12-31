@@ -500,13 +500,21 @@ async def _handle_skill(
 async def _handle_plan(
     ws: "WebSocketSession", arg: str, attachments: Any
 ) -> tuple[bool, str]:
-    success = await _apply_permission_mode(
+    # Codex /plan selects the composer's conversational plan mode (agent_mode),
+    # not the legacy readonly permission profile. The plan prompt/remainder is
+    # still handed to the model through the ordinary turn pipeline.
+    conversation_id = _active_conversation_id(ws) or ""
+    handled = await _dispatch_command(
         ws,
-        command="plan",
-        mode="plan",
-        source="slash:/plan",
+        "conversation.agent_mode.set",
+        {
+            "agent_mode": "plan",
+            "source": "slash:/plan",
+            "conversation_id": conversation_id,
+        },
     )
-    if not success:
+    if not handled:
+        await _emit_command_unavailable(ws, "plan")
         return True, ""
     remainder = str(arg or "").strip()
     if remainder or attachments:

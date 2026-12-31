@@ -372,7 +372,7 @@ describe("composer drag lifecycle", () => {
       sendChatMessage: vi.fn(async () => true),
     };
     await expect(executeRuntimeSlashCommand("/chat", slashDeps)).resolves.toEqual({ sent: true, reset: "input" });
-    expect(useAppStore.getState().appMode).toBe("cowork");
+    expect(useAppStore.getState().appMode).toBe("chat");
     await expect(executeRuntimeSlashCommand("/ide", slashDeps)).resolves.toEqual({ sent: true, reset: "input" });
     expect(useAppStore.getState().appMode).toBe("code");
   });

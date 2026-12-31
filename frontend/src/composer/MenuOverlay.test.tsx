@@ -286,12 +286,78 @@ describe("MenuOverlay mentions", () => {
     expect(select).not.toHaveBeenCalled();
   });
 
-  it.each(["Enter", "Tab"])("consumes bare %s for an active empty menu without inserting a newline or choosing an item", (key) => {
+  it.each(["Enter", "Tab"])("leaves bare %s to the editor for an active empty menu without choosing an item", (key) => {
     const select = vi.fn(), editorKeyDown = vi.fn();
     render(<div className="composer-container"><textarea aria-label="Draft" onKeyDown={editorKeyDown} /><MenuOverlay open kind="skill" filter="$missing" onSelect={select} /></div>);
-    expect(fireEvent.keyDown(screen.getByRole("textbox", { name: "Draft" }), { key })).toBe(false);
-    expect(editorKeyDown).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(screen.getByRole("textbox", { name: "Draft" }), { key })).toBe(true);
+    expect(editorKeyDown).toHaveBeenCalledTimes(1);
     expect(select).not.toHaveBeenCalled();
+  });
+
+  it("closes an empty menu with Escape while showing Codex's No commands copy", () => {
+    const select = vi.fn(), editorKeyDown = vi.fn();
+    useAppStore.setState({ slashCommands: [{ name: "help", command: "help", label: "/help", type: "local", source: "builtin", description: "Help" }] });
+    render(<div className="composer-container"><textarea aria-label="Draft" onKeyDown={editorKeyDown} /><MenuOverlay open kind="slash" filter="/zzzzz" onSelect={select} /></div>);
+    expect(screen.getByRole("status").textContent).toBe("无命令");
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    screen.getByRole("textbox", { name: "Draft" }).dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(true);
+    expect(select).toHaveBeenCalledWith("");
+    expect(editorKeyDown).not.toHaveBeenCalled();
+  });
+
+  it("does not fuzzy-select /fork or another command for a mistyped slash token", () => {
+    const select = vi.fn(), editorKeyDown = vi.fn();
+    useAppStore.setState({
+      slashCommands: [
+        { name: "fork", command: "fork", label: "/fork", type: "local", source: "builtin", description: "从当前对话分叉出新对话（支持 local / worktree）" },
+        { name: "local", command: "local", label: "/local", type: "local", source: "builtin", description: "在本地运行此聊天" },
+      ],
+    });
+    render(<div className="composer-container"><textarea aria-label="Draft" onKeyDown={editorKeyDown} /><MenuOverlay open kind="slash" filter="/foo" onSelect={select} /></div>);
+    expect(screen.getByRole("status").textContent).toBe("无命令");
+    expect(fireEvent.keyDown(screen.getByRole("textbox", { name: "Draft" }), { key: "Enter" })).toBe(true);
+    expect(editorKeyDown).toHaveBeenCalledTimes(1);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("selects the exact /local command and shows Codex's local copy instead of the project picker label", async () => {
+    const select = vi.fn();
+    useAppStore.setState({
+      slashCommands: [
+        { name: "fork", command: "fork", label: "/fork", type: "local", source: "builtin", description: "从当前对话分叉出新对话（支持 local / worktree）" },
+        { name: "local", command: "local", label: "/local", type: "local", source: "builtin", description: "在本地运行此聊天" },
+      ],
+    });
+    render(<div className="composer-container"><textarea aria-label="Draft" /><MenuOverlay open kind="slash" filter="/local" onSelect={select} /></div>);
+    const local = screen.getByRole("option", { name: /在本地处理 在本地运行此聊天/ });
+    expect(local.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Draft" }), { key: "Enter" });
+    expect(select).toHaveBeenCalledWith("/local");
+  });
+
+  it("leaves Enter to the editor when an @ query finds no files or plugins", async () => {
+    const select = vi.fn(), editorKeyDown = vi.fn();
+    fsListTree.mockResolvedValue([]);
+    fsSearchFiles.mockResolvedValue([]);
+    listWorkspaceTree.mockResolvedValue({ children: [] });
+    searchWorkspaceFiles.mockResolvedValue([]);
+    render(<div className="composer-container"><textarea aria-label="Draft" onKeyDown={editorKeyDown} /><MenuOverlay open kind="mention" filter="@zzzzzz" onSelect={select} /></div>);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("未找到文件或插件"));
+    expect(fireEvent.keyDown(screen.getByRole("textbox", { name: "Draft" }), { key: "Enter" })).toBe(true);
+    expect(editorKeyDown).toHaveBeenCalledTimes(1);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("shows the Plan mode disable description while conversational plan mode is active", () => {
+    useAppStore.setState({
+      agentMode: "plan",
+      slashCommands: [{ name: "plan", command: "plan", label: "/plan", type: "local", source: "builtin", description: "Plan" }],
+    });
+    render(<MenuOverlay open kind="slash" filter="/plan" onSelect={vi.fn()} />);
+    expect(screen.getByRole("option", { name: /计划模式 关闭计划模式/ })).toBeTruthy();
+    act(() => useAppStore.setState({ agentMode: "build" }));
+    expect(screen.getByRole("option", { name: /计划模式 开启计划模式/ })).toBeTruthy();
   });
 
   it("keeps files available when plugins fail and supports retrying the plugin request", async () => {
@@ -418,10 +484,10 @@ describe("MenuOverlay mentions", () => {
     rerender(<MenuOverlay open kind="mention" workspaceRoot="/repo" filter="@src/missing/" onSelect={select} onCompleteQuery={complete} />);
     await act(async () => requests[0]([{ name: "src", path: "src", kind: "folder" }]));
     expect(screen.queryByRole("option")).toBeNull();
-    expect(fireEvent.keyDown(document, { key: "Tab" })).toBe(false);
+    expect(fireEvent.keyDown(document, { key: "Tab" })).toBe(true);
     await waitFor(() => expect(fsSearchFiles).toHaveBeenCalledTimes(2));
     await act(async () => requests[1]([]));
-    expect(fireEvent.keyDown(document, { key: "Tab" })).toBe(false);
+    expect(fireEvent.keyDown(document, { key: "Tab" })).toBe(true);
     expect(screen.getByRole("tab", { name: "全部" }).getAttribute("aria-selected")).toBe("true");
     expect(complete).not.toHaveBeenCalled();
     expect(select).not.toHaveBeenCalled();

@@ -32,6 +32,7 @@ interface Props {
   onAlternateSubmit?: () => void | Promise<void>;
   isResponseInProgress?: boolean;
   menuOpen?: boolean;
+  menuEmpty?: boolean;
   onDropFiles?: (files: File[]) => void;
   onPasteText?: (text: string) => boolean;
   minimal?: boolean;
@@ -66,6 +67,7 @@ export const ComposerTextarea = ({
   onAlternateSubmit,
   isResponseInProgress = false,
   menuOpen,
+  menuEmpty = false,
   onDropFiles,
   onPasteText,
   minimal = false,
@@ -242,12 +244,12 @@ export const ComposerTextarea = ({
       onHistorySearch?.();
       return;
     }
-    if (menuOpen && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
+    if (menuOpen && !menuEmpty && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
       && ["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(e.key)) {
       e.preventDefault();
       return;
     }
-    if (menuOpen && e.key !== "Enter") return;
+    if (menuOpen && !menuEmpty && e.key !== "Enter") return;
     if (ghostPrediction && !menuOpen && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.key === "Tab" && onAcceptGhostPrediction) {
         e.preventDefault();

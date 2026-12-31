@@ -93,7 +93,6 @@ import { toBackendPermissionMode } from "../protocol/permissions";
 import { fetchWorkspaceGitWorktree, switchWorkspaceGitWorktree } from "../protocol/workspace";
 import * as workspaceFolder from "../workspace/open-workspace-folder";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
-import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
 import { pushToast } from "../overlays/ToastContainer";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { buildContextNativeAttachments, buildContextPayload } from "./context-payload";
@@ -752,6 +751,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   useEffect(() => { for (const claim of submittedDraftClaims.current) claim.observe(); }, [selectedSlashCommand]);
   useEffect(() => () => { for (const claim of submittedDraftClaims.current) claim.release(); submittedDraftClaims.current.clear(); }, []);
   const [skillPanelOpen, setSkillPanelOpen] = useState(false);
+  const [menuEmpty, setMenuEmpty] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [reviewOwner, setReviewOwner] = useState<CodeReviewOwner>();
   const [guardianApprovalOwner, setGuardianApprovalOwner] = useState<{ conversationId: string; input: string; selectedCommand: string | null }>();
@@ -2199,13 +2199,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     }
 
     if (slashPanelOpen) {
-      if (value === "/sketch") {
-        setSelectedSlashCommand(null);
-        setDraft(draft.replace(/^\s*\/[\w-]+\s*/, ""));
-        closeSlashPanel(); setMenuFilter("");
-        openSketch();
-        return;
-      }
       if (value === "/pet") {
         setSelectedSlashCommand(null);
         setDraft(draft.replace(/^\s*\/[\w-]+\s*/, ""));
@@ -2221,27 +2214,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
             "info",
           );
         }
-        return;
-      }
-      if (value === "/feedback") {
-        setSelectedSlashCommand(null);
-        setDraft(draft.replace(/^\s*\/[\w-]+\s*/, ""));
-        closeSlashPanel(); setMenuFilter("");
-        openFeedbackDiagnosticsModal();
-        return;
-      }
-      if (value === "/local") {
-        setSelectedSlashCommand(null);
-        setDraft(draft.replace(/^\s*\/[\w-]+\s*/, ""));
-        closeSlashPanel(); setMenuFilter("");
-        window.dispatchEvent(new CustomEvent("composer:open-project-picker"));
-        return;
-      }
-      if (value === "/plan") {
-        setSelectedSlashCommand(null);
-        setDraft(draft.replace(/^\s*\/[\w-]+\s*/, ""));
-        closeSlashPanel(); setMenuFilter("");
-        useAppStore.getState().setAgentMode("plan");
         return;
       }
       if (value === "/goal") {
@@ -3300,6 +3272,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         onAlternateSubmit={submitAlternateFollowUp}
         isResponseInProgress={isStreaming}
         menuOpen={Boolean(contextSuggestion) || Boolean(reviewOwner && !reviewOwner.dismissed) || slashPanelOpen || mentionPanelOpen || skillPanelOpen || historyOpen}
+        menuEmpty={menuEmpty}
         onHistorySearch={openPromptHistory}
         onDropFiles={handleComposerFiles}
         onPasteText={handlePasteThreadDeepLinks}
@@ -3346,6 +3319,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           ownerKey={contextSuggestionOwner}
           source={contextSuggestion?.source}
           composing={contextSuggestion?.composing}
+          onEmptyChange={setMenuEmpty}
         />
       )}
       {reviewOwner && !reviewOwner.dismissed && !pendingConversationSwitchId && <Suspense fallback={null}><CodeReviewMenu owner={reviewOwner} pending={submitting || reviewPermissionPending || !isConnected || !currentModel}
