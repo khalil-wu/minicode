@@ -536,7 +536,10 @@ async function createMainWindow({ deferShow = false, startupBackend = null } = {
     focusMainWindow(existing);
     return existing;
   }
-  return createNewWindow({ restoreLastConversation: true, deferShow, startupBackend });
+  // Codex 26.1218 general-start-screen: "chat" always starts on a fresh chat
+  // instead of restoring the last opened conversation or draft.
+  const startScreen = desktopPreferences.getPreferences().startScreen === "chat" ? "chat" : "last";
+  return createNewWindow({ restoreLastConversation: startScreen !== "chat", deferShow, startupBackend });
 }
 
 function revealMainWindow(win) {

@@ -5874,4 +5874,65 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     fireEvent.click(screen.getByTestId("onboarding-finish"));
     await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
   });
+
+  it("F92: normalizes Codex 26.1218 settings slugs and opens open-source licenses from its deep link", async () => {
+    for (const [slug, tab] of [
+      ["general-settings", "general"], ["hooks-settings", "hooks"], ["git-settings", "workspaceGit"],
+      ["keyboard-shortcuts", "shortcuts"], ["plugins-settings", "plugins"], ["mcp-settings", "connectors"],
+      ["archived-chats", "archived"], ["browser-use", "browser"], ["skills-settings", "skills"], ["accessibility", "appearance"],
+    ] as const) {
+      act(() => useAppStore.setState({ settingsOpen: true, settingsTab: slug as never }));
+      const view = render(<SettingsCenter />);
+      await waitFor(() => expect(useAppStore.getState().settingsTab).toBe(tab));
+      view.unmount();
+    }
+    desktopModeMock.mockReturnValue(true);
+    desktopPreferences.value = {
+      defaultTaskDirectory: "C:/tasks", fileOpenTarget: "system", fileOpenTargetPerPath: {},
+      fileOpenTargets: [{ id: "system", label: "Default app", kind: "systemDefault" }],
+      terminalShell: "shell", terminalShellTargets: [{ id: "shell", label: "Shell" }], localeOverride: "zh-CN", systemLocale: "zh-CN",
+      confirmBeforeClose: "never", showFullAccess: false, showBottomPanel: true, autoArchiveAfterDays: 0, localHistoryCompression: false,
+      turnCompletionNotifications: "onlyWhenUnfocused", permissionNotifications: true, questionNotifications: true,
+      notificationSound: "default", dotNotifications: true,
+    };
+    act(() => useAppStore.setState({ settingsOpen: true, settingsTab: "general" }));
+    render(<SettingsCenter />);
+    act(() => { publishSettingsDeepLink({ section: "general", subpath: "licenses", sectionPath: "open-source-licenses" }); });
+    expect(await screen.findByText("MIT license fixture")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "打开源许可证", level: 2 })).toBeTruthy();
+    await flushSettingsAct();
+  });
+
+  it("F102: search locates the new start screen and Code Review collapse rows by setting anchor", async () => {
+    act(() => useAppStore.setState({ settingsOpen: true, settingsTab: "general" }));
+    render(<SettingsCenter />);
+    const search = screen.getByRole("searchbox", { name: "搜索设置" });
+    fireEvent.change(search, { target: { value: "启动界面" } });
+    fireEvent.click(await screen.findByRole("button", { name: "启动界面，常规" }));
+    await waitFor(() => expect(document.getElementById("general-start-screen")?.classList.contains("settings-search-highlight")).toBe(true));
+    fireEvent.change(search, { target: { value: "默认折叠测试文件" } });
+    fireEvent.click(await screen.findByRole("button", { name: "默认折叠测试文件，代码审查" }));
+    await waitFor(() => expect(document.getElementById("code-review-collapse-test-files")?.classList.contains("settings-search-highlight")).toBe(true));
+    await flushSettingsAct();
+  });
+
+  it("F107: keeps zero-count skills and marketplace pages with empty states instead of redirecting to MCP", async () => {
+    skillsSettingsRequest.mockImplementation(async () => Response.json({ skills: [], plugin_skills: [], available_skills: [], workspace_root: "" }));
+    act(() => useAppStore.setState({ settingsOpen: true, settingsTab: "skills", availableSkills: [] }));
+    const skillsView = render(<SettingsCenter />);
+    expect(await screen.findByText("没有已安装技能")).toBeTruthy();
+    expect(useAppStore.getState().settingsTab).toBe("skills");
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "技能" } });
+    const skillSearchLabels = Array.from(document.querySelectorAll<HTMLButtonElement>(".settings-search-result"))
+      .map(button => button.textContent || "");
+    expect(skillSearchLabels).not.toContain("技能插件");
+    expect(skillSearchLabels.some(label => label.includes("已安装技能")), JSON.stringify(skillSearchLabels)).toBe(false);
+    skillsView.unmount();
+
+    act(() => useAppStore.setState({ settingsOpen: true, settingsTab: "marketplace" }));
+    render(<SettingsCenter />);
+    expect(await screen.findByText(/未找到任何市场|没有找到插件市场/)).toBeTruthy();
+    expect(useAppStore.getState().settingsTab).toBe("marketplace");
+    await flushSettingsAct();
+  });
 });

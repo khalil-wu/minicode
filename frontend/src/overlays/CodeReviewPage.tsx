@@ -98,6 +98,23 @@ const EMPTY_MESSAGES: ChatMessage[] = [];
 const MAX_RECENT_REVIEWS = 20;
 const RECENT_STORAGE_PREFIX = "minicode.codeReview.recents:";
 const COLLAPSED_STORAGE_PREFIX = "minicode.codeReview.collapsed:";
+// Codex 26.1218 314117.c831399fc0.js nY: test directories and test/spec filenames.
+const CODE_REVIEW_TEST_FILE_RE = /(^|\/)(__tests__|tests?)\/|(^|\/)test_[^/]+$|[._](test|spec)\.[^/]+$/i;
+export const isCodeReviewTestFilePath = (filePath: string): boolean => CODE_REVIEW_TEST_FILE_RE.test(filePath);
+// Codex 26.1218 rF1Z code-review-collapse-test-files-by-default: when the
+// preference is off, test diffs open expanded; non-test diffs keep MiniCode's
+// existing per-file collapsed default.
+function initialExpandedDiffFiles(
+  files: readonly { path: string; patch?: string | null }[] | undefined,
+  collapseTestFiles: boolean,
+): Record<string, boolean> {
+  if (collapseTestFiles || !files) return {};
+  const next: Record<string, boolean> = {};
+  for (const file of files) {
+    if (isCodeReviewTestFilePath(file.path) && parseUnifiedDiffPatch(file.patch).length > 0) next[file.path] = true;
+  }
+  return next;
+}
 
 type InboxTab = "created" | "reviewing";
 type InboxSectionId =
@@ -997,6 +1014,12 @@ export function CodeReviewPage({
 
         setLoadedIdentity(detailIdentitySig);
         setDetail(res);
+        if (options?.resetCurrent) {
+          setExpandedDiffFiles(initialExpandedDiffFiles(
+            res.files,
+            useAppStore.getState().workbenchPreferences.codeReviewCollapseTestFiles,
+          ));
+        }
         setObservedHeadSha((prev) => {
           if (options?.preserveObservedHead && prev) return prev;
           return res.headRefOid;

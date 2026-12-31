@@ -192,6 +192,16 @@ const AppContent = () => {
         } else if (extraSettings.kind === "chronicle") {
           publishSettingsDeepLink({ section: "general", subpath: "chronicle" });
           openSettings("general");
+        } else if (extraSettings.kind === "open-source-licenses") {
+          publishSettingsDeepLink({ section: "general", subpath: "licenses", sectionPath: "open-source-licenses" });
+          openSettings("general");
+        } else if (extraSettings.kind === "settings-section") {
+          publishSettingsDeepLink({
+            section: extraSettings.tab,
+            subpath: extraSettings.subpath,
+            sectionPath: extraSettings.slug,
+          });
+          openSettings(extraSettings.tab);
         } else if (extraSettings.kind === "mcp-extension") {
           publishSettingsDeepLink({
             section: "plugins",

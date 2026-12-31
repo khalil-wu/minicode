@@ -39,6 +39,7 @@ const UNIVERSAL_WORKSPACE_COMMANDS = Object.freeze([
 
 const DEFAULT_PREFERENCES = Object.freeze({
   fileOpenTarget: "minicode",
+  startScreen: "last",
   fileOpenTargetPerPath: {},
   preferredViewers: {},
   preferredUrlViewers: {},
@@ -101,6 +102,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
 });
 const OPTIONS = {
   fileOpenTarget: FILE_OPEN_TARGET_IDS,
+  startScreen: ["last", "chat"],
   defaultPermissionMode: ["confirm", "plan", "auto", "bypass"],
   showFullAccess: [true, false],
   showContextWindowUsage: [true, false],

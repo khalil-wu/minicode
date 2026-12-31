@@ -323,7 +323,7 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
       {page?.loadError && <p role="alert">{page.loadError}</p>}
       {page?.openError?.scopeId === scopeId && <p role="alert">{page.openError.message}</p>}
       <div className="settings-card">
-        <div className="settings-row">
+        <div className="settings-row" id="agent-config-scope" data-settings-search-entry="agent-config-scope" tabIndex={-1}>
           <div className="settings-row-copy">
             <div className="settings-row-title">{t("配置范围")}</div>
           </div>
@@ -335,7 +335,7 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
             <optgroup label={t("全局配置")}>{globalScopes.map(item => <option key={item.id} value={item.id} title={item.path ?? item.source.display}>{scopeLabel(item)}</option>)}</optgroup>
           </SelectMenu>
         </div>
-        <div className="settings-row">
+        <div className="settings-row" id="agent-config-toml" data-settings-search-entry="agent-config-toml" tabIndex={-1}>
           <div className="settings-row-copy">
             <div className="settings-row-title">{t("配置文件")}</div>
             <div className="settings-row-description">
@@ -346,7 +346,7 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
                   : t("查看当前所选配置对应的配置文件")}
             </div>
           </div>
-          <button type="button" className="settings-action-button config-open-button" title={scope?.path ?? undefined} disabled={!scope?.path} onClick={openConfig}>
+          <button type="button" className="settings-action-button config-open-button" id="agent-open-config" data-settings-search-entry="agent-open-config" title={scope?.path ?? undefined} disabled={!scope?.path} onClick={openConfig}>
             {t("打开")}
           </button>
         </div>

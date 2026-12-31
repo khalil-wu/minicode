@@ -1077,7 +1077,7 @@ describe("useDesktopEvents open actions", () => {
 
   it("W10SELF-10: consumes settings subpath/params, plugins install, automations/:id, and review?pr deep links", async () => {
     const { getAutomationDeepLinkIntent, getAutomationsPageState } = await import("../lib/automations-navigation");
-    const { consumePendingIntegrationSearch } = await import("../lib/settings-navigation");
+    const { consumePendingIntegrationSearch, consumePendingSettingsDeepLink } = await import("../lib/settings-navigation");
     const { consumePendingPullRequestSelection } = await import("../lib/changes-panel");
 
     let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
@@ -1130,6 +1130,29 @@ describe("useDesktopEvents open actions", () => {
         expect(useAppStore.getState().browserSettingsSection).toBe(expected);
         expect(ackDeepLink).toHaveBeenCalledWith(id);
       }
+
+      // F92: Codex 26.1218 section slugs resolve to their MiniCode Settings tabs.
+      for (const [slug, expectedTab] of [
+        ["hooks-settings", "hooks"], ["git-settings", "workspaceGit"], ["keyboard-shortcuts", "shortcuts"],
+        ["plugins-settings", "plugins"], ["skills-settings", "skills"], ["mcp-settings", "connectors"],
+        ["archived-chats", "archived"], ["general-settings", "general"], ["agent", "config"],
+        ["accessibility", "appearance"], ["browser-use", "browser"],
+      ] as const) {
+        const id = "dl-codex-slug-" + slug;
+        await act(async () => {
+          await emitDeepLink!({ id, target: { kind: "settings", section: slug } });
+        });
+        expect(useAppStore.getState().settingsTab).toBe(expectedTab);
+        expect(ackDeepLink).toHaveBeenCalledWith(id);
+      }
+      await act(async () => {
+        await emitDeepLink!({ id: "dl-open-source-licenses", target: { kind: "settings", section: "open-source-licenses" } });
+      });
+      expect(useAppStore.getState().settingsTab).toBe("general");
+      expect(consumePendingSettingsDeepLink()).toMatchObject({
+        section: "general", subpath: "licenses", sectionPath: "open-source-licenses",
+      });
+      expect(ackDeepLink).toHaveBeenCalledWith("dl-open-source-licenses");
 
       await act(async () => {
         await emitDeepLink!({

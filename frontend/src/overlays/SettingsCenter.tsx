@@ -15,6 +15,7 @@ import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useBrowserProfileImportPolicy } from "./useBrowserProfileImportPolicy";
 import { openDictationProviderSettings } from "../lib/dictation-preferences";
 import { browserSettingsSectionForPath, openModelsAccounts, consumePendingIntegrationSearch, consumePendingSettingsQuery, consumePendingReturnFocus, consumePendingSettingsDeepLink, captureMarketplaceReturnFocus, handleInstructionsHistory, type SettingsDeepLinkIntent, type SettingsReturnFocus } from "../lib/settings-navigation";
+import { CODEX_SETTINGS_SLUG_TABS } from "../lib/settings-route-slugs";
 import { pushToast } from "./ToastContainer";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { useEscapeKey } from "../hooks/useFocusTrap";
@@ -112,6 +113,7 @@ const SETTINGS_NAV_GROUPS: { key: string; heading: { id: string }; slugs: Tab[] 
 const VALID_SETTINGS_TABS = new Set<Tab>(SETTINGS_NAV_GROUPS.flatMap(group => group.slugs));
 
 const LEGACY_SETTINGS_TAB_ALIASES: Record<string, Tab> = {
+  ...CODEX_SETTINGS_SLUG_TABS,
   mcp: "connectors",
   "mcp-servers": "connectors",
   "mcp-settings": "connectors",
@@ -769,10 +771,10 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   }, [settingsOpen, integrationOpen, activeTab, pluginsEnabled, pluginCount, mcpCount, skillCount, marketplaceCount]);
 
   useEffect(() => {
-    if (settingsOpen && ((pluginsEnabled === false && ["plugins", "skills", "marketplace"].includes(activeTab)) || (activeTab === "skills" && skillCount === 0) || (activeTab === "marketplace" && marketplaceCount === 0))) {
+    if (settingsOpen && pluginsEnabled === false && ["plugins", "skills", "marketplace"].includes(activeTab)) {
       setActiveTab("connectors");
     }
-  }, [activeTab, settingsOpen, setActiveTab, skillCount, marketplaceCount, pluginsEnabled]);
+  }, [activeTab, settingsOpen, setActiveTab, pluginsEnabled]);
   const navigationTab = settingsPanelTab(activeTab);
   const defaultTabMeta = tabs[0];
   const selectedTabMeta = tabs.find((tab) => tab.id === navigationTab);
@@ -878,6 +880,10 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const searchableOptions = useMemo(() => [...SETTINGS_OPTIONS
     .filter(option => {
       if (!availableTabIds.has(settingsPanelTab(option.tab))) return false;
+      // Codex hides skills and marketplace destinations when the host has none;
+      // never keep a stale search entry that would open an empty integration page.
+      if (option.tab === "skills" && skillCount === 0) return false;
+      if (option.tab === "marketplace" && marketplaceCount === 0) return false;
       if (option.tab === "pets") {
         if (!petApi) return false;
         if (option.settingId === PET_SETTINGS.shortcut.settingId) return Boolean(petApi.setOpenAvatarOverlayShortcut);
@@ -937,9 +943,11 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
           };
         })
       : []),
-  ], [availableTabIds, petApi, petOptions, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, hasHistoryCompression, hasPluginSetting, supportsTranslucency, availableReasoningEfforts, speedAvailable, personalizationMemorySearchReady, settingsHostId, pluginLinks.length, browserImportAllowed]);
+  ], [availableTabIds, petApi, petOptions, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, hasHistoryCompression, hasPluginSetting, supportsTranslucency, availableReasoningEfforts, speedAvailable, personalizationMemorySearchReady, settingsHostId, pluginLinks.length, browserImportAllowed, skillCount, marketplaceCount]);
+  const searchableTabs = availableTabs.filter(tab =>
+    !(tab.id === "skills" && skillCount === 0) && !(tab.id === "marketplace" && marketplaceCount === 0));
   const matchingOptions = rankSettingsSearchResults(
-    availableTabs.map(tab => ({ tab: tab.id, label: tab.label, terms: tab.terms })), searchableOptions, settingsQuery, locale,
+    searchableTabs.map(tab => ({ tab: tab.id, label: tab.label, terms: tab.terms })), searchableOptions, settingsQuery, locale,
   );
   const searchResultKeys = matchingOptions.map(option => JSON.stringify([option.tab, option.target?.sourceTitle, option.target?.settingId]));
   const highlightedSearchIndex = highlightedSearchKey === null ? -1 : searchResultKeys.indexOf(highlightedSearchKey);

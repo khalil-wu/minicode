@@ -60,6 +60,13 @@ it("lists connected instances from the backend and persists provider, instance, 
   const instructions = screen.getByRole("textbox", { name: "审查说明" });
   fireEvent.change(instructions, { target: { value: "Focus on the data model." } });
   expect(useAppStore.getState().workbenchPreferences.codeReviewLocalInstructions).toBe("Focus on the data model.");
+
+  const collapseTestFiles = screen.getByRole("switch", { name: "默认折叠测试文件" });
+  expect(collapseTestFiles.getAttribute("aria-checked")).toBe("true");
+  expect(collapseTestFiles.closest("#code-review-collapse-test-files")?.getAttribute("data-settings-search-entry")).toBe("code-review-collapse-test-files");
+  fireEvent.click(collapseTestFiles);
+  expect(useAppStore.getState().workbenchPreferences.codeReviewCollapseTestFiles).toBe(false);
+  expect(screen.getByRole("switch", { name: "默认折叠测试文件" }).getAttribute("aria-checked")).toBe("false");
 });
 
 it("shows the load error with retry and marks a disconnected selection as unavailable", async () => {

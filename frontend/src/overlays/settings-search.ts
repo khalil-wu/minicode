@@ -302,7 +302,8 @@ export function translateSettingsOptionDescription(option: SettingsOption, { t, 
   if (option.descriptionId) {
     const text = formatMessage({ id: option.descriptionId, defaultMessage: locale === "zh-CN" ? option.description : option.enDescription }, option.descriptionValues);
     if (option.settingId === SPEED_SETTING.settingId || option.settingId === GENERAL_PLUGINS_SETTING.settingId) return text.replaceAll("ChatGPT", "MiniCode");
-    if (option.descriptionId === "settings.general.composer.plainTextMode.messageFormattingDescription") return text.replaceAll("Codex", "MiniCode");
+    if (option.descriptionId === "settings.general.composer.plainTextMode.messageFormattingDescription"
+      || option.descriptionId === "worktreePreference.creationDefaultHelp") return text.replaceAll("Codex", "MiniCode");
     return text;
   }
   return option.enDescription !== undefined ? (locale === "en-US" ? option.enDescription : option.description) : t(option.description as TranslationKey);
@@ -365,9 +366,74 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     }],
     ["发送消息", "选择按 Enter 时是发送提示词还是换行", "send enter shortcut 换行 输入 发送快捷键"],
     ["后续消息处理方式", "任务运行时发送新消息的方式。", "follow-up queue steer 跟进行为 队列 排队 引导 补充 消息"],
-    ["弹出窗口快捷键", "为弹出窗口设置全局快捷键。不设置则保持关闭。", "popout window hotkey global shortcut 弹出 窗口 快捷键"],
-    ["默认使用独立聊天", "在任何项目外开始新聊天", "popout standalone projectless chat 独立 聊天 弹出窗口"],
+    ["弹出窗口快捷键", "为弹出窗口设置全局快捷键。不设置则保持关闭。", "popout window hotkey global shortcut 弹出 窗口 快捷键", { settingId: "general-popout-window-shortcut", enTitle: "Popout Window hotkey", enDescription: "Set a global shortcut for Popout Window. Leave unset to keep it off." }],
+    ["默认使用独立聊天", "在任何项目外开始新聊天", "popout standalone projectless chat 独立 聊天 弹出窗口", { settingId: "general-popout-window-projectless", enTitle: "Default to standalone chat", enDescription: "Start new chats outside of any project" }],
     ["彩纸礼炮", "按你的要求，在应用内展示彩纸特效！", "confetti cannon toys 趣味 彩纸 特效"],
+    ["启动界面", "选择启动应用时打开的内容", "start screen startup launch last item new chat 启动 界面 开始 上次 新聊天", {
+      settingId: "general-start-screen",
+      titleId: "settings.general.startScreen",
+      descriptionId: "settings.general.startScreen.description",
+      enTitle: "Start screen",
+      enDescription: "Choose what opens when you start the app",
+      choices: () => [
+        { value: "last", labelId: "settings.general.startScreen.lastItem" },
+        { value: "chat", labelId: "settings.general.startScreen.chat" },
+      ],
+    }],
+    ["显示教育小贴士", "输入时获取应用功能小贴士", "educational tips onboarding 教学 提示 小贴士", {
+      settingId: "general-composer-tips",
+      titleId: "settings.general.educationalTips.label",
+      descriptionId: "settings.composer.tips.help",
+      enTitle: "Show educational tips",
+      enDescription: "Get tips about app features while you write",
+    }],
+    ["定时任务建议", "在定时任务页的欢迎界面显示推荐的任务模板。", "scheduled task suggestions homepage welcome 定时任务 建议 首页 欢迎 模板", {
+      settingId: "general-homepage-suggestions",
+      enTitle: "Scheduled task suggestions",
+      enDescription: "Show suggested task templates on the Scheduled tasks welcome page.",
+    }],
+    ["显示下一条消息预测", "基于对话与历史提示词预测并展示行内幽灵补全。", "predictions predicted next message ghost inline autocomplete 预测 下一条 消息 补全", {
+      settingId: "general-show-predictions",
+      enTitle: "Show predictions",
+      enDescription: "Predict inline follow-up prompt completions from conversation history.",
+    }],
+    ["在空闲时更新应用", "在电脑空闲时重启应用，以安装更新", "idle updates auto install restart 空闲 更新 自动 重启", {
+      settingId: "agent-automatic-idle-updates",
+      titleId: "settings.general.autoInstallUpdates.label",
+      descriptionId: "settings.general.autoInstallUpdates.description",
+      enTitle: "Update app when idle",
+      enDescription: "Restarts the app to install updates when your computer is idle",
+    }],
+    ["快速聊天全局热键", "在任意应用中全局唤起或隐藏 Mini 快速聊天浮层。", "quick chat hotkey global overlay 快速 聊天 热键 浮层", {
+      settingId: "general-quick-chat-hotkey",
+      enTitle: "Global Quick Chat hotkey",
+      enDescription: "Summon or hide the Mini Quick Chat floating overlay from anywhere.",
+    }],
+    ["区域截图发送到当前对话", "框选屏幕区域并直接附加到当前对话输入框。", "region screenshot current chat hotkey capture 区域 截图 热键 当前 对话", {
+      settingId: "general-region-screenshot-current-chat",
+      enTitle: "Region screenshot to current chat",
+      enDescription: "Capture a screen region and attach it to the active chat composer.",
+    }],
+    ["区域截图发送到新对话", "框选屏幕区域后新建对话草稿并自动附加截图。", "region screenshot new chat hotkey capture 区域 截图 热键 新 对话", {
+      settingId: "general-region-screenshot-new-chat",
+      enTitle: "Region screenshot to new chat",
+      enDescription: "Capture a screen region, open a fresh chat draft, and attach the screenshot.",
+    }],
+    ["关于与进程任务管理器", "查看应用版本信息，或打开进程任务管理器监控各进程 CPU 与内存占用。", "about task manager process cpu memory help diagnostics 关于 任务管理器 进程 帮助", {
+      settingId: "general-about-task-manager",
+      enTitle: "About & Task Manager",
+      enDescription: "Inspect build metadata or monitor real-time CPU and memory usage across processes.",
+    }],
+    ["性能与启动 Trace 录制", "录制运行时性能 Trace，或重启应用并录制启动耗时。", "performance startup trace record restart 性能 启动 trace 录制", {
+      settingId: "general-performance-trace",
+      enTitle: "Performance & Startup Trace",
+      enDescription: "Capture a performance trace or restart to record startup timing.",
+    }],
+    ["发送反馈与本地诊断归档", "收集本地脱敏日志与诊断归档 ZIP，复制报告 ID 或前往 GitHub Issue 反馈。", "feedback diagnostics archive report issue github zip 反馈 诊断 归档 报告", {
+      settingId: "general-send-feedback",
+      enTitle: "Send Feedback & Diagnostics",
+      enDescription: "Generate a redacted local diagnostics ZIP archive and report an issue.",
+    }],
   ]),
   ...Object.values(NOTIFICATION_SETTINGS),
   ...options("appearance", [
@@ -394,6 +460,20 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["拼写检查", "输入时自动为拼写错误的单词添加下划线", "spell check spelling 拼写 单词 下划线", { settingId: APPEARANCE_SETTING_IDS.spellCheck }],
     ["Dock 图标", "选择应用在 Dock 中使用的图标", "dock icon macOS 图标"],
     ["字体平滑", "使用 macOS 原生字体抗锯齿", "font smoothing antialiasing 字体 平滑"],
+    ["页面全宽显示", "以全宽显示页面，仅影响你的视图", "full width pages expand chat content columns window 页面全宽 全宽 扩展 聊天 内容 区域 宽度 铺满", {
+      settingId: "appearance-pages-full-width",
+      titleId: "codex.space.page.settings.fullWidth.label",
+      descriptionId: "codex.space.page.settings.fullWidth.description",
+      enTitle: "Full width pages",
+      enDescription: "Use the full page width, just for you",
+    }],
+    ["智能标点", "在输入时自动设置引号、破折号、省略号、箭头和数学符号的格式", "smart punctuation typographic quotes dashes ellipses arrows math 智能标点 标点 引号 破折号 省略号 排版", {
+      settingId: "appearance-pages-smart-punctuation",
+      titleId: "settings.appearance.pages.smartPunctuation.label",
+      descriptionId: "settings.appearance.pages.smartPunctuation.description",
+      enTitle: "Smart punctuation",
+      enDescription: "Automatically format quotes, dashes, ellipses, arrows, and math symbols as you type",
+    }],
   ]),
   ...options("voice", [
     ["麦克风", "选择用于听写的输入设备。", "语音 设备"],
@@ -406,6 +486,24 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["屏幕上下文", "当你提到屏幕上的内容时，允许 ChatGPT 查看你正在使用的应用。ChatGPT 首次需要访问时，macOS 会请求授权。", "screen context 屏幕 上下文 语音聊天", { settingId: VOICE_SETTING_IDS.screenContext, titleId: "settings.general.realtimeVoiceScreenContext.label", descriptionId: "settings.general.realtimeVoiceScreenContext.description", enTitle: "Screen context", enDescription: "Let ChatGPT see the app you’re using when you refer to what’s on screen. macOS asks for permission the first time ChatGPT needs access." }],
     ["语音聊天快捷键", "在桌面端任意位置启动语音聊天", "voice chat hotkey 快捷键 语音聊天", { settingId: VOICE_SETTING_IDS.realtimeHotkey, titleId: "settings.general.realtimeVoiceHotkey.label", descriptionId: "settings.general.realtimeVoiceHotkey.description", enTitle: "Voice chat hotkey", enDescription: "Start voice chat from anywhere on desktop" }],
     ["降低其他应用的音量", "语音输入时，自动调低其他应用的音量", "playback ducking pause 暂停 播放 降低音量 听写 语音 Spotify Apple Music", { settingId: VOICE_SETTING_IDS.playbackDucking, titleId: "settings.voice.dictationPlaybackDucking.label", descriptionId: "settings.voice.dictationPlaybackDucking.description", enTitle: "Lower other app audio", enDescription: "Lower the volume of other apps while dictating" }],
+    ["始终显示实时转写文本", "从头显示听写的转录文本", "live transcription dictation transcript 实时 转写 文本 听写", {
+      settingId: "voice-live-transcription",
+      titleId: "settings.voice.alwaysShowLiveTranscription.label",
+      descriptionId: "settings.voice.alwaysShowLiveTranscription.help",
+      enTitle: "Always show live transcription",
+      enDescription: "Show the transcript from the start of dictation",
+    }],
+    ["开始和停止时播放提示音", "", "dictation sounds start stop chimes 听写 提示音 开始 停止 语音输入提示音", {
+      settingId: "voice-dictation-sounds",
+      titleId: "settings.voice.dictation.startStopSounds",
+      enTitle: "Play start and stop sounds",
+      enDescription: "",
+    }],
+    ["输出扬声器", "选择用于语音播报与实时语音的输出设备。", "output speaker audio device voice playback 输出 扬声器 音频 设备 语音", {
+      settingId: "voice-audio-output",
+      enTitle: "Output speaker",
+      enDescription: "Choose the audio output device for voice playback.",
+    }],
   ]),
   ...options("computerUse", [
     ["始终允许的应用", "管理 MiniCode 如何使用电脑上的其他应用。", "computer use apps approvals always allow 电脑 应用 授权 始终允许"],
@@ -544,6 +642,26 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["网页搜索", "选择 MiniCode 访问网络的方式", "web search internet live cached indexed 网页 搜索 联网"],
     ["回复详细程度", "选择 MiniCode 回复包含细节的详细程度", "verbosity low medium high"],
     ["推理摘要", "选择 MiniCode 总结其推理的方式", "reasoning summary"],
+    ["配置范围", "", "config scope project user managed 配置范围 范围 项目 全局 用户 管理员", {
+      settingId: "agent-config-scope",
+      titleId: "settings.agent.configuration.scope.label",
+      enTitle: "Configuration scope",
+      enDescription: "",
+    }],
+    ["config.toml", "编辑配置以自定义智能体行为", "config.toml open config file configuration 配置文件 打开 配置 文件", {
+      settingId: "agent-config-toml",
+      titleId: "settings.agent.configuration.configToml",
+      descriptionId: "settings.agent.configuration.configToml.description",
+      enTitle: "config.toml",
+      enDescription: "Edit your config to customize agent behavior",
+    }],
+    ["配置文件", "查看当前所选配置对应的 config.toml 文件", "config.toml open config file configuration 配置文件 打开 配置 文件", {
+      settingId: "agent-open-config",
+      titleId: "settings.agent.configuration.scope.fileTitle",
+      descriptionId: "settings.agent.configuration.scope.fileDescription",
+      enTitle: "Configuration file",
+      enDescription: "View the config.toml file for the current selection",
+    }],
   ]),
   ...options("codeReview", [
     ["代码审查服务提供商", "选择 GitHub 或 GitLab 作为代码审查提供商。", "code review provider github gitlab 服务提供商", {
@@ -558,6 +676,13 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["将代码审查中的链接复制为", "选择复制代码审查链接的格式。", "copy links provider chatgpt 链接 复制", {
       titleId: "settings.codeReview.copyLinkTarget.label", enTitle: "Copy links from Code Review as", enDescription: "Choose the format for copied Code Review links",
     }],
+    ["默认折叠测试文件", "关闭此选项后，打开代码审查时会展开测试文件的差异。", "collapse test files diffs review 折叠 测试 文件 差异 代码审查", {
+      settingId: "code-review-collapse-test-files",
+      titleId: "codeReview.collapseTestFilesByDefault",
+      descriptionId: "settings.codeReview.collapseTestFiles.description",
+      enTitle: "Collapse test files by default",
+      enDescription: "Turn off to see test diffs expanded when you open a review",
+    }],
     ["审查说明", "适用于所有代码仓库，会添加到你在“代码审查”中发起的审查中", "review instructions 审查说明 指令", {
       titleId: "settings.codeReview.localInstructions.title", descriptionId: "settings.codeReview.localInstructions.description",
       enTitle: "Review instructions", enDescription: "Added to reviews you start in Code Review, across all repositories",
@@ -570,6 +695,19 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
   ...options("hooks", [["钩子", "管理来自配置和已启用插件的生命周期钩子。", "hooks lifecycle trusted command"]]),
   ...Object.values(STORAGE_SETTINGS),
   ...options("worktrees", [
+    ["创建工作树以进行编辑", "Codex 可根据需要创建工作树，将修改与你的修改分开。", "worktree create edits preference ask always dirty never 工作树 创建 编辑 偏好 默认", {
+      settingId: "worktree-creation-preference",
+      titleId: "worktreePreference.creationLabel",
+      descriptionId: "worktreePreference.creationDefaultHelp",
+      enTitle: "Create worktrees for edits",
+      enDescription: "Codex can create a worktree as needed to keep its edits separate from yours.",
+      choices: () => [
+        { value: "ask", labelId: "worktreePreference.ask" },
+        { value: "always", labelId: "worktreePreference.always" },
+        { value: "dirty", labelId: "worktreePreference.dirty" },
+        { value: "never", labelId: "worktreePreference.never" },
+      ],
+    }],
     ["工作树根目录", "留空以使用默认位置", "worktree root 文件夹"],
     ["自动删除旧工作树", "先保存一份恢复快照", "worktree cleanup prune snapshot"],
     ["保留的工作树数量", "较旧的工作树会自动删除。已置顶或进行中的聊天所用的工作树会保留。", "worktree keep count retention cleanup"],

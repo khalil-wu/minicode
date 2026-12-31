@@ -712,7 +712,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
           </div>
         </div>
       )}
-      <div className="settings-row">
+      <div className="settings-row" id="voice-live-transcription" data-settings-search-entry="voice-live-transcription" tabIndex={-1}>
         <div className="settings-row-copy">
           <div className="settings-row-title">{formatMessage({ id: "settings.voice.alwaysShowLiveTranscription.label" })}</div>
           <div className="settings-row-description">{formatMessage({ id: "settings.voice.alwaysShowLiveTranscription.help" })}</div>
@@ -754,7 +754,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
           </button>
         </div>
       </div>
-      <div className="settings-row">
+      <div className="settings-row" id="voice-dictation-sounds" data-settings-search-entry="voice-dictation-sounds" tabIndex={-1}>
         <div className="settings-row-copy">
           <div className="settings-row-title">{formatMessage({ id: "settings.voice.dictation.startStopSounds" })}</div>
         </div>
@@ -815,7 +815,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       </div>)}
     </div></section>
     <section className="settings-group"><h3 className="settings-group-title">{tr("音频")}</h3><div className="settings-card">
-      <div className="settings-row">
+      <div className="settings-row" id="voice-audio-output" data-settings-search-entry="voice-audio-output" tabIndex={-1}>
         <div className="settings-row-copy">
           <div className="settings-row-title">{tr("输出扬声器")}</div>
           <div className="settings-row-description">

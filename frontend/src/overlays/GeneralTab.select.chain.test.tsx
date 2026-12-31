@@ -53,6 +53,15 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it("F98: persists the start screen preference from the anchored General row", async () => {
+  render(<GeneralTab active />);
+  await act(async () => {});
+  expect(document.getElementById("general-start-screen")?.getAttribute("data-settings-search-entry")).toBe("general-start-screen");
+  fireEvent.click(screen.getByRole("button", { name: "启动界面，当前：上次打开的项目" }));
+  fireEvent.click(screen.getByRole("option", { name: "新聊天" }));
+  expect(native.update).toHaveBeenLastCalledWith({ startScreen: "chat" });
+});
+
 it.each(["发送消息", "默认文件打开位置", "集成终端 Shell", "应用语言", "关闭窗口前确认", "自动归档不活跃的聊天"])(
   "retires the %s dropdown with its page without changing the saved preference or draft", async label => {
     const view = render(<GeneralTab active />);
@@ -178,7 +187,7 @@ it("keeps every General preference on the shared menu without embedding notifica
   await act(async () => {});
   const menus = [...view.container.querySelectorAll(".settings-row-control > .mc-select-menu.settings-select")];
   expect(menus.map(menu => menu.querySelector("button")!.getAttribute("aria-label")!.split("，当前：")[0])).toEqual([
-    "默认文件打开位置", "集成终端 Shell", "应用语言", "关闭窗口前确认", "自动归档不活跃的聊天", "发送消息",
+    "启动界面", "默认文件打开位置", "集成终端 Shell", "应用语言", "关闭窗口前确认", "自动归档不活跃的聊天", "发送消息",
   ]);
   expect(screen.queryByRole("button", { name: /轮次完成通知/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /通知提示音/ })).toBeNull();

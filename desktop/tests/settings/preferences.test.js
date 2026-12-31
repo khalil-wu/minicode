@@ -1000,3 +1000,18 @@ test("realtimeVoiceHotkey persists the registered Electron accelerator as a null
   }
   assert.equal(fs.readFileSync(file, "utf8"), before);
 });
+
+test("start screen preference defaults to last, persists chat and rejects unsupported values", (t) => {
+  const { directory, file } = fixture();
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  assert.equal(preferences.getPreferences().startScreen, "last");
+  preferences.setPreferences({ startScreen: "chat" });
+  assert.equal(preferences.getPreferences().startScreen, "chat");
+  preferences.init(file);
+  assert.equal(preferences.getPreferences().startScreen, "chat");
+  const before = fs.readFileSync(file, "utf8");
+  for (const invalid of ["dot", "new-chat", true, null]) {
+    assert.throws(() => preferences.setPreferences({ startScreen: invalid }), /Unsupported desktop preference: startScreen/);
+  }
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+});

@@ -18,6 +18,28 @@ afterEach(() => { cleanup(); mocks.fetch.mockReset(); vi.restoreAllMocks(); });
 const ready = () => waitFor(() => expect(screen.getByRole("button", { name: "刷新" })).toHaveProperty("disabled", false));
 const managedTree = { path: "/managed/tree", repo_root: "/projects/repo", branch: "audit", pinned: false, conversation_ids: [], can_remove: true, protection_reason: "" };
 
+it("F94: edits the global default worktree creation preference", async () => {
+  let current = { ...preferences };
+  const putBodies: Array<Record<string, unknown>> = [];
+  mocks.fetch.mockImplementation(async (url, init) => {
+    if (init?.method === "PUT") {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      putBodies.push(body);
+      current = { ...current, ...body } as typeof current;
+      return response(current);
+    }
+    return snapshot(url);
+  });
+  render(<WorktreesTab />); await ready();
+  const row = document.getElementById("worktree-creation-preference");
+  expect(row?.getAttribute("data-settings-search-entry")).toBe("worktree-creation-preference");
+  expect(screen.getByText("MiniCode 可根据需要创建工作树，将修改与你的修改分开。")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "创建工作树以进行编辑，当前：需要时询问" }));
+  fireEvent.click(screen.getByRole("option", { name: "始终允许" }));
+  await waitFor(() => expect(putBodies).toEqual([{ default_creation_preference: "always" }]));
+  expect(screen.getByRole("button", { name: "创建工作树以进行编辑，当前：始终允许" })).toBeTruthy();
+});
+
 it("writes repository identity and resets only its override to inherit", async () => {
   const repository = { host_id: "local", root: "/one/repo", common_dir: "/one/repo/.git" };
   const other = { host_id: "local", root: "/two/repo", common_dir: "/two/repo/.git" };

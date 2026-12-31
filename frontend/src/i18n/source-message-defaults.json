@@ -7081,5 +7081,18 @@
   "codex.review.noDiff.gitInit.error": "Git init failed: {message}",
   "codex.review.noDiff.gitInit.success": "Git repository created",
   "codex.review.noDiff.gitRepoRequired.title": "Create a Git repository",
-  "codex.review.noDiff.gitRepoRequired.description": "Track, review, and undo changes in this project."
+  "codex.review.noDiff.gitRepoRequired.description": "Track, review, and undo changes in this project.",
+  "codex.space.page.settings.fullWidth.description": "Use the full page width, just for you",
+  "codeReview.collapseTestFilesByDefault": "Collapse test files by default",
+  "settings.appearance.pages.smartPunctuation.description": "Automatically format quotes, dashes, ellipses, arrows, and math symbols as you type",
+  "settings.general.messagePredictions.description": "Suggest your next message based on the conversation. Press Tab to accept it.",
+  "settings.general.messagePredictions.label": "Show predictions",
+  "settings.general.startScreen": "Start screen",
+  "settings.general.startScreen.chat": "New chat",
+  "settings.general.startScreen.description": "Choose what opens when you start the app",
+  "settings.general.startScreen.lastItem": "Last item",
+  "worktreePreference.always": "Always allow",
+  "worktreePreference.creationDefaultHelp": "Codex can create a worktree as needed to keep its edits separate from yours.",
+  "worktreePreference.creationLabel": "Create worktrees for edits",
+  "worktreePreference.inherit": "Use default"
 }

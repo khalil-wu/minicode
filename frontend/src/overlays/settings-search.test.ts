@@ -358,3 +358,48 @@ describe("Native Settings search destinations", () => {
     expect(rankSettingsSearchResults(voicePanels, catalog, "语音聊天快捷键").some(result => result.target?.settingId === "voice-realtime-hotkey")).toBe(true);
   });
 });
+
+describe("Codex 26.1218 settings catalog coverage (F102)", () => {
+  const expectedIds = [
+    "general-start-screen", "general-composer-tips", "general-homepage-suggestions", "general-show-predictions",
+    "agent-automatic-idle-updates", "general-popout-window-shortcut", "general-popout-window-projectless",
+    "general-quick-chat-hotkey", "general-region-screenshot-current-chat", "general-region-screenshot-new-chat",
+    "general-about-task-manager", "general-performance-trace", "general-send-feedback",
+    "appearance-pages-full-width", "appearance-pages-smart-punctuation",
+    "voice-screen-context", "voice-realtime-hotkey", "voice-live-transcription", "voice-playback-ducking",
+    "voice-dictation-sounds", "voice-audio-output",
+    "agent-config-scope", "agent-config-toml", "agent-open-config",
+    "code-review-collapse-test-files", "worktree-creation-preference",
+  ];
+
+  it("registers each anchored settings row once in the search catalog", () => {
+    for (const settingId of expectedIds) {
+      const matches = SETTINGS_OPTIONS.filter(option => option.settingId === settingId);
+      expect(matches, settingId).toHaveLength(1);
+    }
+  });
+
+  it("translates the new titles and descriptions from source messages", () => {
+    const makeLanguage = (locale: "zh-CN" | "en-US") => ({
+      locale,
+      t: ((key: string, values?: Record<string, string | number>) => translate(locale, key as Parameters<typeof translate>[1], values)) as never,
+      formatMessage: (descriptor: Parameters<typeof formatSourceMessage>[1], values?: Parameters<typeof formatSourceMessage>[2]) => formatSourceMessage(locale, descriptor, values),
+      formatRichMessage: (descriptor: Parameters<typeof formatSourceRichMessage>[1], values?: Parameters<typeof formatSourceRichMessage>[2]) => formatSourceRichMessage(locale, descriptor, values),
+    });
+    const start = catalog.find(entry => entry.settingId === "general-start-screen")!;
+    expect(translateSettingsOptionTitle(start, makeLanguage("zh-CN"))).toBe("启动界面");
+    expect(translateSettingsOptionTitle(start, makeLanguage("en-US"))).toBe("Start screen");
+    expect(translateSettingsOptionDescription(start, makeLanguage("zh-CN"))).toBe("选择启动应用时打开的内容");
+    expect(translateSettingsOptionDescription(start, makeLanguage("en-US"))).toBe("Choose what opens when you start the app");
+    const collapse = catalog.find(entry => entry.settingId === "code-review-collapse-test-files")!;
+    expect(translateSettingsOptionTitle(collapse, makeLanguage("zh-CN"))).toBe("默认折叠测试文件");
+    expect(translateSettingsOptionTitle(collapse, makeLanguage("en-US"))).toBe("Collapse test files by default");
+    expect(translateSettingsOptionDescription(collapse, makeLanguage("en-US"))).toBe("Turn off to see test diffs expanded when you open a review");
+    const worktree = catalog.find(entry => entry.settingId === "worktree-creation-preference")!;
+    expect(translateSettingsOptionTitle(worktree, makeLanguage("en-US"))).toBe("Create worktrees for edits");
+    expect(translateSettingsOptionDescription(worktree, makeLanguage("zh-CN"))).toBe("MiniCode 可根据需要创建工作树，将修改与你的修改分开。");
+    expect(translateSettingsOptionDescription(worktree, makeLanguage("en-US"))).toBe("MiniCode can create a worktree as needed to keep its edits separate from yours.");
+    const scope = catalog.find(entry => entry.settingId === "agent-config-scope")!;
+    expect(translateSettingsOptionTitle(scope, makeLanguage("en-US"))).toBe("Configuration scope");
+  });
+});

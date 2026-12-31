@@ -6,6 +6,7 @@ import { claimBrowserComment } from "../chat/browser-comment-submit";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/open-web-in-browser";
 import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/open-workspace-folder";
 import { browserSettingsSectionForPath, openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishSettingsDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
+import { CODEX_SETTINGS_SLUG_TABS } from "../lib/settings-route-slugs";
 import { openFeedbackDiagnosticsModal, type FeedbackCategory } from "../lib/feedback-diagnostics-navigation";
 import { openMcpAppPanel, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
 import { getAppLocale } from "../i18n";
@@ -553,6 +554,7 @@ export const useDesktopEvents = () => {
     });
     const removeBrowserPresentationState = useAppStore.subscribe(discardInactiveBrowserPresentation);
     const SETTINGS_SECTION_MAP: Record<string, import("../stores/types").SettingsTab> = {
+      ...CODEX_SETTINGS_SLUG_TABS,
       general: "general",
       import: "import",
       notifications: "notifications",
@@ -979,6 +981,15 @@ export const useDesktopEvents = () => {
         const rawSection = String(target.section || "general").trim().toLowerCase();
         if (rawSection === "feedback") {
           window.dispatchEvent(new CustomEvent("send-feedback", { detail: { params: target.params } }));
+        } else if (rawSection === "open-source-licenses") {
+          publishSettingsDeepLink({
+            section: "general",
+            subpath: "licenses",
+            sectionPath: rawSection,
+            params: target.params,
+            hash: target.hash,
+          });
+          openSettings("general");
         } else if (rawSection === "gateways" || rawSection === "debug" || rawSection === "extension" || rawSection === "chronicle") {
           publishSettingsDeepLink({
             section: rawSection === "extension" ? "browser" : "general",
