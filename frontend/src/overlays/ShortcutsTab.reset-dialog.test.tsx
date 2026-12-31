@@ -384,3 +384,26 @@ it.each([false, true])("searches active bindings, including send, in both views 
   type("⏎");
   expect(container.querySelector(readOnly ? ".mc-shortcuts-help-row:not([data-shortcut-id])" : ".settings-shortcut-send-row")).toBeTruthy();
 });
+
+it.each(["browserToggleAnnotationMode", "browserBookmarkPage"] as const)("guards %s before conflict checks and storage", async action => {
+  const store = useAppStore.getState();
+  const saved = localStorage.getItem(LS.shortcutBindings);
+  const initial = store.shortcutBindings[action];
+  for (const key of ["G", "Shift+G", "Mod+G B", "F25", "Ctrl+Shift", "Mod+A+B"]) {
+    expect(store.setShortcutBinding(action, key).ok, key).toBe(false);
+  }
+  const { container } = render(<ShortcutsTab active />);
+  const row = container.querySelector<HTMLElement>(`[data-shortcut-id="${action}"]`)!;
+  fireEvent.click(row.querySelector("button.settings-shortcut-binding")!);
+  const capture = within(row).getByRole("textbox");
+  for (const shiftKey of [false, true]) {
+    fireEvent.keyDown(capture, { key: "g", code: "KeyG", shiftKey });
+    expect(within(row).getByRole("alert").textContent).toBe("请使用带有 Command、Control 或 Alt/Option 修饰键的单个按键组合，或使用一个功能键");
+    expect(document.activeElement).toBe(capture);
+    expect(useAppStore.getState().shortcutBindings[action]).toEqual(initial);
+    expect(localStorage.getItem(LS.shortcutBindings)).toBe(saved);
+  }
+  fireEvent.keyDown(capture, { key: "F23", code: "F23" });
+  await waitFor(() => expect(useAppStore.getState().shortcutBindings[action]).toEqual(["F23"]));
+  expect(within(row).queryByRole("alert")).toBeNull();
+});

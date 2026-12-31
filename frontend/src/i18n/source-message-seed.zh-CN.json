@@ -1177,6 +1177,7 @@
   "settings.keyboardShortcuts.noMatches": "没有匹配的快捷键",
   "settings.keyboardShortcuts.none": "无",
   "settings.keyboardShortcuts.reassign.confirm": "重新分配",
+  "settings.keyboardShortcuts.annotationModeUnsupportedShortcut": "请使用带有 Command、Control 或 Alt/Option 修饰键的单个按键组合，或使用一个功能键",
   "settings.keyboardShortcuts.resetAll": "全部重置为默认值",
   "settings.keyboardShortcuts.reassignShortcut.from": "原命令",
   "settings.keyboardShortcuts.reassignShortcut.to": "新命令",

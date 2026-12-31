@@ -357,7 +357,7 @@ export const shortcutChords = (binding: string): string[] => binding.trim().spli
 // the native menu when invoked, but their configured sequences belong to the renderer.
 const SINGLE_CHORD_ACTIONS = new Set<ShortcutActionId>([
   "commandPalette", "globalSearch", "renameThread", "copyDeeplink", "copyWorkingDirectory", "composerSubmit",
-  "newWindow", "closeTab", "browserReload", "browserHardReload", "quit", "zoomIn", "zoomOut", "zoomReset", "fullScreen",
+  "newWindow", "closeTab", "browserToggleAnnotationMode", "browserBookmarkPage", "browserReload", "browserHardReload", "quit", "zoomIn", "zoomOut", "zoomReset", "fullScreen",
 ]);
 export const allowsShortcutSequences = (action: ShortcutActionId): boolean => !SINGLE_CHORD_ACTIONS.has(action);
 
@@ -365,6 +365,18 @@ export const toElectronAccelerator = (binding: string): string | null => shortcu
   token === "Mod" ? "CommandOrControl" : ELECTRON_KEYS[token]
     ?? (/^Digit\d$/.test(token) ? token.slice(5) : /^Numpad\d$/.test(token) ? `num${token.slice(6)}` : token),
 ).join("+") : null;
+
+// Desktop 49173, Zdq9.e → SdMh.N and early-bootstrap-601 sO. These
+// commands also run when a native browser guest owns keyboard focus.
+export function supportsBrowserBinding(action: ShortcutActionId, binding: string): boolean {
+  if (action !== "browserToggleAnnotationMode" && action !== "browserBookmarkPage") return true;
+  const accelerator = toElectronAccelerator(binding);
+  if (!accelerator || /\s/u.test(accelerator)) return false;
+  const parts = accelerator.split("+").filter(Boolean);
+  const primary = /^(?:CmdOrCtrl|CommandOrControl|Command|Cmd|Ctrl|Control|Alt|Option)$/i;
+  const keys = parts.filter(part => !primary.test(part) && !/^shift$/i.test(part));
+  return keys.length === 1 && (parts.some(part => primary.test(part)) || /^F(?:[1-9]|1\d|2[0-4])$/i.test(keys[0]));
+}
 
 const BINDING_FROM_ELECTRON_KEYS: Record<string, string> = {
   Left: "ArrowLeft", Right: "ArrowRight", Up: "ArrowUp", Down: "ArrowDown",

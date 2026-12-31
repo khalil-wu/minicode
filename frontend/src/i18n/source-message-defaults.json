@@ -1182,6 +1182,7 @@
   "settings.keyboardShortcuts.noMatches": "No matching shortcuts",
   "settings.keyboardShortcuts.none": "none",
   "settings.keyboardShortcuts.reassign.confirm": "Reassign",
+  "settings.keyboardShortcuts.annotationModeUnsupportedShortcut": "Use a single key combination with Command, Control, or Alt/Option, or a function key",
   "settings.keyboardShortcuts.resetAll": "Reset all to defaults",
   "settings.keyboardShortcuts.reassignShortcut.from": "From",
   "settings.keyboardShortcuts.reassignShortcut.to": "To",

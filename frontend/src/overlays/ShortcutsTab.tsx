@@ -5,7 +5,7 @@ import { Tip } from "../components/Tooltip";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ShortcutsTab.css";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy, SHORTCUT_SECTIONS, usesSourceShortcutCopy, type ShortcutSection } from "../lib/shortcut-sections";
-import { shortcutDefaultsForTarget, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { shortcutDefaultsForTarget, allowsShortcutSequences, supportsBrowserBinding, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { shortcutSearchMatcher } from "../lib/shortcut-search";
 import { useAppStore } from "../stores";
 import { composerSubmitDisabled, composerSubmitUsesShiftEnter, shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
@@ -445,7 +445,11 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
     const snapshot = useAppStore.getState().shortcutBindings;
     const isCurrent = () => revision === captureRevision.current && snapshot === useAppStore.getState().shortcutBindings;
     clearPendingChord(); setCaptureConflict(null); setRowError(null);
-    // L7IE.P leaves capture active and never sends a conflict request for this case.
+    if (!supportsBrowserBinding(capture.action, binding)) {
+      setRowError({ action: capture.action, message: formatMessage({ id: "settings.keyboardShortcuts.annotationModeUnsupportedShortcut" }) });
+      return;
+    }
+    // OW43.P leaves capture active and never sends a conflict request for this case.
     if (capture.action === "composerSubmit" && customSubmitBindings.length <= 1 && binding === "Enter") {
       setRowError({ action: capture.action, message: formatMessage({ id: "settings.keyboardShortcuts.send.useEnterMenu",
         defaultMessage: locale === "zh-CN" ? "在菜单中选择 Enter，即可更改该键的发送方式。" : "Choose Enter in the menu to change how it sends." }) });
