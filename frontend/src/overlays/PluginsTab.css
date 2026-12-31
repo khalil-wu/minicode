@@ -410,17 +410,6 @@
   font-size: var(--text-sm);
   color: var(--text-secondary);
 }
-.plugin-install-computer-use-optin {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 8px;
-  border: 1px solid var(--status-warn);
-  background: var(--surface-hover);
-  font-size: 12.5px;
-  cursor: pointer;
-}
 .plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-preview footer.plugin-install-preview-actions {
   display: flex;
   flex-shrink: 0;

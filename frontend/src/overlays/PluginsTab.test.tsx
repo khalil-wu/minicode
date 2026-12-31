@@ -1601,12 +1601,10 @@ describe("PluginsTab loading", () => {
     const installBtn = await screen.findByRole("button", { name: "安装插件 computer-use@team" });
     fireEvent.click(installBtn);
 
-    // Install preview modal requires Computer Use opt-in before Confirm is enabled
-    const optIn = await screen.findByTestId("plugin-install-computer-use-optin");
-    const confirmBtn = screen.getByTestId("plugin-install-confirm") as HTMLButtonElement;
-    expect(confirmBtn.disabled).toBe(true);
-    fireEvent.click(optIn.querySelector("input")!);
+    // Codex 26.1218 installs directly from the preview (no per-install Computer Use opt-in gate)
+    const confirmBtn = (await screen.findByTestId("plugin-install-confirm")) as HTMLButtonElement;
     expect(confirmBtn.disabled).toBe(false);
+    expect(screen.queryByTestId("plugin-install-computer-use-optin")).toBeNull();
     fireEvent.click(confirmBtn);
 
     // Post-install Connect Apps step + Onboarding card appear

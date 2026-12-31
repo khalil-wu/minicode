@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, CheckCircle2, Copy, ExternalLink, LoaderCircle, Plus, Puzzle, ShieldAlert, Wrench, X } from "../lib/icons";
+import { AlertTriangle, CheckCircle2, Copy, ExternalLink, LoaderCircle, Plus, Puzzle, Wrench, X } from "../lib/icons";
 import { BrandIcon } from "../components/BrandIcon";
 import { useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
@@ -80,7 +80,7 @@ type PluginInstallModalProps =
       source: PluginMarketplace;
       workspaceRoot: string;
       installing: boolean;
-      onConfirmInstall: (options: { computerUseEnabled: boolean }) => Promise<PluginEntry | null>;
+      onConfirmInstall: () => Promise<PluginEntry | null>;
       onOpenConnectors: () => void;
       onClose: () => void;
     }
@@ -91,13 +91,6 @@ type PluginInstallModalProps =
       onOpenConnectors: () => void;
       onClose: () => void;
     };
-
-const hasComputerUseCapability = (plugin: InstallModalCatalogPlugin): boolean => {
-  const id = `${plugin.id} ${plugin.name}`.toLocaleLowerCase();
-  if (id.includes("computer-use") || id.includes("computer_use")) return true;
-  const caps = [...(plugin.capabilities ?? []), ...(plugin.interface?.capabilities ?? [])];
-  return caps.some((cap) => /computer[-_\s]?use/i.test(cap));
-};
 
 const countDeclared = (value: unknown, explicitCount?: number): number => {
   if (typeof explicitCount === "number" && explicitCount > 0) return explicitCount;
@@ -117,7 +110,6 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
 
   const [step, setStep] = useState<"preview" | "connect">("preview");
-  const [computerUseAccepted, setComputerUseAccepted] = useState(false);
   const [installedResult, setInstalledResult] = useState<PluginEntry | null>(null);
   const [appsSnapshot, setAppsSnapshot] = useState<AppsRuntimeSnapshot | null>(null);
   const [appsLoading, setAppsLoading] = useState(false);
@@ -411,7 +403,6 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
   const developer = plugin.interface?.developerName;
   const description = plugin.interface?.longDescription || plugin.longDescription || plugin.interface?.shortDescription || plugin.description || "";
   const capabilities = plugin.interface?.capabilities ?? plugin.capabilities ?? [];
-  const needsComputerUseOptIn = hasComputerUseCapability(plugin);
   const skillCount = countDeclared(plugin.skill_summaries?.length ? plugin.skill_summaries : plugin.skills, plugin.skill_count);
   const mcpNames = plugin.mcp_server_names ?? (plugin.mcpServers && typeof plugin.mcpServers === "object" ? Object.keys(plugin.mcpServers) : []);
   const mcpCount = countDeclared(mcpNames.length ? mcpNames : plugin.mcpServers, plugin.mcp_server_count);
@@ -420,10 +411,10 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
   const busy = installing || submitting;
 
   const handleConfirm = async () => {
-    if (busy || (needsComputerUseOptIn && !computerUseAccepted)) return;
+    if (busy) return;
     setSubmitting(true);
     try {
-      const installed = await onConfirmInstall({ computerUseEnabled: computerUseAccepted });
+      const installed = await onConfirmInstall();
       if (!mountedRef.current) return;
       if (!installed) {
         onClose();
@@ -558,25 +549,6 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
                 </ul>
               </details>
 
-              {needsComputerUseOptIn && (
-                <label className="plugin-install-computer-use-optin" data-testid="plugin-install-computer-use-optin">
-                  <input
-                    type="checkbox"
-                    checked={computerUseAccepted}
-                    onChange={(e) => setComputerUseAccepted(e.currentTarget.checked)}
-                  />
-                  <span>
-                    <strong style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                      <ShieldAlert size={14} aria-hidden="true" />
-                      {isEn ? "Allow Computer Use permissions" : "允许启用电脑操控（Computer Use）能力"}
-                    </strong>
-                    <br />
-                    {isEn
-                      ? "This plugin can capture your screen and control mouse/keyboard inputs when approved."
-                      : "此插件具备屏幕捕获与键鼠自动化能力，仅在您明确允许并授权后生效。"}
-                  </span>
-                </label>
-              )}
             </div>
 
             <footer className="plugin-install-preview-actions">
@@ -584,23 +556,12 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
                 type="button"
                 className="plugin-primary-button"
                 data-testid="plugin-install-confirm"
-                disabled={busy || (needsComputerUseOptIn && !computerUseAccepted)}
+                disabled={busy}
                 onClick={() => void handleConfirm()}
               >
                 {busy ? <LoaderCircle size={15} className="settings-spin" /> : <Plus size={15} />}
                 {busy ? t("安装中…") : (isEn ? "Confirm install" : "确认安装")}
               </button>
-              {needsComputerUseOptIn && (
-                <button
-                  type="button"
-                  className="plugin-primary-button"
-                  data-testid="plugin-install-cancel"
-                  disabled={busy}
-                  onClick={onClose}
-                >
-                  {t("取消")}
-                </button>
-              )}
             </footer>
           </>
         ) : (
