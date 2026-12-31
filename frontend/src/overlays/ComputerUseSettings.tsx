@@ -17,6 +17,7 @@ import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
 import type { useComputerUseSettings } from "../hooks/useComputerUseSettings";
 import type { ComputerUseApprovedApp, ComputerUsePluginControl } from "../protocol/computer-use-settings";
+import { ComputerUseMessagesSettings } from "./ComputerUseMessagesSettings";
 import "./ComputerUseSettings.css";
 
 const normalizeComputerUseAppSlug = (value: string): string => {
@@ -24,7 +25,7 @@ const normalizeComputerUseAppSlug = (value: string): string => {
   return slug === "google-chrome" ? "chrome" : slug;
 };
 
-type SubViewTarget = null | ChromiumBrowserFamily;
+type SubViewTarget = null | ChromiumBrowserFamily | "messages";
 
 const EXTERNAL_BROWSERS = [
   { slug: "chrome", name: "Google Chrome", icon: chromeIcon },
@@ -35,8 +36,12 @@ const EXTERNAL_BROWSERS = [
 ] as const;
 
 // KHWn.YE in the desktop source shares one browser family between route and control.
+// Codex 26.1218.102019 also routes /settings/computer-use/messages to the Messages
+// settings subpage (settings.computerUse.messages.*).
 const normalizeSubViewTarget = (value: string | null | undefined): SubViewTarget => {
-  const family = value?.trim().toLowerCase().replace(/^browser\//, "");
+  const raw = value?.trim().toLowerCase() ?? "";
+  if (raw === "messages") return "messages";
+  const family = raw.replace(/^browser\//, "");
   if (family === "google-chrome") return "chrome";
   return family && ["chrome", "edge", "brave", "opera", "vivaldi"].includes(family) ? family as SubViewTarget : null;
 };
@@ -101,7 +106,7 @@ export function ComputerUseSettings({
   deepLinkSubpath?: string | null;
   onClearDeepLink?: () => void;
 }) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const resolvedTheme = useAppStore(state => state.resolvedTheme);
   const [subView, setSubView] = useState<SubViewTarget>(() => normalizeSubViewTarget(deepLinkSubpath));
@@ -122,6 +127,9 @@ export function ComputerUseSettings({
   };
 
   if (!active) return null;
+  if (subView === "messages") {
+    return <ComputerUseMessagesSettings active={active} onBack={closeSubView} />;
+  }
   if (subView) {
     return <BrowserExtensionPage key={`${browser.hostId}:${subView}`} family={subView} browser={browser} onBack={closeSubView} />;
   }
@@ -201,6 +209,10 @@ export function ComputerUseSettings({
   }
 
   const approvedApps = data.approved_apps;
+  const hasMessagesControl = data.controls.some(control =>
+    String(control.id) === "messages"
+    || String(control.plugin_id || "").split("@")[0] === "messages"
+    || control.display_name?.toLowerCase() === "messages");
 
   return (
     <div className="settings-computer-use" data-testid="computer-use-desktop-default">
@@ -297,6 +309,24 @@ export function ComputerUseSettings({
             })}
         </div>
       </section>
+      {hasMessagesControl && <section className="settings-group" aria-labelledby="computer-use-messages">
+        <h3 className="settings-group-title" id="computer-use-messages">{formatMessage({ id: "settings.computerUse.messages.pluginTitle", defaultMessage: "Messages" })}</h3>
+        <div className="settings-card">
+          <div className="settings-row settings-computer-use-control">
+            <div className="settings-row-copy">
+              <div className="settings-row-title">{formatMessage({ id: "settings.computerUse.messages.pluginTitle", defaultMessage: "Messages" }).replaceAll("ChatGPT", "MiniCode")}</div>
+              <div className="settings-row-description">
+                {formatMessage({ id: "settings.computerUse.messages.description", defaultMessage: "Let ChatGPT read and send messages" }).replaceAll("ChatGPT", "MiniCode")}
+              </div>
+            </div>
+            <div className="settings-row-control">
+              <button type="button" className="settings-action-button" data-testid="computer-use-messages-manage" onClick={() => setSubView("messages")}>
+                {t("管理")}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>}
     </div>
   );
 }

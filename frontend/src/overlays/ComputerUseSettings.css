@@ -108,3 +108,19 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Codex 26.1218.102019 Settings › Computer use › Messages subpage. */
+.settings-computer-use-messages { gap: 24px; }
+.settings-computer-use-messages-header { display: flex; align-items: center; gap: 12px; }
+.settings-computer-use-messages-dialog { display: flex; flex-direction: column; gap: 12px; }
+.settings-computer-use-messages-field { display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: var(--text-sm); }
+.settings-computer-use-messages-field .settings-input {
+  min-height: 32px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font: inherit;
+}
+.settings-computer-use-messages-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
