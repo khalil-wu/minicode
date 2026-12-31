@@ -47,6 +47,8 @@ def _persistent_record(slug):
 async def test_native_effort_transitions_restart_and_local_compaction(tmp_path, monkeypatch, first_enabled):
     """The active selection survives resume even though the provider sees disabled."""
     template = (Path(__file__).parents[2] / "agent/codex_prompt_resources/persistent_mode.md").read_bytes()
+    assert hashlib.sha256(template).hexdigest() == "919a2d44e70c4033c541662380fa09191db62efa74a304f33bd1e023e18d562c"
+    template = template.replace(b"{{ async_message_tool }}", b"functions.send_user_message_async")
     assert hashlib.sha256(template).hexdigest() == "03ff9da48abb85425514c42dad1b742312bc7e2d978d2941e9d2fd90560c2a27"
     initial = _block(template.decode().strip().replace("{{ approval_request_channel }}", ""))
     removed = _block(REMOVAL)
@@ -107,6 +109,8 @@ async def test_custom_model_catalog_owns_template_and_approval_channel_across_re
     async with _native_thread_endpoint(tmp_path, monkeypatch, model["slug"], defaults) as (workspace, endpoint):
         for template, tools, update in (
             ("  Ask{{ approval_request_channel }}.\n", ["send_user_message_async"], "Ask via functions.send_user_message_async."),
+            ("Use {{ async_message_tool }}. Ask{{ approval_request_channel }}.", ["send_message_to_user_async"],
+                REPLACEMENT + "Use functions.send_message_to_user_async. Ask via functions.send_message_to_user_async."),
             (" Updated{{ approval_request_channel }}.\n", ["request_user_input_async"], REPLACEMENT + "Updated."),
             ("", [], REMOVAL),
         ):

@@ -15,7 +15,7 @@ SECTION = "persistent_mode"
 KIND = "persistent_mode.instructions"
 _OPEN = "<persistent_mode>"
 _CLOSE = "</persistent_mode>"
-_TEMPLATE = (Path(__file__).with_name("codex_prompt_resources") / "persistent_mode.md").read_bytes().decode("utf-8")
+_TEMPLATE = (Path(__file__).with_name("codex_prompt_resources") / "persistent_mode.md").read_text(encoding="utf-8")
 _REPLACEMENT = "These persistent-mode instructions replace all previously provided persistent-mode instructions."
 _REMOVAL = "The previously provided persistent-mode instructions no longer apply."
 
@@ -36,12 +36,13 @@ class PersistentModeState:
 
     @classmethod
     def resolve(cls, model_messages: Mapping[str, Any] | None,
-                send_user_message_async_available: bool) -> PersistentModeState:
+                message_tool: str | None) -> PersistentModeState:
         template = (model_messages or {}).get("persistent_instructions")
         if template is None:
             template = _TEMPLATE
-        channel = " via functions.send_user_message_async" if send_user_message_async_available else ""
-        return cls(template.strip(_RUST_WHITESPACE).replace("{{ approval_request_channel }}", channel))
+        channel = f" via {message_tool}" if message_tool else ""
+        text = template.strip(_RUST_WHITESPACE).replace("{{ approval_request_channel }}", channel)
+        return cls(text.replace("{{ async_message_tool }}", message_tool or "functions.send_user_message_async"))
 
     @property
     def block(self) -> str | None:
