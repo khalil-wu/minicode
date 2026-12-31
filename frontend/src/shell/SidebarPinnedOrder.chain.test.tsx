@@ -6,6 +6,7 @@ import { handleSessionEvent } from "../chat/session-events";
 import type { ServerEvent } from "../protocol/events";
 import { ConversationsTab } from "./ConversationsTab";
 import { pushToast } from "../overlays/ToastContainer";
+import { notifyPinnedContentTabsChanged } from "./pinned-content-tabs";
 
 const mocks = vi.hoisted(() => ({ send: vi.fn(), desktop: vi.fn(), switch: vi.fn(async () => true) }));
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn(() => true), sendClientCommandAwaitResult: mocks.send,
@@ -38,7 +39,7 @@ beforeEach(() => {
     recentWorkspaces: [{ path: "C:/Original", name: "Original", projectType: "unknown", lastOpened: 1 }],
   }); publish();
 });
-afterEach(() => { cleanup(); localStorage.removeItem("minicode.sidebar.activityOptions"); });
+afterEach(() => { cleanup(); localStorage.removeItem("minicode.sidebar.activityOptions"); localStorage.removeItem("minicode:right-panel-tabs:v1"); notifyPinnedContentTabsChanged(); });
 
 it("keeps cached pins visible without offering a stale sort or new chat until inventory arrives", () => {
   useAppStore.setState({ conversationInventoryInstanceId: null, conversationInventoryRevision: 0, isConnected: true });
@@ -260,6 +261,21 @@ it("collapsing pins in activity frees their page slots and shares the disclosure
   expect(visibleRows("今天")).toHaveLength(6);
 });
 
+it("renders persisted pinned content tabs in the pinned section", () => {
+  localStorage.setItem("minicode:right-panel-tabs:v1", JSON.stringify({
+    reader: {
+      tabs: ["tasks"], order: [], active: "tasks",
+      pins: [{ key: "diff", panel: "diff", title: "变更", routePath: "diff", tabKind: "diff", scope: "reader", conversationId: "reader", order: 1 }],
+    },
+  }));
+  notifyPinnedContentTabsChanged();
+  render(<ConversationsTab conversationId="reader" onSetConfirmDialog={vi.fn()} />);
+  const pinned = within(screen.getByRole("region", { name: "置顶" }));
+  const row = pinned.getByRole("button", { name: "变更" });
+  expect(row.closest("[data-pinned-content-tab-id]")?.getAttribute("data-pinned-content-tab-kind")).toBe("diff");
+  expect(pinned.getByRole("button", { name: "取消置顶标签页" })).toBeTruthy();
+});
+
 it("keeps a file-only pinned section available in activity and releases it after unpinning", () => {
   localStorage.setItem("minicode.sidebar.activityOptions", JSON.stringify({ pinned: true, priority: false }));
   useAppStore.setState({ conversations: [], workspaceFileTabs: [] });
@@ -274,7 +290,7 @@ it("keeps a file-only pinned section available in activity and releases it after
   fireEvent.click(file);
   expect(useAppStore.getState().workspaceFileTabs).toEqual([expect.objectContaining({ id, owner, open: true, pinned: true })]);
   fireEvent.contextMenu(file);
-  fireEvent.click(screen.getByRole("menuitem", { name: "取消置顶到侧边栏" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "从侧边栏取消置顶" }));
   expect(screen.queryByRole("region", { name: "置顶" })).toBeNull();
   expect(within(screen.getByRole("region", { name: "今天" })).getByRole("button", { name: "活动视图选项" })).toBe(options);
   expect(useAppStore.getState().workspaceFileTabs).toEqual([expect.objectContaining({ id, owner, open: true, pinned: false })]);

@@ -7,7 +7,6 @@ import { fileWorkspaceScope } from "../protocol/file-workspace";
 import { fileIcon } from "../lib/file-icons";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { useI18n, type Translate } from "../i18n";
-import "./WorkspaceFileTabs.css";
 
 async function detachWorkspaceFileTab(tab: WorkspaceFileTab, closeTab: () => void): Promise<void> {
   const detach = desktop()?.windowControls?.detachTarget;
@@ -82,18 +81,5 @@ export function WorkspaceFileTabs({ pane, activeTabId }: { pane: "left" | "right
       close: () => close([selected.id]), closeOthers: () => close(tabs.filter(tab => tab.id !== selected.id).map(tab => tab.id)),
       closeRight: () => close(right.map(tab => tab.id)), otherCount: tabs.length - 1, rightCount: right.length,
     })} />}
-  </>;
-}
-
-export function PinnedWorkspaceFiles() {
-  const { t } = useI18n();
-  const tabs = useAppStore(state => state.workspaceFileTabs);
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
-  return <>
-    {tabs.filter(tab => tab.pinned).map(tab => <button key={tab.id} type="button" className="mc-file-viewer-pinned-row" title={tab.path}
-      onClick={() => useAppStore.getState().activateWorkspaceFileTab(tab.id)} onContextMenu={event => { event.preventDefault(); setMenu({ id: tab.id, x: event.clientX, y: event.clientY }); }}>
-      {fileIcon(tab.path, { size: 17 })}<span>{tab.title}</span>
-    </button>)}
-    {menu && <ContextMenu position={menu} onClose={() => setMenu(null)} items={[{ label: t("取消置顶到侧边栏"), onClick: () => useAppStore.getState().pinWorkspaceFileTab(menu.id, false) }]} />}
   </>;
 }

@@ -1,0 +1,90 @@
+.mc-pinned-content-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mc-pinned-content-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: var(--mc-sidebar-row-height, 32px);
+  border-radius: var(--radius-lg, 8px);
+}
+
+.mc-pinned-content-tab:is(:hover, :focus-within, [data-active="true"]) {
+  background: var(--codex-background-secondary-ghost-hover, var(--surface-hover));
+}
+
+.mc-pinned-content-tab-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  min-height: var(--mc-sidebar-row-height, 32px);
+  gap: 8px;
+  padding: 5px 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-lg, 8px);
+  background: transparent;
+  color: var(--mc-sidebar-nav-text, var(--text-primary));
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 1.4285714286;
+  text-align: start;
+}
+
+.mc-pinned-content-tab-main[aria-current="page"] {
+  color: var(--text-primary);
+}
+
+.mc-pinned-content-tab-main:focus-visible {
+  outline: 2px solid var(--codex-ring-secondary);
+  outline-offset: -2px;
+}
+
+.mc-pinned-content-tab-main .mc-sidebar-marquee {
+  min-width: 0;
+}
+
+.mc-pinned-content-tab-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  padding-inline-end: 4px;
+}
+
+.mc-pinned-content-tab-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mc-sidebar-nav-text, var(--text-secondary));
+  opacity: 0;
+  pointer-events: none;
+}
+
+.mc-pinned-content-tab:is(:hover, :focus-within) .mc-pinned-content-tab-action,
+.mc-pinned-content-tab-action:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.mc-pinned-content-tab-action:hover {
+  background: var(--codex-background-secondary-ghost-hover, var(--surface-hover));
+  color: var(--text-primary);
+}
+
+@media (hover: none) {
+  .mc-pinned-content-tab-action {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
