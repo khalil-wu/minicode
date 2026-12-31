@@ -1024,7 +1024,7 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
     if (diffReview || !conversationId || !latestReviewInput?.codeReview) return;
     const scope = latestReviewInput.codeReview;
     let active = true;
-    prepareCodeReview(conversationId, scope.cwd, scope.mode, scope.baseBranch, scope.mergeBaseSha)
+    prepareCodeReview(conversationId, scope.cwd, scope.mode, scope.baseBranch, scope.mergeBaseSha, undefined, useAppStore.getState().workbenchPreferences.codeReviewLocalInstructions)
       .then(prepared => { if (active) publishCodeReview(prepared, conversationId, latestReviewInput.id); })
       .catch(error => { if (active) useAppStore.getState().setDiffReviewState({
         requestId: `code-review:${latestReviewInput.id}`, conversationId, workspaceRoot: scope.gitRoot, codeReview: scope,

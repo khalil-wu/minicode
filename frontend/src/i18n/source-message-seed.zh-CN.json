@@ -6855,5 +6855,8 @@
   "settings.remoteControlConnections.availability.connectionFailed": "连接失败",
   "settings.teams.shared.automations.loading": "正在加载定时任务…",
   "settings.teams.shared.automations.loadingMore": "正在加载定时任务…",
-  "thread.sidePanel.openFile": "文件"
+  "thread.sidePanel.openFile": "文件",
+  "codeReview.menu.copy": "复制链接",
+  "codeReview.originalLinkCopied": "已复制原始链接",
+  "codeReview.siteLinkCopied": "已复制 {site} 链接"
 }

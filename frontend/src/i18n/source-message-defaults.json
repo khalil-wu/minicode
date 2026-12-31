@@ -6893,5 +6893,8 @@
   "settings.remoteControlConnections.availability.connectionFailed": "Connection failed",
   "settings.teams.shared.automations.loading": "Loading scheduled tasks…",
   "settings.teams.shared.automations.loadingMore": "Loading scheduled tasks…",
-  "thread.sidePanel.openFile": "Files"
+  "thread.sidePanel.openFile": "Files",
+  "codeReview.menu.copy": "Copy link",
+  "codeReview.originalLinkCopied": "Original link copied",
+  "codeReview.siteLinkCopied": "{site} link copied"
 }

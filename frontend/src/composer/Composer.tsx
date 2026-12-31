@@ -836,7 +836,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return runSubmission(async () => {
       const requestMessage = mode === "uncommitted" ? tr("请审阅未提交的更改")
         : tr("请审阅 {from} 相对 {to} 的更改", { from: options.currentBranch, to: branch! });
-      const prepared = await createCodeReview(owner.conversationId, owner.cwd, mode, branch, undefined, requestMessage);
+      const localInstructions = useAppStore.getState().workbenchPreferences.codeReviewLocalInstructions;
+      const prepared = await createCodeReview(owner.conversationId, owner.cwd, mode, branch, undefined, requestMessage, localInstructions);
       const state = useAppStore.getState();
       if ((state.conversationId || "") !== (owner.conversationId || "") || !workspaceRootsEqual(state.workingDirectory, owner.cwd)) {
         throw new Error(tr("工作区已变化，请重新选择审阅目标。"));

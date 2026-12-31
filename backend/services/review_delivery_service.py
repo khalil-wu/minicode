@@ -26,7 +26,8 @@ async def create_review_context(session, owner: CommandScope, data, *, delivery:
     identity = {}
     async with _git_execution(session, owner, data, identity) as service:
         prepared = await prepare_code_review_on_executor(owner.workspace_root, service, data["mode"],
-            data.get("base_branch", ""), data.get("merge_base_sha", ""), data.get("request_message", ""))
+            data.get("base_branch", ""), data.get("merge_base_sha", ""), data.get("request_message", ""),
+            local_instructions=data.get("local_instructions", ""))
         review = source
         if selected_delivery == "detached":
             from backend.services.code_review_service import resolve_review_model
