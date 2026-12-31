@@ -8,12 +8,12 @@ from pathlib import Path
 _RESOURCES = Path(__file__).with_name("codex_prompt_resources")
 CODEX_SUMMARIZATION_PROMPT = (_RESOURCES / "compact-prompt.md").read_bytes().decode("utf-8")
 CODEX_SUMMARY_PREFIX = (_RESOURCES / "compact-summary-prefix.md").read_bytes().decode("utf-8")
-_FALLBACK_PROMPT = (_RESOURCES / "prompt.md").read_bytes().decode("utf-8")
+_FALLBACK_PROMPT = (_RESOURCES / "prompt.md").read_text(encoding="utf-8")
 _MODEL_MESSAGES = json.loads((_RESOURCES / "model-instructions.json").read_text(encoding="utf-8"))
 _MULTI_AGENT_MODES = json.loads((_RESOURCES / "multi-agent-mode.json").read_text(encoding="utf-8"))
 _MULTI_AGENT_ROLES = json.loads((_RESOURCES / "multi-agent-role.json").read_text(encoding="utf-8"))
 _COLLABORATION_MODES = {
-    mode: (_RESOURCES / f"collaboration-{mode}.md").read_bytes().decode("utf-8")
+    mode: (_RESOURCES / f"collaboration-{mode}.md").read_text(encoding="utf-8")
     for mode in ("plan", "default")
 }
 _SIDE_CHAT_BOUNDARY = (_RESOURCES / "side-chat-boundary.md").read_text(encoding="utf-8").rstrip("\n")

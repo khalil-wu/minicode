@@ -1,5 +1,6 @@
 """Contracts for MiniCode's single runtime identity."""
 
+import hashlib
 import json
 from pathlib import Path
 from unittest.mock import Mock
@@ -12,7 +13,7 @@ from backend.agent.prompting import (
     clear_system_prompt_sections,
 )
 from backend.agent.state import AgentState
-from backend.agent.codex_prompts import codex_model_instructions
+from backend.agent.codex_prompts import codex_collaboration_mode, codex_model_instructions
 from backend.agent.context import ContextBuilder
 from backend.llm.base import LLMAdapter
 
@@ -39,6 +40,19 @@ def test_unknown_model_uses_verbatim_official_fallback() -> None:
     assert codex_model_instructions("custom-model") == official
     assert "You are an agent for MiniCode" not in official
     assert "AGENTS.md" in official
+
+
+def test_rendered_prompt_bytes_match_desktop_49173() -> None:
+    # A checkout with CRLF must not change the provider's instruction prefix.
+    fallback = build_stable_prompt(model_slug="unregistered-custom-model")
+    assert hashlib.sha256(fallback.encode()).hexdigest() == "ac8ae107a0d72fe3476b430afb161ea4e67da2e446d778aefc44828160559807"
+    for mode, digest in (
+        ("default", "1042cc643eb0147ca1039b19287c7462ceb297502f7f310d9664ac323a12feca"),
+        ("plan", "d6d46c2d460a9d91ada2167605a8dfc56efde6b2ab61e101444c736c6fd6960a"),
+    ):
+        block = codex_collaboration_mode(mode)
+        text = block.removeprefix("<collaboration_mode>").removesuffix("</collaboration_mode>")
+        assert hashlib.sha256(text.encode()).hexdigest() == digest
 
 
 def test_registered_model_prefers_its_official_catalog_template() -> None:
