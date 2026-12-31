@@ -115,7 +115,8 @@ async def test_native_concurrent_waiters_collect_once_across_turns_and_keep_othe
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["terminate", "cleanup", "cancelled"])
-async def test_only_explicit_termination_collects_unobserved_native_media(tmp_path, monkeypatch, action):
+@pytest.mark.parametrize("queued", [False, True], ids=["terminal-frame", "queued-yield"])
+async def test_only_explicit_termination_collects_unobserved_native_media(tmp_path, monkeypatch, action, queued):
     store = CodeExecutionStore()
     issuer = native_runtime(tmp_path, store, "issuer")
     ready = asyncio.Event()
@@ -137,6 +138,14 @@ async def test_only_explicit_termination_collects_unobserved_native_media(tmp_pa
         assert initial.code_mode_output == [{"type": "input_text", "text": "seen"}]
         cell_id = initial.runtime_metadata["code_cell"]["cell_id"]
         await asyncio.wait_for(ready.wait(), 5)
+        if queued:
+            cell = store.cells[cell_id]
+            # A second yield_control() may arrive before the observer is attached.
+            # Preempt the actual pending observation after the host has emitted its media.
+            await asyncio.wait_for(cell.native_vm.yield_observation(), 5)
+            await asyncio.wait_for(cell.changed.wait(), 5)
+            assert [[item["kind"] for item in segment] for segment in cell.output_segments] == [
+                ["text", "image", "audio", "text"]]
         reader = native_runtime(tmp_path, store, "reader")
         if action == "cleanup":
             await issuer.aclose()
@@ -155,6 +164,8 @@ async def test_only_explicit_termination_collects_unobserved_native_media(tmp_pa
             assert len(result.images) == len(result.audios) == 1
         else:
             assert result.code_mode_output == [] and not result.images and not result.audios
+            assert result.runtime_metadata["code_mode_raw_output"] == []
+            assert result.runtime_metadata["code_cell"]["output"] == []
         again = await issuer.wait(cell_id, yield_time_ms=0, native_wait=True)
         assert again.runtime_metadata["code_cell"]["error"] == f"exec cell {cell_id} not found"
     finally:

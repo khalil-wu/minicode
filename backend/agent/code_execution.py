@@ -232,10 +232,16 @@ class CodeExecutionRuntime:
                 cell = None
             else:
                 del self.store.receipts[cell_id]
-                # cell_actor::finish_termination also wakes any pending observer.
-                # Only the explicit requester may consume its terminal frame.
+                # An earlier host observation can already be buffered when
+                # cell_actor::finish_termination drains the remaining output.
+                # Both belong only to the active, explicit terminate request.
                 cancelled = self.tool_context.cancel_event
-                if termination and (cancelled is None or not cancelled.is_set()):
+                if cell.status == "cancelled" and (
+                    termination is None or (cancelled is not None and cancelled.is_set())
+                ):
+                    cell.output_segments.clear()
+                    cell.output.clear()
+                elif termination:
                     self._apply_native_outcome(cell, termination)
         if cell is None:
             cell = CodeCellReceipt(cell_id, "failed", f"exec cell {cell_id} not found", [], 0, tool_name="exec")
