@@ -140,6 +140,7 @@ export interface WorkspacePullRequestComment {
   pendingReviewId?: string | null;
   pendingReviewNodeId?: string | null;
   reactions?: Record<string, number>;
+  viewerReactions?: string[];
   replies?: WorkspacePullRequestCommentReply[];
 }
 
@@ -612,6 +613,145 @@ export const updateWorkspacePullRequestReviewers = (
     target,
   );
 };
+
+export interface WorkspaceLabelCatalogPage {
+  items: WorkspacePullRequestLabel[];
+  page: number;
+  hasMore: boolean;
+  unavailable?: boolean;
+}
+
+export interface WorkspaceReviewerCandidate {
+  login: string;
+  name?: string;
+  avatarUrl?: string;
+}
+
+export interface WorkspaceReviewerSearchPage {
+  items: WorkspaceReviewerCandidate[];
+  incomplete?: boolean;
+  unavailable?: boolean;
+}
+
+export const setWorkspacePullRequestCommentReaction = (
+  workingDirectory: string,
+  prNumber: number,
+  commentId: string,
+  payload: {
+    emoji: string;
+    action: "add" | "remove";
+    commentType?: "issue" | "review";
+    nodeId?: string;
+  },
+  target?: PullRequestTargetIdentity,
+): Promise<PullRequestMutationResult> =>
+  sendPrMutation(
+    workingDirectory,
+    `/${prNumber}/comments/${encodeURIComponent(commentId)}/reactions`,
+    "POST",
+    {
+      emoji: payload.emoji,
+      action: payload.action,
+      comment_type: payload.commentType ?? "issue",
+      ...(payload.nodeId ? { node_id: payload.nodeId } : {}),
+    },
+    `# Toggle reaction ${payload.emoji} on ${target?.provider === "gitlab" ? "MR !" : "PR #"}${prNumber}`,
+    target,
+  );
+
+function buildReviewMetadataUrl(
+  workingDirectory: string,
+  prNumber: number,
+  suffix: string,
+  params: Record<string, string | number | undefined>,
+  target?: PullRequestTargetIdentity,
+): URL {
+  const endpointBase = resolveEndpointBase(target);
+  const url = new URL(`${endpointBase}/${prNumber}/${suffix}`, apiBase());
+  if (workingDirectory) url.searchParams.set("workspace_root", workingDirectory);
+  appendTargetQueryParams(url, target);
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") url.searchParams.set(key, String(value));
+  }
+  appendWorkspaceOwner(url, workspaceRequestOwner());
+  return url;
+}
+
+export async function fetchWorkspacePullRequestLabelCatalog(
+  workingDirectory: string,
+  prNumber: number,
+  options?: { page?: number; perPage?: number; signal?: AbortSignal; target?: PullRequestTargetIdentity },
+): Promise<WorkspaceLabelCatalogPage> {
+  const page = Math.max(1, Math.trunc(options?.page ?? 1));
+  const url = buildReviewMetadataUrl(workingDirectory, prNumber, "labels/catalog", {
+    page,
+    per_page: Math.min(100, Math.max(1, Math.trunc(options?.perPage ?? 100))),
+  }, options?.target);
+  const response = await fetchWithTimeout(url, { headers: authHeaders(), signal: options?.signal });
+  if (response.status === 404 || response.status === 405 || response.status === 501) {
+    return { items: [], page, hasMore: false, unavailable: true };
+  }
+  if (!response.ok) {
+    const raw = await response.text().catch(() => "");
+    throw new Error(parseErrorPayload(raw, response.statusText).message);
+  }
+  const data = (await response.json()) as { items?: unknown; page?: unknown; hasMore?: unknown };
+  const items: WorkspacePullRequestLabel[] = [];
+  if (Array.isArray(data.items)) {
+    for (const entry of data.items) {
+      if (!entry || typeof entry !== "object") continue;
+      const rec = entry as Record<string, unknown>;
+      const name = typeof rec.name === "string" ? rec.name.trim() : "";
+      if (!name) continue;
+      items.push({
+        name,
+        ...(typeof rec.color === "string" && rec.color.trim() ? { color: rec.color.trim() } : {}),
+        ...(typeof rec.description === "string" && rec.description.trim() ? { description: rec.description.trim() } : {}),
+      });
+    }
+  }
+  return {
+    items,
+    page: typeof data.page === "number" && Number.isFinite(data.page) ? data.page : page,
+    hasMore: data.hasMore === true,
+  };
+}
+
+export async function fetchWorkspacePullRequestReviewerCandidates(
+  workingDirectory: string,
+  prNumber: number,
+  query: string,
+  options?: { limit?: number; signal?: AbortSignal; target?: PullRequestTargetIdentity },
+): Promise<WorkspaceReviewerSearchPage> {
+  const url = buildReviewMetadataUrl(workingDirectory, prNumber, "reviewers/search", {
+    q: query.trim(),
+    limit: options?.limit ?? 20,
+  }, options?.target);
+  const response = await fetchWithTimeout(url, { headers: authHeaders(), signal: options?.signal });
+  if (response.status === 404 || response.status === 405 || response.status === 501) {
+    return { items: [], incomplete: false, unavailable: true };
+  }
+  if (!response.ok) {
+    const raw = await response.text().catch(() => "");
+    throw new Error(parseErrorPayload(raw, response.statusText).message);
+  }
+  const data = (await response.json()) as { items?: unknown; incomplete?: unknown };
+  const items: WorkspaceReviewerCandidate[] = [];
+  if (Array.isArray(data.items)) {
+    for (const entry of data.items) {
+      if (!entry || typeof entry !== "object") continue;
+      const rec = entry as Record<string, unknown>;
+      const login = typeof rec.login === "string" ? rec.login.trim() : "";
+      if (!login) continue;
+      items.push({
+        login,
+        ...(typeof rec.name === "string" && rec.name.trim() ? { name: rec.name.trim() } : {}),
+        ...(typeof rec.avatarUrl === "string" && rec.avatarUrl.trim() ? { avatarUrl: rec.avatarUrl.trim() } : {}),
+      });
+    }
+  }
+  return { items, incomplete: data.incomplete === true };
+}
 
 export const postWorkspacePullRequestComment = (
   workingDirectory: string,

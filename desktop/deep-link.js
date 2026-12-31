@@ -878,6 +878,25 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
         ...(diffFilterParam.value ? { diffFilter: diffFilterParam.value } : {}),
       };
     }
+    if (host === "onboarding" || host === "welcome" || host === "select-workspace" || host === "first-run") {
+      if (hasDuplicateParams(sp) || !hasOnlyAllowedParams(sp, new Set(["step"])) || parsed.hash) return null;
+      const allowedSteps = new Set(["welcome", "select-workspace", "first-run"]);
+      let step = host === "welcome" || host === "onboarding" ? "welcome" : host;
+      if (host === "onboarding") {
+        if (segments.length > 1) return null;
+        const fromSegment = (segments[0] || "").toLowerCase();
+        const fromParam = (sp.get("step") || "").toLowerCase();
+        const candidate = fromSegment || fromParam;
+        if (candidate) {
+          const normalized = candidate === "select-project" ? "select-workspace" : candidate;
+          if (!allowedSteps.has(normalized)) return null;
+          step = normalized;
+        }
+      } else if (segments.length > 0 || sp.size > 0) {
+        return null;
+      }
+      return { kind: "onboarding", step };
+    }
     if (host === "pets") {
       const params = {};
       for (const [k, v] of sp.entries()) params[k] = v;

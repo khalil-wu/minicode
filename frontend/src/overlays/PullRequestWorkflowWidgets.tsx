@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -20,9 +20,13 @@ import {
 } from "../lib/code-review-navigation";
 import type {
   PullRequestMutationResult,
+  WorkspaceLabelCatalogPage,
   WorkspacePullRequestCheck,
   WorkspacePullRequestComment,
   WorkspacePullRequestDetail,
+  WorkspacePullRequestLabel,
+  WorkspaceReviewerCandidate,
+  WorkspaceReviewerSearchPage,
 } from "../protocol/workspace-prs";
 import { showConfirm } from "./DialogService";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
@@ -41,6 +45,8 @@ export function PullRequestSidePanel({
   onRemoveLabel,
   onOpenThread,
   busyAction,
+  loadLabelCatalog,
+  searchReviewers,
 }: {
   detail: WorkspacePullRequestDetail;
   associatedThreads: Array<{ id: string; title: string }>;
@@ -48,19 +54,43 @@ export function PullRequestSidePanel({
   onFixAllChecks: (failed: WorkspacePullRequestCheck[]) => void;
   onOpenCheckUrl: (url: string) => void;
   onUpdateState: (action: "ready" | "draft" | "close" | "reopen") => void;
-  onAddReviewer: (login: string) => void;
-  onRemoveReviewer: (login: string) => void;
-  onAddLabel: (label: string) => void;
-  onRemoveLabel: (label: string) => void;
+  onAddReviewer: (login: string) => Promise<boolean>;
+  onRemoveReviewer: (login: string) => Promise<boolean>;
+  onAddLabel: (label: string) => Promise<boolean>;
+  onRemoveLabel: (label: string) => Promise<boolean>;
   onOpenThread: (conversationId: string) => void;
   busyAction: string;
+  loadLabelCatalog: (page: number) => Promise<WorkspaceLabelCatalogPage>;
+  searchReviewers: (query: string) => Promise<WorkspaceReviewerSearchPage>;
 }) {
-  const { locale } = useI18n();
+  const { locale, formatMessage, t } = useI18n();
   const isEn = locale === "en-US";
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [reviewerInput, setReviewerInput] = useState("");
-  const [labelInput, setLabelInput] = useState("");
-  const [labelFilter, setLabelFilter] = useState("");
+  const [reviewerOpen, setReviewerOpen] = useState(false);
+  const [reviewerLoading, setReviewerLoading] = useState(false);
+  const [reviewerError, setReviewerError] = useState("");
+  const [reviewerResults, setReviewerResults] = useState<WorkspaceReviewerCandidate[]>([]);
+  const [reviewerIncomplete, setReviewerIncomplete] = useState(false);
+  const [reviewerRetry, setReviewerRetry] = useState(0);
+  const [reviewerBusy, setReviewerBusy] = useState("");
+  const reviewerSeq = useRef(0);
+  const searchReviewersRef = useRef(searchReviewers);
+  searchReviewersRef.current = searchReviewers;
+  const formatMessageRef = useRef(formatMessage);
+  formatMessageRef.current = formatMessage;
+
+  const [labelQuery, setLabelQuery] = useState("");
+  const [catalog, setCatalog] = useState<WorkspacePullRequestLabel[]>([]);
+  const [catalogPage, setCatalogPage] = useState(1);
+  const [catalogHasMore, setCatalogHasMore] = useState(false);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogUnavailable, setCatalogUnavailable] = useState(false);
+  const [catalogRetry, setCatalogRetry] = useState(0);
+  const [labelBusy, setLabelBusy] = useState("");
+  const loadLabelCatalogRef = useRef(loadLabelCatalog);
+  loadLabelCatalogRef.current = loadLabelCatalog;
 
   const checks = useMemo(() => detail.statusCheckRollup ?? [], [detail.statusCheckRollup]);
   const failedChecks = useMemo(() => checks.filter((c) => classifyCheckStatus(c) === "failed"), [checks]);
@@ -77,14 +107,135 @@ export function PullRequestSidePanel({
   const reviews = detail.reviews ?? [];
   const requestedReviewers = detail.reviewRequests ?? [];
   const labels = detail.labels ?? [];
-  const filteredLabels = useMemo(() => {
-    const q = labelFilter.trim().toLowerCase();
-    return q ? labels.filter((item) => item.name.toLowerCase().includes(q)) : labels;
-  }, [labels, labelFilter]);
-
   const normalizedState = String(detail.state || "OPEN").toUpperCase();
   const isGitLab = detail.provider === "gitlab";
   const itemLabel = isGitLab ? "MR" : "PR";
+
+  const reviewerSearchGithub = !isGitLab;
+
+  // Codex pullRequestSidePanel.approvals.search.*: repository user search combobox.
+  useEffect(() => {
+    if (!reviewerOpen) return;
+    const seq = ++reviewerSeq.current;
+    const query = reviewerInput.trim();
+    const timer = window.setTimeout(() => {
+      setReviewerLoading(true);
+      setReviewerError("");
+      void searchReviewersRef.current(query).then((page) => {
+        if (seq !== reviewerSeq.current) return;
+        setReviewerResults(page.items ?? []);
+        setReviewerIncomplete(Boolean(page.incomplete));
+        if (page.unavailable) {
+          setReviewerError(formatMessageRef.current({
+            id: reviewerSearchGithub ? "pullRequestSidePanel.approvals.search.error" : "pullRequestSidePanel.approvals.search.error.gitlab",
+            defaultMessage: reviewerSearchGithub ? "Couldn’t search GitHub users" : "Couldn’t search GitLab users",
+          }));
+        }
+      }).catch((reason) => {
+        if (seq !== reviewerSeq.current) return;
+        setReviewerResults([]);
+        setReviewerIncomplete(false);
+        setReviewerError(reason instanceof Error ? reason.message : String(reason));
+      }).finally(() => {
+        if (seq === reviewerSeq.current) setReviewerLoading(false);
+      });
+    }, query ? 200 : 0);
+    return () => window.clearTimeout(timer);
+  }, [reviewerOpen, reviewerInput, reviewerRetry, reviewerSearchGithub]);
+
+  // Codex codeReview.labels.*: repository label catalog with pagination + search.
+  useEffect(() => {
+    let cancelled = false;
+    setCatalogLoading(true);
+    setCatalogError("");
+    setCatalogUnavailable(false);
+    void loadLabelCatalogRef.current(1).then((page) => {
+      if (cancelled) return;
+      setCatalog(page.items ?? []);
+      setCatalogPage(page.page || 1);
+      setCatalogHasMore(Boolean(page.hasMore));
+      setCatalogUnavailable(Boolean(page.unavailable));
+      if (page.unavailable) {
+        setCatalogError(formatMessageRef.current({ id: "codeReview.labels.unavailable", defaultMessage: "Labels unavailable" }));
+      }
+    }).catch((reason) => {
+      if (cancelled) return;
+      setCatalog([]);
+      setCatalogHasMore(false);
+      setCatalogError(reason instanceof Error ? reason.message : String(reason));
+    }).finally(() => {
+      if (!cancelled) setCatalogLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [detail.number, detail.provider, catalogRetry]);
+
+  const appliedLabelNames = useMemo(() => new Set(labels.map((item) => item.name.toLowerCase())), [labels]);
+  const catalogQuery = labelQuery.trim().toLowerCase();
+  const availableCatalogLabels = useMemo(() => {
+    const candidates = catalog.filter((item) => !appliedLabelNames.has(item.name.toLowerCase()));
+    if (!catalogQuery) return candidates;
+    return candidates.filter((item) => (
+      item.name.toLowerCase().includes(catalogQuery)
+      || (item.description ?? "").toLowerCase().includes(catalogQuery)
+    ));
+  }, [catalog, appliedLabelNames, catalogQuery]);
+
+  const submitReviewer = async (raw: string) => {
+    const clean = raw.trim().replace(/^@/, "");
+    if (!clean || reviewerBusy || busyAction) return;
+    setReviewerBusy(clean);
+    try {
+      const ok = await onAddReviewer(clean);
+      if (ok) {
+        setReviewerInput("");
+        setReviewerResults((prev) => prev.filter((item) => item.login.toLowerCase() !== clean.toLowerCase()));
+      }
+    } finally {
+      setReviewerBusy("");
+    }
+  };
+
+  const removeReviewer = async (login: string) => {
+    if (reviewerBusy || busyAction) return;
+    setReviewerBusy(login);
+    try { await onRemoveReviewer(login); } finally { setReviewerBusy(""); }
+  };
+
+  const applyLabel = async (name: string) => {
+    if (labelBusy || busyAction) return;
+    setLabelBusy(name);
+    try {
+      const ok = await onAddLabel(name);
+      if (ok) setLabelQuery("");
+    } finally {
+      setLabelBusy("");
+    }
+  };
+
+  const removeLabel = async (name: string) => {
+    if (labelBusy || busyAction) return;
+    setLabelBusy(name);
+    try { await onRemoveLabel(name); } finally { setLabelBusy(""); }
+  };
+
+  const loadMoreLabels = async () => {
+    if (catalogLoading || !catalogHasMore) return;
+    setCatalogLoading(true);
+    setCatalogError("");
+    try {
+      const page = await loadLabelCatalogRef.current(catalogPage + 1);
+      setCatalog((prev) => {
+        const names = new Set(prev.map((item) => item.name));
+        return [...prev, ...(page.items ?? []).filter((item) => !names.has(item.name))];
+      });
+      setCatalogPage(page.page || catalogPage + 1);
+      setCatalogHasMore(Boolean(page.hasMore));
+    } catch (reason) {
+      setCatalogError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setCatalogLoading(false);
+    }
+  };
 
   return (
     <aside className="mc-cr-sidepanel" aria-label={isEn ? "Pull request side panel" : "Pull Request 侧栏"} data-testid="pr-side-panel">
@@ -249,7 +400,7 @@ export function PullRequestSidePanel({
                 <span><UserRound size={12} aria-hidden="true" /> @{login}</span>
                 <div className="mc-cr-check-actions">
                   <span className="mc-cr-badge">{isEn ? "Requested" : "待审阅"}</span>
-                  <button type="button" className="mc-icon-btn" aria-label={isEn ? `Remove reviewer ${login}` : `移除审阅人 ${login}`} onClick={() => onRemoveReviewer(login)}>
+                  <button type="button" className="mc-icon-btn" aria-label={isEn ? `Remove reviewer ${login}` : `移除审阅人 ${login}`} disabled={Boolean(reviewerBusy) || Boolean(busyAction)} onClick={() => { void removeReviewer(login); }}>
                     <X size={11} aria-hidden="true" />
                   </button>
                 </div>
@@ -261,74 +412,206 @@ export function PullRequestSidePanel({
           className="mc-cr-mini-form"
           onSubmit={(event) => {
             event.preventDefault();
-            const clean = reviewerInput.trim().replace(/^@/, "");
-            if (!clean) return;
-            onAddReviewer(clean);
-            setReviewerInput("");
+            void submitReviewer(reviewerInput);
           }}
         >
           <input
             type="text"
-            aria-label={isEn ? "Request reviewer" : "添加审阅人"}
-            placeholder={isEn ? "Add reviewer (@handle)…" : "添加审阅人（@用户名）…"}
+            role="combobox"
+            aria-expanded={reviewerOpen}
+            aria-controls="pr-reviewer-results"
+            aria-autocomplete="list"
+            data-testid="pr-reviewer-search"
+            aria-label={formatMessage({
+              id: isGitLab ? "pullRequestSidePanel.approvals.search.ariaLabel.gitlab" : "pullRequestSidePanel.approvals.search.ariaLabel",
+              defaultMessage: isGitLab ? "Search GitLab users" : "Search GitHub users",
+            })}
+            placeholder={formatMessage({ id: "pullRequestSidePanel.approvals.search.placeholder", defaultMessage: "Request review from…" })}
             value={reviewerInput}
-            onChange={(event) => setReviewerInput(event.target.value)}
+            onFocus={() => setReviewerOpen(true)}
+            onChange={(event) => {
+              setReviewerInput(event.target.value);
+              setReviewerOpen(true);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setReviewerOpen(false);
+            }}
           />
-          <button type="submit" className="mc-cr-btn" disabled={!reviewerInput.trim() || Boolean(busyAction)}>
+          <button type="submit" className="mc-cr-btn" disabled={!reviewerInput.trim() || Boolean(busyAction) || Boolean(reviewerBusy)}>
             <Plus size={12} aria-hidden="true" />
           </button>
         </form>
+        {reviewerOpen && (
+          <div className="mc-cr-combobox" id="pr-reviewer-results" role="listbox" aria-label={formatMessage({ id: "pullRequestSidePanel.approvals.open", defaultMessage: "Request reviewers" })}>
+            {reviewerLoading ? (
+              <div className="mc-cr-muted" role="status" data-testid="pr-reviewer-loading">
+                {formatMessage({ id: "pullRequestSidePanel.approvals.search.loading", defaultMessage: "Searching…" })}
+              </div>
+            ) : reviewerError ? (
+              <div className="mc-cr-reason" role="alert" data-testid="pr-reviewer-error">
+                <span>
+                  {formatMessage({
+                    id: isGitLab ? "pullRequestSidePanel.approvals.search.error.gitlab" : "pullRequestSidePanel.approvals.search.error",
+                    defaultMessage: isGitLab ? "Couldn’t search GitLab users" : "Couldn’t search GitHub users",
+                  })}
+                </span>
+                <button type="button" className="mc-cr-link-btn" data-testid="pr-reviewer-retry" onClick={() => setReviewerRetry((value) => value + 1)}>
+                  {formatMessage({ id: "pullRequestSidePanel.approvals.search.retry", defaultMessage: "Retry" })}
+                </button>
+              </div>
+            ) : reviewerResults.length === 0 ? (
+              <div className="mc-cr-muted" data-testid="pr-reviewer-empty">
+                {reviewerInput.trim()
+                  ? formatMessage({ id: "pullRequestSidePanel.approvals.search.empty", defaultMessage: "No users found" })
+                  : formatMessage({
+                    id: isGitLab ? "pullRequestSidePanel.approvals.search.prompt.gitlab" : "pullRequestSidePanel.approvals.search.prompt",
+                    defaultMessage: isGitLab ? "Search by name or GitLab username" : "Search by name or GitHub username",
+                  })}
+              </div>
+            ) : (
+              reviewerResults.map((candidate) => {
+                const alreadyRequested = requestedReviewers.some((req) => (req.login || req.name || "").toLowerCase() === candidate.login.toLowerCase());
+                const busy = reviewerBusy === candidate.login;
+                return (
+                  <button
+                    key={candidate.login}
+                    type="button"
+                    role="option"
+                    aria-selected={alreadyRequested}
+                    className="mc-cr-combobox-option"
+                    data-testid={`pr-reviewer-option:${candidate.login}`}
+                    disabled={alreadyRequested || Boolean(reviewerBusy) || Boolean(busyAction)}
+                    onClick={() => { void submitReviewer(candidate.login); }}
+                  >
+                    <UserRound size={12} aria-hidden="true" />
+                    <span>{candidate.name || candidate.login}</span>
+                    <span className="mc-cr-muted">@{candidate.login}</span>
+                    {busy && <LoaderCircle size={11} className="animate-spin" aria-hidden="true" />}
+                    {alreadyRequested && <span className="mc-cr-badge">{isEn ? "Requested" : "待审阅"}</span>}
+                  </button>
+                );
+              })
+            )}
+            {reviewerIncomplete && (
+              <p className="mc-cr-muted" data-testid="pr-reviewer-incomplete">
+                {formatMessage({ id: "codeReview.inbox.reviewersIncomplete", defaultMessage: "Reviewer list incomplete" })}
+              </p>
+            )}
+          </div>
+        )}
       </section>
 
       {/* 4. Labels */}
       <section className="mc-cr-panel-section" data-testid="pr-labels-section">
-        <h4>{isEn ? "Labels" : "标签管理"}</h4>
-        {labels.length > 3 && (
-          <input
-            type="search"
-            className="mc-cr-mini-input"
-            aria-label={isEn ? "Filter labels" : "筛选标签"}
-            placeholder={isEn ? "Filter labels…" : "筛选标签…"}
-            value={labelFilter}
-            onChange={(event) => setLabelFilter(event.target.value)}
-          />
-        )}
+        <div className="mc-cr-section-head">
+          <h4>{formatMessage({ id: "codeReview.labels.heading", defaultMessage: "Labels" })}</h4>
+          <span className="mc-cr-muted" data-testid="pr-labels-count">
+            {formatMessage(
+              { id: "codeReview.labels.count", defaultMessage: "{count, plural, =0 {No labels} one {# label} other {# labels}}" },
+              { count: labels.length },
+            )}
+          </span>
+        </div>
         <div className="mc-cr-tag-list">
-          {filteredLabels.length === 0 ? (
-            <span className="mc-cr-muted">{isEn ? "No labels" : "暂无标签"}</span>
+          {labels.length === 0 ? (
+            <span className="mc-cr-muted">
+              {formatMessage({ id: "codeReview.labels.count", defaultMessage: "{count, plural, =0 {No labels} one {# label} other {# labels}}" }, { count: 0 })}
+            </span>
           ) : (
-            filteredLabels.map((lbl) => (
-              <span key={lbl.name} className="mc-cr-tag">
+            labels.map((lbl) => (
+              <span key={lbl.name} className="mc-cr-tag" data-testid={`pr-label:${lbl.name}`}>
                 <ListFilter size={11} aria-hidden="true" />
                 <span>{lbl.name}</span>
-                <button type="button" className="mc-icon-btn" aria-label={isEn ? `Remove label ${lbl.name}` : `移除标签 ${lbl.name}`} onClick={() => onRemoveLabel(lbl.name)}>
-                  <X size={10} aria-hidden="true" />
+                <button
+                  type="button"
+                  className="mc-icon-btn"
+                  aria-label={formatMessage({ id: "codeReview.labels.remove", defaultMessage: "Remove {label}" }, { label: lbl.name })}
+                  data-testid={`pr-label-remove:${lbl.name}`}
+                  disabled={labelBusy === lbl.name || Boolean(busyAction)}
+                  onClick={() => { void removeLabel(lbl.name); }}
+                >
+                  {labelBusy === lbl.name
+                    ? <LoaderCircle size={10} className="animate-spin" aria-hidden="true" />
+                    : <X size={10} aria-hidden="true" />}
                 </button>
               </span>
             ))
           )}
         </div>
-        <form
-          className="mc-cr-mini-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const clean = labelInput.trim();
-            if (!clean) return;
-            onAddLabel(clean);
-            setLabelInput("");
-          }}
-        >
-          <input
-            type="text"
-            aria-label={isEn ? "Add label" : "添加标签"}
-            placeholder={isEn ? "Add label…" : "添加标签…"}
-            value={labelInput}
-            onChange={(event) => setLabelInput(event.target.value)}
-          />
-          <button type="submit" className="mc-cr-btn" disabled={!labelInput.trim() || Boolean(busyAction)}>
-            <Plus size={12} aria-hidden="true" />
-          </button>
-        </form>
+        <input
+          type="search"
+          className="mc-cr-mini-input"
+          aria-label={formatMessage({ id: "codeReview.labels.search", defaultMessage: "Search labels" })}
+          placeholder={formatMessage({ id: "codeReview.labels.search", defaultMessage: "Search labels" })}
+          data-testid="pr-labels-search"
+          value={labelQuery}
+          onChange={(event) => setLabelQuery(event.target.value)}
+        />
+        <div className="mc-cr-label-catalog" data-testid="pr-label-catalog">
+          {catalogUnavailable ? (
+            <span className="mc-cr-muted" data-testid="pr-labels-unavailable">
+              {formatMessage({ id: "codeReview.labels.unavailable", defaultMessage: "Labels unavailable" })}
+            </span>
+          ) : catalogLoading && catalog.length === 0 ? (
+            <span className="mc-cr-muted" role="status" data-testid="pr-labels-loading">
+              <LoaderCircle size={11} className="animate-spin" aria-hidden="true" />
+              {formatMessage({ id: "codeReview.labels.catalogLoading", defaultMessage: "Loading labels…" })}
+            </span>
+          ) : catalogError && catalog.length === 0 ? (
+            <div className="mc-cr-reason" role="alert" data-testid="pr-labels-error">
+              <span>{formatMessage({ id: "codeReview.labels.catalogFailed", defaultMessage: "Couldn’t load repository labels" })}</span>
+              <button type="button" className="mc-cr-link-btn" data-testid="pr-labels-retry" onClick={() => setCatalogRetry((value) => value + 1)}>
+                {t("重试")}
+              </button>
+            </div>
+          ) : catalog.length === 0 ? (
+            <span className="mc-cr-muted" data-testid="pr-labels-empty">
+              {formatMessage({ id: "codeReview.labels.catalogEmpty", defaultMessage: "No repository labels" })}
+            </span>
+          ) : availableCatalogLabels.length === 0 ? (
+            <span className="mc-cr-muted" data-testid="pr-labels-no-matches">
+              {formatMessage({ id: "codeReview.labels.noMatches", defaultMessage: "No matching labels" })}
+            </span>
+          ) : (
+            availableCatalogLabels.map((lbl) => (
+              <button
+                key={lbl.name}
+                type="button"
+                className="mc-cr-label-option"
+                data-testid={`pr-label-option:${lbl.name}`}
+                aria-label={`${formatMessage({ id: "codeReview.labels.apply", defaultMessage: "Apply labels" })}: ${lbl.name}`}
+                disabled={Boolean(labelBusy) || Boolean(busyAction)}
+                onClick={() => { void applyLabel(lbl.name); }}
+              >
+                <span className="mc-cr-label-dot" style={lbl.color ? { background: lbl.color } : undefined} aria-hidden="true" />
+                <span>{lbl.name}</span>
+                {lbl.description && <span className="mc-cr-muted">{lbl.description}</span>}
+                {labelBusy === lbl.name
+                  ? <LoaderCircle size={11} className="animate-spin" aria-hidden="true" />
+                  : <Plus size={11} aria-hidden="true" />}
+              </button>
+            ))
+          )}
+          {catalogHasMore && !catalogUnavailable && (
+            <button
+              type="button"
+              className="mc-cr-link-btn"
+              data-testid="pr-labels-more"
+              disabled={catalogLoading}
+              onClick={() => { void loadMoreLabels(); }}
+            >
+              {formatMessage({ id: "codeReview.labels.more", defaultMessage: "Load more labels" })}
+            </button>
+          )}
+        </div>
+        {catalogError && catalog.length > 0 && (
+          <div className="mc-cr-reason" role="alert" data-testid="pr-labels-error">
+            <span>{formatMessage({ id: "codeReview.labels.readFailed", defaultMessage: "Couldn’t load labels" })}</span>
+            <button type="button" className="mc-cr-link-btn" onClick={() => setCatalogRetry((value) => value + 1)}>
+              {t("重试")}
+            </button>
+          </div>
+        )}
       </section>
 
       {/* 5. Associated threads & Stack info */}

@@ -52,11 +52,14 @@ import {
   fetchWorkspacePullRequests,
   mergeWorkspacePullRequest,
   parseUnifiedDiffPatch,
+  fetchWorkspacePullRequestLabelCatalog,
+  fetchWorkspacePullRequestReviewerCandidates,
   postWorkspacePullRequestComment,
   readLinkedReviewThreadId,
   readPendingReviewState,
   resolveWorkspacePullRequestThread,
   setWorkspacePullRequestAutoMerge,
+  setWorkspacePullRequestCommentReaction,
   submitWorkspacePullRequestReview,
   updateWorkspacePullRequestComment,
   updateWorkspacePullRequestDescription,
@@ -70,11 +73,13 @@ import {
   type PullRequestDiffSide,
   type PullRequestMutationResult,
   type PullRequestTargetIdentity,
+  type WorkspaceLabelCatalogPage,
   type WorkspacePullRequestCheck,
   type WorkspacePullRequestComment,
   type WorkspacePullRequestDetail,
   type WorkspacePullRequestItem,
   type WorkspacePullRequestReviewer,
+  type WorkspaceReviewerSearchPage,
 } from "../protocol/workspace-prs";
 import { isImeComposingEvent, useEscapeKey } from "../hooks/useFocusTrap";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -567,6 +572,9 @@ export function CodeReviewPage({
   const [expandedDiffFiles, setExpandedDiffFiles] = useState<Record<string, boolean>>({});
   const [comments, setComments] = useState<WorkspacePullRequestComment[]>([]);
   const [commentErrors, setCommentErrors] = useState<Record<string, string>>({});
+  const [reactionBusy, setReactionBusy] = useState<Record<string, string>>({});
+  const [reactionErrors, setReactionErrors] = useState<Record<string, string>>({});
+  const [reactionRetryTargets, setReactionRetryTargets] = useState<Record<string, string>>({});
   const [focusedCommentIdx, setFocusedCommentIdx] = useState(0);
 
   // New comment composer state (FE-021: file + line + side + subjectType)
@@ -1373,21 +1381,21 @@ export function CodeReviewPage({
     gitlabHost,
   ]);
 
-  const handleMutationOutcome = (result: PullRequestMutationResult, successMessage: string) => {
+  const handleMutationOutcome = (result: PullRequestMutationResult, successMessage: string, failureMessage?: string) => {
     if (result.ok) {
       pushToast(successMessage, "success", 3500);
       return true;
     }
     if (result.unsupportedEndpoint && result.suggestedCliCommand) {
       pushToast(
-        isEn
+        failureMessage || (isEn
           ? `${result.message} Use "Run via Agent" or open in browser.`
-          : `${result.message}（可交由智能体执行或前往浏览器操作）`,
+          : `${result.message}（可交由智能体执行或前往浏览器操作）`),
         "warning",
         5000,
       );
     } else {
-      pushToast(result.message, "error", 5000);
+      pushToast(failureMessage || result.message, "error", 5000);
     }
     return false;
   };
@@ -1787,6 +1795,74 @@ export function CodeReviewPage({
       setComments((prev) => prev.map((item) => (item.id === comment.id ? { ...item, resolved: nextResolved } : item)));
     } else if (!res.ok) {
       setCommentErrors((prev) => ({ ...prev, [comment.id]: res.message }));
+    }
+  };
+
+  const handleToggleReaction = async (comment: WorkspacePullRequestComment, emoji: string) => {
+    if (!detail) return;
+    const numericId = comment.databaseId || (/^\d+$/.test(comment.id) ? comment.id : "");
+    if (comment.source !== "github" || comment.pending || (!numericId && !comment.nodeId)) return;
+    const reacted = (comment.viewerReactions ?? []).includes(emoji);
+    const capturedKey = prKey;
+    setReactionBusy((prev) => ({ ...prev, [comment.id]: emoji }));
+    setReactionErrors((prev) => {
+      if (!(comment.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[comment.id];
+      return next;
+    });
+    try {
+      const res = await setWorkspacePullRequestCommentReaction(
+        workingDirectory,
+        detail.number,
+        numericId || comment.id,
+        {
+          emoji,
+          action: reacted ? "remove" : "add",
+          commentType: comment.commentType === "review" ? "review" : "issue",
+          ...(comment.nodeId ? { nodeId: comment.nodeId } : {}),
+        },
+        lockedDetailTarget,
+      );
+      if (activePrKeyRef.current !== capturedKey) return;
+      if (!res.ok) {
+        const message = formatMessage({ id: "codeReview.reactions.error", defaultMessage: "Couldn’t load or update reactions" });
+        setReactionErrors((prev) => ({ ...prev, [comment.id]: emoji }));
+        setReactionRetryTargets((prev) => ({ ...prev, [comment.id]: emoji }));
+        pushToast(message, "error", 4500);
+        return;
+      }
+      const data = res.data ?? {};
+      const nextReactions = data.reactions && typeof data.reactions === "object" && !Array.isArray(data.reactions)
+        ? data.reactions as Record<string, number>
+        : undefined;
+      const nextViewer = Array.isArray(data.viewerReactions)
+        ? data.viewerReactions.filter((value): value is string => typeof value === "string")
+        : undefined;
+      setComments((prev) => prev.map((c) => (c.id === comment.id ? {
+        ...c,
+        ...(nextReactions ? { reactions: nextReactions } : {}),
+        ...(nextViewer ? { viewerReactions: nextViewer } : {}),
+      } : c)));
+      setReactionRetryTargets((prev) => {
+        if (!(comment.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[comment.id];
+        return next;
+      });
+    } catch (error) {
+      if (activePrKeyRef.current !== capturedKey) return;
+      const message = formatMessage({ id: "codeReview.reactions.error", defaultMessage: "Couldn’t load or update reactions" });
+      setReactionErrors((prev) => ({ ...prev, [comment.id]: emoji }));
+      setReactionRetryTargets((prev) => ({ ...prev, [comment.id]: emoji }));
+      pushToast(error instanceof Error && error.message ? error.message : message, "error", 4500);
+    } finally {
+      setReactionBusy((prev) => {
+        if (!(comment.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[comment.id];
+        return next;
+      });
     }
   };
 
@@ -2452,7 +2528,7 @@ export function CodeReviewPage({
                     setSearchQuery("");
                   }}
                 >
-                  {formatMessage({ id: "codeReview.inbox.created" })}
+                  {formatMessage({ id: "codeReview.sidebar.myPrs", defaultMessage: "Authored by me" })}
                 </button>
                 <button
                   type="button"
@@ -2465,7 +2541,7 @@ export function CodeReviewPage({
                     setSearchQuery("");
                   }}
                 >
-                  {formatMessage({ id: "codeReview.inbox.reviewing" })}
+                  {formatMessage({ id: "codeReview.sidebar.needsMyReview", defaultMessage: "Needs my review" })}
                 </button>
               </div>
             </div>
@@ -3059,28 +3135,56 @@ export function CodeReviewPage({
                             </div>
                           )}
 
-                          <div className="mc-cr-reactions">
-                            {REACTION_EMOJIS.map((emoji) => {
-                              const count = comment.reactions?.[emoji] ?? 0;
-                              return (
-                                <button
-                                  key={emoji}
-                                  type="button"
-                                  className="mc-cr-reaction-chip"
-                                  onClick={() => {
-                                    setComments((prev) => prev.map((c) => {
-                                      if (c.id !== comment.id) return c;
-                                      const next = { ...(c.reactions ?? {}) };
-                                      next[emoji] = (next[emoji] ?? 0) + 1;
-                                      return { ...c, reactions: next };
-                                    }));
-                                  }}
-                                >
-                                  {emoji}{count > 0 ? ` ${count}` : ""}
-                                </button>
-                              );
-                            })}
-                          </div>
+                          {comment.source === "github" && !comment.pending && (comment.databaseId || comment.nodeId || /^\d+$/.test(comment.id)) && (
+                            <div className="mc-cr-reactions" data-testid={`pr-comment-reactions:${comment.id}`}>
+                              {REACTION_EMOJIS.map((emoji) => {
+                                const count = comment.reactions?.[emoji] ?? 0;
+                                const reacted = (comment.viewerReactions ?? []).includes(emoji);
+                                const busyEmoji = reactionBusy[comment.id];
+                                const busy = busyEmoji === emoji;
+                                const label = reacted || count > 0
+                                  ? formatMessage(
+                                    { id: "codeReview.reactions.count", defaultMessage: "{emoji}, {count, plural, one {# reaction} other {# reactions}}" },
+                                    { emoji, count },
+                                  )
+                                  : formatMessage({ id: "codeReview.reactions.add", defaultMessage: "Add reaction" });
+                                return (
+                                  <button
+                                    key={emoji}
+                                    type="button"
+                                    className="mc-cr-reaction-chip"
+                                    data-testid={`pr-reaction:${comment.id}:${emoji}`}
+                                    data-active={reacted ? "true" : undefined}
+                                    aria-pressed={reacted}
+                                    aria-label={label}
+                                    disabled={Boolean(busyEmoji)}
+                                    aria-busy={busy || undefined}
+                                    onClick={() => { void handleToggleReaction(comment, emoji); }}
+                                  >
+                                    {busy && <LoaderCircle size={11} className="animate-spin" aria-hidden="true" />}
+                                    {emoji}{count > 0 ? ` ${count}` : ""}
+                                  </button>
+                                );
+                              })}
+                              {reactionErrors[comment.id] && (
+                                <span className="mc-cr-reaction-error" role="alert" data-testid={`pr-reaction-error:${comment.id}`}>
+                                  <span>{formatMessage({ id: "codeReview.reactions.error", defaultMessage: "Couldn’t load or update reactions" })}</span>
+                                  <button
+                                    type="button"
+                                    className="mc-cr-link-btn"
+                                    data-testid={`pr-reaction-retry:${comment.id}`}
+                                    disabled={Boolean(reactionBusy[comment.id])}
+                                    onClick={() => {
+                                      const failedEmoji = reactionRetryTargets[comment.id] || reactionErrors[comment.id];
+                                      if (failedEmoji) void handleToggleReaction(comment, failedEmoji);
+                                    }}
+                                  >
+                                    {formatMessage({ id: "codeReview.reactions.retry", defaultMessage: "Retry" })}
+                                  </button>
+                                </span>
+                              )}
+                            </div>
+                          )}
 
                           {(comment.replies ?? []).length > 0 && (
                             <div style={{ display: "grid", gap: 6, paddingLeft: 12, borderLeft: "2px solid var(--border-subtle)" }}>
@@ -3298,13 +3402,15 @@ export function CodeReviewPage({
                     setBusyAction("reviewers");
                     try {
                       const res = await updateWorkspacePullRequestReviewers(workingDirectory, detail.number, { add: [login] }, lockedDetailTarget);
-                      if (activePrKeyRef.current !== capturedKey) return;
+                      if (activePrKeyRef.current !== capturedKey) return false;
                       if (handleMutationOutcome(res, isEn ? `Requested review from @${login}` : `已请求 @${login} 审阅`)) {
                         setDetail((prev) => prev ? {
                           ...prev,
                           reviewRequests: [...(prev.reviewRequests ?? []), { login }],
                         } : prev);
+                        return true;
                       }
+                      return false;
                     } finally {
                       setBusyAction("");
                     }
@@ -3314,13 +3420,15 @@ export function CodeReviewPage({
                     setBusyAction("reviewers");
                     try {
                       const res = await updateWorkspacePullRequestReviewers(workingDirectory, detail.number, { remove: [login] }, lockedDetailTarget);
-                      if (activePrKeyRef.current !== capturedKey) return;
+                      if (activePrKeyRef.current !== capturedKey) return false;
                       if (handleMutationOutcome(res, isEn ? `Removed reviewer @${login}` : `已移除审阅人 @${login}`)) {
                         setDetail((prev) => prev ? {
                           ...prev,
                           reviewRequests: (prev.reviewRequests ?? []).filter((r) => (r.login || r.name) !== login),
                         } : prev);
+                        return true;
                       }
+                      return false;
                     } finally {
                       setBusyAction("");
                     }
@@ -3330,13 +3438,16 @@ export function CodeReviewPage({
                     setBusyAction("labels");
                     try {
                       const res = await updateWorkspacePullRequestLabels(workingDirectory, detail.number, { add: [label] }, lockedDetailTarget);
-                      if (activePrKeyRef.current !== capturedKey) return;
-                      if (handleMutationOutcome(res, isEn ? `Added label "${label}"` : `已添加标签 “${label}”`)) {
+                      if (activePrKeyRef.current !== capturedKey) return false;
+                      const addFailed = formatMessage({ id: "codeReview.labels.addFailed", defaultMessage: "Couldn’t add {label}" }, { label });
+                      if (handleMutationOutcome(res, isEn ? `Added label "${label}"` : `已添加标签 “${label}”`, addFailed)) {
                         setDetail((prev) => prev ? {
                           ...prev,
-                          labels: [...(prev.labels ?? []), { name: label }],
+                          labels: [...(prev.labels ?? []).filter((item) => item.name !== label), { name: label }],
                         } : prev);
+                        return true;
                       }
+                      return false;
                     } finally {
                       setBusyAction("");
                     }
@@ -3346,17 +3457,26 @@ export function CodeReviewPage({
                     setBusyAction("labels");
                     try {
                       const res = await updateWorkspacePullRequestLabels(workingDirectory, detail.number, { remove: [label] }, lockedDetailTarget);
-                      if (activePrKeyRef.current !== capturedKey) return;
-                      if (handleMutationOutcome(res, isEn ? `Removed label "${label}"` : `已移除标签 “${label}”`)) {
+                      if (activePrKeyRef.current !== capturedKey) return false;
+                      const removeFailed = formatMessage({ id: "codeReview.labels.removeFailed", defaultMessage: "Couldn’t remove {label}" }, { label });
+                      if (handleMutationOutcome(res, isEn ? `Removed label "${label}"` : `已移除标签 “${label}”`, removeFailed)) {
                         setDetail((prev) => prev ? {
                           ...prev,
                           labels: (prev.labels ?? []).filter((item) => item.name !== label),
                         } : prev);
+                        return true;
                       }
+                      return false;
                     } finally {
                       setBusyAction("");
                     }
                   }}
+                  loadLabelCatalog={(page): Promise<WorkspaceLabelCatalogPage> =>
+                    fetchWorkspacePullRequestLabelCatalog(workingDirectory, detail.number, { page, perPage: 100, target: lockedDetailTarget })
+                  }
+                  searchReviewers={(query): Promise<WorkspaceReviewerSearchPage> =>
+                    fetchWorkspacePullRequestReviewerCandidates(workingDirectory, detail.number, query, { target: lockedDetailTarget })
+                  }
                 />
               ) : (
                 <section className="mc-cr-linked-chat" data-testid="cr-linked-chat-panel" aria-label={formatMessage({ id: "codeReview.linkedChat.title" })}>

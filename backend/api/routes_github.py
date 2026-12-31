@@ -37,7 +37,9 @@ from backend.services.github_service import (
     gitlab_connected_instances,
     github_repository_context,
     gitlab_repository_context,
+    list_gitlab_label_catalog,
     list_gitlab_merge_requests,
+    list_pull_request_label_catalog,
     list_pull_requests,
     merge_gitlab_merge_request,
     merge_pull_request,
@@ -45,6 +47,9 @@ from backend.services.github_service import (
     post_pull_request_comment,
     resolve_gitlab_merge_request_thread,
     resolve_pull_request_thread,
+    search_gitlab_merge_request_reviewers,
+    search_pull_request_reviewers,
+    set_pull_request_comment_reaction,
     set_gitlab_merge_request_auto_merge,
     set_pull_request_auto_merge,
     submit_gitlab_merge_request_review,
@@ -127,6 +132,14 @@ class PullRequestLabelsPayload(BaseModel):
 class PullRequestReviewersPayload(BaseModel):
     add: list[str] = Field(default_factory=list)
     remove: list[str] = Field(default_factory=list)
+    target: PullRequestTargetPayload | None = None
+
+
+class PullRequestCommentReactionPayload(BaseModel):
+    emoji: str = Field(..., min_length=1, max_length=32)
+    action: Literal["add", "remove"]
+    comment_type: Literal["issue", "review"] = "issue"
+    node_id: str | None = None
     target: PullRequestTargetPayload | None = None
 
 
@@ -654,6 +667,92 @@ async def github_pr_reviewers(
             number,
             add=payload.add,
             remove=payload.remove,
+            target_host=host,
+            target_owner=owner,
+            target_repo=repo,
+        )
+    except Exception as exc:
+        _raise_pr_error(exc)
+
+
+@router.get("/api/workspace/github/prs/{number}/labels/catalog")
+async def github_pr_label_catalog(
+    number: int,
+    request: Request,
+    workspace_root: str = Query(default=""),
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=100, ge=1, le=100),
+    provider: str | None = Query(default=None),
+    target_host: str | None = Query(default=None),
+    target_owner: str | None = Query(default=None),
+    target_repo: str | None = Query(default=None),
+) -> dict[str, Any]:
+    host, owner, repo = _extract_target_params(
+        "github", query_provider=provider, target_host=target_host, target_owner=target_owner, target_repo=target_repo,
+    )
+    root = await _resolve_trusted_workspace_root(request, workspace_root, require_workspace=not (owner and repo))
+    try:
+        return await list_pull_request_label_catalog(
+            root, page=page, per_page=per_page, target_host=host, target_owner=owner, target_repo=repo,
+        )
+    except Exception as exc:
+        _raise_pr_error(exc)
+
+
+@router.get("/api/workspace/github/prs/{number}/reviewers/search")
+async def github_pr_reviewer_search(
+    number: int,
+    request: Request,
+    workspace_root: str = Query(default=""),
+    q: str = Query(default=""),
+    limit: int = Query(default=20, ge=1, le=50),
+    provider: str | None = Query(default=None),
+    target_host: str | None = Query(default=None),
+    target_owner: str | None = Query(default=None),
+    target_repo: str | None = Query(default=None),
+) -> dict[str, Any]:
+    host, owner, repo = _extract_target_params(
+        "github", query_provider=provider, target_host=target_host, target_owner=target_owner, target_repo=target_repo,
+    )
+    root = await _resolve_trusted_workspace_root(request, workspace_root, require_workspace=not (owner and repo))
+    try:
+        return await search_pull_request_reviewers(
+            root, q, limit=limit, target_host=host, target_owner=owner, target_repo=repo,
+        )
+    except Exception as exc:
+        _raise_pr_error(exc)
+
+
+@router.post("/api/workspace/github/prs/{number}/comments/{comment_id}/reactions")
+async def github_pr_comment_reactions(
+    number: int,
+    comment_id: str,
+    payload: PullRequestCommentReactionPayload,
+    request: Request,
+    workspace_root: str = Query(default=""),
+    provider: str | None = Query(default=None),
+    target_host: str | None = Query(default=None),
+    target_owner: str | None = Query(default=None),
+    target_repo: str | None = Query(default=None),
+) -> dict[str, Any]:
+    host, owner, repo = _extract_target_params(
+        "github",
+        query_provider=provider,
+        target_host=target_host,
+        target_owner=target_owner,
+        target_repo=target_repo,
+        body_target=payload.target,
+    )
+    root = await _resolve_trusted_workspace_root(request, workspace_root, require_workspace=not (owner and repo))
+    try:
+        return await set_pull_request_comment_reaction(
+            root,
+            number,
+            comment_id,
+            emoji=payload.emoji,
+            action=payload.action,
+            comment_type=payload.comment_type,
+            node_id=payload.node_id,
             target_host=host,
             target_owner=owner,
             target_repo=repo,
@@ -1323,6 +1422,54 @@ async def gitlab_mr_reviewers(
             target_host=host,
             target_owner=owner,
             target_repo=repo,
+        )
+    except Exception as exc:
+        _raise_pr_error(exc)
+
+
+@router.get("/api/workspace/gitlab/mrs/{number}/labels/catalog")
+async def gitlab_mr_label_catalog(
+    number: int,
+    request: Request,
+    workspace_root: str = Query(default=""),
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=100, ge=1, le=100),
+    provider: str | None = Query(default=None),
+    target_host: str | None = Query(default=None),
+    target_owner: str | None = Query(default=None),
+    target_repo: str | None = Query(default=None),
+) -> dict[str, Any]:
+    host, owner, repo = _extract_target_params(
+        "gitlab", query_provider=provider, target_host=target_host, target_owner=target_owner, target_repo=target_repo,
+    )
+    root = await _resolve_trusted_workspace_root(request, workspace_root, require_workspace=not (owner and repo))
+    try:
+        return await list_gitlab_label_catalog(
+            root, page=page, per_page=per_page, target_host=host, target_owner=owner, target_repo=repo,
+        )
+    except Exception as exc:
+        _raise_pr_error(exc)
+
+
+@router.get("/api/workspace/gitlab/mrs/{number}/reviewers/search")
+async def gitlab_mr_reviewer_search(
+    number: int,
+    request: Request,
+    workspace_root: str = Query(default=""),
+    q: str = Query(default=""),
+    limit: int = Query(default=20, ge=1, le=50),
+    provider: str | None = Query(default=None),
+    target_host: str | None = Query(default=None),
+    target_owner: str | None = Query(default=None),
+    target_repo: str | None = Query(default=None),
+) -> dict[str, Any]:
+    host, owner, repo = _extract_target_params(
+        "gitlab", query_provider=provider, target_host=target_host, target_owner=target_owner, target_repo=target_repo,
+    )
+    root = await _resolve_trusted_workspace_root(request, workspace_root, require_workspace=not (owner and repo))
+    try:
+        return await search_gitlab_merge_request_reviewers(
+            root, q, limit=limit, target_host=host, target_owner=owner, target_repo=repo,
         )
     except Exception as exc:
         _raise_pr_error(exc)
