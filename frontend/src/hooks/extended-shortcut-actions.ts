@@ -592,15 +592,40 @@ export function runExtendedShortcutAction(
     openSettings("import");
     return true;
   }
-  if (action === "openAvatarOverlay") {
+  if (action === "openAvatarOverlay" || action === "hideMiniOverlay" || action === "wakeMiniOverlay" || action === "tuckAwayMiniOverlay") {
+    const quickChatApi = desktop()?.quickChat;
     const petsApi = desktop()?.pets;
-    if (petsApi && typeof petsApi.toggleMini === "function") {
-      void petsApi.toggleMini().catch((err) => {
-        pushToast(err instanceof Error ? err.message : String(err), "error");
-      });
-    } else {
-      openSettings("pets");
+    const reportError = (err: unknown) => pushToast(err instanceof Error ? err.message : String(err), "error");
+    const hide = action === "hideMiniOverlay" || action === "tuckAwayMiniOverlay";
+    if (quickChatApi && typeof quickChatApi.toggle === "function") {
+      // Codex 49173 openAvatarOverlay/showMiniOverlay owns Alt+Space; MiniCode's
+      // Mini overlay window is the appshot Quick Chat panel, so keep them unified.
+      void (async () => {
+        if (hide || action === "wakeMiniOverlay") {
+          const state = typeof quickChatApi.getHotkeyState === "function"
+            ? await quickChatApi.getHotkeyState().catch(() => null) : null;
+          const visible = state && typeof state.visible === "boolean" ? state.visible : null;
+          if (hide && visible === false) return;
+          if (action === "wakeMiniOverlay" && visible === true) return;
+        }
+        await quickChatApi.toggle!();
+      })().catch(reportError);
+      return true;
     }
+    if (!petsApi || typeof petsApi.toggleMini !== "function") {
+      if (action === "openAvatarOverlay") openSettings("pets");
+      return true;
+    }
+    if (action === "openAvatarOverlay") {
+      void petsApi.toggleMini().catch(reportError);
+      return true;
+    }
+    void (async () => {
+      const state = typeof petsApi.getState === "function" ? await petsApi.getState().catch(() => null) : null;
+      if (!state || typeof state.miniOpen !== "boolean") return;
+      if (hide && state.miniOpen) await petsApi.toggleMini();
+      else if (action === "wakeMiniOverlay" && !state.miniOpen) await petsApi.toggleMini();
+    })().catch(reportError);
     return true;
   }
   return false;

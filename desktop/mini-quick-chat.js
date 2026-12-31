@@ -401,6 +401,7 @@ function createMiniQuickChat({
     configuredHotkey,
     defaultHotkey: defaultQuickChatHotkey(platform),
     registeredAccelerator,
+    visible: isOpen(),
     conflict: hotkeyConflict ? { ...hotkeyConflict } : null,
   });
 

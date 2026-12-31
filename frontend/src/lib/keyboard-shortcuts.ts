@@ -103,7 +103,10 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "mcpSettings", group: "configure", label: "打开 MCP 设置", description: "直达设置中心 MCP 服务器配置页。", action: "MCP settings", defaultBinding: "" },
   { id: "personalitySettings", group: "configure", label: "打开个性化设置", description: "直达设置中心个性化与回复风格配置页。", action: "Personalization settings", defaultBinding: "Mod+Shift+I" },
   { id: "importExternalAgent", group: "configure", label: "导入外部智能体配置", description: "打开设置中心导入外部配置/智能体向导。", action: "Import external agent", defaultBinding: "" },
-  { id: "openAvatarOverlay", group: "app", label: "打开桌面伴侣浮窗", description: "打开或切换桌面伴侣/快捷悬浮窗。", action: "Open avatar overlay", defaultBinding: "" },
+  { id: "openAvatarOverlay", group: "app", label: "显示迷你界面", description: "在任意位置显示迷你界面", action: "Show Mini", defaultBinding: "" },
+  { id: "hideMiniOverlay", group: "app", label: "隐藏迷你界面", description: "隐藏迷你界面", action: "Hide Mini", defaultBinding: "" },
+  { id: "wakeMiniOverlay", group: "app", label: "唤醒 Mini", description: "唤醒 Mini", action: "Wake Mini", defaultBinding: "" },
+  { id: "tuckAwayMiniOverlay", group: "app", label: "收起 Mini", description: "收起 Mini", action: "Tuck away Mini", defaultBinding: "" },
   { id: "openPreview", label: "打开预览", description: "切换到代码工作区并显示预览。", action: "Open preview", defaultBinding: "", codeOnly: true },
   { id: "permissionMenu", label: "权限菜单", description: "在当前对话中打开权限选项。", action: "Permission menu", defaultBinding: "" },
   { id: "modelMenu", label: "模型菜单", description: "在当前对话中打开模型选项。", action: "Model menu", defaultBinding: "" },
@@ -245,7 +248,10 @@ const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string
   mcpSettings: "Open MCP server settings.",
   personalitySettings: "Open personalization and tone settings.",
   importExternalAgent: "Open the external agent import wizard.",
-  openAvatarOverlay: "Toggle the desktop avatar / quick chat overlay.",
+  openAvatarOverlay: "Show Mini from anywhere",
+  hideMiniOverlay: "Hide Mini",
+  wakeMiniOverlay: "Wake Mini",
+  tuckAwayMiniOverlay: "Tuck away Mini",
 };
 
 export const translateShortcutLabel = (
@@ -293,6 +299,8 @@ export const getDefaultShortcutBindings = (): ShortcutBindings => Object.fromEnt
       : definition.id === "browserBack" ? [defaultBrowserBackBinding()]
       : definition.id === "browserForward" ? [defaultBrowserForwardBinding()]
       // Codex 49173 (270627.66703f211d.js) platform defaults.
+      : definition.id === "openAvatarOverlay"
+        ? (isMacNavigatorPlatform() ? ["Alt+Space"] : ["Super+Alt+P"])
       : definition.id === "copyWorkingDirectory"
         ? isMacNavigatorPlatform() ? ["Mod+Shift+C", "Mod+Alt+Shift+C"] : ["Mod+Shift+C"]
       : definition.id === "composerToggleDictation"

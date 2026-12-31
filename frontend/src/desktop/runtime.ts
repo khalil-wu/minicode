@@ -1140,6 +1140,7 @@ export interface QuickChatHotkeyState {
   enabled: boolean;
   configuredHotkey: string | null;
   registeredAccelerator: string | null;
+  visible?: boolean;
   conflict?: { desired: string; conflicts?: string[]; reason?: string } | null;
   platform?: string;
 }

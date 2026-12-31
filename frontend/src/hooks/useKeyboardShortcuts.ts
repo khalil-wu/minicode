@@ -39,7 +39,7 @@ const EXTENDED_SHORTCUT_ACTION_IDS = new Set<ShortcutActionId>([
   "composerSubmitInBackground", "composerCaptureAppshot", "composerAddPhotos", "composerAddFiles",
   "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording", "toggleDebugModal",
   "forceReloadSkills", "openSkills", "manageTasks", "mcpSettings", "personalitySettings",
-  "importExternalAgent", "openAvatarOverlay",
+  "importExternalAgent", "openAvatarOverlay", "hideMiniOverlay", "wakeMiniOverlay", "tuckAwayMiniOverlay",
   "composer.queue", "composer.steer", "copyConversationMarkdown",
 ]);
 
@@ -445,7 +445,7 @@ export const useKeyboardShortcuts = () => {
         "composerCaptureAppshot", "composerAddPhotos", "composerAddFiles",
         "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording", "toggleDebugModal",
         "forceReloadSkills", "openSkills", "manageTasks", "mcpSettings", "personalitySettings",
-        "importExternalAgent", "openAvatarOverlay",
+        "importExternalAgent", "openAvatarOverlay", "hideMiniOverlay", "wakeMiniOverlay", "tuckAwayMiniOverlay",
         "composer.queue", "composer.steer", "copyConversationMarkdown",
       ] as const) {
         if (match(extendedId)) {

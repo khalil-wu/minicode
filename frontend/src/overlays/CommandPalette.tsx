@@ -1131,7 +1131,7 @@ const CommandPaletteActions = ({
       "composer.queue", "composer.steer", "copyConversationMarkdown",
       "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording", "toggleDebugModal",
       "forceReloadSkills", "openSkills", "manageTasks", "mcpSettings", "personalitySettings",
-      "importExternalAgent", "openAvatarOverlay",
+      "importExternalAgent", "openAvatarOverlay", "hideMiniOverlay", "wakeMiniOverlay", "tuckAwayMiniOverlay",
     ] as const satisfies readonly ShortcutActionId[]).map((actionId) => {
       const def = SHORTCUT_DEFINITIONS.find((item) => item.id === actionId)!;
       const defGroup = "group" in def ? def.group : undefined;
