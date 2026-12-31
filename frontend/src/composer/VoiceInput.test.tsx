@@ -85,12 +85,16 @@ it.each([
   { speechEnabled: false, speechModel: "asr-test" },
   { speechEnabled: true, speechModel: "" },
   { speechEnabled: true, speechModel: "   " },
-])("hides idle dictation without an enabled nonempty transcription model: %j", preferences => {
-  useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, ...preferences } });
+])("keeps the Codex idle Dictate control and opens dictation setup without an enabled nonempty transcription model: %j", preferences => {
+  useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, ...preferences }, settingsOpen: false, settingsTab: "general" });
   render(<VoiceInput />);
-  expect(screen.queryByRole("button")).toBeNull();
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "开始听写" });
+  expect(button.getAttribute("data-setup-needed")).toBe("true");
+  expect(button.disabled).toBe(false);
   expect(getUserMedia).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
-  expect(useAppStore.getState().settingsOpen).toBe(false);
+  fireEvent.click(button);
+  expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "voice" });
+  expect(getUserMedia).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
 });
 
 it("keeps the entry disabled until the actual capability response arrives", async () => {
@@ -109,12 +113,16 @@ it("keeps the entry disabled until the actual capability response arrives", asyn
 it.each([
   { compatible: false, configured: true, reason: "Messages 服务不支持听写" },
   { compatible: true, configured: false, reason: "服务认证未配置" },
-])("hides an idle entry when the real service cannot attempt dictation: %j", async service => {
+])("keeps the idle Dictate control and opens setup when the real service cannot attempt dictation: %j", async service => {
   vi.mocked(fetch).mockResolvedValueOnce(json({ ...available, ...service, can_attempt: false }));
+  useAppStore.setState({ settingsOpen: false, settingsTab: "general" });
   render(<VoiceInput />);
-  await waitFor(() => expect(screen.queryByRole("button", { name: "开始听写" })).toBeNull());
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "开始听写" });
+  await waitFor(() => expect(button.getAttribute("data-setup-needed")).toBe("true"));
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "voice" });
   expect(getUserMedia).not.toHaveBeenCalled(); expect(fetch).toHaveBeenCalledTimes(1);
-  expect(useAppStore.getState().settingsOpen).toBe(false);
 });
 
 it("keeps a configured service usable after a failed remote check and while a chat runs", async () => {
@@ -157,9 +165,9 @@ it.each([{ speechProvider: "custom" }, { speechModel: "new-asr-model" }])(
   expect(pending[1].url.searchParams.get("model")).toBe(change.speechModel ?? "asr-test");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "开始听写" }).disabled).toBe(true);
   await act(async () => { pending[1].resolve(json({ ...available, configured: false, can_attempt: false })); });
-  await waitFor(() => expect(screen.queryByRole("button", { name: "开始听写" })).toBeNull());
+  await waitFor(() => expect(screen.getByRole("button", { name: "开始听写" }).getAttribute("data-setup-needed")).toBe("true"));
   await act(async () => { pending[0].resolve(json(available)); });
-  expect(screen.queryByRole("button", { name: "开始听写" })).toBeNull();
+  expect(screen.getByRole("button", { name: "开始听写" }).getAttribute("data-setup-needed")).toBe("true");
   expect(getUserMedia).not.toHaveBeenCalled();
 });
 
@@ -171,7 +179,7 @@ it.each(["dictation:service-changed", "focus"])("refreshes idle capability on %s
   canAttempt = false;
   act(() => window.dispatchEvent(new Event(eventName)));
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "开始听写" }).disabled).toBe(true);
-  await waitFor(() => expect(screen.queryByRole("button", { name: "开始听写" })).toBeNull());
+  await waitFor(() => expect(screen.getByRole("button", { name: "开始听写" }).getAttribute("data-setup-needed")).toBe("true"));
   canAttempt = true;
   act(() => window.dispatchEvent(new Event(eventName)));
   await readyDictationButton();
@@ -191,7 +199,7 @@ it("retains recording controls when a focus refresh reports unavailable capabili
   expect(screen.getByRole("meter", { name: "麦克风音量" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "放弃录音" }));
   await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
-  await waitFor(() => expect(screen.queryByRole("button")).toBeNull());
+  await waitFor(() => expect(screen.getByRole("button", { name: "开始听写" }).getAttribute("data-setup-needed")).toBe("true"));
   expect(recordingCalls()).toHaveLength(0);
   expect(transcriptionCalls()).toHaveLength(0); expect(stopTrack).toHaveBeenCalled();
 });
@@ -212,7 +220,7 @@ it("retains a failed-save retry and its original audio when capability becomes u
   const retry = screen.getByRole<HTMLButtonElement>("button", { name: "重试保存录音" });
   expect(retry.disabled).toBe(false); fireEvent.click(retry);
   await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
-  await waitFor(() => expect(screen.queryByRole("button")).toBeNull());
+  await waitFor(() => expect(screen.getByRole("button", { name: "开始听写" }).getAttribute("data-setup-needed")).toBe("true"));
   expect(recorders).toHaveLength(1); expect(recordingCalls()).toHaveLength(2);
   const [first, second] = recordingCalls().map(([, init]) => init!.body as FormData);
   expect((first.get("audio") as Blob).size).toBe("original-audio".length);

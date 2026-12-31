@@ -174,7 +174,7 @@ describe("Source timeline to live and cold frontend projection", () => {
 });
 
 describe("the proven composer entry point", () => {
-  it("replaces the empty send action, and restores it for text or unavailable capability", () => {
+  it("replaces the empty send action, restores it for text, and keeps the voice entry guiding to setup when unconfigured", () => {
     Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn() } });
     vi.stubGlobal("AudioContext", class {}); vi.stubGlobal("AudioWorkletNode", class {});
     const view = render(<RealtimeComposerActions sendButton={<button>Send existing message</button>} />);
@@ -183,8 +183,13 @@ describe("the proven composer entry point", () => {
     act(() => useAppStore.setState({ draft: "existing text" }));
     expect(screen.getByRole("button", { name: "Send existing message" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "开始语音聊天" })).toBeNull();
-    act(() => useAppStore.setState({ draft: "", runtimeCapabilities: { realtime: { ...capability, configured: false } } }));
-    expect(screen.getByRole("button", { name: "Send existing message" })).toBeTruthy();
+    act(() => useAppStore.setState({ draft: "", settingsOpen: false, settingsTab: "general", runtimeCapabilities: { realtime: { ...capability, configured: false } } }));
+    const setupButton = screen.getByRole("button", { name: "开始语音聊天" });
+    expect(setupButton.getAttribute("data-setup-needed")).toBe("true");
+    expect(screen.queryByRole("button", { name: "Send existing message" })).toBeNull();
+    fireEvent.click(setupButton);
+    expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "voice" });
+    act(() => useAppStore.setState({ settingsOpen: false }));
     view.unmount();
     expect(realtimeController.getSnapshot().phase).toBe("inactive");
   });
