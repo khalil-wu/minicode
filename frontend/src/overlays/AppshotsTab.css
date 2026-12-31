@@ -28,7 +28,6 @@
 :where([data-theme="dark"]) .mc-select-popover:is(.settings-appshots-hotkey-menu, .settings-appshots-destination-menu)[data-settings-select="true"] {
   --settings-menu-shadow: inset var(--settings-menu-ring), 0 8px 16px -4px #0000001f;
 }
-.settings-appshots-hotkey-menu .mc-select-option-wrap { min-width: calc(120px - 12px); }
 :is(.settings-appshots-hotkey-menu, .settings-appshots-destination-menu) .mc-select-option:is(:hover, :focus):not(:disabled) {
   background: var(--codex-background-secondary-soft-alpha);
 }

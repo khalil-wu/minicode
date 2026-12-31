@@ -103,6 +103,7 @@ it.each([
   expect(f.api.setHotkey.mock.calls).toEqual([["DoubleOption"]]);
   await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(trigger);
+  expect(screen.getByRole("menu").style.width).toBe("120px");
   const selected = screen.getByRole("menuitem", { name: label });
   expect(selected.querySelector(".mc-select-check")?.getAttribute("data-visible")).toBe("true");
   fireEvent.click(selected);

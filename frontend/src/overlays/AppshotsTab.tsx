@@ -122,7 +122,7 @@ export function AppshotsTab({ active = true }: { active?: boolean }) {
             {hotkeyError && <span className="settings-row-description settings-appshots-hotkey-error" role="alert">{hotkeyError}</span>}
           </div>}</div>
           <div className="settings-row-control"><SelectMenu value={hotkey} ariaLabel={t("应用快照快捷键")} onValueChange={value => void setHotkey(value)}
-            itemRole="menuitem" popoverClassName="settings-appshots-hotkey-menu" popoverMargin={1} sideOffset={4} menuMaxHeight="viewport"
+            itemRole="menuitem" popoverClassName="settings-appshots-hotkey-menu" menuWidth={120} popoverMargin={1} sideOffset={4} menuMaxHeight="viewport"
             disabled={!active || savingHotkey} className="settings-select settings-select-regular" align="end">
             {hotkeyOptions.map(option => (
               <option key={option.id} value={option.id}>{option.label}</option>
