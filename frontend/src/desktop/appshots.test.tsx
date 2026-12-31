@@ -20,6 +20,7 @@ const context: AppshotContext = { processId: 101, windowNumber: 22, appName: 'Br
   windowTitle: '  Title "<>&  ', axTree: 'AX <node> & "text"', imageName: 'capture&".png', imageDataUrl: "data:image/png;base64,AA==" };
 
 function bindNative() {
+  const setPreferences = vi.fn();
   const listeners = new Set<(value: AppshotState) => void>();
   const shortcuts = new Set<(value: AppshotShortcut) => void>();
   const captures = new Set<(value: unknown) => void>();
@@ -29,9 +30,9 @@ function bindNative() {
     onShortcut: vi.fn((listener: (value: AppshotShortcut) => void) => { shortcuts.add(listener); return () => { shortcuts.delete(listener); }; }),
     onCaptureEvent: vi.fn((listener: (value: unknown) => void) => { captures.add(listener); return () => { captures.delete(listener); }; }) };
   window.__MINICODE_RUNTIME__ = { desktop: { appshots: api,
-    preferences: { get: async () => ({ defaultPermissionMode: "confirm", defaultTaskDirectory: "", appshotDestination: "automatic",
+    preferences: { set: setPreferences, get: async () => ({ defaultPermissionMode: "confirm", defaultTaskDirectory: "", appshotDestination: "automatic",
       appshotAlwaysSendToMini: false, appshotSoundEnabled: true }), onChanged: () => () => {} } } as unknown as MiniCodeDesktop };
-  return { api, emit: (value: AppshotState) => listeners.forEach(listener => listener(value)), listeners,
+  return { api, setPreferences, emit: (value: AppshotState) => listeners.forEach(listener => listener(value)), listeners,
     shortcut: (destination: "current" | "new") => shortcuts.forEach(listener => listener({ destination, target: context, threadTarget: null })) };
 }
 
@@ -74,15 +75,15 @@ it.each([
   render(<AppshotsTab />);
   const trigger = await screen.findByRole("button", { name: `应用快照快捷键，当前：${label}` });
   fireEvent.click(trigger);
-  const menu = screen.getByRole("listbox", { name: "应用快照快捷键" });
-  const selected = within(menu).getByRole("option", { name: label });
-  expect(selected.getAttribute("aria-selected")).toBe("true");
+  const menu = screen.getByRole("menu", { name: "应用快照快捷键" });
+  const selected = within(menu).getByRole("menuitem", { name: label });
+  expect(selected.hasAttribute("aria-selected")).toBe(false);
   expect(selected.querySelector(".mc-select-check")?.getAttribute("data-visible")).toBe("true");
-  expect(within(menu).getAllByRole("option").filter(option => option.getAttribute("aria-selected") === "true")).toEqual([selected]);
+  expect(within(menu).getAllByRole("menuitem").filter(option => option.querySelector('.mc-select-check[data-visible="true"]'))).toEqual([selected]);
   fireEvent.click(selected);
   expect(f.api.setHotkey).not.toHaveBeenCalled();
   expect((trigger as HTMLButtonElement).disabled).toBe(false);
-  expect(screen.queryByRole("listbox", { name: "应用快照快捷键" })).toBeNull();
+  expect(screen.queryByRole("menu", { name: "应用快照快捷键" })).toBeNull();
   await waitFor(() => expect(document.activeElement).toBe(trigger));
 });
 
@@ -97,18 +98,45 @@ it.each([
   render(<AppshotsTab />);
   const trigger = await screen.findByRole("button", { name: `应用快照快捷键，当前：${label}` });
   fireEvent.click(trigger);
-  fireEvent.click(screen.getByRole("option", { name: "⌥ + ⌥" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "⌥ + ⌥" }));
   expect((await screen.findByRole("alert")).textContent).toBe("Actual native registration rejection");
   expect(f.api.setHotkey.mock.calls).toEqual([["DoubleOption"]]);
   await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(trigger);
-  const selected = screen.getByRole("option", { name: label });
-  expect(selected.getAttribute("aria-selected")).toBe("true");
+  const selected = screen.getByRole("menuitem", { name: label });
+  expect(selected.querySelector(".mc-select-check")?.getAttribute("data-visible")).toBe("true");
   fireEvent.click(selected);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(f.api.setHotkey.mock.calls).toEqual([["DoubleOption"]]);
   expect((trigger as HTMLButtonElement).disabled).toBe(false);
   await waitFor(() => expect(document.activeElement).toBe(trigger));
+});
+
+it("selects an Appshot destination on pointer release, rolls back a rejected write and supports retry", async () => {
+  const f = bindNative();
+  mocks.requirements.mockResolvedValue({ requirements: {} });
+  f.setPreferences.mockRejectedValueOnce(new Error("native failure"))
+    .mockResolvedValueOnce({ appshotDestination: "new-chat" });
+  render(<AppshotsTab />);
+  const trigger = await screen.findByRole("button", { name: "应用快照目标位置，当前：自动" });
+  fireEvent(trigger, new MouseEvent("pointerdown", { button: 0, bubbles: true, cancelable: true }));
+  const menu = screen.getByRole("menu", { name: "应用快照目标位置" });
+  expect(menu.style.width).toBe("360px");
+  const items = within(menu).getAllByRole("menuitem");
+  expect(items.map(item => item.querySelector("small")?.textContent)).toEqual([
+    "如果当前聊天最近使用过，则使用当前聊天；否则开始新聊天", "始终使用当前聊天", "始终开始新聊天",
+  ]);
+  expect(items[0].querySelector(".mc-select-check")?.getAttribute("data-visible")).toBe("true");
+  fireEvent.pointerUp(items[2], { button: 0, pointerType: "mouse" });
+  await waitFor(() => expect(mocks.pushToast).toHaveBeenCalledExactlyOnceWith("无法保存应用快照目标目标", "error"));
+  expect(f.setPreferences).toHaveBeenCalledExactlyOnceWith({ appshotDestination: "new-chat" });
+  expect(trigger.textContent).toBe("自动");
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitem", { name: /^新聊天/ }));
+  await waitFor(() => expect(trigger.textContent).toBe("新聊天"));
+  expect(f.setPreferences).toHaveBeenCalledTimes(2);
+  expect(mocks.pushToast).toHaveBeenCalledOnce();
+  expect(useAppStore.getState().draft).toBe("Keep authored text");
 });
 
 it("formats the actual Appshot app, image name, and escaped Accessibility text only after attachment completion", () => {
@@ -259,12 +287,12 @@ it("projects live QuickChat gate changes into the Mini row and Automatic destina
   act(() => f.emit({ ...state, quickChatEnabled: true }));
   expect(screen.getByRole("switch", { name: "可见时使用 Mini" }).getAttribute("aria-checked")).toBe("false");
   fireEvent.click(destination);
-  const description = "如果最近使用过当前聊天，则使用该聊天，否则开始新聊天。在 Mini 中始终开始新聊天。";
+  const description = "如果最近使用过当前聊天，则继续使用；否则开始新聊天。在迷你界面中始终开始新聊天";
   expect(screen.getByText(description)).toBeTruthy();
   act(() => f.emit({ ...state, quickChatEnabled: false }));
   expect(screen.queryByRole("switch", { name: "可见时使用 Mini" })).toBeNull();
   expect(screen.queryByText(description)).toBeNull();
-  expect(screen.getByText("如果最近使用过当前聊天，则使用该聊天，否则开始新聊天。")).toBeTruthy();
+  expect(screen.getByText("如果当前聊天最近使用过，则使用当前聊天；否则开始新聊天")).toBeTruthy();
 });
 
 it("AUDIT261204-SETTINGS-12: dynamically renders Windows/Linux DoubleAlt & DoubleShift catalog without hardcoded macOS glyphs", async () => {
@@ -286,11 +314,11 @@ it("AUDIT261204-SETTINGS-12: dynamically renders Windows/Linux DoubleAlt & Doubl
   const trigger = await screen.findByRole("button", { name: "应用快照快捷键，当前：Alt + Alt" });
   expect(screen.getByText("同时按下两个 Alt 键")).toBeTruthy();
   fireEvent.click(trigger);
-  const menu = screen.getByRole("listbox", { name: "应用快照快捷键" });
-  const optionLabels = within(menu).getAllByRole("option").map(option => option.textContent);
+  const menu = screen.getByRole("menu", { name: "应用快照快捷键" });
+  const optionLabels = within(menu).getAllByRole("menuitem").map(option => option.textContent);
   expect(optionLabels).toEqual(["Alt + Alt", "Shift + Shift", "无"]);
   expect(optionLabels.join(" ")).not.toMatch(/[⌘⌥⇧]/);
-  fireEvent.click(within(menu).getByRole("option", { name: "Shift + Shift" }));
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Shift + Shift" }));
   await waitFor(() => expect(f.api.setHotkey).toHaveBeenCalledWith("DoubleShift"));
 });
 

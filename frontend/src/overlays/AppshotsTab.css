@@ -14,24 +14,26 @@
 .settings-appshots .settings-select .mc-select-trigger:hover:not(:disabled),
 .settings-appshots .settings-select[data-open="true"] .mc-select-trigger { background: var(--codex-background-secondary-soft-alpha); }
 
-/* webview.asar v26.1218.51550: c1686baad7bb.css@92936,102504,256880,38154 paints a
-   single .5px ring (inset in dark mode) plus --shadow-xl. Match both root dark
-   (:root[data-theme="dark"]) and nested [data-theme="dark"] containers. */
-:root:has(.settings-appshots .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"] {
+/* 49173 MuMn.L/F → qb5k icon (minimum 120px) / panelWide (360px). */
+.mc-select-popover:is(.settings-appshots-hotkey-menu, .settings-appshots-destination-menu)[data-settings-select="true"] {
+  --menu-surface: var(--codex-surface-elevated-secondary);
+  --settings-menu-ring: 0 0 0 .5px var(--codex-border-default);
+  --settings-menu-shadow: var(--settings-menu-ring), 0 8px 16px -4px #0000001f;
+  padding: 6px;
+  outline: none;
   background: color-mix(in oklab, var(--menu-surface) 90%, transparent);
-  box-shadow: 0 0 0 .5px var(--border-subtle), 0 8px 16px -4px #0000001f;
+  box-shadow: var(--settings-menu-shadow);
   backdrop-filter: blur(8px);
 }
-:root:where([data-theme="dark"]):has(.settings-appshots .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"],
-:root:has(.settings-appshots .settings-select[data-open="true"]) :where([data-theme="dark"]) .mc-select-popover[data-settings-select="true"] {
-  box-shadow: inset 0 0 0 .5px var(--border-subtle), 0 8px 16px -4px #0000001f;
+:where([data-theme="dark"]) .mc-select-popover:is(.settings-appshots-hotkey-menu, .settings-appshots-destination-menu)[data-settings-select="true"] {
+  --settings-menu-shadow: inset var(--settings-menu-ring), 0 8px 16px -4px #0000001f;
 }
-:root:has(.settings-appshots .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"] .mc-select-option:hover:not(:disabled),
-:root:has(.settings-appshots .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"] .mc-select-option:focus {
+.settings-appshots-hotkey-menu .mc-select-option-wrap { min-width: calc(120px - 12px); }
+:is(.settings-appshots-hotkey-menu, .settings-appshots-destination-menu) .mc-select-option:is(:hover, :focus):not(:disabled) {
   background: var(--codex-background-secondary-soft-alpha);
 }
-:root:has(.settings-appshots .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"] .mc-select-option-copy { gap: 0; }
-:root:has(.settings-appshots .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"] .mc-select-option-copy small {
+.settings-appshots-destination-menu .mc-select-option-copy { gap: 0; }
+.settings-appshots-destination-menu .mc-select-option-copy small {
   padding-top: 4px;
   font-size: var(--text-sm);
   line-height: calc(1.25 / .875);

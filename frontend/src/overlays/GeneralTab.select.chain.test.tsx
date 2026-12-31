@@ -68,18 +68,20 @@ it("F98: persists the start screen preference from the anchored General row", as
   await act(async () => {});
   expect(document.getElementById("general-start-screen")?.getAttribute("data-settings-search-entry")).toBe("general-start-screen");
   fireEvent.click(screen.getByRole("button", { name: "启动界面，当前：上次打开的项目" }));
-  fireEvent.click(screen.getByRole("option", { name: "新聊天" }));
+  const menu = screen.getByRole("menu", { name: "启动界面" });
+  expect(within(menu).getByRole("menuitemradio", { name: "上次打开的项目", checked: true })).toBeTruthy();
+  fireEvent.click(within(menu).getByRole("menuitemradio", { name: "新聊天", checked: false }));
   expect(native.update).toHaveBeenLastCalledWith({ startScreen: "chat" });
 });
 
-it.each(["发送消息", "默认文件打开位置", "集成终端 Shell", "应用语言", "自动归档不活跃的聊天"])(
+it.each(["启动界面", "发送消息", "默认文件打开位置", "集成终端 Shell", "应用语言", "自动归档不活跃的聊天"])(
   "retires the %s dropdown with its page without changing the saved preference or draft", async label => {
     const view = render(<GeneralTab active />);
     await act(async () => {});
     const name = new RegExp(`^${label}，当前：`);
     const initialLabel = screen.getByRole("button", { name }).textContent;
     fireEvent.click(screen.getByRole("button", { name }));
-    const role = label === "发送消息" || label === "自动归档不活跃的聊天" ? "menu" : "listbox";
+    const role = label === "应用语言" ? "listbox" : "menu";
     expect(screen.getByRole(role, { name: label })).toBeTruthy();
     view.rerender(<GeneralTab active={false} />);
     expect(screen.queryByRole(role)).toBeNull();
@@ -157,10 +159,12 @@ it("renders the real discovered app icon and full label and changes only the glo
   expect(trigger.closest(".mc-select-menu")?.classList.contains("settings-select")).toBe(true);
   const selectedIcon = trigger.querySelector("img")!.getAttribute("src");
   fireEvent.click(trigger);
-  const listbox = screen.getByRole("listbox", { name: "默认文件打开位置" });
-  expect([...listbox.querySelectorAll('[role="option"]')].map(option => option.textContent)).toEqual(["VS Code", "Visual Studio", "Default app"]);
-  expect(screen.getByRole("option", { name: "VS Code" }).querySelector("img")!.getAttribute("src")).toBe(selectedIcon);
-  fireEvent.click(screen.getByRole("option", { name: "Visual Studio" }));
+  const menu = screen.getByRole("menu", { name: "默认文件打开位置" });
+  expect(menu.style.width).toBe("220px");
+  expect(menu.querySelector<HTMLElement>(".mc-select-options")?.style.maxHeight).toBe("320px");
+  expect(within(menu).getAllByRole("menuitemradio").map(option => option.textContent)).toEqual(["VS Code", "Visual Studio", "Default app"]);
+  expect(within(menu).getByRole("menuitemradio", { name: "VS Code", checked: true }).querySelector("img")!.getAttribute("src")).toBe(selectedIcon);
+  fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Visual Studio", checked: false }));
   expect(native.update).toHaveBeenCalledExactlyOnceWith({ fileOpenTarget: "visualStudio" });
   expect(native.preferences!.fileOpenTargetPerPath).toEqual({ "C:/original-owner": "cursor" });
   native.preferences = { ...native.preferences!, fileOpenTarget: "visualStudio" };
@@ -173,9 +177,32 @@ it("publishes the actual available shell id and retains complete preference labe
   render(<GeneralTab />);
   await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: "集成终端 Shell，当前：PowerShell" }));
-  fireEvent.click(screen.getByRole("option", { name: "Command Prompt" }));
+  const menu = screen.getByRole("menu", { name: "集成终端 Shell" });
+  expect(menu.style.width).toBe("232px"); // sL's 220px shell list plus the two 6px gutters.
+  expect(within(menu).getByRole("menuitem", { name: "PowerShell" }).querySelector('.mc-select-check[data-visible="true"]')).toBeTruthy();
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Command Prompt" }));
   expect(native.update).toHaveBeenCalledExactlyOnceWith({ terminalShell: "cmd" });
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
+});
+
+it("leaves an unavailable app unselected and falls back to the first available shell label without writing either preference", async () => {
+  native.preferences = { ...native.preferences!, fileOpenTarget: "cursor", terminalShell: "gitBash" };
+  const view = render(<GeneralTab active />);
+  await act(async () => {});
+  const app = screen.getByRole("button", { name: "默认文件打开位置，当前：未找到目标" });
+  expect(app.querySelector("img")).toBeNull();
+  fireEvent.click(app);
+  expect(screen.getAllByRole("menuitemradio", { checked: false })).toHaveLength(3);
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  const shell = screen.getByRole("button", { name: "集成终端 Shell，当前：PowerShell" });
+  fireEvent.click(shell);
+  expect(screen.getByRole("menu").querySelector('.mc-select-check[data-visible="true"]')).toBeNull();
+  native.targets = { fileOpenTargets: [], terminalShellTargets: [] };
+  view.rerender(<GeneralTab active />);
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(app).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "集成终端 Shell，当前：无可用 Shell" })).toHaveProperty("disabled", true);
+  expect(native.update).not.toHaveBeenCalled();
 });
 
 it("persists turn completion, permission and question notifications inside NotificationsTab", () => {

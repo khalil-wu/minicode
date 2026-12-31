@@ -163,6 +163,13 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
     previewControllerRef.current?.abort();
     const controller = new AbortController();
     previewControllerRef.current = controller;
+    // 49173 BQFCF.U previews the existing object without starting a save.
+    // Built-in IDs still follow the normal write path when reselected.
+    if (value === "custom") {
+      const sound = preferences?.notificationSound;
+      if (sound && typeof sound === "object") startSoundPreview(sound, controller);
+      return;
+    }
     const reportSaveError = () => {
       controller.abort();
       pushToast(formatMessage({ id: "notifications.sound.saveError" }), "error");
@@ -192,7 +199,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
           return;
         }
       } else {
-        sound = value === "custom" ? sound : value as NotificationSound;
+        sound = value as NotificationSound;
         startSoundPreview(sound, controller);
       }
       const saved = await update({ notificationSound: sound }, { silent: true });

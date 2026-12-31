@@ -6,6 +6,7 @@ import { pushToast } from "./ToastContainer";
 
 const native = vi.hoisted(() => ({
   events: [] as string[], pick: vi.fn(), import: vi.fn(), preview: vi.fn(), update: vi.fn(),
+  sound: "none" as "none" | { name: string; fileName: string },
 }));
 vi.mock("../desktop/runtime", () => ({
   isDesktop: () => true, MACOS_SYSTEM_NOTIFICATION_SOUNDS: [],
@@ -19,7 +20,7 @@ vi.mock("../desktop/runtime", () => ({
 vi.mock("../hooks/useDesktopPreferences", () => ({
   useDesktopPreferences: () => ({
     preferences: { turnCompletionNotifications: "onlyWhenUnfocused", permissionNotifications: true,
-      questionNotifications: true, dotNotifications: true, notificationSound: "none" },
+      questionNotifications: true, dotNotifications: true, notificationSound: native.sound },
     error: "", loading: false, pendingKeys: new Set(), update: native.update,
   }),
 }));
@@ -32,6 +33,7 @@ const audio = { sampleRate: 48000, numberOfChannels: 1, length: 2, duration: 2 /
 
 beforeEach(() => {
   vi.resetAllMocks(); native.events.length = 0; sources.length = 0;
+  native.sound = "none";
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.stubGlobal("OfflineAudioContext", class {
     async decodeAudioData() { native.events.push("decode"); return audio; }
@@ -62,6 +64,37 @@ async function chooseCustom() {
   fireEvent.click(screen.getByRole("menuitem", { name: "选择自定义提示音…" }));
   return trigger;
 }
+
+it("replays the saved custom sound without a pending write, and reports only preview failures", async () => {
+  native.sound = selectedSound;
+  let finish!: (ok: boolean) => void;
+  native.preview.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+  render(<NotificationsTab />);
+  const trigger = screen.getByRole("button", { name: "通知提示音，当前：Selected.mp3" });
+  await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitem", { name: selectedSound.name }));
+  expect(native.preview).toHaveBeenCalledExactlyOnceWith(selectedSound);
+  expect(trigger).toHaveProperty("disabled", false);
+  expect(trigger.hasAttribute("aria-busy")).toBe(false);
+  await act(async () => finish(false));
+  expect(pushToast).toHaveBeenCalledExactlyOnceWith("无法试听提示音", "error");
+  expect(native.pick).not.toHaveBeenCalled();
+  expect(native.import).not.toHaveBeenCalled();
+  expect(native.update).not.toHaveBeenCalled();
+  expect(trigger.textContent).toBe(selectedSound.name);
+});
+
+it("keeps the built-in reselect write path separate from saved custom previews", async () => {
+  render(<NotificationsTab />);
+  const trigger = screen.getByRole("button", { name: "通知提示音，当前：无" });
+  await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitem", { name: "无" }));
+  await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
+  expect(native.preview).toHaveBeenCalledExactlyOnceWith("none");
+  expect(native.update).toHaveBeenCalledExactlyOnceWith({ notificationSound: "none" }, { silent: true });
+});
 
 it("launches ordinary renderer preview before durable import and saves only the returned selection", async () => {
   let imported!: (sound: typeof selectedSound) => void;

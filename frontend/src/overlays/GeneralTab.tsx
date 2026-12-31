@@ -349,6 +349,13 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
     <button type="button" className="settings-action-button" disabled={!active || loading} onClick={() => void retry()}>{t("重试")}</button>
   </div>;
   if (!preferences) return <p className="settings-page-note" role="status">{t("正在读取桌面设置…")}</p>;
+  // 49173 Ytra.sI leaves an unavailable app unselected. sL falls back to
+  // the first shell label without changing the checkmark or the saved ID.
+  const fileTargets = targets?.fileOpenTargets ?? [];
+  const fileTarget = fileTargets.find(target => target.id === preferences.fileOpenTarget);
+  const shellTargets = targets?.terminalShellTargets ?? [];
+  const shellId = preferences.terminalShell ?? "powershell";
+  const shellTarget = shellTargets.find(target => target.id === shellId) ?? shellTargets[0];
   return <>
     <SettingsGroup title={formatMessage({ id: "settings.agent.permissionsMode.groupTitle" })}>
       <SettingsRow title={formatMessage({ id: "settings.agent.permissionsMode.default.title" })} description={miniCodePermissionDescription(formatMessage({ id: "settings.agent.permissionsMode.default.description" })) }>
@@ -372,6 +379,8 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
         <SelectMenu
           ariaLabel={formatMessage({ id: "settings.general.startScreen", defaultMessage: "Start screen" })}
           className="settings-select settings-select-regular"
+          itemRole="menuitemradio" triggerChevron="regular" popoverClassName="settings-general-radio-menu"
+          popoverMargin={1} sideOffset={4} menuMaxHeight="viewport"
           align="end"
           disabled={!active}
           value={preferences.startScreen === "chat" ? "chat" : "last"}
@@ -394,18 +403,22 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
         </div>
       </SettingsRow>
       <SettingsRow title={formatMessage({ id: "settings.ide.defaultOpenTarget.label" })} description={formatMessage({ id: "settings.ide.defaultOpenTarget.description" })}>
-        <SelectMenu ariaLabel={formatMessage({ id: "settings.ide.defaultOpenTarget.label" })} className="settings-select settings-select-regular" align="end" menuMaxHeight={320}
-          disabled={!active || !targets} selectedLabel={!targets ? t("正在读取桌面设置…") : undefined}
-          renderOptionIcon={targets ? (value) => <FileOpenTargetIcon target={targets.fileOpenTargets.find(target => target.id === value)!} /> : undefined}
+        <SelectMenu ariaLabel={formatMessage({ id: "settings.ide.defaultOpenTarget.label" })} className="settings-select settings-select-regular settings-file-target" align="end"
+          itemRole="menuitemradio" triggerChevron="regular" popoverClassName="settings-general-radio-menu"
+          popoverMargin={1} sideOffset={4} menuMaxHeight="viewport" menuWidth={220} optionListMaxHeight={320}
+          disabled={!active || !fileTargets.length} selectedLabel={fileTarget?.label ?? (locale === "en-US" ? "No targets found" : "未找到目标")}
+          renderOptionIcon={value => <FileOpenTargetIcon target={fileTargets.find(target => target.id === value)} />}
           value={preferences.fileOpenTarget} onValueChange={(value) => void update({ fileOpenTarget: value as typeof preferences.fileOpenTarget })}>
-          {targets?.fileOpenTargets.map((target) => <option key={target.id} value={target.id}>{target.label}</option>)}
+          {fileTargets.map((target) => <option key={target.id} value={target.id}>{target.label}</option>)}
         </SelectMenu>
         {targetsError && <p className="settings-inline-error" role="alert">{targetsError}</p>}
       </SettingsRow>
       {desktop()!.platformInfo.platform === "win32" && <SettingsRow title={formatMessage({ id: "settings.openIn.integratedTerminalShell.label" })} description={formatMessage({ id: "settings.openIn.integratedTerminalShell.description" })}>
-        <SelectMenu ariaLabel={formatMessage({ id: "settings.openIn.integratedTerminalShell.label" })} className="settings-select settings-select-regular" align="end" disabled={!active || !targets} selectedLabel={!targets ? t("正在读取桌面设置…") : undefined}
-          value={preferences.terminalShell} onValueChange={(value) => void update({ terminalShell: value as typeof preferences.terminalShell })}>
-          {targets?.terminalShellTargets.map((target) => <option key={target.id} value={target.id}>{target.label}</option>)}
+        <SelectMenu ariaLabel={formatMessage({ id: "settings.openIn.integratedTerminalShell.label" })} className="settings-select settings-select-regular" align="end"
+          itemRole="menuitem" popoverClassName="settings-general-shell-menu" popoverMargin={1} sideOffset={4} menuMaxHeight="viewport" menuWidth={232}
+          disabled={!active || !shellTarget} selectedLabel={shellTarget?.label ?? (locale === "en-US" ? "No shells available" : "无可用 Shell")}
+          value={shellId} onValueChange={(value) => void update({ terminalShell: value as typeof preferences.terminalShell })}>
+          {shellTargets.map((target) => <option key={target.id} value={target.id}>{target.label}</option>)}
         </SelectMenu>
       </SettingsRow>}
       <SettingsRow
