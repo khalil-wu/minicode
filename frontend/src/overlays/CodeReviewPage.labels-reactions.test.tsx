@@ -195,15 +195,18 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("Code Review labels catalog, reviewer search, and reactions", () => {
-  it("uses Codex inbox tab labels (Authored by me / Needs my review)", async () => {
+  it.each([
+    ["zh-CN", "我创建的", "待审查"],
+    ["en-US", "Created", "Reviewing"],
+  ] as const)("uses Codex inbox tab labels in %s", async (locale, created, reviewing) => {
     render(
-      <LanguageProvider locale="zh-CN">
+      <LanguageProvider locale={locale}>
         <CodeReviewPage route={{ open: true, view: "workspace", prRef: null, initialNumber: null }} />
       </LanguageProvider>,
     );
     await screen.findByTestId("cr-tab-created");
-    expect(screen.getByTestId("cr-tab-created").textContent).toBe("我创建的");
-    expect(screen.getByTestId("cr-tab-reviewing").textContent).toBe("待我审查");
+    expect(screen.getByTestId("cr-tab-created").textContent).toBe(created);
+    expect(screen.getByTestId("cr-tab-reviewing").textContent).toBe(reviewing);
   });
 
   it("loads repository labels, paginates, filters, applies and removes with Codex error copy", async () => {

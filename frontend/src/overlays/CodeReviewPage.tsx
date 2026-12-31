@@ -2528,7 +2528,7 @@ export function CodeReviewPage({
                     setSearchQuery("");
                   }}
                 >
-                  {formatMessage({ id: "codeReview.sidebar.myPrs", defaultMessage: "Authored by me" })}
+                  {formatMessage({ id: "codeReview.inbox.created" })}
                 </button>
                 <button
                   type="button"
@@ -2541,7 +2541,7 @@ export function CodeReviewPage({
                     setSearchQuery("");
                   }}
                 >
-                  {formatMessage({ id: "codeReview.sidebar.needsMyReview", defaultMessage: "Needs my review" })}
+                  {formatMessage({ id: "codeReview.inbox.reviewing" })}
                 </button>
               </div>
             </div>
