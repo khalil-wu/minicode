@@ -4,7 +4,7 @@ import { DiffHoverPreview } from "./DiffHoverPreview";
 import type { DiffCellState, DiffFileChange } from "./cell-types";
 import { diffCellTitle } from "./diff-cell-labels";
 import { useAppStore } from "../../stores";
-import { useI18n } from "../../i18n";
+import { useI18n, type TranslationKey } from "../../i18n";
 import { basename } from "../../lib/workspace-display";
 import { workspaceRelativeDiffPath } from "../diff-paths";
 import { initialDiffReviewPatch } from "../diff-review-state";
@@ -93,7 +93,6 @@ function turnDiffStateKey(conversationId: string | null | undefined, workspaceRo
 
 export function DiffCell({ cell, showActions = true, allowRevert = true, conversationId, workspaceRoot }: { cell: DiffCellState; showActions?: boolean; allowRevert?: boolean; conversationId?: string; workspaceRoot?: string }) {
   const { t: tr, locale } = useI18n();
-  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const turnReading = useContext(TranscriptReadingContext);
   const [showAllFiles, setShowAllFiles, userChangedFiles] = useTranscriptReadingPreference(`diff-files:${cell.id}`, false);
   const [reverting, setReverting] = useState(false);
@@ -158,7 +157,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
     ? `${files[0].oldPath} → ${files[0].path}`
     : files[0]?.path ?? "";
   const title = cell.historical || cell.source === "workspace_snapshot"
-    ? `${diffCellTitle(cell)} ${cell.files.length} 个文件`
+    ? tr("{title} {count} 个文件", { title: tr(diffCellTitle(cell) as TranslationKey), count: cell.files.length })
     : files.length === 1
       ? tr("已编辑 {filename}", { filename: basename(files[0].path) })
       : tr("已编辑 {count} 个文件", { count: files.length.toLocaleString(locale) });
@@ -178,7 +177,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
       workspaceRoot: workingDirectory,
       turnId: cell.deferredDiff?.turnId,
       messageId: cell.deferredDiff?.messageId,
-      toolName: cell.source === "workspace_snapshot" ? "工作区比较" : "助手修改",
+      toolName: cell.source === "workspace_snapshot" ? tr("工作区比较") : tr("助手修改"),
       truncated,
       diff: initialDiffReviewPatch(reviewableFiles.map((file) => ({
         path: file.path,
@@ -212,14 +211,14 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
       const loaded = await loadMessageTurnDiff(cell.deferredDiff, request.signal);
       if (!loaded || request.signal.aborted) return;
       const summary = summarizeTurnDiff(loaded);
-      if (!summary) throw new Error("这一轮没有可用的历史差异");
+      if (!summary) throw new Error(tr("这一轮没有可用的历史差异"));
       return { files: summary.files.map((file) => ({ ...file,
         path: workspaceRelativeDiffPath(file.path, workingDirectory) || file.path,
         isTruncated: loaded.truncated,
       })), truncated: loaded.truncated };
     } catch (error) {
       if (request.signal.aborted) return;
-      const message = error instanceof Error ? error.message : "无法加载历史差异";
+      const message = error instanceof Error ? error.message : tr("无法加载历史差异");
       setDiffError(message);
       pushToast(message, "error");
     } finally {
@@ -262,17 +261,17 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
     if (!allowPartial && !isRevert && !reverted) return;
     const patch = unifiedPatch;
     const targetStateKey = revertStateKey;
-    const ownerTitle = useAppStore.getState().conversations.find((conversation) => conversation.id === ownerConversationId)?.title || "原任务";
+    const ownerTitle = useAppStore.getState().conversations.find((conversation) => conversation.id === ownerConversationId)?.title || tr("原任务");
     setReverting(true);
     try {
       if (!options?.skipInitialConfirm) {
         const confirmed = await showConfirm({
-          title: isRevert ? "撤销更改" : "重新应用更改",
+          title: isRevert ? tr("撤销更改") : tr("重新应用更改"),
           message: isRevert
-            ? `撤销 ${ownerTitle} 中显示的 ${files.length} 个文件更改？\n工作区：${workingDirectory}`
-            : `重新应用 ${ownerTitle} 中显示的 ${files.length} 个文件更改？\n工作区：${workingDirectory}`,
-          confirmLabel: isRevert ? "撤销" : "重新应用",
-          cancelLabel: "取消",
+            ? tr("撤销 {owner} 中显示的 {count} 个文件更改？\n工作区：{cwd}", { owner: ownerTitle, count: files.length, cwd: workingDirectory })
+            : tr("重新应用 {owner} 中显示的 {count} 个文件更改？\n工作区：{cwd}", { owner: ownerTitle, count: files.length, cwd: workingDirectory }),
+          confirmLabel: isRevert ? tr("撤销") : tr("重新应用"),
+          cancelLabel: tr("取消"),
           danger: isRevert,
         });
         if (!confirmed) return;
@@ -280,8 +279,8 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
       if (!isCurrent()) {
         pushToast(
           isRevert
-            ? `任务或工作区已切换，未撤销 ${ownerTitle} 中的更改。返回原任务后重试。`
-            : `任务或工作区已切换，未重新应用 ${ownerTitle} 中的更改。返回原任务后重试。`,
+            ? tr("任务或工作区已切换，未撤销 {owner} 中的更改。返回原任务后重试。", { owner: ownerTitle })
+            : tr("任务或工作区已切换，未重新应用 {owner} 中的更改。返回原任务后重试。", { owner: ownerTitle }),
           "info",
           5000,
         );
@@ -323,7 +322,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
           setOutcomeDialog({
             action: mode,
             status: resultData.status || "conflict",
-            message: result.message || (isRevert ? "撤销更改失败" : "重新应用更改失败"),
+            message: result.message || (isRevert ? tr("撤销更改失败") : tr("重新应用更改失败")),
             applied,
             applicable,
             partialAvailable,
@@ -334,14 +333,14 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
         if (allowPartial && applied.length > 0) {
           pushToast(
             isRevert
-              ? pick(`已部分撤销 ${applied.length} 个无冲突文件，另有 ${conflicts.length} 个文件冲突。`, `Partially undid ${applied.length} clean file(s); ${conflicts.length} file(s) had conflicts.`)
-              : pick(`已部分重新应用 ${applied.length} 个无冲突文件，另有 ${conflicts.length} 个文件冲突。`, `Partially reapplied ${applied.length} clean file(s); ${conflicts.length} file(s) had conflicts.`),
+              ? tr("已部分撤销 {applied} 个无冲突文件，另有 {conflicts} 个文件冲突。", { applied: applied.length, conflicts: conflicts.length })
+              : tr("已部分重新应用 {applied} 个无冲突文件，另有 {conflicts} 个文件冲突。", { applied: applied.length, conflicts: conflicts.length }),
             "info",
             5000,
           );
           return;
         }
-        throw new Error(result.message || (isRevert ? "撤销更改失败" : "重新应用更改失败"));
+        throw new Error(result.message || (isRevert ? tr("撤销更改失败") : tr("重新应用更改失败")));
       }
       turnReading?.set(targetStateKey, isRevert);
       writePersistedTurnDiffReverted(targetStateKey, isRevert);
@@ -353,10 +352,12 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
         useAppStore.getState().requestGitChanges();
         useAppStore.getState().invalidateGitOverview(workingDirectory);
       }
-      pushToast(isRevert ? `${ownerTitle} 中的更改已撤销。` : `${ownerTitle} 中的更改已重新应用。`, "success", 3000);
+      pushToast(isRevert ? tr("{owner} 中的更改已撤销。", { owner: ownerTitle }) : tr("{owner} 中的更改已重新应用。", { owner: ownerTitle }), "success", 3000);
     } catch (error) {
       pushToast(
-        `${ownerTitle} ${isRevert ? "撤销失败" : "重新应用失败"}：${error instanceof Error ? error.message : (isRevert ? "撤销更改失败" : "重新应用更改失败")}`,
+        isRevert
+          ? tr("{owner} 撤销失败：{message}", { owner: ownerTitle, message: error instanceof Error ? error.message : tr("撤销更改失败") })
+          : tr("{owner} 重新应用失败：{message}", { owner: ownerTitle, message: error instanceof Error ? error.message : tr("重新应用更改失败") }),
         "error",
         5000,
       );
@@ -368,13 +369,13 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
   const card = (
     <div className="diff-cell">
       <div className="diff-cell-header-row">
-        {showActions && <button type="button" className="diff-cell-header-review-hit" aria-label={pick("查看这一轮的变更", "View changes from this turn")}
+        {showActions && <button type="button" className="diff-cell-header-review-hit" aria-label={tr("查看这一轮的变更")}
           onClick={() => void openDiffReview()}
           disabled={loadingDiff || (!cell.deferredDiff && !files.some(file => Boolean(file.patch)))} />}
         <div className="diff-cell-header-button diff-cell-header-static">
           <span className="diff-cell-icon-tile" aria-hidden="true"><DiffResourceIcon size={24} /></span>
           <span className="diff-cell-heading">
-            <span className="diff-cell-title" title={cell.historical ? "后续操作可能改变文件；这里展示编辑完成时的记录。" : singleFileRenamed ? singleFileDisplayPath : undefined}>{title}</span>
+            <span className="diff-cell-title" title={cell.historical ? tr("后续操作可能改变文件；这里展示编辑完成时的记录。") : singleFileRenamed ? singleFileDisplayPath : undefined}>{title}</span>
             {singleFileRenamed && (
               <span className="diff-cell-rename-origin" title={singleFileDisplayPath} style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
                 {files[0].oldPath} → {files[0].path}
@@ -384,7 +385,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
               <span className="diff-cell-added">+{cell.summary.added.toLocaleString(locale)}</span>
               <span className="diff-cell-removed">-{cell.summary.deleted.toLocaleString(locale)}</span>
             </span>
-            {showActions && <span className="diff-cell-header-hover-subtitle">查看变更</span>}
+            {showActions && <span className="diff-cell-header-hover-subtitle">{tr("查看变更")}</span>}
           </span>
         </div>
         {showActions && !cell.historical && (
@@ -396,9 +397,9 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
               onClick={() => void toggleTurnPatch(reverted ? "reapply" : "revert")}
               disabled={!canRevert || reverting}
               data-reverted={reverted ? "true" : undefined}
-              title={reverted ? pick("重新应用这些更改", "Reapply these changes") : pick("撤销这些更改", "Undo these changes")}
+              title={reverted ? tr("重新应用这些更改") : tr("撤销这些更改")}
             >
-              <span>{reverting ? (reverted ? pick("正在重新应用", "Reapplying") : pick("正在撤销", "Undoing")) : reverted ? pick("重新应用", "Reapply") : pick("撤销", "Undo")}</span>
+              <span>{reverting ? (reverted ? tr("正在重新应用") : tr("正在撤销")) : reverted ? tr("重新应用") : tr("撤销")}</span>
               <DiffUndoIcon size={16} aria-hidden="true" />
             </button>}
             <button
@@ -406,14 +407,14 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
               className="diff-cell-action-button diff-cell-action-button-accent"
               onClick={() => void openDiffReview()}
               disabled={loadingDiff || (!cell.deferredDiff && !files.some((file) => Boolean(file.patch)))}
-              title="在审核面板查看更改"
+              title={tr("在审核面板查看更改")}
             >
-              <span>{loadingDiff ? "正在加载差异…" : "查看变更"}</span>
+              <span>{loadingDiff ? tr("正在加载差异…") : tr("查看变更")}</span>
             </button>
           </div>
         )}
       </div>
-      {cell.truncated && <span className="diff-cell-history-note">不完整历史Diff：保存的差异已截断，无法撤销。</span>}
+      {cell.truncated && <span className="diff-cell-history-note">{tr("不完整历史Diff：保存的差异已截断，无法撤销。")}</span>}
       {diffError && <span className="diff-cell-history-error" role="alert">{diffError}</span>}
       {outcomeDialog && (
         <div
@@ -421,7 +422,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
           tabIndex={-1}
           role="dialog"
           aria-modal="false"
-          aria-label={outcomeDialog.action === "revert" ? pick("撤销结果详情", "Undo result details") : pick("重新应用结果详情", "Reapply result details")}
+          aria-label={outcomeDialog.action === "revert" ? tr("撤销结果详情") : tr("重新应用结果详情")}
           className="diff-cell-outcome-dialog"
           onKeyDown={(event) => {
             if (isImeComposingEvent(event)) {
@@ -447,12 +448,12 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-            <strong>{outcomeDialog.action === "revert" ? pick("部分文件存在撤销冲突", "Undo completed with conflicts") : pick("部分文件存在重新应用冲突", "Reapply completed with conflicts")}</strong>
+            <strong>{outcomeDialog.action === "revert" ? tr("部分文件存在撤销冲突") : tr("部分文件存在重新应用冲突")}</strong>
             <button type="button" onClick={() => closeOutcomeDialog(true)} aria-label={tr("关闭")} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-muted)" }}>×</button>
           </div>
           {outcomeDialog.applied.length > 0 && (
             <div>
-              <div style={{ fontWeight: 600, color: "var(--state-success)" }}>{pick(`已干净应用 (${outcomeDialog.applied.length})`, `Applied cleanly (${outcomeDialog.applied.length})`)}</div>
+              <div style={{ fontWeight: 600, color: "var(--state-success)" }}>{tr("已干净应用 ({count})", { count: outcomeDialog.applied.length })}</div>
               {outcomeDialog.applied.map((filePath) => (
                 <button key={`applied:${filePath}`} type="button" onClick={() => openWorkspaceFilePreview({ path: filePath, workspaceRoot: workingDirectory, conversationId: ownerConversationId ?? null, isPreview: false })} style={{ display: "block", background: "none", border: "none", padding: "2px 0", color: "var(--accent-primary)", cursor: "pointer", textAlign: "left" }}>{filePath}</button>
               ))}
@@ -460,7 +461,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
           )}
           {outcomeDialog.applicable.length > 0 && (
             <div>
-              <div style={{ fontWeight: 600, color: "var(--text-secondary)" }}>{pick(`可干净处理 (${outcomeDialog.applicable.length}，尚未改盘)`, `Applicable cleanly (${outcomeDialog.applicable.length}, disk untouched)`)}</div>
+              <div style={{ fontWeight: 600, color: "var(--text-secondary)" }}>{tr("可干净处理 ({count}，尚未改盘)", { count: outcomeDialog.applicable.length })}</div>
               {outcomeDialog.applicable.map((filePath) => (
                 <button key={`applicable:${filePath}`} type="button" onClick={() => openWorkspaceFilePreview({ path: filePath, workspaceRoot: workingDirectory, conversationId: ownerConversationId ?? null, isPreview: false })} style={{ display: "block", background: "none", border: "none", padding: "2px 0", color: "var(--accent-primary)", cursor: "pointer", textAlign: "left" }}>{filePath}</button>
               ))}
@@ -468,7 +469,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
           )}
           {outcomeDialog.skipped.length > 0 && (
             <div>
-              <div style={{ fontWeight: 600, color: "var(--text-muted)" }}>{pick(`已跳过 (${outcomeDialog.skipped.length})`, `Skipped (${outcomeDialog.skipped.length})`)}</div>
+              <div style={{ fontWeight: 600, color: "var(--text-muted)" }}>{tr("已跳过 ({count})", { count: outcomeDialog.skipped.length })}</div>
               {outcomeDialog.skipped.map((filePath) => (
                 <div key={`skipped:${filePath}`}>{filePath}</div>
               ))}
@@ -476,7 +477,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
           )}
           {outcomeDialog.conflicts.length > 0 && (
             <div>
-              <div style={{ fontWeight: 600, color: "var(--state-danger)" }}>{pick(`冲突 (${outcomeDialog.conflicts.length})`, `Conflicts (${outcomeDialog.conflicts.length})`)}</div>
+              <div style={{ fontWeight: 600, color: "var(--state-danger)" }}>{tr("冲突 ({count})", { count: outcomeDialog.conflicts.length })}</div>
               {outcomeDialog.conflicts.map((entry, idx) => (
                 <div key={`conflict:${entry.path || idx}`} style={{ marginTop: 2 }}>
                   {entry.path ? (
@@ -496,8 +497,8 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
                 onClick={() => void toggleTurnPatch(outcomeDialog.action, { allowPartial: true, skipInitialConfirm: true })}
               >
                 {outcomeDialog.action === "revert"
-                  ? pick(`仅撤销无冲突文件 (${outcomeDialog.applicable.length})`, `Undo clean files only (${outcomeDialog.applicable.length})`)
-                  : pick(`仅重新应用无冲突文件 (${outcomeDialog.applicable.length})`, `Reapply clean files only (${outcomeDialog.applicable.length})`)}
+                  ? tr("仅撤销无冲突文件 ({count})", { count: outcomeDialog.applicable.length })
+                  : tr("仅重新应用无冲突文件 ({count})", { count: outcomeDialog.applicable.length })}
               </button>
             </div>
           )}
@@ -515,7 +516,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
           aria-expanded={showAllFiles}
           onClick={() => { userChangedFiles.current = true; setShowAllFiles((value) => !value); }}
         >
-          <span>{showAllFiles ? "收起文件列表" : `再显示 ${hiddenFileCount} 个文件`}</span>
+          <span>{showAllFiles ? tr("收起文件列表") : tr("再显示 {count} 个文件", { count: hiddenFileCount })}</span>
           <DiffFileChevron size={16} className="diff-cell-more-chevron" data-expanded={showAllFiles} aria-hidden="true" />
         </button>
       )}

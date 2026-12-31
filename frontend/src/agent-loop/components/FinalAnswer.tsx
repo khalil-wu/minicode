@@ -1,6 +1,7 @@
 import type { RenderAgentCell } from "./AgentTurn";
 import type { AgentLoopAnswerCell } from "../projection/project-turn";
 import type { ReactNode } from "react";
+import { useI18n } from "../../i18n";
 
 export function FinalAnswer({
   cell,
@@ -15,11 +16,12 @@ export function FinalAnswer({
   renderCell: RenderAgentCell;
   afterContent?: ReactNode;
 }) {
+  const { t } = useI18n();
   return (
     <section
       className="chat-turn-answer agent-loop-final-answer"
       data-streaming={isStreaming ? "true" : "false"}
-      aria-label="助手回复"
+      aria-label={t("助手回复")}
     >
       {renderCell({
         cell,

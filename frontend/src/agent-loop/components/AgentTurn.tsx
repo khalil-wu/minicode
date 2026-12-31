@@ -204,7 +204,7 @@ export const AgentTurn = memo(function AgentTurn({
   const interruptionOnly = turn.status === "interrupted"
     && !showProcessStack && !workItems?.length && standaloneErrors.length === 0;
   const fileChanges = diffCells.length > 0 && turn.status !== "running" ? (
-    <section className="chat-turn-diff-zone agent-loop-diff-area" data-zone="diff" aria-label="文件修改">
+    <section className="chat-turn-diff-zone agent-loop-diff-area" data-zone="diff" aria-label={t("文件修改")}>
       {diffCells.map((cell) => renderCell({ key: cell.id, cell }))}
     </section>
   ) : null;
@@ -231,7 +231,7 @@ export const AgentTurn = memo(function AgentTurn({
           data-zone="work"
           data-active={turn.status === "running" && !finalBoundaryReached ? "true" : "false"}
           data-collapsed={!processExpanded ? "true" : "false"}
-          aria-label="Agent 处理进度"
+          aria-label={t("Agent 处理进度")}
         >
           {processSummary}
           {!processExpanded && collapsedContent}
@@ -308,7 +308,7 @@ export const AgentTurn = memo(function AgentTurn({
         <section
           className="chat-turn-answer-zone agent-loop-reply-area"
           data-zone="reply"
-          aria-label="Agent 回复"
+          aria-label={t("Agent 回复")}
         >
           <FinalAnswer
             cell={turn.answerCell}
