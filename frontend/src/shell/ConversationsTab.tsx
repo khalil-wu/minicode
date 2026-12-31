@@ -26,7 +26,7 @@ const SidebarRemoteHostEditorModal = lazy(() =>
 import { useAppStore } from "../stores";
 import type { AgentProgressEntry, AppStore, ChatMessage, ConversationMeta } from "../stores/types";
 import type { ClientCommand, CommandResultEvent } from "../protocol/events";
-import { showConfirm, showPrompt } from "../overlays/DialogService";
+import { showConfirm } from "../overlays/DialogService";
 import { showSidebarRenameDialog } from "./SidebarRenameDialog";
 import { copyText } from "../lib/clipboard";
 import * as wsOutbox from "../protocol/ws-outbox";
@@ -1412,7 +1412,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   // row renderer and force every session row to rerender.
   const conversationIdRef = useRef(conversationId);
   const selectedRowIdRef = useRef<string | null>(null);
-  const renameStateRef = useRef({ renaming, renameValue });
+  const renameStateRef = useRef({ renaming, renameValue, initialTitle: "" });
   const onNavigateRef = useRef(onNavigate);
   conversationsRef.current = conversations;
   conversationIdRef.current = pendingConversationSwitchId || conversationId;
@@ -1433,7 +1433,6 @@ export const ConversationsTab = memo(function ConversationsTab({
     && (pinnedConversations.some(item => item.id === selectedConversationId) ? selectedRow.rowId.startsWith("pinned:")
       : selectedRow.rowId.startsWith("project:") || selectedRow.rowId.startsWith("recent:") || selectedRow.rowId.startsWith("section-"))
     ? selectedRow.rowId : defaultSelectedRowId;
-  renameStateRef.current = { renaming, renameValue };
   onNavigateRef.current = onNavigate;
 
   useEffect(() => {
@@ -1706,7 +1705,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     void copyText(path, tr("工作区路径"), tr("已复制工作区路径"));
   }, [tr]);
   const startRename = useCallback((id: string, currentTitle: string, rowId = id) => {
-    renameStateRef.current = { renaming: id, renameValue: currentTitle };
+    renameStateRef.current = { renaming: id, renameValue: currentTitle, initialTitle: currentTitle };
     setRenaming(id);
     setRenamingRow(rowId);
     setRenameValue(currentTitle);
@@ -1719,32 +1718,6 @@ export const ConversationsTab = memo(function ConversationsTab({
     renameStateRef.current = { ...renameStateRef.current, renaming: null };
     setRenaming(null);
   }, []);
-  const renameConversationFromMenu = useCallback(async (id: string, currentTitle: string) => {
-    const title = await showPrompt({
-      title: tr("重命名聊天"),
-      message: tr("聊天名称"),
-      defaultValue: currentTitle,
-      confirmLabel: tr("保存"),
-      allowEmpty: true,
-    });
-    if (title === null || title === currentTitle) return;
-    try {
-      const result = await wsOutbox.sendClientCommandAwaitResult({
-        type: "conversation.rename",
-        conversation_id: id,
-        title,
-      }, "conversation.rename");
-      if (!wsOutbox.commandResultSucceeded(result)) {
-        pushToast(result.message || "Unable to rename the conversation.", "error", 6000);
-      }
-    } catch (error) {
-      pushToast(
-        error instanceof Error ? error.message : "Unable to rename the conversation.",
-        "error",
-        6000,
-      );
-    }
-  }, [tr]);
   const renameConversationInline = useCallback(async (id: string, title: string) => {
     try {
       const result = await wsOutbox.sendClientCommandAwaitResult({
@@ -1765,27 +1738,11 @@ export const ConversationsTab = memo(function ConversationsTab({
   }, []);
   const commitRename = useCallback(() => {
     const current = renameStateRef.current;
-    const title = current.renameValue;
     if (!current.renaming) return;
-    const renamedConversationId = current.renaming;
-    renameStateRef.current = { ...current, renaming: null };
-    setRenaming(null);
-    void wsOutbox.sendClientCommandAwaitResult({
-      type: "conversation.rename",
-      conversation_id: renamedConversationId,
-      title,
-    }, "conversation.rename").then((result) => {
-      if (!wsOutbox.commandResultSucceeded(result)) {
-        pushToast(result.message || "Unable to rename the conversation.", "error", 6000);
-      }
-    }).catch((error) => {
-      pushToast(
-        error instanceof Error ? error.message : "Unable to rename the conversation.",
-        "error",
-        6000,
-      );
-    });
-  }, [cancelRename]);
+    const title = current.renameValue.trim();
+    cancelRename();
+    if (title && title !== current.initialTitle.trim()) void renameConversationInline(current.renaming, title);
+  }, [cancelRename, renameConversationInline]);
 
   const toggleGroup = useCallback((key: string) => {
     const next = new Set(collapsedGroupsRef.current);
@@ -2163,7 +2120,6 @@ export const ConversationsTab = memo(function ConversationsTab({
       getSelectedMenu={getSelectedMenu}
       onStartRename={startRename}
       onInlineRename={renameConversationInline}
-      onRenameFromMenu={renameConversationFromMenu}
       onCommitRename={commitRename}
       onCancelRename={cancelRename}
       onSetRenameValue={handleRenameValueChange}
@@ -2205,7 +2161,6 @@ export const ConversationsTab = memo(function ConversationsTab({
     renameValue,
     renaming,
     renamingRow,
-    renameConversationFromMenu,
     renameConversationInline,
     startRename,
     setPinned, setReadState, setProject, projectOptions, projectMemberships, projectNameById, projectAppearanceById, sections, sectionByThread, pullRequestStatuses,
@@ -2331,8 +2286,8 @@ export const ConversationsTab = memo(function ConversationsTab({
           setWorkspaceMenu(workspaceMenu?.path === group.path ? null : { path: group.path, x: bounds.left, y: bounds.bottom + 4, anchor: event.currentTarget,
             method: event.detail === 0 ? "keyboard" : "pointer" });
         }}><MoreHorizontal size={14} aria-hidden="true" /></button>
-      <button type="button" className="mc-workspace-new-session" aria-label={tr("在 {name} 中新建任务", { name: group.label })}
-        title={tr("在 {name} 中新建任务", { name: group.label })} data-testid={`workspace-new-session-${projectKey}`}
+      <button type="button" className="mc-workspace-new-session" aria-label={formatMessage({ id: "sidebarElectron.newThreadInGroup" }, { folder: group.label })}
+        title={formatMessage({ id: "sidebarElectron.newThreadInGroup" }, { folder: group.label })} data-testid={`workspace-new-session-${projectKey}`}
         onClick={() => startWorkspaceConversation(projectKey, group)}><SquarePen size={14} aria-hidden="true" /></button>
       </div>}
     </div>

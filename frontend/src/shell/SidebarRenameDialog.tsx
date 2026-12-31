@@ -108,3 +108,18 @@ export function SidebarRenameDialog({ initialValue, requireNonEmpty, trimOnSave,
 export function showSidebarRenameDialog(options: SidebarRenameDialogOptions): Promise<void> {
   return mountDialog<void>(finish => <SidebarRenameDialog {...options} key={options.initialValue} onClose={() => finish()} />);
 }
+
+// 49173, 509236.ajOc.SidebarRenameDialog — the header returns the value
+// immediately. Command results and errors stay with the captured chat owner.
+export function requestThreadTitle(initialValue: string): Promise<string | null> {
+  return mountDialog<string | null>(finish => <SidebarRenameDialog initialValue={initialValue}
+    requireNonEmpty={false} trimOnSave={false}
+    messages={{
+      title: { id: "sidebarElectron.renameThreadDialogTitle" },
+      subtitle: { id: "sidebarElectron.renameThreadDialogSubtitle" },
+      ariaLabel: { id: "sidebarElectron.renameThreadDialogAriaLabel" },
+      placeholder: { id: "sidebarElectron.renameThreadDialogPlaceholder" },
+      submit: { id: "sidebarElectron.renameThreadDialogSave" },
+    }}
+    onSave={value => { finish(value); return false; }} onClose={() => finish(null)} />);
+}

@@ -13,7 +13,7 @@ import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { canOpenThreadWindow, openThreadWindow } from "./thread-window-actions";
 import { useWorkspaceOpenMenu } from "./useWorkspaceOpenMenu";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
-import { captureThreadActionOwner, copyConversationSessionId, executeThreadAction, type ThreadActionId, type ThreadActionOwner } from "../lib/thread-actions";
+import { captureThreadActionOwner, executeThreadAction, type ThreadActionId, type ThreadActionOwner } from "../lib/thread-actions";
 import { loadThreadAutomations, openThreadAutomationEditor } from "../lib/automations-navigation";
 import { heartbeatRendererFactsForConversation, projectHeartbeatRendererEligibility } from "../chat/heartbeat-renderer-state";
 import type { ScheduledTaskEntry } from "../stores/types";
@@ -26,8 +26,7 @@ const sourceIcon = (name: "copy" | "fork" | "local" | "worktree" | "new-chat" | 
 
 /** Header actions capture the selected conversation, just like sidebar actions. */
 export function ChatActionsButton({ title, projectName }: { title?: string; projectName?: string }) {
-  const { t: tr, locale, formatMessage } = useI18n();
-  const isEn = locale === "en-US";
+  const { t: tr, formatMessage } = useI18n();
   const conversationId = useAppStore((state) => state.conversationId);
   const conversation = useAppStore((state) => state.conversations.find((item) => item.id === state.conversationId));
   const pendingOwner = useAppStore((state) => state.pendingConversationSwitchId);
@@ -116,7 +115,7 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
     || automationEligibility === "resuming");
   const workspaceItems = useWorkspaceOpenMenu(owner && (!owner.environment || owner.environment === "local") ? owner.workspaceRoot : undefined, Boolean(menu));
   const windowItems = [
-    ...(owner && canOpenThreadWindow(owner) ? [{ id: "new-window", label: tr("在新窗口中打开"), icon: sourceIcon("new-window"), onClick: () => void openThreadWindow(owner.id) }] : []),
+    ...(owner && canOpenThreadWindow(owner) ? [{ id: "new-window", label: tr("在新窗口中打开"), icon: sourceIcon("new-window"), shortcut: formatShortcutForDisplay(shortcutBindings.openThreadInNewWindow), onClick: () => void openThreadWindow(owner.id) }] : []),
     ...workspaceItems,
   ];
   const trigger = (
@@ -154,9 +153,9 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
       align={title === undefined ? "end" : "start"} onClose={closeMenu} items={[
       ...(!owner.archived ? [{ id: "rename", label: tr("重命名"), icon: sourceIcon("rename"), shortcut: formatShortcutForDisplay(shortcutBindings.renameThread), onClick: () => void runThreadAction("renameThread", owner) },
         ...(owner.conversationType !== "side_chat"
-          ? [{ id: "pin", label: tr(owner.pinned ? "取消固定" : "固定"), icon: sourceIcon(owner.pinned ? "unpin" : "pin"), shortcut: formatShortcutForDisplay(shortcutBindings.toggleThreadPin), onClick: () => void runThreadAction("toggleThreadPin", owner) }] : []),
+          ? [{ id: "pin", label: formatMessage({ id: owner.pinned ? "sidebarElectron.unpinThreadShort" : "sidebarElectron.pinThreadShort" }), icon: sourceIcon(owner.pinned ? "unpin" : "pin"), shortcut: formatShortcutForDisplay(shortcutBindings.toggleThreadPin), onClick: () => void runThreadAction("toggleThreadPin", owner) }] : []),
         { id: "sep-primary", label: "", separator: true },
-        { id: "side-chat", label: tr("菜单侧边聊天"), icon: sourceIcon("new-chat"), shortcut: formatShortcutForDisplay(shortcutBindings.openSideChat), onClick: () => void runThreadAction("openSideChat", owner) },
+        { id: "side-chat", label: formatMessage({ id: "threadHeader.openSideChat" }), icon: sourceIcon("new-chat"), shortcut: formatShortcutForDisplay(shortcutBindings.openSideChat), onClick: () => void runThreadAction("openSideChat", owner) },
         ...(owner.messages.length ? [{ id: "fork", label: appMode === "cowork" ? tr("继续") : tr("分叉"), icon: sourceIcon("fork"), submenu: [
           { id: "fork-same", label: appMode === "cowork" ? (owner.isWorktree ? tr("在同一工作树中继续") : tr("在新聊天中继续")) : (owner.isWorktree ? tr("在同一工作树中创建聊天分支") : tr("创建聊天分支")),
             icon: sourceIcon(owner.isWorktree ? "worktree" : "local"), onClick: () => void fork(owner, false) },
@@ -175,8 +174,7 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
       ...(!owner.archived ? [{ id: "sep-copy", label: "", separator: true }] : []),
       { id: "copy", label: tr("复制"), icon: sourceIcon("copy"), submenu: [
         { id: "copy-deeplink", label: tr("复制深度链接"), icon: sourceIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyDeeplink), onClick: () => void runThreadAction("copyDeeplink", owner) },
-        { id: "copy-session-id", label: isEn ? "Copy session ID" : "复制会话 ID", icon: sourceIcon("copy"), onClick: () => void copyConversationSessionId(owner.id) },
-        { id: "copy-markdown", label: tr("复制为 Markdown"), icon: sourceIcon("copy"), onClick: () => void copyMarkdown(owner) },
+        { id: "copy-markdown", label: tr("复制为 Markdown"), icon: sourceIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyConversationMarkdown), onClick: () => void copyMarkdown(owner) },
         { id: "copy-workdir", label: tr("复制工作目录"), icon: sourceIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyWorkingDirectory), disabled: !owner.workspaceRoot, onClick: () => void runThreadAction("copyWorkingDirectory", owner) },
       ] },
       ...(windowItems.length ? [{ id: "sep-window", label: "", separator: true }, ...windowItems] : []),

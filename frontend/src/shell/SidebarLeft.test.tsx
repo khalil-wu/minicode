@@ -1689,7 +1689,7 @@ describe("SidebarLeft session status", () => {
     act(() => useAppStore.setState({ pendingConversationSwitchId: null, workingDirectory: "" }));
     expect(project.hasAttribute("data-active")).toBe(false);
     expect(chat.getAttribute("aria-current")).toBe("page");
-    fireEvent.click(screen.getByRole("button", { name: "在 MiniCode 中新建任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "在 MiniCode 中开始新聊天" }));
     expect(project.getAttribute("data-active")).toBe("true");
     expect(chat.hasAttribute("aria-current")).toBe(false);
     expect(useAppStore.getState().workingDirectory).toBe(sourceFolders?.[0] ?? path);
@@ -2041,7 +2041,7 @@ describe("SidebarLeft session status", () => {
 
     render(<SidebarLeft />);
 
-    fireEvent.click(screen.getByRole("button", { name: "在 MiniCode 中新建任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "在 MiniCode 中开始新聊天" }));
 
     await waitFor(() => {
       const state = useAppStore.getState();

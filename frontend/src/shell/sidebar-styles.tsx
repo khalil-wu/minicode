@@ -108,12 +108,12 @@ export const sessionTitleStyle: React.CSSProperties = {
   color: "var(--text-primary)",
 };
 
+// Desktop 49173, 509236.obEU (w-full bg-transparent py-0.75 outline-hidden).
 export const renameInputStyle: React.CSSProperties = {
   width: "100%",
-  background: "var(--surface-base)",
-  border: "1px solid var(--accent-primary)",
-  borderRadius: 4,
-  padding: "2px 6px",
+  background: "transparent",
+  border: 0,
+  padding: "3px 0",
   color: "var(--text-primary)",
   fontFamily: "var(--font-ui)",
   fontSize: "var(--text-chrome)",

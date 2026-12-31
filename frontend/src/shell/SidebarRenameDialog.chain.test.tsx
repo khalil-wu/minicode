@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { SidebarRenameDialog, showSidebarRenameDialog, type SidebarRenameDialogMessages } from "./SidebarRenameDialog";
+import { requestThreadTitle, SidebarRenameDialog, showSidebarRenameDialog, type SidebarRenameDialogMessages } from "./SidebarRenameDialog";
 
 const messages: SidebarRenameDialogMessages = {
   title: { id: "sidebarElectron.customSections.editTitle" },
@@ -220,5 +220,23 @@ it("measures the natural form height again after failure and disconnects on unmo
     expect(dialog.style.getPropertyValue("--dialog-content-height")).toBe("");
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+
+it("uses the compact chat dialog and distinguishes an empty submission from cancellation", async () => {
+  for (const value of [null, "", " Title "]) {
+    let result!: Promise<string | null>;
+    act(() => { result = requestThreadTitle("Existing"); });
+    const name = screen.getByRole<HTMLInputElement>("textbox", { name: "聊天标题" });
+    expect(screen.getByRole("dialog", { name: "重命名聊天" }).textContent).toContain("保持简短且易于识别");
+    expect(name.placeholder).toBe("添加标题…");
+    expect([document.activeElement === name, name.selectionStart, name.selectionEnd]).toEqual([true, 0, 8]);
+    if (value === null) fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    else {
+      fireEvent.change(name, { target: { value } });
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    }
+    expect(await result).toBe(value);
+    expect(screen.queryByRole("dialog")).toBeNull();
   }
 });

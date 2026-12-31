@@ -48,7 +48,7 @@ describe("SessionRow hydration status", () => {
   it("leaves the native text context menu available while the conversation title is being edited", () => {
     render(<SessionRow conversation={{ id: "renaming-owner", title: "Original title", updatedAt: "today" }}
       sessionStatus="idle" active={false} menuOpen={false} renaming renameValue="Unsubmitted title" waitingLabel={null} {...callbacks} />);
-    const input = screen.getByRole("textbox", { name: "重命名 Original title" });
+    const input = screen.getByRole("textbox", { name: "聊天标题" });
     expect(fireEvent.contextMenu(input, { clientX: 50, clientY: 60 })).toBe(true);
     expect(fireEvent.keyDown(input, { key: "ContextMenu" })).toBe(true);
     expect(callbacks.onSetMenuFor).not.toHaveBeenCalled();
@@ -1095,7 +1095,7 @@ describe("SessionRow hydration status", () => {
         <SessionRow {...rowProps} renaming />
       </div>,
     );
-    const input = screen.getByRole("textbox", { name: "重命名 IME Thread" });
+    const input = screen.getByRole("textbox", { name: "聊天标题" });
     const imeEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     Object.defineProperty(imeEsc, "isComposing", { value: true });
     act(() => { input.dispatchEvent(imeEsc); });
@@ -1130,7 +1130,7 @@ describe("SessionRow hydration status", () => {
         <SessionRow {...rowProps} renaming />
       </div>,
     );
-    const input2 = screen.getByRole("textbox", { name: "重命名 IME Thread" });
+    const input2 = screen.getByRole("textbox", { name: "聊天标题" });
     act(() => {
       fireEvent.keyDown(input2, { key: "Escape" });
       rerender(

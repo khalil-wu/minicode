@@ -13,7 +13,8 @@ vi.mock("../protocol/ws-outbox", () => ({
   sendConversationDeleteCommand: mocks.remove,
   commandResultSucceeded: (result: { level: string }) => result.level === "success",
 }));
-vi.mock("../overlays/DialogService", () => ({ showPrompt: mocks.prompt, showConfirm: mocks.confirm }));
+vi.mock("../shell/SidebarRenameDialog", () => ({ requestThreadTitle: mocks.prompt }));
+vi.mock("../overlays/DialogService", () => ({ showConfirm: mocks.confirm }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
 vi.mock("./clipboard", () => ({ copyText: mocks.copy }));
 
@@ -97,7 +98,7 @@ describe("Source chat shortcut execution", () => {
     mocks.prompt.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; }));
     render(<KeyboardHarness />);
     key("r");
-    expect(mocks.prompt).toHaveBeenCalledWith(expect.objectContaining({ defaultValue: "Chat A", allowEmpty: true }));
+    expect(mocks.prompt).toHaveBeenCalledWith("Chat A");
     act(() => useAppStore.setState({ conversationId: "B", workingDirectory: "C:/project/B", draft: "Retain B draft" }));
     await act(async () => finish("Renamed A later"));
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "conversation.rename", conversation_id: "A", title: "Renamed A later" }, "conversation.rename");

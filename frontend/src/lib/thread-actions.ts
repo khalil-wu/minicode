@@ -10,7 +10,8 @@ import { formatThreadReadStateError, setThreadReadState } from "../chat/thread-r
 import { hasNativeLocalThreadReadState } from "../desktop/native-thread-read-state";
 import { canOpenThreadWindow, openThreadWindow } from "../shell/thread-window-actions";
 import { getWebSocket } from "../hooks/useWebSocket";
-import { showConfirm, showPrompt } from "../overlays/DialogService";
+import { requestThreadTitle } from "../shell/SidebarRenameDialog";
+import { showConfirm } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
 import { getAppLocale, translateApp as tr } from "../i18n";
 import { copyText } from "./clipboard";
@@ -106,8 +107,7 @@ export async function executeThreadAction(action: ThreadActionId, owner: ThreadA
   try {
     switch (action) {
       case "renameThread": {
-        const title = await showPrompt({ title: tr("重命名聊天"), message: tr("聊天名称"), defaultValue: owner.title,
-          confirmLabel: tr("保存"), allowEmpty: true });
+        const title = await requestThreadTitle(owner.title);
         if (title !== null && title !== owner.title) await runCommand({ type: "conversation.rename", conversation_id: owner.id, title });
         return;
       }

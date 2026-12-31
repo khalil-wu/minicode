@@ -13,7 +13,8 @@ vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable:
   value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 }));
 vi.mock("../protocol/ws-outbox", async (load) => ({ ...await load<typeof import("../protocol/ws-outbox")>(), sendClientCommandAwaitResult: mocks.send }));
-vi.mock("../overlays/DialogService", () => ({ showPrompt: mocks.prompt, showConfirm: mocks.confirm }));
+vi.mock("../shell/SidebarRenameDialog", () => ({ requestThreadTitle: mocks.prompt }));
+vi.mock("../overlays/DialogService", () => ({ showConfirm: mocks.confirm }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
 vi.mock("../lib/clipboard", () => ({ copyText: mocks.copy }));
 vi.mock("../lib/automations-navigation", async load => ({ ...await load<typeof import("../lib/automations-navigation")>(), loadThreadAutomations: mocks.inventory }));
@@ -53,7 +54,7 @@ it.each([false, true])("sends the real header pin operation for pinned=%s and wa
   let finish!: (result: { type: string; level: string; data: object }) => void;
   mocks.send.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   render(<ChatActionsButton />); open();
-  fireEvent.click(screen.getByRole("menuitem", { name: pinned ? "取消固定" : "固定", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: pinned ? "取消置顶" : "置顶", exact: true }));
   expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "conversation.pin.set", conversation_id: "A", pinned: !pinned }, "conversation.pin.set");
   expect(useAppStore.getState().conversations[0].pinned).toBe(pinned);
   act(() => useAppStore.setState({ conversationId: "B", workingDirectory: "C:/B" }));
@@ -73,7 +74,7 @@ it("updates an open menu from the same owner's pin inventory without repeating i
       { id: "B", title: "Chat B", updated_at: "today", workspace_root: "C:/B" },
     ] } as ServerEvent, { textStreamBuffer: { push: vi.fn(), flush: vi.fn(), destroy: vi.fn() },
       thinkingStreamBuffer: { push: vi.fn(), flush: vi.fn(), destroy: vi.fn() } }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "取消固定", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "取消置顶", exact: true }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ type: "conversation.pin.set", conversation_id: "A", pinned: false }, "conversation.pin.set"));
   expect(mocks.inventory).toHaveBeenCalledTimes(1);
   expect(useAppStore.getState()).toMatchObject({ conversationId: "A", draft: "Keep the pin projection draft" });
@@ -83,14 +84,14 @@ it("updates an open menu from the same owner's pin inventory without repeating i
 it("pins remote chats through the same canonical header command", async () => {
   useAppStore.setState({ conversations: [{ id: "A", title: "Remote A", workspaceRoot: "C:/A", updatedAt: "today", environment: "remote" }] });
   render(<ChatActionsButton />); open();
-  fireEvent.click(screen.getByRole("menuitem", { name: "固定", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "置顶", exact: true }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ type: "conversation.pin.set", conversation_id: "A", pinned: true }, "conversation.pin.set"));
 });
 
 it("keeps a child chat out of the header pin action", () => {
   useAppStore.setState({ conversations: [{ id: "A", title: "Child A", workspaceRoot: "C:/A", updatedAt: "today", conversationType: "side_chat" }] });
   render(<ChatActionsButton />); open();
-  expect(screen.queryByRole("menuitem", { name: "固定", exact: true })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "置顶", exact: true })).toBeNull();
 });
 
 it("copies the actual captured chat as source Markdown and exposes no export-tree action", async () => {
@@ -115,11 +116,11 @@ it("surfaces archive rejection without stopping or optimistically archiving a ru
 
 it("creates a new side fork owner on each source action and preserves an existing side draft", () => {
   render(<ChatActionsButton />); open();
-  fireEvent.click(screen.getByRole("menuitem", { name: "打开侧边聊天" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "新建侧边聊天" }));
   const first = useAppStore.getState().activeSideChatId!;
   act(() => useAppStore.getState().setSideChatDraft(first, "Keep this side draft"));
   expect(useAppStore.getState()).toMatchObject({ rightStackTab: "sidechat", sideChatOpen: true, rightPanelOpen: true, conversationId: "A", isStreaming: true });
-  open(); fireEvent.click(screen.getByRole("menuitem", { name: "打开侧边聊天" }));
+  open(); fireEvent.click(screen.getByRole("menuitem", { name: "新建侧边聊天" }));
   expect(useAppStore.getState().activeSideChatId).not.toBe(first);
   expect(useAppStore.getState().sideChats[first].draft).toBe("Keep this side draft");
   expect(useAppStore.getState().sideChats[first].parentConversationId).toBe("A");
@@ -132,7 +133,7 @@ it("submits blank rename values to the actual rename boundary rather than silent
   render(<ChatActionsButton />); open();
   fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ type: "conversation.rename", conversation_id: "A", title: "" }, "conversation.rename"));
-  expect(mocks.prompt).toHaveBeenCalledWith(expect.objectContaining({ allowEmpty: true }));
+  expect(mocks.prompt).toHaveBeenCalledWith("Chat A");
   expect(mocks.toast).toHaveBeenCalledWith("thread name must not be empty", "error");
 });
 
@@ -198,14 +199,16 @@ it("cannot act on a pending title that has not become the canonical owner", () =
 });
 
 it("shows configured bindings and removes a cleared binding without changing the menu labels", () => {
-  const bindings = { ...structuredClone(DEFAULT_SHORTCUT_BINDINGS), renameThread: ["Mod+Alt+Digit8"], copyDeeplink: [] };
+  const bindings = { ...structuredClone(DEFAULT_SHORTCUT_BINDINGS), renameThread: ["Mod+Alt+Digit8"], copyDeeplink: [], copyConversationMarkdown: ["Alt+F8"], openThreadInNewWindow: ["Alt+F9"] };
   useAppStore.setState({ shortcutBindings: bindings });
   render(<ChatActionsButton />); open();
   expect(screen.getByRole("menuitem", { name: "重命名", exact: true }).textContent).toContain(formatShortcutForDisplay(bindings.renameThread));
-  expect(screen.getByRole("menuitem", { name: "固定", exact: true }).textContent).toContain(formatShortcutForDisplay(bindings.toggleThreadPin));
+  expect(screen.getByRole("menuitem", { name: "置顶", exact: true }).textContent).toContain(formatShortcutForDisplay(bindings.toggleThreadPin));
   expect(screen.getByRole("menuitem", { name: "归档", exact: true }).textContent).toContain(formatShortcutForDisplay(bindings.archiveThread));
-  expect(screen.getByRole("menuitem", { name: "打开侧边聊天", exact: true }).textContent).toContain(formatShortcutForDisplay(bindings.openSideChat));
+  expect(screen.getByRole("menuitem", { name: "新建侧边聊天", exact: true }).textContent).toContain(formatShortcutForDisplay(bindings.openSideChat));
   openSubmenu(screen.getByRole("menuitem", { name: "复制", exact: true }));
+  expect(screen.queryByRole("menuitem", { name: "复制会话 ID" })).toBeNull();
+  expect(screen.getByRole("menuitem", { name: "复制为 Markdown", exact: true }).textContent).toContain(formatShortcutForDisplay(bindings.copyConversationMarkdown));
   expect(screen.getByRole("menuitem", { name: "复制深度链接", exact: true }).textContent).toBe("复制深度链接");
   expect(screen.getByRole("menuitem", { name: "复制工作目录", exact: true }).textContent).toContain(formatShortcutForDisplay(bindings.copyWorkingDirectory));
 });

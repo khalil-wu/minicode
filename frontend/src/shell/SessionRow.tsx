@@ -571,10 +571,17 @@ const SessionRowComponent = ({
             <input
               autoFocus
               value={renameValue}
-              aria-label={tr("重命名 {name}", { name: displayTitle })}
+              dir="auto"
+              data-inline-rename-input=""
+              data-codex-escape-boundary=""
+              aria-label={formatMessage({ id: "chatgptConversations.sidebar.renameDialog.ariaLabel" })}
+              onFocus={event => event.currentTarget.select()}
+              onPointerDown={event => event.stopPropagation()}
+              onContextMenu={event => event.stopPropagation()}
               onChange={(e) => onSetRenameValue(e.target.value)}
               onBlur={onCommitRename}
               onKeyDown={(e) => {
+                if (e.key === " ") e.stopPropagation();
                 if (isImeComposingEvent(e)) {
                   if (e.key === "Escape") e.stopPropagation();
                   return;
