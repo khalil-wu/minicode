@@ -225,3 +225,23 @@ def test_explicitly_restricted_sources_never_grant_sibling_access_or_git_invento
     assert local_project_source_selection(restricted)[1] == (restricted,)
     assert local_project_source_selection(allowed)[1] == (allowed,)
     assert client.get("/api/projects/git-origins", params={"project_path": str(restricted)}).status_code == 403
+
+
+@pytest.mark.parametrize("initialize_git, error_status", [(False, None), (True, 409), (True, 503), (True, None)])
+def test_onboarding_can_start_without_git(project_api, monkeypatch, caplog, initialize_git, error_status):
+    client, store, _ = project_api
+    command = AsyncMock(wraps=routes_projects.run_delivery_command)
+    if error_status:
+        command.side_effect = HTTPException(error_status, "Git unavailable")
+    monkeypatch.setattr(routes_projects, "run_delivery_command", command)
+    response = client.post("/api/projects", json={
+        "name": "New project", "source_folders": [], "initialize_git_repository": initialize_git,
+    })
+    assert response.status_code == 200, response.text
+    root = Path(response.json()["project"]["managed_workspace_root"])
+    assert root.is_dir() and trust.is_workspace_trusted(root)
+    assert store.project_for_root(str(root)).execution_root == str(root)
+    assert command.await_count == int(initialize_git)
+    assert (root / ".git").is_dir() == (initialize_git and error_status is None)
+    if error_status:
+        assert "Git unavailable" in caplog.text

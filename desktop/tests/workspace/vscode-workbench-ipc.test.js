@@ -518,3 +518,24 @@ test("Cancelled and stale selectors cannot grant trust to picked or dropped sour
   assert.throws(() => f.sources("pick"), /connected host/);
   assert.deepEqual(f.roots(), [f.workspace]);
 });
+
+test("Onboarding picks one source at a time and waits for confirmation of the selected set", async t => {
+  const f = folderPickerFixture(t);
+  const second = path.join(f.root, "second");
+  fs.mkdirSync(second);
+  const choose = async (...paths) => {
+    const picked = f.sources("pick", { allowMultiple: false });
+    f.close(...paths);
+    return [...await picked];
+  };
+  assert.deepEqual(await choose(f.outside, second), []);
+  assert.equal(f.sources("confirm", [f.outside, second]), false);
+  assert.deepEqual(await choose(f.outside), [f.outside]);
+  assert.deepEqual([...f.opened[0].config.properties], ["openDirectory", "createDirectory"]);
+  assert.deepEqual(await choose(), []);
+  assert.deepEqual(await choose(second), [second]);
+  assert.deepEqual(f.roots(), [f.workspace]);
+  assert.equal(f.sources("confirm", [f.outside, second]), true);
+  assert.equal(f.sources("confirm", [f.outside]), false);
+  assert.deepEqual(f.roots(), [f.outside, second, f.workspace].sort());
+});

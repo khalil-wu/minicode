@@ -4,7 +4,7 @@ import { LoaderCircle } from "../lib/icons";
 import { SourceNavigationAddProject } from "../components/SourceNavigationButton";
 import { SourceFolderIcon, SourceFolderPlusIcon } from "../lib/SourceFolderIcon";
 import { useI18n } from "../i18n";
-import { isDesktop, pickDirectory, pickWorkspaceDirectory, trustWorkspace } from "../desktop/runtime";
+import { clearProjectSourceFolders, isDesktop, pickDirectory, pickProjectSourceFolders, trustWorkspace } from "../desktop/runtime";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { useStandaloneRouteStore } from "../lib/standalone-routes";
 import {
@@ -15,6 +15,8 @@ import {
 import { workspaceDisplayName } from "../lib/workspace-display";
 import { activateWorkspaceFolder } from "../workspace/open-workspace-folder";
 import { restrictedTrustMessage, showFolderTrustDialog } from "../workspace/FolderTrustDialog";
+import { confirmProjectSourceFolders } from "../workspace/project-actions";
+import { readSourceState } from "../workspace/folder-trust-state";
 import type { WorkspaceRecentProjectPayload } from "../protocol/workspace-types";
 import type { RecentWorkspaceProjection } from "../stores/types";
 import { useAppStore } from "../stores";
@@ -59,11 +61,16 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
   const [consentError, setConsentError] = useState("");
   const [skipError, setSkipError] = useState("");
   const [autoContinueRoot, setAutoContinueRoot] = useState<string | null>(null);
-  const selectAllRef = useRef<HTMLInputElement>(null);
   const createdRoot = useRef<string | null>(null);
   const continueRef = useRef<(() => Promise<void>) | null>(null);
-  // Roots that already passed the ProjectFolderConsentDialog in this flow.
-  const consentedRootsRef = useRef<Set<string>>(new Set());
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (!remote && isDesktop()) clearProjectSourceFolders();
+    };
+  }, [remote]);
 
   const finish = useCallback(() => {
     if (onComplete) onComplete();
@@ -122,14 +129,10 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
   );
   const selectedCount = selectedOptions.length;
   const allSelected = options.length > 0 && selectedCount === options.length;
-  const indeterminate = selectedCount > 0 && selectedCount < options.length;
-
-  useEffect(() => {
-    if (selectAllRef.current) selectAllRef.current.indeterminate = indeterminate;
-  }, [indeterminate]);
 
   const toggleRoot = (root: string, checked: boolean) => {
     setConsentError("");
+    setSkipError("");
     setSelected((prev) => {
       const key = rootKey(root);
       const exists = prev.some((item) => rootKey(item) === key);
@@ -141,6 +144,7 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
 
   const toggleAll = (checked: boolean) => {
     setConsentError("");
+    setSkipError("");
     setSelected(checked ? options.map((option) => option.root) : []);
   };
 
@@ -148,30 +152,36 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
   const handleOpenFolder = async () => {
     setMenuOpen(false);
     setConsentError("");
+    setSkipError("");
     if (pendingAction) return;
     const consentText = formatMessage({ id: "onboarding.workspace.consentError", defaultMessage: "Could not add the selected folders" });
     setPendingAction("picker");
     try {
-      const picked = isDesktop() ? await (remote ? pickDirectory() : pickWorkspaceDirectory()) : null;
-      if (!picked) return;
+      if (!isDesktop()) return;
+      // 49173 n0AJ.K only selects the picked local root. Native consent waits
+      // for Continue, including the automatic first-project continuation.
+      const picked = remote ? await pickDirectory() : (await pickProjectSourceFolders({ allowMultiple: false }))[0];
+      if (!mounted.current) return;
+      if (!picked) {
+        requestAnimationFrame(() => addRef.current?.focus({ preventScroll: true }));
+        return;
+      }
       let root = picked;
-      if (isDesktop()) {
-        // Codex ProjectFolderConsentDialog must confirm trust before the folder
-        // is written to the workspace trust ledger.
+      if (remote) {
         const decision = await showFolderTrustDialog({ folderPath: picked });
-        if (decision === "cancel") return;
+        if (!mounted.current || decision === "cancel") return;
         if (decision === "restricted") {
           useAppStore.getState().setPermissionMode("plan");
           pushToast(restrictedTrustMessage(picked), "info", 4500);
           return;
         }
         const trusted = await trustWorkspace(picked, { consent: true }).catch(() => null);
+        if (!mounted.current) return;
         if (!trusted) {
           setConsentError(consentText);
           pushToast(consentText, "error", 4500);
           return;
         }
-        consentedRootsRef.current.add(rootKey(trusted));
         root = trusted;
       }
       const key = rootKey(root);
@@ -188,6 +198,7 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
       // Codex auto-continues when there were no existing project roots.
       if (hadNoRoots) setAutoContinueRoot(resolvedRoot);
     } catch (reason) {
+      if (!mounted.current) return;
       const message = reason instanceof Error ? reason.message : String(reason);
       setConsentError(message || consentText);
       pushToast(message || consentText, "error", 4500);
@@ -200,49 +211,55 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
     if (pendingAction || loading || selectedOptions.length === 0) return;
     const consentText = formatMessage({ id: "onboarding.workspace.consentError", defaultMessage: "Could not add the selected folders" });
     setConsentError("");
+    setSkipError("");
     setPendingAction("continue");
     try {
       let targets: string[];
       try {
+        const added = selectedOptions.filter(option => !option.project).map(option => option.root);
+        if (!remote && isDesktop() && added.length) {
+          // eOH.confirm obtains all authorizations before registering any root.
+          if (!await confirmProjectSourceFolders(added) || !mounted.current) return;
+          // Restricted registration is permitted by the projects API, but it
+          // is not a grant to activate an executable onboarding workspace.
+          for (const folder of added) {
+            const state = await readSourceState(folder);
+            if (!mounted.current) return;
+            if (state.trustLevel === "untrusted") {
+              useAppStore.getState().setPermissionMode("plan");
+              pushToast(restrictedTrustMessage(folder), "info", 4500);
+              return;
+            }
+            if (!state.trusted) throw new Error(consentText);
+          }
+        }
         const resolvedTargets: string[] = [];
         for (const option of selectedOptions) {
           let project = option.project;
           if (!project) {
-            let root = option.root;
-            if (isDesktop() && !consentedRootsRef.current.has(rootKey(root))) {
-              const decision = await showFolderTrustDialog({ folderPath: root });
-              if (decision === "cancel") throw new Error(consentText);
-              if (decision === "restricted") {
-                useAppStore.getState().setPermissionMode("plan");
-                pushToast(restrictedTrustMessage(root), "info", 4500);
-                throw new Error(consentText);
-              }
-              const trusted = await trustWorkspace(root, { consent: true }).catch(() => null);
-              if (!trusted) throw new Error(consentText);
-              consentedRootsRef.current.add(rootKey(trusted));
-              root = trusted;
-            }
-            project = await saveProject({
-              name: workspaceDisplayName(root),
-              source_folders: [root],
+            const saved = await saveProject({
+              name: workspaceDisplayName(option.root),
+              source_folders: [option.root],
               appearance: null,
             });
+            if (!mounted.current) return;
+            setProjects(current => [...current, saved]);
+            project = saved;
           }
           resolvedTargets.push(projectExecutionRoot(project));
         }
         targets = resolvedTargets;
       } catch (reason) {
+        if (!mounted.current) return;
         const raw = reason instanceof Error && reason.message ? reason.message : "";
         setConsentError(consentText);
         pushToast(raw && raw !== consentText ? `${consentText}: ${raw}` : consentText, "error", 4500);
         return;
       }
+      // Registered projects still go through workspace.set's live trust check.
+      // A cancelled activation returns null without being a consent failure.
       const activated = await activateWorkspaceFolder(targets[0], "cowork");
-      if (!activated) {
-        setConsentError(consentText);
-        return;
-      }
-      finish();
+      if (activated && mounted.current) finish();
     } finally {
       setPendingAction(null);
     }
@@ -268,10 +285,12 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
       // Retrying activation should reopen the project already created.
       if (!createdRoot.current) {
         const name = uniqueProjectName(projects, "New project");
-        const project = await saveProject({ name, source_folders: [], appearance: null });
+        const project = await saveProject({ name, source_folders: [], appearance: null, initialize_git_repository: true });
+        if (!mounted.current) return;
         createdRoot.current = projectExecutionRoot(project);
       }
       const activated = await activateWorkspaceFolder(createdRoot.current, "cowork");
+      if (!mounted.current) return;
       if (!activated) throw new Error(t("无法打开工作区。"));
       finish();
     } catch (reason) {
@@ -356,7 +375,7 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
                 aria-label={formatMessage({ id: "electron.onboarding.workspace.listLabel", defaultMessage: "Available projects" })}>
                 <div role="listitem">
                   <label>
-                    <input ref={selectAllRef} type="checkbox" checked={allSelected} disabled={blocked}
+                    <input type="checkbox" checked={allSelected} disabled={blocked}
                       onChange={event => toggleAll(event.target.checked)} />
                     <span>{formatMessage({ id: "electron.onboarding.workspace.selectAll", defaultMessage: "Select all" })}</span>
                   </label>

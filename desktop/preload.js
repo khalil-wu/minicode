@@ -659,7 +659,7 @@ const runtimeConfig = {
     },
     pickDirectory: () => ipcRenderer.invoke("minicode:pickDirectory"),
     projectSources: {
-      pick: () => ipcRenderer.invoke("minicode:projectSources:pick"),
+      pick: options => ipcRenderer.invoke("minicode:projectSources:pick", options),
       dropped: files => ipcRenderer.invoke("minicode:projectSources:dropped", files.map(safeGetPathForFile).filter(Boolean)),
       confirm: folders => ipcRenderer.invoke("minicode:projectSources:confirm", folders),
       clear: () => ipcRenderer.invoke("minicode:projectSources:clear"),

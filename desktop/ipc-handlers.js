@@ -2024,21 +2024,22 @@ function registerIpcHandlers() {
   }
 
   // Desktop 49173 #iV / eOH. Picking is separate from consent, and does
-  // not change the last single-folder choice used by Code and onboarding.
+  // not change the last single-folder choice used by Code.
   const pendingSources = new WeakMap();
   const projectSources = (method, handler) => {
     const channel = "minicode:projectSources:" + method;
     ipcMain.handle(channel, withMainSender(channel, handler));
   };
-  const selectSources = async (event, dropped) => {
+  const selectSources = async (event, dropped, allowMultiple = true) => {
     const frame = event.senderFrame;
     const owner = getWin(event);
     const pending = pendingSources.get(frame) || new Set();
     pendingSources.set(frame, pending);
     const selection = dropped ?? await dialog.showOpenDialog(owner, {
-      properties: ["openDirectory", "createDirectory", "multiSelections"],
+      title: "Select Project Root",
+      properties: allowMultiple ? ["openDirectory", "createDirectory", "multiSelections"] : ["openDirectory", "createDirectory"],
     });
-    if (selection.canceled || owner.isDestroyed() || owner.webContents.mainFrame !== frame
+    if (selection.canceled || (!allowMultiple && selection.filePaths.length !== 1) || owner.isDestroyed() || owner.webContents.mainFrame !== frame
         || pendingSources.get(frame) !== pending || getWindowRecord(owner)?.remoteHostId) return [];
     const selected = new Set();
     for (const candidate of selection.filePaths) {
@@ -2052,7 +2053,7 @@ function registerIpcHandlers() {
     }
     return [...selected];
   };
-  projectSources("pick", event => selectSources(event));
+  projectSources("pick", (event, options) => selectSources(event, undefined, options?.allowMultiple !== false));
   projectSources("dropped", (event, files) => Array.isArray(files) ? selectSources(event, { filePaths: files }) : []);
   projectSources("clear", event => { pendingSources.delete(event.senderFrame); });
   projectSources("confirm", (event, folders) => {

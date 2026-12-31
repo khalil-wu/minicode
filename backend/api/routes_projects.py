@@ -1,5 +1,6 @@
 """Local named projects and their explicitly selected source folders."""
 from __future__ import annotations
+import logging
 import shutil
 from pathlib import Path
 from uuid import uuid4
@@ -21,6 +22,7 @@ from backend.services.project_git_inventory_service import is_local_project_git_
 from . import _state
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 _MAX_SOURCE_FOLDERS = 64
 _MAX_PATH_LENGTH = 4096
@@ -44,6 +46,8 @@ class ProjectAppearance(BaseModel):
 class ProjectCreate(BaseModel):
     name: str = Field(default="", max_length=120)
     source_folders: list[str] = Field(default_factory=list, max_length=_MAX_SOURCE_FOLDERS)
+    # Onboarding passes an explicit preference. Ordinary managed projects require Git.
+    initialize_git_repository: bool | None = None
     appearance: ProjectAppearance | None = None
 
 
@@ -87,13 +91,20 @@ def _cleanup_managed_workspace(root_path: str | Path) -> None:
         shutil.rmtree(container, ignore_errors=True)
 
 
-async def _create_managed_workspace(store: RecentProjectStore) -> str:
+async def _create_managed_workspace(store: RecentProjectStore, *, initialize_git_repository: bool | None = None) -> str:
     root = store._store_path.parent / "projects" / str(uuid4()) / "workspace"
     created_dir = False
     try:
         await to_thread_cancel_safe(lambda: root.mkdir(parents=True))
         created_dir = True
-        await run_delivery_command(root, ["git", "init", "-b", "main"])
+        if initialize_git_repository is not False:
+            try:
+                await run_delivery_command(root, ["git", "init", "-b", "main"])
+            except (HTTPException, OSError, TimeoutError) as error:
+                # Desktop 49173 initializeDefaultWorkspace tolerates unavailable Git.
+                if initialize_git_repository is None:
+                    raise
+                logger.warning("Failed to initialize default workspace git repository: %s", error)
         await to_thread_cancel_safe(trust_created_task_directory, root)
         return str(root.resolve())
     except BaseException:
@@ -171,7 +182,9 @@ async def create_project(request: ProjectCreate) -> dict[str, Any]:
     name = request.name.strip()
     folders = await to_thread_cancel_safe(_accepted_folders, request.source_folders)
     store = RecentProjectStore()
-    managed_root = await _create_managed_workspace(store) if not folders else None
+    managed_root = None
+    if not folders:
+        managed_root = await _create_managed_workspace(store, initialize_git_repository=request.initialize_git_repository)
     try:
         project = await to_thread_cancel_safe(
             store.create,

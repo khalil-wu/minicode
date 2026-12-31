@@ -2070,7 +2070,7 @@ export interface MiniCodeDesktop {
   };
   pickDirectory(): Promise<string | null>;
   projectSources?: {
-    pick(): Promise<string[]>;
+    pick(options?: { allowMultiple?: boolean }): Promise<string[]>;
     dropped(files: File[]): Promise<string[]>;
     confirm(folders: string[]): Promise<boolean>;
     clear(): Promise<void>;
@@ -2609,8 +2609,8 @@ export const remoteDirectoryEntries = async (directoryPath: string | null, direc
   return result;
 };
 
-export const pickProjectSourceFolders = async (): Promise<string[]> =>
-  (await desktop()?.projectSources?.pick()) ?? [];
+export const pickProjectSourceFolders = async (options?: { allowMultiple?: boolean }): Promise<string[]> =>
+  (await desktop()?.projectSources?.pick(options)) ?? [];
 
 export const droppedProjectSourceFolders = async (files: File[]): Promise<string[]> =>
   (await desktop()?.projectSources?.dropped(files)) ?? [];

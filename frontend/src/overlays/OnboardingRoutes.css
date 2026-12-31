@@ -123,7 +123,8 @@
   background: var(--onboarding-solid);
 }
 
-.onboarding-content button.onboarding-primary:enabled:hover {
+.onboarding-content button.onboarding-primary:enabled:hover,
+.onboarding-content button.onboarding-primary[aria-expanded="true"] {
   color: var(--surface-base);
   background: var(--onboarding-hover);
 }

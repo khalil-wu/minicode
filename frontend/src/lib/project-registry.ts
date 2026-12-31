@@ -47,7 +47,7 @@ export const projectProjection = (project: WorkspaceRecentProjectPayload): Recen
   ...(project.managed_workspace_root !== undefined ? { managedWorkspaceRoot: project.managed_workspace_root } : {}),
   ...(project.appearance !== undefined ? { appearance: project.appearance } : {}), ...(project.named !== undefined ? { named: project.named } : {}) });
 
-export async function saveProject(project: { path?: string; name?: string; source_folders?: string[]; pinned?: boolean; appearance?: ProjectAppearance | null }) {
+export async function saveProject(project: { path?: string; name?: string; source_folders?: string[]; initialize_git_repository?: boolean; pinned?: boolean; appearance?: ProjectAppearance | null }) {
   const response = await fetchWithTimeout(new URL("/api/projects", apiBase()), { method: project.path ? "PATCH" : "POST",
     headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(project) });
   if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));

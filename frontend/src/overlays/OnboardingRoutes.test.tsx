@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   activate: vi.fn(),
+  desktop: vi.fn(),
+  pickSources: vi.fn(),
+  clearSources: vi.fn(),
+  confirmSources: vi.fn(),
   pickDirectory: vi.fn(),
   fallbackPicker: vi.fn(),
   trustWorkspace: vi.fn(),
@@ -21,6 +25,9 @@ vi.mock("../protocol/api", async load => ({
 vi.mock("../desktop/runtime", async load => ({
   ...await load<typeof import("../desktop/runtime")>(),
   isDesktop: () => true,
+  desktop: mocks.desktop,
+  pickProjectSourceFolders: mocks.pickSources,
+  clearProjectSourceFolders: mocks.clearSources,
   pickWorkspaceDirectory: mocks.pickDirectory,
   pickDirectory: mocks.fallbackPicker,
   trustWorkspace: mocks.trustWorkspace,
@@ -40,11 +47,21 @@ type Payload = { path: string; name: string; project_type: string; last_opened: 
 
 let projects: Payload[];
 let failCreate: boolean;
+const trusted = new Set<string>();
+const restricted = new Set<string>();
 
 beforeEach(() => {
   vi.clearAllMocks();
   projects = [];
   failCreate = false;
+  trusted.clear();
+  restricted.clear();
+  mocks.desktop.mockReturnValue({ platformInfo: { platform: "darwin" }, projectSources: { confirm: mocks.confirmSources } });
+  mocks.pickSources.mockResolvedValue([]);
+  mocks.confirmSources.mockImplementation(async (folders: string[]) => {
+    for (const folder of folders) trusted.add(folder);
+    return true;
+  });
   mocks.activate.mockImplementation(async (path: string) => path);
   mocks.pickDirectory.mockResolvedValue(null);
   mocks.trustDialog.mockResolvedValue("trust");
@@ -52,6 +69,10 @@ beforeEach(() => {
   mocks.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = init?.method || "GET";
+    if (url.pathname === "/api/workspace/trust-state" && method === "GET") {
+      const path = url.searchParams.get("path")!;
+      return Response.json({ path, trusted: trusted.has(path), trustLevel: restricted.has(path) ? "untrusted" : null });
+    }
     if (url.pathname === "/api/projects" && method === "GET") {
       return Response.json({ projects });
     }
@@ -86,6 +107,15 @@ const renderOnboarding = (onComplete = vi.fn()) => {
   return onComplete;
 };
 
+const pickFolder = () => {
+  fireEvent.click(screen.getByTestId("onboarding-add-project"));
+  fireEvent.click(screen.getByTestId("onboarding-use-existing-folder"));
+};
+const existingProject: Payload = {
+  path: "/work/a", name: "Alpha", project_type: "project", last_opened: 2, source_folders: ["/work/a"], pinned: true, named: true,
+};
+const createCalls = () => mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST");
+
 describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
   it("lists available projects, supports select-all and single selection, and continues into the chosen project", async () => {
     projects = [
@@ -105,7 +135,8 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     fireEvent.click(alpha);
     expect(continueButton.disabled).toBe(false);
     const selectAll = screen.getByRole("checkbox", { name: "选择全部" }) as HTMLInputElement;
-    expect(selectAll.indeterminate).toBe(true);
+    // 49173 n0AJ.K passes false to the select-all checkbox for a partial selection.
+    expect(selectAll.indeterminate).toBe(false);
     expect(selectAll.checked).toBe(false);
 
     fireEvent.click(selectAll);
@@ -142,7 +173,7 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     fireEvent.click(screen.getByTestId("onboarding-skip"));
     await waitFor(() => expect(mocks.activate).toHaveBeenCalledWith("/managed/1/workspace", "cowork"));
     const post = mocks.fetch.mock.calls.find(([, init]) => init?.method === "POST");
-    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ name: "New project", source_folders: [], appearance: null });
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ name: "New project", source_folders: [], appearance: null, initialize_git_repository: true });
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
@@ -164,7 +195,8 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     fireEvent.click(trigger);
     fireEvent.click(screen.getByTestId("onboarding-use-existing-folder"));
     await waitFor(() => expect(trigger).toHaveProperty("disabled", false));
-    expect(mocks.pickDirectory).toHaveBeenCalledOnce();
+    expect(mocks.pickSources).toHaveBeenCalledExactlyOnceWith({ allowMultiple: false });
+    expect(mocks.pickDirectory).not.toHaveBeenCalled();
     expect(mocks.fallbackPicker).not.toHaveBeenCalled();
     expect(mocks.trustDialog).not.toHaveBeenCalled();
     expect(complete).not.toHaveBeenCalled();
@@ -188,18 +220,156 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     fireEvent.click(screen.getByTestId("onboarding-add-project"));
     fireEvent.click(screen.getByTestId("onboarding-start-from-scratch"));
     await waitFor(() => expect(mocks.activate).toHaveBeenCalledWith("/managed/1/workspace", "cowork"));
+    expect(JSON.parse(String(createCalls()[0][1].body))).toMatchObject({ source_folders: [], initialize_git_repository: true });
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
+  it("clears a stale creation error on picker cancellation, an individual toggle or select all", async () => {
+    projects = [existingProject];
+    failCreate = true;
+    renderOnboarding();
+    const option = await screen.findByTestId("onboarding-project-option:/work/a");
+    const failSkip = async () => {
+      fireEvent.click(screen.getByTestId("onboarding-skip"));
+      await screen.findByTestId("onboarding-skip-error");
+    };
+    await failSkip();
+    pickFolder();
+    await waitFor(() => expect(screen.getByTestId("onboarding-add-project")).toHaveProperty("disabled", false));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await failSkip();
+    fireEvent.click(option.querySelector("input")!);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await failSkip();
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择全部" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("treats a declined first-folder authorization as cancellation and retries only on Continue", async () => {
+    mocks.pickSources.mockResolvedValue(["/picked/folder"]);
+    mocks.trustDialog.mockResolvedValueOnce("cancel");
+    const complete = renderOnboarding();
+    await screen.findByTestId("onboarding-empty");
+    pickFolder();
+    await waitFor(() => expect(mocks.trustDialog).toHaveBeenCalledTimes(1));
+    const proceed = screen.getByTestId("onboarding-continue");
+    await waitFor(() => expect(proceed).toHaveProperty("disabled", false));
+    expect(screen.getByTestId("onboarding-project-option:/picked/folder").querySelector("input")).toHaveProperty("checked", true);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(mocks.toast).not.toHaveBeenCalled();
+    expect(mocks.confirmSources).not.toHaveBeenCalled();
+    expect(createCalls()).toHaveLength(0);
+    expect(complete).not.toHaveBeenCalled();
+    fireEvent.click(proceed);
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(mocks.trustDialog).toHaveBeenCalledTimes(2);
+    expect(createCalls()).toHaveLength(1);
+  });
+
+  it("collects individually picked roots for one approval and writes no grants if the restricted group cancels", async () => {
+    projects = [existingProject];
+    restricted.add("/picked/c");
+    mocks.trustDialog.mockResolvedValueOnce("trust").mockResolvedValueOnce("cancel");
+    const complete = renderOnboarding();
+    await screen.findByTestId("onboarding-project-option:/work/a");
+    for (const path of ["/picked/b", "/picked/a", "/picked/c"]) {
+      mocks.pickSources.mockResolvedValueOnce([path]);
+      pickFolder();
+      await screen.findByTestId(`onboarding-project-option:${path}`);
+    }
+    expect(mocks.trustDialog).not.toHaveBeenCalled();
+    const proceed = screen.getByTestId("onboarding-continue");
+    fireEvent.click(proceed);
+    await waitFor(() => expect(proceed).toHaveProperty("disabled", false));
+    expect(mocks.trustDialog).toHaveBeenNthCalledWith(1, { folders: ["/picked/a", "/picked/b"], explicitlyUntrusted: false });
+    expect(mocks.trustDialog).toHaveBeenNthCalledWith(2, { folders: ["/picked/c"], explicitlyUntrusted: true });
+    expect(mocks.confirmSources).not.toHaveBeenCalled();
+    expect(createCalls()).toHaveLength(0);
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByTestId("onboarding-project-option:/picked/c").querySelector("input")!);
+    fireEvent.click(proceed);
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(mocks.confirmSources).toHaveBeenCalledExactlyOnceWith(["/picked/a", "/picked/b"]);
+    expect(createCalls()).toHaveLength(2);
+    expect(mocks.activate).toHaveBeenCalledExactlyOnceWith("/picked/a", "cowork");
+  });
+
+  it("reuses a registered project but waits for workspace.set to authorize activation", async () => {
+    projects = [existingProject];
+    mocks.pickSources.mockResolvedValue(["/work/a"]);
+    mocks.activate.mockResolvedValueOnce(null);
+    const complete = renderOnboarding();
+    const option = await screen.findByTestId("onboarding-project-option:/work/a");
+    pickFolder();
+    await waitFor(() => expect(option.querySelector("input")).toHaveProperty("checked", true));
+    const proceed = screen.getByTestId("onboarding-continue");
+    fireEvent.click(proceed);
+    await waitFor(() => expect(proceed).toHaveProperty("disabled", false));
+    expect(mocks.activate).toHaveBeenCalledExactlyOnceWith("/work/a", "cowork");
+    expect(mocks.trustDialog).not.toHaveBeenCalled();
+    expect(mocks.confirmSources).not.toHaveBeenCalled();
+    expect(createCalls()).toHaveLength(0);
+    expect(complete).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(proceed);
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+  });
+
+  it("does not repeat an existing backend trust grant or duplicate a saved project on activation retry", async () => {
+    trusted.add("/picked/folder");
+    mocks.pickSources.mockResolvedValue(["/picked/folder"]);
+    mocks.activate.mockResolvedValueOnce(null);
+    const complete = renderOnboarding();
+    await screen.findByTestId("onboarding-empty");
+    pickFolder();
+    await waitFor(() => expect(mocks.activate).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByTestId("onboarding-continue"));
+    await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+    expect(mocks.trustDialog).not.toHaveBeenCalled();
+    expect(mocks.confirmSources).not.toHaveBeenCalled();
+    expect(createCalls()).toHaveLength(1);
+  });
+
+  it("clears pending native sources on unmount and ignores a late picker result", async () => {
+    let resolve!: (folders: string[]) => void;
+    mocks.pickSources.mockReturnValueOnce(new Promise<string[]>(done => { resolve = done; }));
+    const complete = renderOnboarding();
+    await screen.findByTestId("onboarding-empty");
+    pickFolder();
+    cleanup();
+    expect(mocks.clearSources).toHaveBeenCalledOnce();
+    await act(async () => resolve(["/picked/folder"]));
+    expect(mocks.trustDialog).not.toHaveBeenCalled();
+    expect(createCalls()).toHaveLength(0);
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it("retains the remote picker and its explicit permission step without the local menu", async () => {
+    vi.stubGlobal("__MINICODE_RUNTIME__", { remoteHost: { home: "/remote" } });
+    mocks.fallbackPicker.mockResolvedValueOnce("/remote/folder");
+    const complete = renderOnboarding();
+    await screen.findByTestId("onboarding-empty");
+    expect(screen.queryByTestId("onboarding-skip")).toBeNull();
+    fireEvent.click(screen.getByTestId("onboarding-add-project"));
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(mocks.pickSources).not.toHaveBeenCalled();
+    expect(mocks.trustDialog).toHaveBeenCalledExactlyOnceWith({ folderPath: "/remote/folder" });
+    expect(mocks.trustWorkspace).toHaveBeenCalledExactlyOnceWith("/remote/folder", { consent: true });
+    expect(mocks.activate).toHaveBeenCalledExactlyOnceWith("/remote/folder", "cowork");
+    cleanup();
+    expect(mocks.clearSources).not.toHaveBeenCalled();
+  });
+
   it("adds an existing folder and auto-continues when no projects existed", async () => {
-    mocks.pickDirectory.mockResolvedValue("/picked/folder");
+    mocks.pickSources.mockResolvedValue(["/picked/folder"]);
     const onComplete = renderOnboarding();
     await screen.findByTestId("onboarding-empty");
     fireEvent.click(screen.getByTestId("onboarding-add-project"));
     fireEvent.click(screen.getByTestId("onboarding-use-existing-folder"));
     await waitFor(() => expect(mocks.activate).toHaveBeenCalledWith("/picked/folder", "cowork"));
-    expect(mocks.trustDialog).toHaveBeenCalledWith({ folderPath: "/picked/folder" });
-    expect(mocks.trustWorkspace).toHaveBeenCalledExactlyOnceWith("/picked/folder", { consent: true });
+    expect(mocks.trustDialog).toHaveBeenCalledExactlyOnceWith({ folders: ["/picked/folder"], explicitlyUntrusted: false });
+    expect(mocks.confirmSources).toHaveBeenCalledExactlyOnceWith(["/picked/folder"]);
+    expect(mocks.trustWorkspace).not.toHaveBeenCalled();
     const post = mocks.fetch.mock.calls.find(([, init]) => init?.method === "POST");
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({
       name: "folder",
@@ -210,8 +380,8 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
   });
 
   it("surfaces onboarding.workspace.consentError when the selected folder cannot be trusted", async () => {
-    mocks.pickDirectory.mockResolvedValue("/picked/folder");
-    mocks.trustWorkspace.mockResolvedValue(null);
+    mocks.pickSources.mockResolvedValue(["/picked/folder"]);
+    mocks.confirmSources.mockResolvedValue(false);
     const onComplete = renderOnboarding();
     await screen.findByTestId("onboarding-empty");
     fireEvent.click(screen.getByTestId("onboarding-add-project"));
@@ -226,13 +396,15 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     projects = [
       { path: "/work/a", name: "Alpha", project_type: "project", last_opened: 2, source_folders: ["/work/a"], pinned: true, named: true },
     ];
-    mocks.pickDirectory.mockResolvedValue("/picked/folder");
+    mocks.pickSources.mockResolvedValue(["/picked/folder"]);
     const onComplete = renderOnboarding();
     await screen.findByTestId("onboarding-project-option:/work/a");
     fireEvent.click(screen.getByTestId("onboarding-add-project"));
     fireEvent.click(screen.getByTestId("onboarding-use-existing-folder"));
     await screen.findByTestId("onboarding-project-option:/picked/folder");
     // Existing roots prevent auto-continue.
+    expect(mocks.trustDialog).not.toHaveBeenCalled();
+    expect(mocks.confirmSources).not.toHaveBeenCalled();
     expect(mocks.activate).not.toHaveBeenCalled();
     failCreate = true;
     fireEvent.click(screen.getByTestId("onboarding-continue"));
