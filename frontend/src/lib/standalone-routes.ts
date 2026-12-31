@@ -59,6 +59,26 @@ function activeCandidatePath(pathname: string, hash: string): string {
   return normalizePath(pathname);
 }
 
+// Desktop 49173, 946952 bOaq.z / DYof / kgZP. An onboarding URL is
+// not a workspace override. Only carry a validated browser handoff through
+// the local app redirect. Never navigate to the untrusted next URL itself.
+export function localOnboardingDestination(search: string, hash: string): string {
+  const next = parseQuery(search, hash).getAll("next");
+  const prefix = "/browser/handoff?";
+  if (next.length !== 1 || !next[0].startsWith(prefix) || next[0].includes("#")) return "/";
+  const params = new URLSearchParams(next[0].slice(prefix.length));
+  const threads = params.getAll("thread_id");
+  const tabs = params.getAll("tab_id");
+  const connections = params.getAll("connection_thread_id");
+  const validThread = (value: string) => value.trim().length > 0 && new TextEncoder().encode(value).length <= 128;
+  if (threads.length !== 1 || !validThread(threads[0])
+      || tabs.length !== 1 || !/^[1-9][0-9]*$/.test(tabs[0]) || !Number.isSafeInteger(Number(tabs[0]))
+      || connections.length > 1 || (connections.length === 1 && !validThread(connections[0]))) return "/";
+  const safe = new URLSearchParams({ thread_id: threads[0], tab_id: tabs[0] });
+  if (connections.length && connections[0] !== threads[0]) safe.set("connection_thread_id", connections[0]);
+  return prefix + safe.toString();
+}
+
 export function parseStandaloneRoute(
   pathname: string,
   hash = "",

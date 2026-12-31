@@ -613,3 +613,30 @@ it("keeps a projectless local home mounted when roots arrive or account onboardi
     useAppStore.setState(previous);
   }
 });
+
+it.each(["/select-workspace", "/#/select-workspace", "/select-workspace?next=https%3A%2F%2Fexample.invalid"])(
+  "keeps the local workbench and draft when the URL alone requests %s", path => {
+    const previous = useAppStore.getState();
+    const routes = useStandaloneRouteStore.getState();
+    useAppStore.setState({ recentWorkspacesStatus: "loaded", recentWorkspaces: [{ name: "Selected", path: "/project" }],
+      workingDirectory: "/project", settingsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false, modelsOpen: false });
+    const view = render(<App />);
+    try {
+      const composer = screen.getByRole("textbox", { name: "side-chat draft" });
+      fireEvent.change(composer, { target: { value: "still editing" } });
+      act(() => {
+        window.history.replaceState({ retained: true }, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      expect(useStandaloneRouteStore.getState().activeRoute).toBeNull();
+      expect(screen.getByDisplayValue("still editing")).toBe(composer);
+      expect(window.location.pathname + window.location.search + window.location.hash).toBe("/");
+      expect(window.history.state).toEqual({ retained: true });
+    } finally {
+      view.unmount();
+      window.history.replaceState(null, "", "/");
+      routes.setActiveRoute(routes.activeRoute);
+      useAppStore.setState(previous);
+    }
+  },
+);

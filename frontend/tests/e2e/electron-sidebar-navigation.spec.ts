@@ -231,3 +231,45 @@ test("Pinned waits for the live sort preference after SQLite restores the chat",
   await restored.keyboard.press("Escape");
   await expect(restoredSort).toBeFocused();
 });
+
+test("local onboarding requires explicit project selection and preserves the workbench on stray links", async ({ desktop: { app, page } }) => {
+  const composer = page.getByRole("textbox", { name: "消息输入", exact: true });
+  const title = page.getByRole("heading", { name: "选择项目", exact: true });
+  const draft = "工作区入口不应覆盖草稿";
+  await composer.fill(draft);
+  await page.evaluate(() => { window.location.hash = "/select-workspace"; });
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe("");
+  await expect(title).toHaveCount(0);
+  await expect(composer).toHaveText(draft);
+
+  const openUrl = async (url: string) => {
+    expect(await app.evaluate(({ app }, link) => {
+      let consumed = false;
+      app.emit("open-url", { preventDefault: () => { consumed = true; } } as Electron.Event, link);
+      return consumed;
+    }, url)).toBe(true);
+  };
+  await openUrl("codex://select-workspace");
+  await openUrl("minicode://welcome");
+  await openSidebarDestination(page, "项目");
+  await expect(page.locator("main.mc-projects-page")).toBeVisible();
+  await expect(title).toHaveCount(0);
+  await openSidebarDestination(page, "新聊天");
+  await expect(composer).toHaveText(draft);
+  await openUrl("minicode://select-workspace");
+  await expect(title).toBeVisible();
+  await expect(composer).toHaveCount(0);
+  const add = page.getByRole("button", { name: "添加项目", exact: true });
+  await add.click();
+  await expect(page.getByTestId("onboarding-start-from-scratch")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(add).toBeFocused();
+  const creation = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/projects" && response.request().method() === "POST");
+  await page.getByTestId("onboarding-skip").click();
+  const result = await creation;
+  expect(result.ok()).toBe(true);
+  expect(result.request().postDataJSON()).toMatchObject({ source_folders: [], initialize_git_repository: true });
+  await expect(title).toHaveCount(0);
+  await expect(composer).toBeVisible();
+});

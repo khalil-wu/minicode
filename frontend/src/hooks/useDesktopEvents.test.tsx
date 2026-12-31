@@ -135,6 +135,43 @@ describe("useDesktopEvents open actions", () => {
     expect(useAppStore.getState().settingsOpen).toBe(true);
   });
 
+  it("ignores account onboarding and defers explicit workspace selection until settings consent", async () => {
+    const { registerSettingsNavigationGuard } = await import("../lib/settings-navigation");
+    const { useStandaloneRouteStore } = await import("../lib/standalone-routes");
+    const routes = useStandaloneRouteStore.getState();
+    const guard = vi.fn((_navigate: () => void) => {});
+    const unregister = registerSettingsNavigationGuard(guard);
+    const ackDeepLink = vi.fn(async () => true);
+    let emit!: (payload: { id: string; target: Record<string, unknown> }) => Promise<void>;
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        menu: { setState: vi.fn(async () => {}) },
+        windowControls: { getState: async () => ({ isMaximized: false, isFocused: false }), onStateChanged: () => () => {} },
+        hideNotifications: vi.fn(async () => 0),
+        onDeepLink: (callback: typeof emit) => { emit = callback; return () => {}; },
+        ackDeepLink,
+      } as never,
+    };
+    useAppStore.setState({ settingsOpen: true, settingsTab: "personalization" });
+    try {
+      render(<Harness />);
+      for (const step of ["welcome", "first-run", "select-workspace"]) {
+        await act(async () => { await emit({ id: step, target: { kind: "onboarding", step } }); });
+        expect(useStandaloneRouteStore.getState().activeRoute).toBeNull();
+        expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, draft: "Current unsent 中文" });
+      }
+      expect(guard).toHaveBeenCalledOnce();
+      expect(ackDeepLink).toHaveBeenCalledTimes(3);
+      act(() => guard.mock.calls[0][0]());
+      expect(useStandaloneRouteStore.getState().activeRoute).toEqual({ kind: "onboarding", step: "select-workspace" });
+      expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, draft: "Current unsent 中文" });
+    } finally {
+      unregister();
+      routes.setActiveRoute(routes.activeRoute);
+      useAppStore.setState({ settingsOpen: false });
+    }
+  });
+
   it("defers the entire native settings destination while preserving an idempotent menu open", async () => {
     const { registerSettingsNavigationGuard, consumePendingSettingsDeepLink, consumePendingIntegrationSearch } = await import("../lib/settings-navigation");
     const guard = vi.fn((_navigate: () => void) => {});

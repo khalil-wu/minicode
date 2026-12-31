@@ -5,7 +5,7 @@ import { uploadComposerFiles } from "../composer/uploads";
 import { claimBrowserComment } from "../chat/browser-comment-submit";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/open-web-in-browser";
 import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/open-workspace-folder";
-import { browserSettingsSectionForPath, openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
+import { browserSettingsSectionForPath, openSettings, requestSettingsNavigation, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
 import { CODEX_SETTINGS_SLUG_TABS } from "../lib/settings-route-slugs";
 import { openFeedbackDiagnosticsModal, type FeedbackCategory } from "../lib/feedback-diagnostics-navigation";
 import { openMcpAppPanel, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
@@ -1238,10 +1238,14 @@ export const useDesktopEvents = () => {
           toggleChangesPanel();
         }
       } else if (target.kind === "onboarding") {
-        const store = useAppStore.getState();
-        if (store.settingsOpen) store.toggleSettings();
-        useAppStore.setState({ modelsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false });
-        useStandaloneRouteStore.getState().openOnboarding(target.step || "welcome");
+        // Local sessions have no account welcome gate. Keep any open page
+        // and its edits until the user accepts the explicit picker request.
+        if (target.step === "select-workspace") requestSettingsNavigation(() => {
+          const store = useAppStore.getState();
+          if (store.settingsOpen) store.toggleSettings();
+          useAppStore.setState({ modelsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false });
+          useStandaloneRouteStore.getState().openOnboarding("select-workspace");
+        });
       } else if (target.kind === "pets") {
         openSettings("pets");
       } else if (target.kind === "file" && target.path) {

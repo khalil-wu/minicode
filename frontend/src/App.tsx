@@ -28,6 +28,7 @@ import { registerHandoffStoreSnapshotGetter } from "./lib/thread-handoff-state";
 import { bindGitPreferencesEventListener, refreshGitBasedReviewPreference } from "./protocol/git-preferences";
 import {
   parseExtraSettingsRoute,
+  localOnboardingDestination,
   parseStandaloneRoute,
   useStandaloneRouteStore,
 } from "./lib/standalone-routes";
@@ -234,7 +235,22 @@ const AppContent = () => {
         window.location.hash,
         window.location.search,
       );
-      useStandaloneRouteStore.getState().setActiveRoute(nextStandalone);
+      const routes = useStandaloneRouteStore.getState();
+      if (nextStandalone?.kind === "onboarding") {
+        // 49173 bOaq.z redirects an app session before mounting the picker.
+        // Explicit MiniCode workspace selection uses openOnboarding instead.
+        const destination = localOnboardingDestination(window.location.search, window.location.hash);
+        const onFile = window.location.protocol === "file:";
+        const target = onFile ? window.location.pathname + (destination === "/" ? "" : "#" + destination) : destination;
+        try {
+          window.history.replaceState(window.history.state, "", target);
+        } catch {
+          // Sandboxed windows may forbid changing history. Still preserve the current workbench.
+        }
+        routes.setActiveRoute(destination === "/" ? null : parseStandaloneRoute("/", "#" + destination));
+        return;
+      }
+      routes.setActiveRoute(nextStandalone);
     };
     syncLocationRoute();
     window.addEventListener("popstate", syncLocationRoute);
