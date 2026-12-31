@@ -10,6 +10,7 @@ from backend.async_cleanup import to_thread_cancel_safe
 from backend.workspace.recent_projects import RecentProjectStore
 from backend.workspace.trust import (
     is_workspace_trusted,
+    project_trust_level_from_user_config,
     trust_created_task_directory,
     untrust_created_task_directory,
 )
@@ -111,6 +112,26 @@ def _update_error_status_code(error: ValueError) -> int:
 def list_projects(response: Response) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     return {"projects": [project.to_dict() for project in RecentProjectStore().list()]}
+
+
+@router.get("/api/workspace/trust-state")
+def workspace_trust_state(
+    response: Response,
+    path: str = Query(min_length=1, max_length=_MAX_PATH_LENGTH),
+) -> dict[str, Any]:
+    """Expose config.toml `[projects.<path>].trust_level` for the consent dialog.
+
+    Codex opens its ProjectFolderConsentDialog in an untrusted variant when the
+    folder is explicitly marked untrusted in config.toml; the renderer needs
+    that declaration before rendering the trust/restricted action.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    root = Path(path).expanduser().resolve()
+    return {
+        "path": str(root),
+        "trustLevel": project_trust_level_from_user_config(root),
+        "trusted": is_workspace_trusted(root),
+    }
 
 
 def _inventory_project(project_path: str) -> tuple[str, tuple[str, ...]]:

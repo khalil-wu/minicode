@@ -546,6 +546,20 @@ test("manual update permits a live shell while idle restart and unsaved editors 
     activity: { ...emptyActivity(), dirtyEditors: ["unsaved.ts"] } });
   assert.equal(dirty.allowed, false);
   assert.equal(dirty.checks.find(check => check.code === "editor.dirty").severity, "blocking");
+  // Codex getLocalUpdatePlan().warn: active turns, side-chat streams and
+  // pending prompts warn for explicit user installs (confirmed in the UI),
+  // while idle restarts keep refusing them.
+  const active = { ...state, activity: { ...emptyActivity(), activeTurns: ["conv-1"], sideChatStreams: ["side-1"], pendingPrompts: ["prompt-1"] } };
+  const userActive = buildUpdatePreflight({ ...active, reason: "user" });
+  assert.equal(userActive.allowed, true);
+  for (const code of ["turn.running", "side_chat.running", "prompt.pending"]) {
+    assert.equal(userActive.checks.find(check => check.code === code).severity, "warning", code);
+  }
+  const idleActive = buildUpdatePreflight({ ...active, reason: "idle" });
+  assert.equal(idleActive.allowed, false);
+  for (const code of ["turn.running", "side_chat.running", "prompt.pending"]) {
+    assert.equal(idleActive.checks.find(check => check.code === code).severity, "blocking", code);
+  }
 });
 
 test("a manual fingerprint cannot authorize an idle update transaction", async () => {
@@ -568,7 +582,7 @@ test("a manual fingerprint cannot authorize an idle update transaction", async (
 
 test("the native update menu explicitly requests user installation and preserves dirty editor refusal", async () => {
   const source = fs.readFileSync(path.join(desktopRoot, "main.js"), "utf8");
-  const start = source.indexOf("async function requestUpdateFromMenu(label, action)");
+  const start = source.indexOf("function updateConfirmationLocale()");
   const end = source.indexOf("function buildApplicationMenu", start);
   assert.ok(start >= 0 && end > start);
   let activity = emptyActivity();
@@ -577,6 +591,10 @@ test("the native update menu explicitly requests user installation and preserves
   const moduleBox = { exports: {} };
   vm.runInNewContext(source.slice(start, end) + "\nmodule.exports = requestUpdateFromMenu;", {
     module: moduleBox,
+    process: { platform: "win32" },
+    app: { getName: () => "MiniCode" },
+    desktopPreferences: { getPreferences: () => ({ localeOverride: "en-US" }) },
+    windowManager: { getFocusedMainWindow: () => null },
     updater: {
       preflight: async (request) => { calls.push(["preflight", request.reason]);
         return buildUpdatePreflight({ reason: request.reason, activity, updateReady: true, readyVersion: "2.0.0",

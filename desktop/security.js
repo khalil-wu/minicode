@@ -355,7 +355,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:chromiumBrowser:openExtensionSettings", "minicode:chromiumBrowser:openUrl",
   "minicode:embeddedBrowser:cloneTab", "minicode:embeddedBrowser:getNavigationHistory", "minicode:embeddedBrowser:goToHistoryEntry",
   "minicode:embeddedBrowser:runAction", "minicode:embeddedBrowser:setBounds", "minicode:embeddedBrowser:setSettings",
-  "minicode:deepLink:open", "minicode:diagnostics:export", "minicode:diagnostics:reveal", "minicode:env:detect",
+  "minicode:deepLink:open", "minicode:diagnostics:export", "minicode:diagnostics:reveal", "minicode:feedback:pickSavePath", "minicode:env:detect",
   "minicode:sandbox:setup",
   "minicode:pets:getState", "minicode:pets:refresh", "minicode:pets:update",
   "minicode:pets:setOpenAvatarOverlayShortcut", "minicode:pets:updateCustomPet",

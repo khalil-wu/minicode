@@ -40,6 +40,12 @@ export type AgentConfigSnapshot = AgentConfigFields & {
   diagnostics?: ConfigDiagnostic[];
   requirements: { allowed_approval_policies?: Array<string | Record<string, unknown>>;
     allowed_sandbox_modes?: string[]; allowed_web_search_modes?: string[]; allow_appshots?: boolean };
+  permission_profiles?: Array<{ id: string; description?: string | null; allowed?: boolean;
+    rules?: { filesystem?: unknown; network?: unknown } }>;
+  default_permission_profile?: string | null;
+  experimental_features?: Array<{ name: string; stage?: string | null; displayName?: string | null;
+    description?: string | null; default?: boolean; enabled?: boolean; override?: boolean | null;
+    source?: string; env_var?: string; env_override?: boolean | null; managed_value?: boolean | null }>;
   write?: { status: "applied" | "overridden"; path: string; version: string;
     fields: Partial<Record<keyof AgentConfigFields, WriteField>> };
 };

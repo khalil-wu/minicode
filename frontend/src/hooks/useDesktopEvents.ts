@@ -396,13 +396,16 @@ export const useDesktopEvents = () => {
       "send-feedback": (event: Event) => {
         const detail = (event as CustomEvent<{ params?: Record<string, string>; category?: string; summary?: string } | undefined>).detail;
         const rawCategory = (detail?.params?.category || detail?.category || "").trim().toLowerCase();
-        const category: FeedbackCategory = rawCategory === "performance" || rawCategory === "perf"
-          ? "performance"
-          : rawCategory === "ui" || rawCategory === "layout"
-            ? "ui"
-            : rawCategory === "other" || rawCategory === "suggestion"
-              ? "other"
-              : "bug";
+        // Legacy MiniCode categories map onto the Codex feedback.dialog set.
+        const legacyCategory: Record<string, FeedbackCategory> = {
+          performance: "high-ram-usage", perf: "high-ram-usage", ui: "bug", layout: "bug", suggestion: "other",
+        };
+        const directCategories: FeedbackCategory[] = [
+          "bug", "bad-result", "good-result", "safety_check", "research-failure",
+          "high-ram-usage", "other", "good-proactivity", "bad-proactivity",
+        ];
+        const category: FeedbackCategory = legacyCategory[rawCategory]
+          ?? (directCategories.includes(rawCategory as FeedbackCategory) ? rawCategory as FeedbackCategory : "bug");
         const summary = (detail?.params?.summary || detail?.summary || "").trim() || undefined;
         openFeedbackDiagnosticsModal({ category, summary });
       },

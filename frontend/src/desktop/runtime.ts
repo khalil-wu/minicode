@@ -2061,14 +2061,14 @@ export interface MiniCodeDesktop {
     reportActivity(snapshot: UpdateActivitySnapshot, requestIds?: string[]): Promise<{ accepted: boolean; revision: number }>;
     onActivityRequest(callback: (payload: { requestId?: string }) => void): (() => void) | void;
     preflight(payload?: { reason?: UpdateInstallReason }): Promise<UpdatePreflightResult>;
-    install(payload: { fingerprint: string; reason?: UpdateInstallReason }): Promise<UpdateInstallResult>;
+    install(payload?: { fingerprint?: string; reason?: UpdateInstallReason }): Promise<UpdateInstallResult>;
     getStatus(): Promise<UpdateStatus>;
     onStatus(callback: (payload: UpdateStatus) => void): (() => void) | void;
   };
   pickDirectory(): Promise<string | null>;
   pickWorkspaceDirectory(selection?: VSCodeFolderSelection & { workspaceRoot: string }): Promise<string | null>;
   workspaceDirectoryEntries(directoryPath: string | null, directoriesOnly: boolean): Promise<RemoteDirectoryEntries>;
-  trustWorkspace(path: string): Promise<string | null>;
+  trustWorkspace(path: string, options?: { consent?: boolean }): Promise<string | null>;
   openExternal(target: string): Promise<boolean>;
   openPath(target: string): Promise<boolean>;
   revealPath(target: string): Promise<boolean>;
@@ -2087,6 +2087,9 @@ export interface MiniCodeDesktop {
   };
   skills: {
     reveal(request: { path: string; workspaceRoot: string }): Promise<boolean>;
+  };
+  feedback?: {
+    pickSavePath(defaultName?: string): Promise<string>;
   };
   diagnostics: {
     export(options?: {
@@ -2602,8 +2605,8 @@ export const pickWorkspaceDirectory = async (): Promise<string | null> => {
   return (await desktop()?.pickWorkspaceDirectory()) ?? null;
 };
 
-export const trustWorkspace = async (path: string): Promise<string | null> =>
-  (await desktop()?.trustWorkspace(path)) ?? null;
+export const trustWorkspace = async (path: string, options?: { consent?: boolean }): Promise<string | null> =>
+  (await desktop()?.trustWorkspace(path, options)) ?? null;
 
 // --- Filesystem ---
 

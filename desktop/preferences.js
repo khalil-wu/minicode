@@ -50,7 +50,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   enabledReasoningEfforts: reasoningEffortOptions.default,
   localeOverride: null,
   terminalShell: process.platform === "win32" ? "powershell" : "system",
-  confirmBeforeClose: "keyboardOnly",
+  confirmBeforeClose: "never",
   turnCompletionNotifications: "onlyWhenUnfocused",
   permissionNotifications: true,
   questionNotifications: true,

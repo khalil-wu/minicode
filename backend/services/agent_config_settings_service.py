@@ -304,9 +304,48 @@ def _build_diagnostics(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     return diagnostics
 
 
+def _permission_profiles_payload(stack: ConfigLayerStack) -> list[dict[str, Any]]:
+    """User-defined `[permissions.<id>]` profiles for the Config (agent) page."""
+    from backend.permissions.profiles import (
+        build_permission_profile_catalog,
+        extract_named_permission_profiles,
+        resolve_permission_profile_toml,
+    )
+
+    raw_effective = stack.effective_config()
+    named = extract_named_permission_profiles(raw_effective.get("permissions"))
+    profiles: list[dict[str, Any]] = []
+    for entry in build_permission_profile_catalog(stack):
+        profile_id = str(entry.get("id") or "")
+        if not profile_id or profile_id.startswith(":") or profile_id not in named:
+            continue
+        rules: dict[str, Any] = {}
+        try:
+            resolved = resolve_permission_profile_toml(named, profile_id)
+            if isinstance(resolved, Mapping):
+                rules = {key: deepcopy(resolved[key]) for key in ("filesystem", "network") if key in resolved}
+        except Exception:
+            rules = {}
+        profiles.append({**entry, "rules": rules})
+    return profiles
+
+
+
+def _experimental_features_payload() -> list[dict[str, Any]]:
+    """Beta-stage feature flags for the Config page's Experimental features section."""
+    from backend.services.feature_flag_settings_service import get_feature_flag_settings
+
+    try:
+        payload = get_feature_flag_settings()
+    except Exception:
+        return []
+    return [flag for flag in payload.get("flags", []) if flag.get("stage") == "beta"]
+
+
 def _settings_payload(stack: ConfigLayerStack, workspace_root: str | None = None) -> dict[str, Any]:
     scopes = _scope_layers(stack)
-    effective = {**_DEFAULTS, **_values(stack.effective_config())}
+    raw_effective_config = stack.effective_config()
+    effective = {**_DEFAULTS, **_values(raw_effective_config)}
     requirements = {key: deepcopy(stack.requirements.value_for(key)) for key in (
         "allowed_approval_policies", "allowed_sandbox_modes", "allowed_web_search_modes", "allow_appshots",
     ) if stack.requirements.value_for(key) is not None}
@@ -320,6 +359,9 @@ def _settings_payload(stack: ConfigLayerStack, workspace_root: str | None = None
                         "readonly": key == "managed", "source": layer.source.to_payload()}
                        for key, layer in scopes.items()],
             "origins": _origins(stack), "requirements": requirements,
+            "permission_profiles": _permission_profiles_payload(stack),
+            "default_permission_profile": raw_effective_config.get("default_permissions"),
+            "experimental_features": _experimental_features_payload(),
             "warnings": stack_payload["startup_warnings"],
             "diagnostics": _build_diagnostics(stack_payload)}
 

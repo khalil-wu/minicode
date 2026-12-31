@@ -139,3 +139,17 @@
   background: var(--text-primary);
   color: var(--surface-raised);
 }
+
+.mc-folder-trust-list {
+  margin: 0;
+  padding: 8px 10px 8px 26px;
+  display: grid;
+  gap: 4px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-soft);
+  font-size: var(--text-xs);
+  word-break: break-all;
+}

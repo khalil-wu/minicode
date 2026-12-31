@@ -741,6 +741,34 @@ test("an install rejected by the second preflight shows the new blocker to the u
   assert.equal(dialogs[0].detail, "Editor tabs contain unsaved changes.");
 });
 
+test("a user install with an active session shows the Codex Update now confirmation and respects Cancel", async () => {
+  const dialogs = [];
+  let response = 1;
+  let installs = 0;
+  const preflight = { allowed: true, fingerprint: "warn-fp", checks: [{ severity: "warning", code: "turn.running", message: "Agent turns are still running." }] };
+  const h = applicationMenuHarness("zh-CN", "win32", {
+    updater: {
+      isAvailable: () => true,
+      getStatus: () => ({ status: "ready", version: "0.3.0" }),
+      preflight: async () => preflight,
+      install: async () => { installs++; return { installed: true }; },
+    },
+    appendDesktopLog() {},
+    dialog: { showMessageBox: async (...args) => { dialogs.push(args.length === 2 ? args[1] : args[0]); return { response }; } },
+  });
+  await submenu(h, "help").find(item => item.label === "安装更新 0.3.0并重启").click();
+  assert.equal(installs, 0);
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0].type, "warning");
+  assert.equal(dialogs[0].title, "现在更新 MiniCode？");
+  assert.equal(dialogs[0].detail, "MiniCode 将退出并安装更新，这会中断此电脑上正在进行的本地会话");
+  assert.deepEqual(Array.from(dialogs[0].buttons), ["更新", "取消"]);
+  response = 0;
+  await submenu(h, "help").find(item => item.label === "安装更新 0.3.0并重启").click();
+  assert.equal(installs, 1);
+  assert.equal(dialogs.length, 2);
+});
+
 test("A11Y-01: browser back/forward never hijack Alt+Left/Right outside browser and editor/terminal focus yield conflicting accelerators", () => {
   // 1. macOS defaults use Command+Left/Right (never Option+Left/Right) and stay disabled/unbound when browser is hidden
   const mac = applicationMenuHarness("en-US", "darwin");

@@ -324,12 +324,8 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["集成终端 Shell", "选择要在集成终端中打开的 Shell。", "integrated terminal shell powershell cmd wsl 集成终端", { platforms: ["win32"] }],
     ["应用语言", "选择菜单和控件的显示语言", "language app language locale 语言 English 简体中文 自动检测 auto detect", { enTitle: "App language", enDescription: "Choose the display language for menus and controls" }],
     ["在菜单栏中显示", "主窗口关闭后，仍在 macOS 菜单栏中保留 MiniCode。", "macOS tray menu bar 菜单栏 常驻", { platforms: ["darwin"] }],
-    ["关闭窗口前确认", "选择何时在关闭窗口前提醒；Alt+F4 和关闭按钮仅在始终确认时提醒。", "confirm before close quit exit shortcut window 确认 关闭 窗口", { platforms: ["win32"] }],
-    ["关闭窗口前确认", "选择何时在关闭窗口前提醒；关闭按钮仅在始终确认时提醒。", "confirm before close quit exit shortcut window 确认 关闭 窗口", { platforms: ["darwin", "linux"] }],
     ["默认使用完整视图", "在新聊天中以完整视图打开内容标签页。", "full view content tabs 完整视图 内容 标签页"],
     ["登录时启动", "登录系统时启动 MiniCode。", "startup launch login auto start 启动 登录", { platforms: ["win32"] }],
-    ["底部面板", "在应用顶部显示底部面板入口。", "bottom panel toggle header 底部 面板"],
-    ["默认终端位置", "选择终端快捷键和环境动作打开终端标签页的位置。", "terminal location bottom right 终端 底部 右侧 快捷键", { requiresBottomPanel: true }],
     ["运行时防止系统休眠", "MiniCode 执行任务时保持电脑唤醒。", "prevent sleep awake power 任务运行时防止睡眠 保持唤醒 电源 睡眠 休眠 运行", { platforms: ["darwin", "linux"] }],
     ["自动归档不活跃的聊天", "将一段时间未活动的本地聊天归档", "auto archive inactive chats days 自动 归档 聊天 不活跃", {
       settingId: AUTO_ARCHIVE_SETTING_ID,
@@ -642,6 +638,21 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["网页搜索", "选择 MiniCode 访问网络的方式", "web search internet live cached indexed 网页 搜索 联网"],
     ["回复详细程度", "选择 MiniCode 回复包含细节的详细程度", "verbosity low medium high"],
     ["推理摘要", "选择 MiniCode 总结其推理的方式", "reasoning summary"],
+    ["权限配置档", "查看和编辑 [permissions] 权限配置档的读取、写入、拒绝和网络规则。", "permission profile permissions 权限 配置档 profile 网络 规则", {
+      settingId: "agent-permission-profile",
+      enTitle: "Permissions profile",
+      enDescription: "Review read, write, deny, and network rules for configured permission profiles.",
+    }],
+    ["实验性质功能（测试版）", "启用或停用测试版实验性功能。", "experimental beta features 实验 测试版 功能 实验性", {
+      settingId: "agent-experimental-features",
+      enTitle: "Experimental features (Beta)",
+      enDescription: "Enable or disable experimental features",
+    }],
+    ["请求用户输入", "允许 MiniCode 在计划模式之外提问。更改仅适用于新聊天", "request user input questions ask 请求 用户 输入 提问", {
+      settingId: "agent-request-user-input",
+      enTitle: "Request user input",
+      enDescription: "Allow MiniCode to ask questions outside plan mode. Changes apply to new chats only.",
+    }],
     ["配置范围", "", "config scope project user managed 配置范围 范围 项目 全局 用户 管理员", {
       settingId: "agent-config-scope",
       titleId: "settings.agent.configuration.scope.label",

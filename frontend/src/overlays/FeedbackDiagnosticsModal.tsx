@@ -1,16 +1,11 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useId, useState } from "react";
 import { AlertTriangle, Check, Copy, ExternalLink, Folder, LoaderCircle, RefreshCw, ShieldCheck, X } from "../lib/icons";
-import {
-  desktop,
-  isDesktop,
-  openExternal,
-  type DesktopDiagnosticArchiveResult,
-  type DesktopDiagnosticProgressEvent,
-} from "../desktop/runtime";
+import { desktop, isDesktop, openExternal } from "../desktop/runtime";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useI18n } from "../i18n";
 import { isSafeHttpUrl } from "../lib/code-review-navigation";
+import type { FeedbackCategory } from "../lib/feedback-diagnostics-navigation";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout, LONG_HTTP_TIMEOUT_MS } from "../protocol/api";
 import { useAppStore } from "../stores";
 import { pushToast } from "./ToastContainer";
@@ -18,9 +13,18 @@ import "./FeedbackDiagnosticsModal.css";
 
 const GITHUB_ISSUES_BASE_URL = "https://github.com/minicode-ai/minicode/issues";
 
-type FeedbackCategory = "bug" | "performance" | "ui" | "other";
+// Codex 26.1218.102019 feedback chunks 249762/681654: bug, bad-result,
+// good-result, safety_check, research-failure, high-ram-usage, other.
+const FEEDBACK_CATEGORIES: Array<{ id: FeedbackCategory; zh: string; en: string }> = [
+  { id: "bug", zh: "错误", en: "Bug" },
+  { id: "bad-result", zh: "结果异常", en: "Bad result" },
+  { id: "good-result", zh: "结果正常", en: "Good result" },
+  { id: "safety_check", zh: "安全检查", en: "Safety check" },
+  { id: "research-failure", zh: "研究失败", en: "Research failure" },
+  { id: "high-ram-usage", zh: "RAM 用量过高", en: "High RAM usage" },
+  { id: "other", zh: "其他", en: "Other" },
+];
 
-// Codex 26.1218.102019 (49173), app.asar early-bootstrap-601 Qd.
 // A prefilled issue title and body both leave the app in the external URL.
 // Keep the editable summary intact and redact before truncating its title.
 function issueSummary(text: string): string {
@@ -31,13 +35,6 @@ function issueSummary(text: string): string {
     .replace(/(authorization|cookie)(?:\\?["'])?[ \t]*[:=][ \t]*[^\r\n]*/gi, "$1=[redacted]")
     .replace(/(api[_-]?key|access[_-]?key(?:[_-]?id)?|token(?:[_-]?bedrock)?|password|passwd|secret(?:[_-]?(?:key|value))?|credential(?:s?[_-]?(?:path|id)|s)?|signature)(?:\\?["'])?[ \t]*[:=][ \t]*(?:"(?:\\.|[^"\\])*"|\\"(?:(?!\\")[\s\S])*\\"|'(?:\\.|[^'\\])*'|[^\s,;{}]+)/gi, "$1=[redacted]")
     .replace(/\b(?:sk[-_][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|tskey-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g, "[redacted]");
-}
-
-function formatArchiveBytes(bytes?: number): string {
-  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
 export function FeedbackDiagnosticsModal({
@@ -56,59 +53,18 @@ export function FeedbackDiagnosticsModal({
   useWorkbenchFocusGuard(true);
   const conversationId = useAppStore((s) => s.conversationId);
   const appMode = useAppStore((s) => s.appMode);
-  const workingDirectory = useAppStore((s) => s.workingDirectory);
 
-  const diagnosticsApi = desktop()?.diagnostics;
-  const helpApi = desktop()?.help;
-  const desktopAvailable = isDesktop() && typeof diagnosticsApi?.export === "function";
-
-  const [category, setCategory] = useState<FeedbackCategory>(initialCategory);
+  const [category, setCategory] = useState<FeedbackCategory>(
+    FEEDBACK_CATEGORIES.some((item) => item.id === initialCategory) ? initialCategory : "bug",
+  );
   const [summary, setSummary] = useState(initialSummary);
-  const [includeContext, setIncludeContext] = useState(true);
-  const [phase, setPhase] = useState<"idle" | "exporting" | "done" | "desktop-error" | "backend-error">("idle");
-  const [progress, setProgress] = useState<DesktopDiagnosticProgressEvent | null>(null);
-  const [archive, setArchive] = useState<DesktopDiagnosticArchiveResult | null>(null);
+  const [includeLogs, setIncludeLogs] = useState(true);
+  const [phase, setPhase] = useState<"idle" | "saving" | "done" | "error">("idle");
+  const [archive, setArchive] = useState<{ reportId?: string; path?: string } | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
   const [copiedId, setCopiedId] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
   const [revealing, setRevealing] = useState(false);
-  const [backendSavePath, setBackendSavePath] = useState("");
-  const [savingBackendArchive, setSavingBackendArchive] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const defaultName = `minicode-feedback-${stamp}.zip`;
-    const fallbackRoot = workingDirectory ? workingDirectory.replace(/[\\/]+$/, "") : "/tmp";
-    const envApi = desktop()?.env;
-    if (envApi?.detect) {
-      void envApi.detect().then((info) => {
-        if (!alive) return;
-        const home = typeof info?.home === "string" && info.home.trim() ? info.home.replace(/[\\/]+$/, "") : fallbackRoot;
-        const sep = home.includes("\\") ? "\\" : "/";
-        setBackendSavePath((prev) => prev || `${home}${sep}${defaultName}`);
-      }).catch(() => {
-        if (alive) setBackendSavePath((prev) => prev || `${fallbackRoot}/${defaultName}`);
-      });
-    } else {
-      setBackendSavePath((prev) => prev || `${fallbackRoot}/${defaultName}`);
-    }
-    return () => { alive = false; };
-  }, [workingDirectory]);
-
-  useEffect(() => {
-    if (!diagnosticsApi?.onProgress) return;
-    return diagnosticsApi.onProgress((event) => {
-      setProgress(event);
-    });
-  }, [diagnosticsApi]);
-
-  const progressPercent = useMemo(() => {
-    if (phase === "done") return 100;
-    if (!progress || !Number.isFinite(progress.progress)) return phase === "exporting" ? 15 : 0;
-    const raw = progress.progress <= 1 ? progress.progress * 100 : progress.progress;
-    return Math.min(100, Math.max(0, Math.round(raw)));
-  }, [phase, progress]);
 
   const safeOpenExternal = (url: string) => {
     if (!isSafeHttpUrl(url)) {
@@ -139,71 +95,69 @@ export function FeedbackDiagnosticsModal({
       `- Report ID: ${archive?.reportId || "not generated"}`,
       `- Platform: ${desktop()?.platformInfo?.platform || navigator.platform}`,
       `- Mode: ${appMode}`,
-      archive?.path ? `- Local archive: attached from local diagnostics ZIP (${archive.reportId})` : "",
     ].filter(Boolean);
-    const params = new URLSearchParams({
-      title,
-      body: bodyLines.join("\n"),
-    });
+    const params = new URLSearchParams({ title, body: bodyLines.join("\n") });
     return `${GITHUB_ISSUES_BASE_URL}/new?${params.toString()}`;
   };
 
-  const handleExportDiagnostics = async () => {
-    if (!desktopAvailable || !diagnosticsApi || phase === "exporting") return;
-    setPhase("exporting");
+  // Codex feedbackFormDialog.saveLocally + guidedDiagnosticsSaveLocally:
+  // choose the destination with the system save dialog (desktop) or let the
+  // local backend pick Downloads. Never expose the backend route in UI copy.
+  const handleSaveLocally = async () => {
+    if (phase === "saving" || !summary.trim()) return;
+    setPhase("saving");
     setErrorMessage("");
     setArchive(null);
-    setProgress({
-      reportId: "",
-      phase: "collecting",
-      progress: 0.1,
-      message: isEn ? "Collecting redacted diagnostics…" : "正在收集脱敏诊断信息…",
-    });
-    pushToast(
-      isEn ? "Generating redacted local diagnostic archive…" : "正在生成本地脱敏诊断归档…",
-      "info",
-      3000,
-    );
     try {
-      const extraAttachments: Array<{ name: string; data: string }> = [];
-      if (summary.trim() || includeContext) {
-        const lines = [
-          `category=${category}`,
-          `mode=${appMode}`,
-          `locale=${locale}`,
-          ...(includeContext && conversationId ? [`conversationId=${conversationId}`] : []),
-          ...(includeContext && workingDirectory ? [`hasWorkspace=true`] : []),
-          "",
-          summary.trim() || "(no user summary provided)",
-        ];
-        extraAttachments.push({ name: "feedback-summary.txt", data: `${lines.join("\n")}\n` });
+      let savePath = "";
+      const pickSavePath = desktop()?.feedback?.pickSavePath;
+      if (isDesktop() && typeof pickSavePath === "function") {
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        savePath = await pickSavePath(`minicode-feedback-${stamp}.zip`);
+        if (!savePath) {
+          setPhase("idle");
+          return;
+        }
       }
-      const result = await diagnosticsApi.export({ extraAttachments });
-      if (result?.disabled) {
-        setArchive(result);
-        setPhase("desktop-error");
-        setErrorMessage(
-          result.disabledReason
-            || (isEn
-              ? "Diagnostic export is disabled by configuration or policy."
-              : "当前配置或策略已禁用诊断归档导出。"),
-        );
-        return;
+      const response = await fetchWithTimeout(
+        new URL("/api/feedback/save", apiBase()),
+        {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            ...(savePath ? { savePath } : {}),
+            classification: category,
+            reason: summary.trim(),
+            threadId: conversationId || undefined,
+            includeLogs,
+            tags: { mode: appMode, locale },
+          }),
+        },
+        { timeoutMs: LONG_HTTP_TIMEOUT_MS },
+      );
+      if (!response.ok) {
+        const status = response.status;
+        const detail = errorMessageFromResponseText(await response.text(), response.statusText);
+        throw Object.assign(new Error(detail), { status });
       }
-      setArchive(result);
+      const payload = await response.json() as { savedPath?: string; threadId?: string | null; promptHash?: string };
+      const savedPath = String(payload.savedPath || savePath || "");
+      const reportId = payload.promptHash ? `fb-${payload.promptHash.slice(0, 12)}` : undefined;
+      setArchive({ reportId, path: savedPath });
       setPhase("done");
       pushToast(
-        result?.reportId
-          ? (isEn ? `Diagnostic archive ready (${result.reportId}).` : `诊断归档已生成（${result.reportId}）。`)
-          : (isEn ? "Diagnostic archive exported." : "诊断归档已导出。"),
+        isEn ? "Diagnostics saved to your computer" : "诊断信息已保存到你的电脑",
         "success",
-        5000,
+        4000,
       );
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      setPhase("desktop-error");
-      setErrorMessage(msg);
-      pushToast(msg, "error", 5000);
+      const status = (error as { status?: number } | null)?.status;
+      const message = status === 409
+        ? (isEn ? "Couldn’t save diagnostics. Try a different file name." : "无法保存诊断信息。请换一个文件名后重试")
+        : error instanceof Error ? error.message : String(error);
+      setErrorMessage(message);
+      setPhase("error");
+      pushToast(message, "error", 5000);
     }
   };
 
@@ -212,77 +166,17 @@ export function FeedbackDiagnosticsModal({
     if (!reportId) return;
     void navigator.clipboard?.writeText(reportId).then(() => {
       setCopiedId(true);
-      pushToast(isEn ? `Copied report ID: ${reportId}` : `已复制报告 ID：${reportId}`, "success", 2500);
+      pushToast(isEn ? `Copied feedback ID: ${reportId}` : `已复制反馈 ID：${reportId}`, "success", 2500);
       window.setTimeout(() => setCopiedId(false), 1800);
     }).catch(() => {
-      pushToast(isEn ? "Failed to copy report ID." : "复制报告 ID 失败。", "error", 3000);
+      pushToast(isEn ? "Failed to copy feedback ID." : "复制反馈 ID 失败。", "error", 3000);
     });
-  };
-
-  const handleSaveBackendFeedbackZip = async () => {
-    if (savingBackendArchive || phase === "exporting") return;
-    const targetPath = backendSavePath.trim()
-      || `${(workingDirectory || "/tmp").replace(/[\\/]+$/, "")}/minicode-feedback-${Date.now()}.zip`;
-    setSavingBackendArchive(true);
-    setPhase("exporting");
-    setErrorMessage("");
-    setArchive(null);
-    setProgress({
-      reportId: "",
-      phase: "collecting",
-      progress: 0.25,
-      message: isEn ? "Generating redacted backend feedback ZIP…" : "正在生成脱敏诊断反馈 ZIP 归档…",
-    });
-    try {
-      const response = await fetchWithTimeout(
-        new URL("/api/feedback/save", apiBase()),
-        {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            savePath: targetPath,
-            classification: category,
-            reason: summary.trim() || undefined,
-            threadId: includeContext && conversationId ? conversationId : undefined,
-            includeLogs: includeContext,
-            tags: {
-              mode: appMode,
-              locale,
-            },
-          }),
-        },
-        { timeoutMs: LONG_HTTP_TIMEOUT_MS },
-      );
-      if (!response.ok) {
-        throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      }
-      const payload = await response.json() as { savedPath?: string; threadId?: string | null; promptHash?: string };
-      const savedPath = String(payload.savedPath || targetPath);
-      const reportId = payload.promptHash ? `fb-${payload.promptHash.slice(0, 12)}` : undefined;
-      setArchive({
-        reportId,
-        archivePath: savedPath,
-        path: savedPath,
-      });
-      setPhase("done");
-      pushToast(
-        isEn ? `Feedback ZIP saved to ${savedPath}` : `脱敏诊断归档已保存至 ${savedPath}`,
-        "success",
-        5000,
-      );
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      setPhase("backend-error");
-      setErrorMessage(msg);
-      pushToast(msg, "error", 5000);
-    } finally {
-      setSavingBackendArchive(false);
-    }
   };
 
   const handleCopyArchivePath = () => {
-    if (!resolvedArchivePath) return;
-    void navigator.clipboard?.writeText(resolvedArchivePath).then(() => {
+    const archivePath = archive?.path;
+    if (!archivePath) return;
+    void navigator.clipboard?.writeText(archivePath).then(() => {
       setCopiedPath(true);
       pushToast(isEn ? "Copied archive path" : "已复制归档保存路径", "success", 2200);
       window.setTimeout(() => setCopiedPath(false), 1800);
@@ -291,16 +185,14 @@ export function FeedbackDiagnosticsModal({
     });
   };
 
-  const resolvedArchivePath = archive?.archivePath ?? archive?.path;
-  const resolvedArchiveSize = archive?.sizeBytes ?? archive?.bytes;
-
   const handleRevealArchive = async () => {
-    if (!resolvedArchivePath || revealing) return;
-    const revealFn = diagnosticsApi?.revealDiagnosticArchive ?? diagnosticsApi?.reveal ?? desktop()?.revealPath;
+    const archivePath = archive?.path;
+    if (!archivePath || revealing) return;
+    const revealFn = desktop()?.diagnostics?.revealDiagnosticArchive ?? desktop()?.diagnostics?.reveal ?? desktop()?.revealPath;
     if (!revealFn) return;
     setRevealing(true);
     try {
-      await revealFn(resolvedArchivePath);
+      await revealFn(archivePath);
     } catch (error) {
       pushToast(error instanceof Error ? error.message : String(error), "error", 4000);
     } finally {
@@ -308,21 +200,7 @@ export function FeedbackDiagnosticsModal({
     }
   };
 
-  const handleShowLocalTrace = async () => {
-    if (!helpApi?.toggleTrace) return;
-    try {
-      await helpApi.toggleTrace();
-    } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error", 4000);
-    }
-  };
-
-  const categories: Array<{ id: FeedbackCategory; label: string }> = [
-    { id: "bug", label: isEn ? "Bug report" : "问题缺陷" },
-    { id: "performance", label: isEn ? "Performance" : "性能卡顿" },
-    { id: "ui", label: isEn ? "UI / Layout" : "界面样式" },
-    { id: "other", label: isEn ? "Other" : "其他建议" },
-  ];
+  const canReveal = Boolean(archive?.path && (desktop()?.diagnostics?.revealDiagnosticArchive || desktop()?.diagnostics?.reveal || desktop()?.revealPath));
 
   return (
     <div className="mc-feedback-backdrop" onClick={onClose}>
@@ -344,23 +222,16 @@ export function FeedbackDiagnosticsModal({
         }}
       >
         <header className="mc-feedback-header">
-          <div>
-            <h2 id={titleId}>{isEn ? "Send feedback & diagnostics" : "发送反馈与本地诊断归档"}</h2>
-            <p className="mc-feedback-subtitle">
-              {isEn
-                ? "Generate a redacted local ZIP bundle (logs, crash reports, connectivity) before filing an issue."
-                : "生成本地脱敏诊断 ZIP（含脱敏日志、崩溃记录与网络配置），便于定位问题与反馈。"}
-            </p>
-          </div>
-          <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} onClick={onClose}>
+          <h2 id={titleId}>{isEn ? "Share feedback" : "提交反馈"}</h2>
+          <button type="button" className="mc-icon-btn" aria-label={isEn ? "Close" : "关闭"} onClick={onClose}>
             <X size={16} aria-hidden="true" />
           </button>
         </header>
 
         <div className="mc-feedback-field">
-          <span>{isEn ? "Category" : "反馈分类"}</span>
-          <div className="mc-feedback-categories" role="radiogroup" aria-label={isEn ? "Feedback category" : "反馈分类"}>
-            {categories.map((item) => (
+          <span>{isEn ? "Feedback options" : "反馈选项"}</span>
+          <div className="mc-feedback-categories" role="radiogroup" aria-label={isEn ? "Feedback options" : "反馈选项"}>
+            {FEEDBACK_CATEGORIES.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -370,20 +241,19 @@ export function FeedbackDiagnosticsModal({
                 data-active={category === item.id ? "true" : "false"}
                 onClick={() => setCategory(item.id)}
               >
-                {item.label}
+                {isEn ? item.en : item.zh}
               </button>
             ))}
           </div>
         </div>
 
         <label className="mc-feedback-field">
-          <span>{isEn ? "What happened?" : "问题描述"}</span>
           <textarea
             className="mc-feedback-textarea"
             data-testid="feedback-summary-input"
-            placeholder={isEn
-              ? "Describe reproduction steps, expected behavior, and observed errors…"
-              : "请描述复现步骤、预期行为与实际报错信息…"}
+            aria-label={isEn ? "Details" : "详情"}
+            required
+            placeholder={isEn ? "Share details (required)" : "填写详情（必填）"}
             value={summary}
             onChange={(event) => setSummary(event.target.value)}
           />
@@ -392,75 +262,40 @@ export function FeedbackDiagnosticsModal({
         <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
           <input
             type="checkbox"
-            checked={includeContext}
-            onChange={(event) => setIncludeContext(event.target.checked)}
+            data-testid="feedback-include-logs"
+            checked={includeLogs}
+            onChange={(event) => setIncludeLogs(event.target.checked)}
           />
-          <span>
-            {isEn
-              ? "Include sanitized session metadata (session ID, mode, locale — secrets are redacted)"
-              : "附带脱敏会话元数据（会话 ID、工作模式与语言，敏感凭据将自动脱敏）"}
-          </span>
+          <span>{isEn ? "Include current session logs" : "包含当前会话日志"}</span>
         </label>
 
-        <label className="mc-feedback-field">
-          <span>{isEn ? "Local feedback ZIP path (/api/feedback/save)" : "本地脱敏诊断包保存路径 (/api/feedback/save)"}</span>
-          <input
-            type="text"
-            className="mc-feedback-textarea"
-            data-testid="feedback-save-path-input"
-            style={{ minHeight: 34, height: 34, resize: "none", fontFamily: "var(--font-mono)", fontSize: 12 }}
-            value={backendSavePath}
-            onChange={(event) => setBackendSavePath(event.target.value)}
-            placeholder="/tmp/minicode-feedback.zip"
-          />
-        </label>
-
-        {!desktopAvailable && (
-          <div className="mc-feedback-banner" data-testid="feedback-disabled-notice" role="status">
-            <strong>{isEn ? "Backend redacted ZIP export ready" : "支持通过本地后端一键生成脱敏诊断 ZIP"}</strong>
-            <span>
-              {isEn
-                ? "Click Export diagnostics below to save a bounded redacted ZIP archive via POST /api/feedback/save."
-                : "点击下方「生成本地诊断包」将通过本地后端 POST /api/feedback/save 生成脱敏有界诊断归档。"}
-            </span>
-          </div>
-        )}
-
-        {phase === "exporting" && (
+        {phase === "saving" && (
           <div className="mc-feedback-banner" data-testid="feedback-progress-panel" role="status">
-            <div className="mc-feedback-kv">
-              <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
-                <span>{progress?.message || (isEn ? "Collecting diagnostics…" : "正在收集诊断信息…")}</span>
-              </strong>
-              <span>{progressPercent}%</span>
-            </div>
-            <div className="mc-feedback-progress-track" aria-hidden="true">
-              <div className="mc-feedback-progress-fill" style={{ width: `${progressPercent}%` }} />
-            </div>
+            <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
+              <span>{isEn ? "Saving diagnostics…" : "正在保存诊断信息…"}</span>
+            </strong>
           </div>
         )}
 
-        {(phase === "desktop-error" || phase === "backend-error") && (
+        {phase === "error" && (
           <div className="mc-feedback-banner" data-tone="error" data-testid="feedback-error-panel" role="alert">
             <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
               <AlertTriangle size={14} aria-hidden="true" />
-              <span>{isEn ? "Diagnostic archive export failed" : "诊断归档生成失败"}</span>
+              <span>{isEn ? "Couldn’t save diagnostics" : "无法保存诊断信息"}</span>
             </strong>
             <span>{errorMessage}</span>
-            {desktopAvailable && !archive?.disabled && (
-              <div>
-                <button
-                  type="button"
-                  className="mc-feedback-btn"
-                  data-testid="feedback-retry-btn"
-                  onClick={() => void (phase === "backend-error" ? handleSaveBackendFeedbackZip() : handleExportDiagnostics())}
-                >
-                  <RefreshCw size={13} aria-hidden="true" />
-                  <span>{tr("重试")}</span>
-                </button>
-              </div>
-            )}
+            <div>
+              <button
+                type="button"
+                className="mc-feedback-btn"
+                data-testid="feedback-retry-btn"
+                onClick={() => void handleSaveLocally()}
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+                <span>{tr("重试")}</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -468,12 +303,12 @@ export function FeedbackDiagnosticsModal({
           <div className="mc-feedback-banner" data-tone="success" data-testid="feedback-archive-ready" role="status">
             <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
               <ShieldCheck size={14} aria-hidden="true" />
-              <span>{isEn ? "Redacted diagnostic archive ready" : "本地脱敏诊断归档已就绪"}</span>
+              <span>{isEn ? "Diagnostics saved to your computer" : "诊断信息已保存到你的电脑"}</span>
             </strong>
             {archive.reportId && (
               <div className="mc-feedback-kv">
                 <span>
-                  {isEn ? "Report ID:" : "报告 ID："} <code data-testid="feedback-report-id">{archive.reportId}</code>
+                  {isEn ? "Feedback ID:" : "反馈 ID："} <code data-testid="feedback-report-id">{archive.reportId}</code>
                 </span>
                 <button
                   type="button"
@@ -482,22 +317,14 @@ export function FeedbackDiagnosticsModal({
                   onClick={handleCopyReportId}
                 >
                   {copiedId ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-                  <span>{copiedId ? (isEn ? "Copied" : "已复制") : (isEn ? "Copy ID" : "复制报告 ID")}</span>
+                  <span>{copiedId ? (isEn ? "Copied" : "已复制") : (isEn ? "Copy feedback ID" : "复制反馈 ID")}</span>
                 </button>
               </div>
             )}
-            {resolvedArchivePath && (
+            {archive.path && (
               <div className="mc-feedback-kv">
-                <code data-testid="feedback-saved-path">{resolvedArchivePath}</code>
+                <code data-testid="feedback-saved-path">{archive.path}</code>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  {(resolvedArchiveSize || archive.entryCount) && (
-                    <span data-testid="feedback-archive-meta">
-                      {[
-                        archive.entryCount ? (isEn ? `${archive.entryCount} files` : `${archive.entryCount} 个文件`) : "",
-                        formatArchiveBytes(resolvedArchiveSize),
-                      ].filter(Boolean).join(" · ")}
-                    </span>
-                  )}
                   <button
                     type="button"
                     className="mc-feedback-btn"
@@ -510,8 +337,8 @@ export function FeedbackDiagnosticsModal({
                 </span>
               </div>
             )}
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
-              {resolvedArchivePath && (diagnosticsApi?.revealDiagnosticArchive || diagnosticsApi?.reveal || desktop()?.revealPath) && (
+            {canReveal && (
+              <div>
                 <button
                   type="button"
                   className="mc-feedback-btn"
@@ -520,20 +347,10 @@ export function FeedbackDiagnosticsModal({
                   onClick={() => void handleRevealArchive()}
                 >
                   <Folder size={13} aria-hidden="true" />
-                  <span>{isEn ? "Reveal archive" : "在访达/资源管理器中显示"}</span>
+                  <span>{isEn ? "Reveal in Finder" : "在访达中显示"}</span>
                 </button>
-              )}
-              {typeof helpApi?.toggleTrace === "function" && (
-                <button
-                  type="button"
-                  className="mc-feedback-btn"
-                  data-testid="feedback-show-trace"
-                  onClick={() => void handleShowLocalTrace()}
-                >
-                  <span>{isEn ? "Performance trace" : "录制/查看本地 Trace"}</span>
-                </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -546,7 +363,7 @@ export function FeedbackDiagnosticsModal({
               onClick={() => safeOpenExternal(buildGitHubNewIssueUrl())}
             >
               <ExternalLink size={13} aria-hidden="true" />
-              <span>{isEn ? "Open GitHub Issue" : "新建 GitHub Issue"}</span>
+              <span>{isEn ? "Report on GitHub" : "在 GitHub 上报告问题"}</span>
             </button>
             <button
               type="button"
@@ -554,37 +371,22 @@ export function FeedbackDiagnosticsModal({
               data-testid="feedback-view-existing-issues"
               onClick={() => safeOpenExternal(GITHUB_ISSUES_BASE_URL)}
             >
-              <span>{isEn ? "Existing issues" : "查看已有 Issue"}</span>
+              <span>{isEn ? "Existing issues" : "查看已有问题"}</span>
             </button>
           </div>
           <button type="button" className="mc-feedback-btn" onClick={onClose}>
-            {tr("关闭")}
+            {isEn ? "Cancel" : "取消"}
           </button>
-          {desktopAvailable && (
-            <button
-              type="button"
-              className="mc-feedback-btn"
-              data-testid="feedback-save-backend-btn"
-              disabled={phase === "exporting" || savingBackendArchive}
-              onClick={() => void handleSaveBackendFeedbackZip()}
-            >
-              <span>{isEn ? "Save redacted ZIP" : "保存后端脱敏 ZIP"}</span>
-            </button>
-          )}
           <button
             type="button"
             className="mc-feedback-btn"
             data-primary="true"
             data-testid="feedback-export-btn"
-            disabled={phase === "exporting" || savingBackendArchive}
-            onClick={() => void (desktopAvailable ? handleExportDiagnostics() : handleSaveBackendFeedbackZip())}
+            disabled={phase === "saving" || !summary.trim()}
+            onClick={() => void handleSaveLocally()}
           >
-            {phase === "exporting" ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : null}
-            <span>
-              {phase === "done"
-                ? (isEn ? "Export again" : "重新生成诊断包")
-                : (isEn ? "Export diagnostics" : "生成本地诊断包")}
-            </span>
+            {phase === "saving" ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : null}
+            <span>{isEn ? "Save locally…" : "保存到本地…"}</span>
           </button>
         </footer>
       </section>

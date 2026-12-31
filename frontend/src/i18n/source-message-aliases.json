@@ -247,7 +247,6 @@
   "输入框": "settings.general.composer.groupTitle",
   "默认文件打开位置": "settings.ide.defaultOpenTarget.label",
   "集成终端 Shell": "settings.openIn.integratedTerminalShell.label",
-  "关闭窗口前确认": "settings.general.confirmBeforeClose.label",
   "检查更新": "settings.classicWindows.checkForUpdates",
   "网页 URL 和链接打开位置": "settings.general.openLinkInTargetPreference.label",
   "本地 URL 打开位置": "settings.browserUse.localUrlOpenTarget.label",

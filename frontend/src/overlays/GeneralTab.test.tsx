@@ -176,6 +176,29 @@ it("uses live updater states on Windows including cancellation, a newer status t
   expect(useAppStore.getState().draft).toBe("Original unsent draft");
 });
 
+it("F166: exposes Install update and restart on ready and surfaces blocking preflight reasons", async () => {
+  fixture.platform = "win32";
+  const getStatus = vi.fn().mockResolvedValue({ status: "ready", version: "0.3.0", sequence: 1 });
+  const install = vi.fn()
+    .mockResolvedValueOnce({ installed: false, reason: "preflight_blocked",
+      preflight: { checks: [{ code: "editor.dirty", severity: "blocking", message: "Editor tabs contain unsaved changes." }] } })
+    .mockResolvedValueOnce({ installed: false, reason: "cancelled" });
+  fixture.updateApi = { getStatus, check: vi.fn(), download: vi.fn(), install };
+  render(<GeneralTab />);
+  const installButton = await screen.findByTestId("general-install-update-btn");
+  expect(installButton.textContent).toBe("安装更新并重启");
+  expect(screen.getByTestId("general-update-status").textContent).toContain("已下载");
+  await act(async () => { fireEvent.click(installButton); });
+  expect(install).toHaveBeenCalledTimes(1);
+  expect(install).toHaveBeenCalledWith();
+  expect(screen.getByTestId("general-install-blocked").textContent).toContain("Editor tabs contain unsaved changes.");
+  // Cancelling the native "Update now?" confirmation leaves the ready row unchanged.
+  await act(async () => { fireEvent.click(screen.getByTestId("general-install-update-btn")); });
+  expect(install).toHaveBeenCalledTimes(2);
+  expect(screen.queryByTestId("general-install-blocked")).toBeNull();
+  expect(screen.getByTestId("general-update-status").textContent).toContain("已下载");
+});
+
 it("persists native idle updates without changing the unsent draft", () => {
   render(<GeneralTab />);
   const licensesRow = screen.getByText("打开源许可证").closest(".settings-row")!;

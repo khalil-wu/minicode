@@ -1,4 +1,4 @@
-import { useI18n, type TranslationKey } from "../i18n";
+import { useI18n } from "../i18n";
 import { getLanguageChoices, isEnglishLocale, languageMatches, localesEqual } from "../i18n/locale";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -85,38 +85,7 @@ const FollowUpButtons = ({ value, onSelect, disabled }: {
   </div>;
 };
 
-const TERMINAL_LOCATION_CHOICES = [
-  { id: "bottom", label: "底部" },
-  { id: "right", label: "右侧" },
-] as const;
-
 type AgentEnvChoice = "windows-native" | "wsl";
-
-const SegmentedPreference = <T extends string,>({ label, value, choices, onSelect, disabled = false }: {
-  label: string;
-  value: T;
-  choices: readonly { id: T; label: TranslationKey; title?: TranslationKey }[];
-  onSelect: (value: T) => void;
-  disabled?: boolean;
-}) => {
-  const { t } = useI18n();
-  return <div className="settings-segmented settings-general-segmented" role="radiogroup" aria-label={label}
-    onKeyDown={event => {
-      if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
-      event.preventDefault();
-      const current = choices.findIndex(choice => choice.id === value);
-      const index = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1
-        : (current + (["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1) + choices.length) % choices.length;
-      const next = choices[index].id;
-      onSelect(next);
-      event.currentTarget.querySelector<HTMLButtonElement>(`[data-value="${next}"]`)!.focus();
-    }}>
-    {choices.map(choice => <button key={choice.id} type="button" role="radio" className="settings-segment"
-      title={choice.title && t(choice.title)} data-value={choice.id} data-active={value === choice.id} disabled={disabled}
-      aria-checked={value === choice.id} tabIndex={value === choice.id ? 0 : -1}
-      onClick={() => onSelect(choice.id)}>{t(choice.label)}</button>)}
-  </div>;
-};
 
 export const GeneralTab = ({
   active = true,
@@ -361,8 +330,6 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
   const { preferences, error, loading, update, pendingKeys, retry } = useDesktopPreferences();
   const compressionTitle = translateSettingsOptionTitle(ROLLOUT_COMPRESSION_SETTING, language);
   const [compressionFailed, setCompressionFailed] = useState(false);
-  const confirmClosePending = Boolean(pendingKeys?.has("confirmBeforeClose"));
-  const [confirmCloseFailed, setConfirmCloseFailed] = useState(false);
   const languagePicker = useMemo(() => {
     const choices = getLanguageChoices(locale).map(choice => ({ ...choice, id: choice.locale }));
     return { choices, search: {
@@ -460,24 +427,6 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
             if (saved === false) pushToast(formatMessage({ id: "settings.general.macMenuBar.saveError" }), "error");
           })}><span /></button>
       </SettingsRow>}
-      <SettingsRow title={formatMessage({ id: "settings.general.confirmBeforeClose.label" })} description={confirmCloseFailed
-        ? <span className="settings-inline-error" role="alert">{formatMessage({ id: "settings.general.confirmBeforeClose.error" })}</span>
-        : formatMessage({
-            id: preferences.confirmBeforeClose === "keyboardOnly"
-              ? "settings.general.confirmBeforeClose.shortcutDescription"
-              : desktop()!.platformInfo.platform === "win32"
-                ? "settings.general.confirmBeforeClose.description"
-                : "settings.general.confirmBeforeClose.nonWindowsDescription",
-          })}>
-        <SelectMenu ariaLabel={formatMessage({ id: "settings.general.confirmBeforeClose.label" })} className="settings-select settings-select-regular" align="end" disabled={!active || confirmClosePending} value={preferences.confirmBeforeClose} onValueChange={async (value) => {
-          if (confirmClosePending) return;
-          setConfirmCloseFailed(false);
-          const saved = await update({ confirmBeforeClose: value as typeof preferences.confirmBeforeClose }, { silent: true });
-          if (saved === false) setConfirmCloseFailed(true);
-        }}>
-          <option value="never">{formatMessage({ id: "settings.general.confirmBeforeClose.never" })}</option><option value="keyboardOnly">{formatMessage({ id: "settings.general.confirmBeforeClose.keyboardOnly" })}</option><option value="always">{formatMessage({ id: "settings.general.confirmBeforeClose.always" })}</option>
-        </SelectMenu>
-      </SettingsRow>
       <SettingsRow title={formatMessage({ id: "settings.general.defaultWorkspaceFullView.label" })} description={formatMessage({ id: "settings.general.defaultWorkspaceFullView.description" })}>
         <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.defaultWorkspaceFullView.label" })}
           aria-checked={preferences.defaultWorkspaceFullView} data-active={preferences.defaultWorkspaceFullView}
@@ -485,24 +434,6 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
       </SettingsRow>
       {desktop()!.platformInfo.platform === "win32" && <ManualUpdateCheckRow active={active} />}
       {desktop()!.platformInfo.platform === "win32" && <StartupAppsPreference active={active} />}
-      <SettingsRow title={t("底部面板")} description={t("在应用顶部显示底部面板入口。") }>
-        <button type="button" className="settings-toggle" role="switch" aria-label={t("底部面板")}
-          aria-checked={preferences.showBottomPanel} data-active={preferences.showBottomPanel}
-          onClick={() => void update({ showBottomPanel: !preferences.showBottomPanel })}><span /></button>
-      </SettingsRow>
-      <SettingsRow
-        title={t("默认终端位置")}
-        description={
-          preferences.showBottomPanel === false
-            ? (locale === "en-US"
-              ? "Choose where terminal shortcuts and actions open tabs. While the bottom panel is hidden, terminals automatically open in the right sidebar."
-              : "选择终端快捷键和环境动作打开终端标签页的位置。底部面板关闭时，终端将自动在右侧栏打开。")
-            : t("选择终端快捷键和环境动作打开终端标签页的位置。")
-        }
-      >
-        <SegmentedPreference label={t("默认终端位置")} value={preferences.defaultTerminalLocation} choices={TERMINAL_LOCATION_CHOICES}
-          onSelect={location => void update({ defaultTerminalLocation: location })} disabled={!active} />
-      </SettingsRow>
       {desktop()!.platformInfo.platform !== "win32" && <SettingsRow title={formatMessage({ id: "settings.general.power.preventSleepWhileRunning.label" })} description={formatMessage({ id: "settings.general.power.preventSleepWhileRunning.description" }, { appName: "MiniCode" })}>
         <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.power.preventSleepWhileRunning.label" })}
           aria-checked={preferences.preventSleepWhileRunning} data-active={preferences.preventSleepWhileRunning}
@@ -575,8 +506,9 @@ const ManualUpdateCheckRow = ({ active }: { active: boolean }) => {
   const isEn = locale === "en-US";
   const updatesApi = desktop()?.updates;
   const [status, setStatus] = useState<UpdateStatus | null>(null);
-  const [pending, setPending] = useState<"check" | "download" | null>(null);
+  const [pending, setPending] = useState<"check" | "download" | "install" | null>(null);
   const [failed, setFailed] = useState(false);
+  const [blocked, setBlocked] = useState<string[]>([]);
 
   useEffect(() => {
     if (!active || !updatesApi?.check) return;
@@ -587,6 +519,7 @@ const ManualUpdateCheckRow = ({ active }: { active: boolean }) => {
       received = true;
       setStatus(next);
       setFailed(false);
+      setBlocked([]);
     });
     // IPC can deliver a progress event before the initial status read returns.
     void updatesApi.getStatus().then(next => {
@@ -597,12 +530,25 @@ const ManualUpdateCheckRow = ({ active }: { active: boolean }) => {
 
   if (!updatesApi?.check) return null;
 
-  const perform = async (action: "check" | "download") => {
+  const perform = async (action: "check" | "download" | "install") => {
     if (pending || !active) return;
     setPending(action);
     setFailed(false);
+    setBlocked([]);
     try {
-      await updatesApi[action]();
+      if (action === "install") {
+        const result = await updatesApi.install?.();
+        const reasons = result?.preflight?.checks?.filter(check => check.severity === "blocking").map(check => check.message) ?? [];
+        if (result && !result.installed) {
+          if (result.reason === "cancelled") return;
+          if (reasons.length > 0) { setBlocked(reasons); return; }
+          if (result.message) { setBlocked([result.message]); return; }
+          setFailed(true);
+          return;
+        }
+      } else {
+        await updatesApi[action]();
+      }
       const next = await updatesApi.getStatus();
       setStatus(current => (current?.sequence ?? 0) > (next.sequence ?? 0) ? current : next);
     } catch {
@@ -635,13 +581,22 @@ const ManualUpdateCheckRow = ({ active }: { active: boolean }) => {
     <SettingsRow
       searchAnchor="classic-windows-updates"
       title={isEn ? "Updates" : "更新"}
-      description={<span role="status" data-testid="general-update-status">{statusText()}</span>}
+      description={<>
+        <span role="status" data-testid="general-update-status">{statusText()}</span>
+        {blocked.length > 0 && <span className="settings-inline-error" role="alert" data-testid="general-install-blocked">{blocked.join("\n")}</span>}
+      </>}
     >
       <div style={{ display: "inline-flex", gap: 6 }}>
         {(state === "available" || state === "cancelled") && (
           <button type="button" className="settings-action-button" data-primary="true" disabled={busy}
             onClick={() => void perform("download")}>
             {isEn ? "Download update" : "下载更新"}
+          </button>
+        )}
+        {state === "ready" && (
+          <button type="button" className="settings-action-button" data-primary="true" data-testid="general-install-update-btn" disabled={busy}
+            onClick={() => void perform("install")}>
+            {pending === "install" ? (isEn ? "Installing update…" : "正在安装更新…") : (isEn ? "Install update and restart" : "安装更新并重启")}
           </button>
         )}
         <button

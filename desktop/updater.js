@@ -203,10 +203,15 @@ function buildUpdatePreflight({
         ["backgroundTasks", "task.running", "Background tasks are still running."],
         ["pendingDrafts", "draft.pending", "Draft changes are still being saved or recovered."],
       ];
+      // Codex getLocalUpdatePlan().warn: active-turn / active-runtime /
+      // pending-request only warn for explicit user installs, which then ask
+      // for confirmation; idle installs keep treating them as blocking.
+      const userWarnings = new Set(["activeTurns", "sideChatStreams", "pendingPrompts"]);
       for (const [field, code, message] of activityChecks) {
         const items = normalizedActivity[field];
+        const severity = installReason === "user" && userWarnings.has(field) ? "warning" : "blocking";
         checks.push(items.length > 0
-          ? updateCheck(code, "blocking", message, { count: items.length, ids: items })
+          ? updateCheck(code, severity, message, { count: items.length, ids: items })
           : updateCheck(`${code}.clear`, "pass", `${message.slice(0, -1)} check passed.`));
       }
     } catch (error) {

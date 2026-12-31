@@ -1404,6 +1404,53 @@ function updateMenuItems(label) {
   return items;
 }
 
+// Codex early-bootstrap-601 Aa.installUpdate: when the user install plan has
+// warnings (active turns, side-chat streams, pending requests), confirm with
+// the same "Update now?" dialog before quitting to install.
+function updateConfirmationLocale() {
+  const locale = desktopPreferences.getPreferences().localeOverride ?? app.getLocale();
+  return /^zh(?:[-_](?:cn|sg|hans.*))?$/i.test(locale);
+}
+
+async function confirmInstallUpdate(owner, preflight) {
+  const warnings = preflight?.checks?.filter(check => check.severity === "warning"
+    && ["turn.running", "side_chat.running", "prompt.pending"].includes(check.code)) ?? [];
+  if (process.platform === "linux" || warnings.length === 0) return true;
+  const chinese = updateConfirmationLocale();
+  const name = app.getName();
+  const title = chinese ? `现在更新 ${name}？` : `Update ${name} now?`;
+  const detail = chinese
+    ? `${name} 将退出并安装更新，这会中断此电脑上正在进行的本地会话`
+    : `${name} will quit to install the update, which will interrupt active local sessions on this machine`;
+  const options = {
+    type: "warning",
+    buttons: [chinese ? "更新" : "Update", chinese ? "取消" : "Cancel"],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+    title,
+    message: title,
+    detail,
+  };
+  const target = owner && !owner.isDestroyed?.()
+    ? owner
+    : (typeof BrowserWindow !== "undefined" ? BrowserWindow.getFocusedWindow() : null);
+  const result = target ? await dialog.showMessageBox(target, options) : await dialog.showMessageBox(options);
+  return result.response === 0;
+}
+
+async function installUpdateWithConfirmation(owner, payload = {}) {
+  const reason = payload?.reason === "idle" ? "idle" : "user";
+  const preflight = await updater.preflight({ reason });
+  if (!preflight.allowed) return { installed: false, reason: "preflight_blocked", preflight };
+  if (reason === "user" && !(await confirmInstallUpdate(owner, preflight))) {
+    return { installed: false, reason: "cancelled", preflight };
+  }
+  const result = await updater.install({ fingerprint: preflight.fingerprint, reason });
+  if (result.installed) return result;
+  return { ...result, preflight: result.preflight ?? preflight };
+}
+
 // Mirror early-bootstrap-53 W/K for user-initiated requests only. Updater
 // transport errors can contain private URLs, so use the localized messages.
 async function requestUpdateFromMenu(label, action) {
@@ -1411,12 +1458,9 @@ async function requestUpdateFromMenu(label, action) {
   let preflight;
   try {
     if (action === "install") {
-      preflight = await updater.preflight({ reason: "user" });
-      if (preflight.allowed) {
-        const result = await updater.install({ fingerprint: preflight.fingerprint, reason: "user" });
-        if (result.installed) return;
-        preflight = result.preflight;
-      }
+      const result = await installUpdateWithConfirmation(windowManager.getFocusedMainWindow(), { reason: "user" });
+      if (result.installed || result.reason === "cancelled") return;
+      preflight = result.preflight;
       status = "error";
     } else {
       const accepted = await updater[action]();
@@ -2726,6 +2770,7 @@ ipcHandlers.init({
   chromiumBrowserService,
   ptyManager,
   updater,
+  installUpdateWithConfirmation,
   getRuntimeConfig: getWindowRuntimeConfig,
   getLastPickedWorkspaceRoot: () => lastPickedWorkspaceRoot,
   setLastPickedWorkspaceRoot: (v) => { lastPickedWorkspaceRoot = v; },

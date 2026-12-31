@@ -120,15 +120,13 @@ it("writes null from unmatched Auto detect and follows real automatic locale upd
   expect(useAppStore.getState()).toMatchObject({ draft: "原始未发送草稿 $skill @文件", sendShortcut: "enter", followUpBehavior: "queue" });
 });
 
-it("disables confetti and confirm-before-close controls while their preference patches are in flight and recovers after resolve or reject", async () => {
+it("disables confetti while its preference patch is in flight and recovers after resolve or reject", async () => {
   const native = bindDesktopLanguage();
   const { pushToast } = await import("./ToastContainer");
   render(<DesktopLanguageProvider><GeneralTab /></DesktopLanguageProvider>);
 
   const confettiSwitch = (await screen.findByRole("switch", { name: "彩纸礼炮" })) as HTMLButtonElement;
-  const confirmTrigger = screen.getByRole("button", { name: /^关闭窗口前确认，当前：/ }) as HTMLButtonElement;
   expect(confettiSwitch.disabled).toBe(false);
-  expect(confirmTrigger.disabled).toBe(false);
 
   let resolveConfetti!: (value: DesktopPreferences) => void;
   native.set.mockImplementationOnce(
@@ -136,7 +134,6 @@ it("disables confetti and confirm-before-close controls while their preference p
   );
   fireEvent.click(confettiSwitch);
   expect(confettiSwitch.disabled).toBe(true);
-  expect(confirmTrigger.disabled).toBe(false);
   expect(native.set).toHaveBeenCalledTimes(1);
   expect(native.set).toHaveBeenLastCalledWith({ confettiEnabled: true });
 
@@ -168,76 +165,6 @@ it("disables confetti and confirm-before-close controls while their preference p
   expect(confettiSwitch.getAttribute("aria-checked")).toBe("true");
   expect(pushToast).toHaveBeenCalledWith("Confetti save failed", "error");
 
-  // Confirm-before-close dropdown also locks while its save is pending and re-enables on settlement.
-  let resolveConfirm!: (value: DesktopPreferences) => void;
-  native.set.mockImplementationOnce(
-    () => new Promise<DesktopPreferences>((resolve) => { resolveConfirm = resolve; }),
-  );
-  fireEvent.click(confirmTrigger);
-  fireEvent.click(screen.getByRole("option", { name: "始终" }));
-  expect(confirmTrigger.disabled).toBe(true);
-  expect(native.set).toHaveBeenCalledTimes(3);
-  expect(native.set).toHaveBeenLastCalledWith({ confirmBeforeClose: "always" });
-  fireEvent.click(confirmTrigger);
-  expect(screen.queryByRole("listbox", { name: "关闭窗口前确认" })).toBeNull();
-
-  await act(async () => {
-    resolveConfirm({ ...native.initial, confettiEnabled: true, confirmBeforeClose: "always" });
-  });
-  expect(confirmTrigger.disabled).toBe(false);
-  expect(screen.getByRole("button", { name: "关闭窗口前确认，当前：始终" })).toBe(confirmTrigger);
-});
-
-it.each(["linux", "darwin"])("uses native close descriptions, inline failure and retry for %s without changing the draft", async platform => {
-  const native = bindDesktopLanguage("en-US", platform);
-  const { pushToast } = await import("./ToastContainer");
-  vi.mocked(pushToast).mockClear();
-  const view = render(<DesktopLanguageProvider><GeneralTab /></DesktopLanguageProvider>);
-  const trigger = await screen.findByRole("button", { name: /^关闭窗口前确认，当前：/ }) as HTMLButtonElement;
-  const row = trigger.closest(".settings-row")! as HTMLElement;
-  const group = view.container.querySelector(".settings-general-groups");
-  expect(within(row).getByText("当按下关闭标签页快捷键会关闭窗口时显示警告")).toBeTruthy();
-
-  let reject!: (reason: Error) => void;
-  native.set.mockImplementationOnce(() => new Promise<DesktopPreferences>((_resolve, fail) => { reject = fail; }));
-  fireEvent.click(trigger);
-  expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["从不", "仅在使用“关闭”快捷键时", "始终"]);
-  fireEvent.click(screen.getByRole("option", { name: "始终" }));
-  expect(trigger.disabled).toBe(true);
-  expect(native.set).toHaveBeenCalledExactlyOnceWith({ confirmBeforeClose: "always" });
-  fireEvent.click(trigger);
-  expect(screen.queryByRole("listbox")).toBeNull();
-  await act(async () => reject(new Error("Host save failure")));
-  expect(trigger.disabled).toBe(false);
-  expect(within(row).getByRole("alert").textContent).toBe("无法保存窗口关闭偏好设置");
-  expect(trigger.textContent).toBe("仅在使用“关闭”快捷键时");
-  expect(pushToast).not.toHaveBeenCalled();
-  expect(screen.queryByText("Host save failure")).toBeNull();
-
-  let resolve!: (value: DesktopPreferences) => void;
-  native.set.mockImplementationOnce(() => new Promise<DesktopPreferences>(done => { resolve = done; }));
-  fireEvent.click(trigger);
-  fireEvent.click(screen.getByRole("option", { name: "始终" }));
-  expect(within(row).queryByRole("alert")).toBeNull();
-  expect(trigger.disabled).toBe(true);
-  await act(async () => resolve({ ...native.initial, confirmBeforeClose: "always" }));
-  expect(trigger.disabled).toBe(false);
-  expect(within(row).getByText("选择何时在关闭窗口前显示警告。只有设置为“始终”时，点击关闭按钮才会显示警告。")).toBeTruthy();
-  expect(within(row).queryByText(/Alt\+F4/)).toBeNull();
-  expect(trigger.textContent).toBe("始终");
-  expect(view.container.querySelector(".settings-general-groups")).toBe(group);
-  expect(useAppStore.getState()).toMatchObject({ draft: "原始未发送草稿 $skill @文件", sendShortcut: "enter", followUpBehavior: "queue" });
-});
-
-it("keeps Windows Alt+F4 wording in confirm-before-close description on win32", async () => {
-  const native = bindDesktopLanguage("en-US", "win32");
-  native.set.mockResolvedValueOnce({ ...native.initial, confirmBeforeClose: "always" });
-  render(<DesktopLanguageProvider><GeneralTab /></DesktopLanguageProvider>);
-  const trigger = await screen.findByRole("button", { name: /^关闭窗口前确认，当前：/ }) as HTMLButtonElement;
-  const row = trigger.closest(".settings-row")! as HTMLElement;
-  fireEvent.click(trigger);
-  fireEvent.click(screen.getByRole("option", { name: "始终" }));
-  expect(await within(row).findByText("选择何时在关闭窗口前显示警告。只有设置为“始终”时，按 Alt+F4 或点击关闭按钮才会显示警告。")).toBeTruthy();
 });
 
 it("shows pending compression inline, rolls back without leaking a service error and honors locked values", async () => {

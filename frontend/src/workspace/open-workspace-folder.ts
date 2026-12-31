@@ -66,7 +66,7 @@ export const activateWorkspaceFolder = async (
           if (!current()) return null;
           if (decision === "trust") {
             if (!current()) return null;
-            let trusted = await api.trustWorkspace(workspacePath);
+            let trusted = await api.trustWorkspace(workspacePath, { consent: true });
             if (!current()) return null;
             // A path from the original Code dialog can be outside every
             // desktop grant. Ask for that folder only after explicit trust.
