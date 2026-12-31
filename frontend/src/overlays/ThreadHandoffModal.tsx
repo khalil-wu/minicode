@@ -84,6 +84,13 @@ export interface ThreadHandoffModalController {
     branchName?: string;
     existingWorktreePath?: string;
   }): Promise<{ ok: boolean; message: string; recoveryRequired?: boolean }>;
+  /**
+   * Interrupts a running turn when the user confirms handing off a running
+   * chat (Codex threadHandoff.runningWarning). Resolves with the command
+   * outcome; the modal re-runs preflight afterwards so the backend sees a
+   * fresh fingerprint without the turn.running blocker.
+   */
+  onInterruptRunningTurn?(): Promise<{ ok: boolean; message?: string }>;
   onClose(outcome: HandoffModalExecutionOutcome): void;
 }
 
@@ -102,10 +109,10 @@ function ThreadHandoffModalView({
   initialPreflightMessage,
   onPreflight,
   onExecute,
+  onInterruptRunningTurn,
   onClose,
 }: ThreadHandoffModalController) {
-  const { t: tr, locale } = useI18n();
-  const isEn = locale === "en-US";
+  const { t: tr, formatMessage } = useI18n();
   const titleId = useId();
   const subtitleId = useId();
   const dialogRef = useFocusTrap(true);
@@ -157,11 +164,17 @@ function ThreadHandoffModalView({
 
   const checks = Array.isArray(preflight.checks) ? preflight.checks : [];
   const blockingChecks = checks.filter((check) => check.severity === "blocking");
-  const hasDirtyBlock = !preflight.allowed
-    && blockingChecks.length > 0
-    && blockingChecks.every((check) => check.code === "source.dirty");
+  const hardBlockingChecks = blockingChecks.filter(
+    (check) => check.code !== "source.dirty" && check.code !== "turn.running",
+  );
+  const dirtyBlockingChecks = blockingChecks.filter((check) => check.code === "source.dirty");
+  const hasDirtyBlock = !preflight.allowed && dirtyBlockingChecks.length > 0 && hardBlockingChecks.length === 0;
+  const serverRunningTurn = blockingChecks.some((check) => check.code === "turn.running");
+  const runningWarning = clientGuards.some((guard) => guard.code === "client.streaming") || serverRunningTurn;
   const warningChecks = checks.filter((check) => check.severity === "warning");
   const blockingClientGuards = clientGuards.filter((g) => g.severity === "blocking");
+  const visibleClientGuards = clientGuards.filter((g) => g.code !== "client.streaming");
+  const onlyRunningBlock = !preflight.allowed && hardBlockingChecks.length === 0 && !hasDirtyBlock && runningWarning;
 
   const defaultDestinationBranch = preflight.destination?.branch ?? "";
   const supportsCustomBranch = Boolean(preflight.supports_custom_branch || initialPreflight.supports_custom_branch);
@@ -179,11 +192,60 @@ function ThreadHandoffModalView({
     });
   }, [supportsCustomBranch, targetMode, preflight.reuse_branch, preflight.local_branches, customBranch, defaultDestinationBranch, managedWorktrees]);
 
-  const dialogTitle = hasDirtyBlock
-    ? tr("检测到未提交改动")
-    : target === "local"
-      ? tr("将“{name}”移到本地检出？", { name: taskName })
-      : tr("将“{name}”移到隔离工作区？", { name: taskName });
+  const progressTitle = target === "local"
+    ? formatMessage({ id: "localConversation.threadHandoff.progress.local.title", defaultMessage: "Handing off to local" })
+    : formatMessage({ id: "localConversation.threadHandoff.progress.worktree.title", defaultMessage: "Handing off to worktree" });
+  const successTitle = target === "local"
+    ? formatMessage({ id: "localConversation.threadHandoff.success.local.title", defaultMessage: "Handed-off to local" })
+    : formatMessage({ id: "localConversation.threadHandoff.success.worktree.title", defaultMessage: "Handed-off to worktree" });
+  const errorTitle = target === "local"
+    ? formatMessage({ id: "localConversation.threadHandoff.error.local.title", defaultMessage: "Hand-off to local failed" })
+    : formatMessage({ id: "localConversation.threadHandoff.error.worktree.title", defaultMessage: "Hand-off to worktree failed" });
+  const warningTitle = target === "local"
+    ? formatMessage({ id: "localConversation.threadHandoff.warning.local.title", defaultMessage: "Hand-off to local needs attention" })
+    : formatMessage({ id: "localConversation.threadHandoff.warning.worktree.title", defaultMessage: "Hand-off to worktree needs attention" });
+  const dialogTitle = phase === "executing"
+    ? progressTitle
+    : phase === "failed"
+      ? (recoveryRequired ? warningTitle : errorTitle)
+      : phase === "done"
+        ? successTitle
+        : hasDirtyBlock
+          ? tr("检测到未提交改动")
+          : target === "local"
+            ? tr("将“{name}”移到本地检出？", { name: taskName })
+            : tr("将“{name}”移到隔离工作区？", { name: taskName });
+
+  const sourceBranchLabel = preflight.source?.branch
+    ? tr("当前分支：{branch}", {
+      branch: `${preflight.source.branch}${preflight.destination?.branch ? ` → ${preflight.destination.branch}` : ""}`,
+    })
+    : tr("核对前置检查与目标工作区选项。");
+  const successBranch = target === "local"
+    ? (preflight.source?.branch || preflight.destination?.branch || "")
+    : (preflight.destination?.branch || preflight.source?.branch || preflight.local_checkout_branch || "");
+  const successSubtitle = target === "local"
+    ? formatMessage(
+      { id: "localConversation.threadHandoff.success.local.subtitle", defaultMessage: "You are now working on {branch} locally." },
+      { branch: successBranch },
+    )
+    : (targetMode === "reuse-worktree" && supportsReuseWorktree
+      ? formatMessage(
+        { id: "localConversation.threadHandoff.success.existingWorktree.subtitle", defaultMessage: "You are now working on {worktreeBranch} in a worktree." },
+        { worktreeBranch: successBranch },
+      )
+      : formatMessage(
+        { id: "localConversation.threadHandoff.success.newWorktree.subtitle", defaultMessage: "You are now working on {worktreeBranch} in a new worktree." },
+        { worktreeBranch: successBranch },
+      ));
+  const dialogSubtitle = phase === "executing"
+    ? formatMessage({
+      id: "localConversation.threadHandoff.progress.subtitle",
+      defaultMessage: "Hang tight, this may take a few moments. You can close this modal, we’ll let you know when the hand-off is finished.",
+    })
+    : phase === "done"
+      ? successSubtitle
+      : sourceBranchLabel;
 
   const confirmationSummary = useMemo(() => {
     if (hasDirtyBlock) {
@@ -192,14 +254,12 @@ function ThreadHandoffModalView({
     const base = target === "local"
       ? tr("移除干净的隔离工作区，并把本地检出切换到此任务分支。")
       : targetMode === "reuse-worktree" && supportsReuseWorktree && selectedWorktreePath
-        ? (isEn
-            ? `Attach this task to the selected managed worktree (${selectedWorktreePath}).`
-            : `将此任务移交至所选托管 Worktree（${selectedWorktreePath}）。`)
+        ? tr("将此任务移交至所选托管 Worktree（{path}）。", { path: selectedWorktreePath })
         : preflight.reuse_branch
           ? tr("在 Worktree 中继续分支 {branch}。", { branch: preflight.destination?.branch ?? "" })
           : tr("为此任务创建干净、隔离的 Worktree。");
     return [base, ...warningChecks.map((check) => check.message)].join("\n\n");
-  }, [hasDirtyBlock, target, targetMode, supportsReuseWorktree, selectedWorktreePath, isEn, preflight.reuse_branch, preflight.destination?.branch, warningChecks, tr]);
+  }, [hasDirtyBlock, target, targetMode, supportsReuseWorktree, selectedWorktreePath, preflight.reuse_branch, preflight.destination?.branch, warningChecks, tr]);
 
   const runPreflightAgain = async (options: {
     nextTarget?: "local" | "worktree";
@@ -246,12 +306,14 @@ function ThreadHandoffModalView({
         : {}),
     });
     if (updated && !updated.data.allowed) {
-      const blockingMessage = (updated.data.checks ?? [])
-        .filter((check) => check.severity === "blocking")
-        .map((check) => check.message)
-        .join("\n") || updated.message;
-      pushToast(blockingMessage, "warning", 6000);
-      onClose({ ok: false, error: blockingMessage });
+      const blockingChecksAfterStash = (updated.data.checks ?? []).filter(
+        (check) => check.severity === "blocking" && check.code !== "turn.running",
+      );
+      if (blockingChecksAfterStash.length > 0) {
+        const blockingMessage = blockingChecksAfterStash.map((check) => check.message).join("\n") || updated.message;
+        pushToast(blockingMessage, "warning", 6000);
+        onClose({ ok: false, error: blockingMessage });
+      }
     }
   };
 
@@ -259,24 +321,16 @@ function ThreadHandoffModalView({
     if (phase === "executing" || preflightBusy) return;
     if (targetMode === "reuse-worktree") {
       if (managedWorktrees.length === 0 || !selectedWorktreePath) {
-        setExecutionError(
-          isEn
-            ? "No reusable managed worktrees are available. Switch to 'New worktree' to create an isolated checkout."
-            : "暂无可复用的托管 Worktree，请切回“新建 Worktree”以创建隔离工作树。",
-        );
+        setExecutionError(tr("暂无可复用的托管 Worktree，请切回“新建 Worktree”以创建隔离工作树。"));
         return;
       }
       if (!supportsReuseWorktree) {
-        setExecutionError(
-          isEn
-            ? "Reusing an arbitrary existing worktree path requires backend handoff protocol support for `existing_worktree_path`. Switch to 'New worktree' to execute with the active backend."
-            : "复用指定已有 Worktree 目录需要后端移交命令扩展 `existing_worktree_path` 参数；请切回“新建 Worktree”以执行当前后端支持的隔离移交。",
-        );
+        setExecutionError(tr("复用指定已有 Worktree 目录需要后端移交命令扩展 `existing_worktree_path` 参数；请切回“新建 Worktree”以执行当前后端支持的隔离移交。"));
         return;
       }
     }
     if (!branchValidation.valid) {
-      setExecutionError(branchValidation.message || (isEn ? "Invalid branch name." : "分支名不合法。"));
+      setExecutionError(branchValidation.message || tr("分支名不合法。"));
       return;
     }
     if (blockingClientGuards.length > 0) {
@@ -286,6 +340,39 @@ function ThreadHandoffModalView({
 
     let activePreflight = preflight;
     const isReusingExistingWorktree = targetMode === "reuse-worktree" && supportsReuseWorktree && Boolean(selectedWorktreePath);
+    const runningTurnBlocking = (activePreflight.checks ?? []).some(
+      (check) => check.code === "turn.running" && check.severity === "blocking",
+    );
+    if (runningTurnBlocking || clientGuards.some((guard) => guard.code === "client.streaming")) {
+      // Codex interrupts the active response when the user confirms a handoff
+      // for a running chat; the backend requires the run to settle before it
+      // admits the workspace mutation, so stop it and refresh the fingerprint.
+      const stopped = await onInterruptRunningTurn?.() ?? { ok: false };
+      const refreshed = await runPreflightAgain({
+        nextTarget: target,
+        dirtyAction: activePreflight.dirty_action === "stash" ? "stash" : "block",
+        ...(activePreflight.reuse_branch && localBranch && localBranch !== activePreflight.local_checkout_branch
+          ? { nextLocalBranch: localBranch }
+          : {}),
+        ...(isReusingExistingWorktree ? { existingWorktreePath: selectedWorktreePath } : {}),
+      });
+      if (!refreshed) return;
+      if (!refreshed.data.allowed) {
+        const refreshedChecks = refreshed.data.checks ?? [];
+        const refreshedBlocking = refreshedChecks.filter((check) => check.severity === "blocking");
+        const stillDirtyOnly = refreshedBlocking.length > 0
+          && refreshedBlocking.every((check) => check.code === "source.dirty");
+        if (!stillDirtyOnly) {
+          const blockingMessage = refreshedBlocking
+            .map((check) => check.message)
+            .join("\n") || (stopped.message || refreshed.message);
+          setExecutionError(blockingMessage);
+          pushToast(blockingMessage, "warning", 6000);
+        }
+        return;
+      }
+      activePreflight = refreshed.data;
+    }
     if (isReusingExistingWorktree) {
       const needsRefresh =
         !activePreflight.reuse_existing_worktree
@@ -356,7 +443,12 @@ function ThreadHandoffModalView({
     }
 
     const includeStash = activePreflight.dirty_action === "stash";
-    const initialSteps = createInitialHandoffSteps(includeStash, target);
+    const initialSteps = createInitialHandoffSteps(includeStash, target, {
+      reuseExistingWorktree: isReusingExistingWorktree && targetMode === "reuse-worktree",
+      branch: target === "local"
+        ? (activePreflight.local_checkout_branch || activePreflight.source?.branch || "")
+        : (customBranch.trim() || activePreflight.destination?.branch || ""),
+    });
     const executingSteps: HandoffStepState[] = initialSteps.map((step) =>
       step.id === (includeStash ? "stash" : "prepare")
         ? { ...step, status: "active" }
@@ -414,7 +506,10 @@ function ThreadHandoffModalView({
           }
           return step;
         });
-        const failureMsg = result.message || (isEn ? "Worktree handoff did not complete." : "工作树移交未完成");
+        const failureMsg = result.message || formatMessage({
+          id: "localConversation.threadHandoff.toast.error",
+          defaultMessage: "Chat handoff failed",
+        });
         lastFailureOutcomeRef.current = {
           ok: false,
           error: failureMsg,
@@ -434,6 +529,7 @@ function ThreadHandoffModalView({
           message: failureMsg,
           updatedAt: Date.now(),
         });
+        window.setTimeout(() => clearBackgroundHandoffTask(conversationId), 8000);
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -457,14 +553,16 @@ function ThreadHandoffModalView({
         message: msg,
         updatedAt: Date.now(),
       });
+      window.setTimeout(() => clearBackgroundHandoffTask(conversationId), 8000);
     }
   };
 
   const handleContinueInBackground = () => {
     pushToast(
-      isEn
-        ? "Continuing workspace handoff in the background. We'll notify you once it completes."
-        : "移交正在后台继续，完成后将通知你。",
+      formatMessage({
+        id: "localConversation.threadHandoff.progress.subtitle",
+        defaultMessage: "Hang tight, this may take a few moments. You can close this modal, we’ll let you know when the hand-off is finished.",
+      }),
       "info",
       4000,
     );
@@ -499,7 +597,7 @@ function ThreadHandoffModalView({
       && (!preflight.reuse_existing_worktree || preflight.destination?.path !== selectedWorktreePath))
     || (targetMode === "new-worktree" && Boolean(preflight.reuse_existing_worktree));
   const canMove = Boolean(
-    (preflight.allowed || needsReusePreflightRefresh)
+    (preflight.allowed || needsReusePreflightRefresh || onlyRunningBlock)
     && !preflightBusy
     && phase !== "executing"
     && !isUnsupportedTargetMode
@@ -541,11 +639,7 @@ function ThreadHandoffModalView({
               <span>{dialogTitle}</span>
             </h2>
             <p id={subtitleId} className="mc-handoff-subtitle">
-              {preflight.source?.branch
-                ? (isEn
-                    ? `Source branch: ${preflight.source.branch}${preflight.destination?.branch ? ` → ${preflight.destination.branch}` : ""}`
-                    : `当前分支：${preflight.source.branch}${preflight.destination?.branch ? ` → ${preflight.destination.branch}` : ""}`)
-                : (isEn ? "Review preflight checks and target workspace options." : "核对前置检查与目标工作区选项。")}
+              {dialogSubtitle}
             </p>
           </div>
           <button
@@ -561,7 +655,7 @@ function ThreadHandoffModalView({
         {phase === "configure" && !hasDirtyBlock && (
           <>
             {target === "worktree" && (
-              <div className="mc-handoff-modes" role="radiogroup" aria-label={isEn ? "Handoff destination" : "移交目标"}>
+              <div className="mc-handoff-modes" role="radiogroup" aria-label={tr("移交目标")}>
                 <button
                   type="button"
                   role="radio"
@@ -570,8 +664,8 @@ function ThreadHandoffModalView({
                   data-active={targetMode === "new-worktree" ? "true" : "false"}
                   onClick={() => { setTargetMode("new-worktree"); setExecutionError(""); }}
                 >
-                  <strong>{isEn ? "New worktree" : "新建 Worktree"}</strong>
-                  <span>{isEn ? "Isolated clean checkout" : "独立隔离工作树"}</span>
+                  <strong>{tr("新建 Worktree")}</strong>
+                  <span>{tr("独立隔离工作树")}</span>
                 </button>
                 <button
                   type="button"
@@ -581,8 +675,8 @@ function ThreadHandoffModalView({
                   data-active={targetMode === "reuse-worktree" ? "true" : "false"}
                   onClick={() => { setTargetMode("reuse-worktree"); setExecutionError(""); }}
                 >
-                  <strong>{isEn ? "Reuse worktree" : "复用已有 Worktree"}</strong>
-                  <span>{isEn ? "Attach managed checkout" : "选择托管工作树"}</span>
+                  <strong>{tr("复用已有 Worktree")}</strong>
+                  <span>{tr("选择托管工作树")}</span>
                 </button>
               </div>
             )}
@@ -602,7 +696,7 @@ function ThreadHandoffModalView({
               {targetMode === "new-worktree" && !preflight.reuse_branch && (
                 <div className="mc-handoff-field">
                   <label htmlFor={supportsCustomBranch ? "mc-handoff-branch-input" : undefined}>
-                    {isEn ? "Target branch name" : "目标分支名"}
+                    {tr("目标分支名")}
                   </label>
                   {supportsCustomBranch ? (
                     <>
@@ -629,12 +723,10 @@ function ThreadHandoffModalView({
                   ) : (
                     <>
                       <code data-testid="handoff-readonly-branch">
-                        {defaultDestinationBranch || (isEn ? "Generated automatically by backend" : "由后端自动生成隔离分支")}
+                        {defaultDestinationBranch || tr("由后端自动生成隔离分支")}
                       </code>
                       <p className="mc-handoff-subtitle">
-                        {isEn
-                          ? "Branch name is assigned automatically by the backend for isolated worktree handoff."
-                          : "隔离工作树目标分支名由后端自动分配（只读展示）。"}
+                        {tr("隔离工作树目标分支名由后端自动分配（只读展示）。")}
                       </p>
                     </>
                   )}
@@ -643,16 +735,14 @@ function ThreadHandoffModalView({
 
               {targetMode === "reuse-worktree" && (
                 <div className="mc-handoff-field">
-                  <label>{isEn ? "Managed worktrees" : "可复用 Worktree 列表"}</label>
+                  <label>{tr("可复用 Worktree 列表")}</label>
                   {managedWorktrees.length === 0 ? (
                     <p className="mc-handoff-subtitle" role="status">
-                      {isEn
-                        ? "No reusable managed worktrees found. Switch back to 'New worktree' to proceed."
-                        : "暂无可复用的托管 Worktree，请切回“新建 Worktree”继续移交。"}
+                      {tr("暂无可复用的托管 Worktree，请切回“新建 Worktree”继续移交。")}
                     </p>
                   ) : (
                     <>
-                      <div className="mc-handoff-list" role="listbox" aria-label={isEn ? "Managed worktrees" : "托管工作树"}>
+                      <div className="mc-handoff-list" role="listbox" aria-label={tr("托管工作树")}>
                         {managedWorktrees.map((wt) => (
                           <button
                             key={wt.path}
@@ -670,12 +760,8 @@ function ThreadHandoffModalView({
                       </div>
                       <p className="mc-handoff-subtitle" role="status" data-testid={supportsReuseWorktree ? "handoff-reuse-ready-hint" : undefined}>
                         {supportsReuseWorktree
-                          ? (isEn
-                              ? "The task will attach to the selected managed worktree after preflight verification."
-                              : "将在前置检查通过后复用所选托管 Worktree 目录。")
-                          : (isEn
-                              ? "Reusing an existing worktree path requires backend support for `existing_worktree_path`. Switch to 'New worktree' to execute now."
-                              : "复用已有 Worktree 路径需要后端扩展 `existing_worktree_path` 协议支持；请切回“新建 Worktree”立即执行。")}
+                          ? tr("将在前置检查通过后复用所选托管 Worktree 目录。")
+                          : tr("复用已有 Worktree 路径需要后端扩展 `existing_worktree_path` 协议支持；请切回“新建 Worktree”立即执行。")}
                       </p>
                     </>
                   )}
@@ -686,7 +772,7 @@ function ThreadHandoffModalView({
           </>
         )}
 
-        {(hasDirtyBlock || blockingChecks.length > 0 || clientGuards.length > 0) && phase === "configure" && (
+        {(hasDirtyBlock || hardBlockingChecks.length > 0 || runningWarning || visibleClientGuards.length > 0) && phase === "configure" && (
           <div className="mc-handoff-checks" data-testid="handoff-preflight-checks">
             {hasDirtyBlock && (
               <div className="mc-handoff-check" data-severity="warning">
@@ -694,13 +780,24 @@ function ThreadHandoffModalView({
                 <span>{confirmationSummary}</span>
               </div>
             )}
-            {blockingChecks.filter((check) => !(hasDirtyBlock && check.code === "source.dirty")).map((check, idx) => (
+            {hardBlockingChecks.map((check, idx) => (
               <div key={`${check.code}:${idx}`} className="mc-handoff-check" data-severity="blocking" role="alert">
                 <AlertTriangle size={15} aria-hidden="true" />
                 <span>{check.message}</span>
               </div>
             ))}
-            {clientGuards.map((guard) => (
+            {runningWarning && (
+              <div className="mc-handoff-check" data-severity="warning" role="status" data-testid="handoff-running-warning">
+                <AlertTriangle size={15} aria-hidden="true" />
+                <span>
+                  {formatMessage({
+                    id: "localConversation.threadHandoff.runningWarning",
+                    defaultMessage: "This chat is running, so handing it off will interrupt the current response",
+                  })}
+                </span>
+              </div>
+            )}
+            {visibleClientGuards.map((guard) => (
               <div key={guard.code} className="mc-handoff-check" data-severity={guard.severity} role={guard.severity === "blocking" ? "alert" : "status"}>
                 <AlertTriangle size={15} aria-hidden="true" />
                 <span>{guard.message}</span>
@@ -725,12 +822,12 @@ function ThreadHandoffModalView({
                   )}
                   <span>{step.label}</span>
                   <span className="mc-handoff-step-badge">
-                    {step.status === "done" ? (isEn ? "Done" : "已完成")
-                      : step.status === "active" ? (isEn ? "Running…" : "执行中…")
-                        : step.status === "skipped" ? (isEn ? "Skipped" : "已跳过")
-                          : step.status === "rolled_back" ? (isEn ? "Rolled back" : "已回滚")
-                            : step.status === "error" ? (isEn ? "Failed" : "失败")
-                              : (isEn ? "Pending" : "待执行")}
+                    {step.status === "done" ? tr("已完成")
+                      : step.status === "active" ? tr("执行中…")
+                        : step.status === "skipped" ? tr("已跳过")
+                          : step.status === "rolled_back" ? tr("已回滚")
+                            : step.status === "error" ? tr("失败")
+                              : tr("待执行")}
                   </span>
                 </li>
               ))}
@@ -740,12 +837,12 @@ function ThreadHandoffModalView({
 
         {executionError && (
           <div className="mc-handoff-error-box" role="alert">
-            <strong>{recoveryRequired ? (isEn ? "Handoff failed — manual recovery needed" : "移交失败，请检查工作区恢复状态") : (isEn ? "Handoff failed (changes rolled back)" : "移交未完成（已执行回滚保护）")}</strong>
+            <strong>{recoveryRequired ? warningTitle : errorTitle}</strong>
             <pre>{executionError}</pre>
             <div>
               <button type="button" className="mc-handoff-btn" onClick={handleCopyError}>
                 <Copy size={13} aria-hidden="true" />
-                <span>{copiedError ? (isEn ? "Copied" : "已复制") : (isEn ? "Copy error details" : "复制错误详情")}</span>
+                <span>{copiedError ? tr("已复制") : tr("复制错误详情")}</span>
               </button>
             </div>
           </div>
@@ -758,16 +855,17 @@ function ThreadHandoffModalView({
         )}
 
         <div className="mc-handoff-footer">
-          {phase === "executing" && (
-            <span className="mc-handoff-footer-note">
-              {isEn
-                ? "You can close this dialog — we'll notify you when handoff completes."
-                : "你可以关闭此窗口，移交完成后我们会通知你。"}
-            </span>
-          )}
           {phase === "executing" ? (
-            <button type="button" className="mc-handoff-btn" onClick={handleContinueInBackground}>
-              {isEn ? "Continue in background" : "在后台继续"}
+            <button
+              type="button"
+              className="mc-handoff-btn"
+              data-testid="handoff-background-close"
+              onClick={handleContinueInBackground}
+            >
+              {formatMessage({
+                id: "localConversation.threadHandoff.warning.close",
+                defaultMessage: "Close",
+              })}
             </button>
           ) : hasDirtyBlock ? (
             <>
@@ -782,7 +880,9 @@ function ThreadHandoffModalView({
           ) : (
             <>
               <button type="button" className="mc-handoff-btn" disabled={preflightBusy} onClick={handleDismiss}>
-                {phase === "failed" ? tr("关闭") : tr("取消")}
+                {phase === "failed"
+                  ? formatMessage({ id: "localConversation.threadHandoff.error.close", defaultMessage: "Close" })
+                  : tr("取消")}
               </button>
               {phase === "failed" && (
                 <button
@@ -801,7 +901,7 @@ function ThreadHandoffModalView({
                   }}
                 >
                   <RefreshCw size={13} aria-hidden="true" />
-                  <span>{tr("重试")}</span>
+                  <span>{formatMessage({ id: "localConversation.threadHandoff.error.retry", defaultMessage: "Try again" })}</span>
                 </button>
               )}
               {phase !== "failed" && (

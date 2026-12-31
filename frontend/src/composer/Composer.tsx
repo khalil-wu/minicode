@@ -94,6 +94,7 @@ import { toBackendPermissionMode } from "../protocol/permissions";
 import { fetchWorkspaceGitWorktree, switchWorkspaceGitWorktree } from "../protocol/workspace";
 import * as workspaceFolder from "../workspace/open-workspace-folder";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
+import { useBackgroundHandoffTask } from "../lib/thread-handoff-state";
 import { pushToast } from "../overlays/ToastContainer";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { buildContextNativeAttachments, buildContextPayload } from "./context-payload";
@@ -688,6 +689,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   editorOwner.current = { conversationId, draftId: activeDraftId, workingDirectory, document: richDraft, key: editorKey };
   const commentScope = getDiffCommentScope(conversationId || activeDraftId, workingDirectory);
   const commentState = useSyncExternalStore(subscribeDiffComments, () => readComposerDiffCommentState(commentScope));
+  const backgroundHandoff = useBackgroundHandoffTask(conversationId);
+  const handoffRunning = backgroundHandoff?.status === "running";
 
   const containerRef = useRef<HTMLDivElement>(null);
   const editorKeyRef = useRef(editorKey);
@@ -905,6 +908,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     isStreaming,
     isConnected,
     hasModel: activeSlashCommand === "/compact" || currentModel.trim().length > 0 || hasOfficialModelBinding,
+    handoffRunning,
   });
   // Both work modes use the code-mode chat presentation. Mode-specific tools
   // remain separate; transcript and composer geometry do not change.

@@ -35,6 +35,7 @@ const REQUIRED_ROUTING_FIELDS: Partial<
   "agent.item": { conversation_id: "string", message_id: "string", id: "string", kind: "string" },
   "guardian_assessment": { conversation_id: "string", message_id: "string", turn_id: "string", id: "string", action: "record", status: "string", started_at_ms: "number" },
   "guardian_warning": { conversation_id: "string", message_id: "string", turn_id: "string", message: "string" },
+  "model_rerouted": { conversation_id: "string", from_model: "string", to_model: "string" },
   "network_approval_resolved": { approval_id: "string", reason: "string" },
   "elicitation_abandoned": { server_name: "string", request_id: "string", reason: "string" },
   "patch_apply_updated": { id: "string", call_id: "string", tool_call_id: "string", tool_name: "string", changes: "array" },
@@ -297,6 +298,7 @@ const CONVERSATION_OWNED_EVENT_TYPES = new Set<ServerEventType>([
   "agent.item.delta",
   "guardian_assessment",
   "guardian_warning",
+  "model_rerouted",
   "agent.progress",
   "runtime.span",
   "agent.run.started",
@@ -1404,6 +1406,13 @@ const hasValidSemanticPayload = (
   let valid = true;
   if (type === "guardian_assessment") valid = isGuardianAssessment(value);
   if (type === "guardian_warning") valid = typeof value.message === "string" && (value.interruption === undefined || typeof value.interruption === "boolean");
+  if (type === "model_rerouted") {
+    valid = isBoundedString(value.from_model, 512)
+      && isBoundedString(value.to_model, 512)
+      && (!("reason" in value) || value.reason === undefined || isBoundedString(value.reason, 256))
+      && (!("message_id" in value) || value.message_id === undefined || isBoundedString(value.message_id, 1_024, { allowEmpty: true }))
+      && (!("turn_id" in value) || value.turn_id === undefined || isBoundedString(value.turn_id, 1_024, { allowEmpty: true }));
+  }
   if (type === "network_approval_resolved") {
     valid = isBoundedString(value.approval_id, 1_024)
       && isBoundedString(value.reason, 4_096)

@@ -1,0 +1,78 @@
+/* Codex inline thread-handoff activity row (localConversation.threadHandoff.inline.*). */
+.mc-handoff-inline {
+  width: min(var(--mc-chat-width, var(--input-max-width)), calc(100% - 32px));
+  margin: 0 auto 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--mc-font-reading, 13px);
+  line-height: 20px;
+}
+
+.mc-handoff-inline-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mc-handoff-inline-icon {
+  flex: 0 0 auto;
+}
+
+.mc-handoff-inline-summary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-handoff-inline[data-status="running"] .mc-handoff-inline-summary-text {
+  color: var(--text-tertiary);
+}
+
+.mc-handoff-inline[data-status="failed"] .mc-handoff-inline-summary-text,
+.mc-handoff-inline[data-status="failed"] .mc-handoff-inline-icon {
+  color: var(--state-danger);
+}
+
+.mc-handoff-inline-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.mc-handoff-inline-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mc-handoff-inline-step-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-handoff-inline-step-badge {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.mc-handoff-inline-step[data-status="active"] {
+  color: var(--text-secondary);
+}
+
+.mc-handoff-inline-step[data-status="error"] {
+  color: var(--state-danger);
+}

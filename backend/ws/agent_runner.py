@@ -7147,6 +7147,22 @@ class SessionAgentRunnerMixin:
                     event.data["requested_reasoning_effort"] = run_thinking_level
                 if event.type in _TURN_MESSAGE_SCOPED_EVENT_TYPES:
                     event.data.setdefault("message_id", assistant_message_id)
+                if event.type in {"model.rerouted", "model_rerouted"}:
+                    from_model = str(event.data.get("from_model") or event.data.get("fromModel") or "").strip()
+                    to_model = str(event.data.get("to_model") or event.data.get("toModel") or "").strip()
+                    if not from_model or not to_model or from_model == to_model:
+                        continue
+                    event = AgentEvent(
+                        type="model_rerouted",
+                        data={
+                            "conversation_id": conversation.id,
+                            "message_id": str(event.data.get("message_id") or assistant_message_id),
+                            "turn_id": str(event.data.get("turn_id") or event.data.get("turnId") or run_metadata["run_id"]),
+                            "from_model": from_model,
+                            "to_model": to_model,
+                            "reason": str(event.data.get("reason") or "highRiskCyberActivity"),
+                        },
+                    )
                 if event.type in {"agent.run.completed", "done"}:
                     continue
                 await self.send_event(event)

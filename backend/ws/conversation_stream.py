@@ -21,7 +21,7 @@ THREAD_OBSERVATION_TYPES = frozenset({
     "item.started", "agent_message.delta", "item.completed", "agent.run.started",
     "agent.run.completed", "agent.item", "agent.item.delta", "thinking_delta", "thinking",
     "tool_call", "tool_output_delta", "tool_result", "command_output_chunk", "runtime.span",
-    "guardian_assessment", "guardian_warning", "network_approval_resolved",
+    "guardian_assessment", "guardian_warning", "model_rerouted", "network_approval_resolved",
     "elicitation_abandoned", "patch_apply_updated", "private_session_event",
     "agent.progress", "task.update",
     "user_message.queue.updated", "control_request", "approval.cancelled", "done", "error",

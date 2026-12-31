@@ -1,6 +1,7 @@
 import { clearSideChatTabRequests, projectSideChatDirectory, releaseRemovedSideChatResources, resetSideChatDirectoryRevisions, setSideChatModelSelection } from "./open-side-chat";
 import { useAppStore } from "../stores";
-import { formatSourceMessage, getAppLocale } from "../i18n";
+import { formatSourceMessage, getAppLocale, translate } from "../i18n";
+import { reasoningEffortLabel } from "../lib/reasoning-effort-label";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
 import { setProjectedServiceTier } from "../composer/service-tier-state";
 import { normalizeUserMessageFormat } from "./local-user-message-formats";
@@ -20,6 +21,7 @@ import type {
   GoalInfo,
   GoalUpdatedEvent,
   LlmModelUpdatedEvent,
+  ModelReroutedEvent,
   ProviderOAuthAuthEvent,
   ProviderOAuthDeviceCodeEvent,
   ProviderOAuthInfoEvent,
@@ -1398,6 +1400,47 @@ export const handleSessionEvent = (
       applyUserMessageQueueUpdate(e as UserMessageQueueUpdatedEvent);
       return true;
     }
+    case "model_rerouted": {
+      const ev = e as ModelReroutedEvent;
+      const owner = ev.conversation_id || s.conversationId || undefined;
+      if (!owner) return true;
+      const locale = getAppLocale();
+      const title = formatSourceMessage(locale, {
+        id: "localConversation.modelRerouted",
+        defaultMessage: "Your request was routed to {toModel}.",
+      }, { toModel: ev.to_model });
+      const warning = ev.reason === "highRiskCyberActivity"
+        ? [
+          formatSourceMessage(locale, {
+            id: "localConversation.modelRerouted.warning.line1",
+            defaultMessage: "Heads up, your request was re-routed to reduce cyber-abuse risk.",
+          }),
+          formatSourceMessage(locale, {
+            id: "localConversation.modelRerouted.warning.line2",
+            defaultMessage: "Think this is a mistake? Request a review at <link>chatgpt.com/cyber</link> or report via /feedback",
+          }).replace(/<\/?link>/g, ""),
+        ].join("\n")
+        : "";
+      const replayed = isReplayedEvent(e);
+      const noticeId = replayed
+        ? `model-rerouted-${ev.message_id || ev.turn_id || ev.to_model}`
+        : uniqueMessageId("model-rerouted");
+      useAppStore.setState((state) => updateMessagesForConversation(state, owner, (messages) => {
+        if (replayed && messages.some((message) => message.id === noticeId)) return null;
+        return [
+          ...messages,
+          {
+            id: noticeId,
+            role: "system",
+            content: warning,
+            systemNoticeTitle: title,
+            artifacts: [],
+            timestamp: Date.now(),
+          },
+        ];
+      }));
+      return true;
+    }
     case "llm.model.updated": {
       const ev = e as LlmModelUpdatedEvent;
       if (ev.conversation_id && s.sideChats[ev.conversation_id]) {
@@ -1410,13 +1453,16 @@ export const handleSessionEvent = (
       if (s.activeConversationDraftId) return true;
       if (ev.conversation_id !== undefined && (ev.conversation_id || null) !== (s.conversationId || null)) return true;
       const previousModel = String(s.currentModel || "").trim();
+      const previousEffort = String(s.effortLevel || "").trim().toLowerCase();
       const model = stringValue(ev.current_model) || stringValue(ev.model);
       if ("service_tier" in ev) {
         setProjectedServiceTier(ev.conversation_id ?? s.conversationId, ev.service_tier);
       }
-      useAppStore.setState(modelSelectionPatch(ev));
+      const selectionPatch = modelSelectionPatch(ev);
+      const nextEffort = String(selectionPatch.effortLevel || "").trim().toLowerCase();
+      useAppStore.setState(selectionPatch);
       const explicitCommandType = String((e as { client_command_type?: unknown }).client_command_type || "").trim();
-      const isExplicitInConversationModelSwitch = Boolean(
+      const isExplicitInConversationSwitch = Boolean(
         ev.conversation_id
         && ev.conversation_id === s.conversationId
         && !s.settingsOpen
@@ -1424,36 +1470,55 @@ export const handleSessionEvent = (
       );
       if (
         !isReplayedEvent(e)
-        && isExplicitInConversationModelSwitch
+        && isExplicitInConversationSwitch
         && s.conversationId
         && !s.pendingConversationSwitchId
-        && previousModel
-        && model
-        && previousModel !== model
         && s.messages.length > 0
       ) {
-        const noticeId = uniqueMessageId("model-changed");
         const targetConversationId = s.conversationId;
         const locale = getAppLocale();
-        const noticeTitle = formatSourceMessage(locale, {
-          id: "localConversation.modelChanged.warning.details",
-          defaultMessage: "Model change warning",
-        });
-        const noticeContent = formatSourceMessage(locale, {
-          id: "localConversation.modelChanged",
-          defaultMessage: "Model changed from {fromModel} to {toModel}.",
-        }, { fromModel: previousModel, toModel: model });
-        useAppStore.setState((state) => updateMessagesForConversation(state, targetConversationId, (messages) => [
-          ...messages,
-          {
-            id: noticeId,
+        const notices: ChatMessage[] = [];
+        if (previousModel && model && previousModel !== model) {
+          const noticeTitle = formatSourceMessage(locale, {
+            id: "localConversation.modelChanged.warning.details",
+            defaultMessage: "Model change warning",
+          });
+          const noticeContent = formatSourceMessage(locale, {
+            id: "localConversation.modelChanged",
+            defaultMessage: "Model changed from {fromModel} to {toModel}.",
+          }, { fromModel: previousModel, toModel: model });
+          notices.push({
+            id: uniqueMessageId("model-changed"),
             role: "system",
             content: noticeContent,
             systemNoticeTitle: noticeTitle,
             artifacts: [],
             timestamp: Date.now(),
-          },
-        ]));
+          });
+        }
+        if (previousEffort && nextEffort && previousEffort !== nextEffort) {
+          const effortText = formatSourceMessage(locale, {
+            id: "localConversation.reasoningEffortChanged",
+            defaultMessage: "Reasoning effort changed from {fromEffort} to {toEffort}",
+          }, {
+            fromEffort: reasoningEffortLabel(previousEffort, (key) => translate(locale, key)),
+            toEffort: reasoningEffortLabel(nextEffort, (key) => translate(locale, key)),
+          });
+          notices.push({
+            id: uniqueMessageId("reasoning-effort-changed"),
+            role: "system",
+            content: "",
+            systemNoticeTitle: effortText,
+            artifacts: [],
+            timestamp: Date.now(),
+          });
+        }
+        if (notices.length > 0) {
+          useAppStore.setState((state) => updateMessagesForConversation(state, targetConversationId, (messages) => [
+            ...messages,
+            ...notices,
+          ]));
+        }
       }
             setAvailableModelsForCurrentProvider(ev.available_models, model, maybeString(ev.provider), maybeString(ev.models_source));
       const workingDirectory = maybeString(ev.working_directory);

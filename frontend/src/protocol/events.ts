@@ -119,6 +119,7 @@ export type {
   ConversationListEvent,
   ConversationSwitchedEvent,
   LlmModelUpdatedEvent,
+  ModelReroutedEvent,
   UserMessageQueueUpdatedEvent,
   UserMessageCommand,
   UserMessageQueueCancelCommand,
@@ -397,6 +398,7 @@ export interface UntypedServerEvent {
     | "agent.item"
     | "guardian_assessment"
     | "guardian_warning"
+    | "model_rerouted"
     | "network_approval_resolved"
     | "elicitation_abandoned"
     | "patch_apply_updated"
@@ -697,6 +699,7 @@ import type {
   ConversationListEvent,
   ConversationSwitchedEvent,
   LlmModelUpdatedEvent,
+  ModelReroutedEvent,
   UserMessageQueueUpdatedEvent,
 } from "./conversation-types";
 
@@ -793,6 +796,7 @@ export interface ServerEventEnvelope {
 type ServerEventPayload =
   | GuardianAssessmentEvent
   | GuardianWarningEvent
+  | ModelReroutedEvent
   | ItemStartedEvent
   | AgentMessageDeltaEvent
   | ItemCompletedEvent
@@ -1171,6 +1175,7 @@ export const SERVER_EVENT_TYPES: ReadonlySet<ServerEventType> = new Set<ServerEv
   "agent.item",
   "guardian_assessment",
   "guardian_warning",
+  "model_rerouted",
   "network_approval_resolved",
   "elicitation_abandoned",
   "patch_apply_updated",

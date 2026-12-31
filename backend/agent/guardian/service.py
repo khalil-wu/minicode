@@ -133,7 +133,8 @@ class GuardianReviewService:
         started_at_ms = int(time.time() * 1000)
         event = {"id": review_id, "target_item_id": None if action.kind == "network_access" else action.call_id, "turn_id": action.turn_id,
             "started_at_ms": started_at_ms, "status": "in_progress", "action": action.assessment_action(),
-            "review_reason": "fresh_required" if require_fresh_review else "policy"}
+            "review_reason": "fresh_required" if require_fresh_review else "policy",
+            **({"strict_auto_review": True} if strict_auto_review else {})}
         digest = context.authorization_digest
         if digest != action.request_digest or (action.approval_id or action.call_id) != context.tool_call_id:
             raise GuardianReviewError("prompt_build", "the Guardian action does not match the frozen issuing request")

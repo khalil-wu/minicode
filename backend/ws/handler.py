@@ -128,6 +128,7 @@ CONVERSATION_SCOPED_EVENT_TYPES = {
     "tool_result",
     "guardian_assessment",
     "guardian_warning",
+    "model_rerouted",
     "network_approval_resolved",
     "elicitation_abandoned",
     "patch_apply_updated",

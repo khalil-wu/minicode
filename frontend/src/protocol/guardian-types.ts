@@ -23,6 +23,8 @@ export interface GuardianAssessment {
   rationale?: string;
   decision_source?: "agent";
   review_reason?: string;
+  /** Set by MiniCode's guardian when strict auto review requires the fresh check. */
+  strict_auto_review?: boolean;
 }
 
 export interface GuardianAssessmentEvent extends GuardianAssessment {
@@ -77,5 +79,6 @@ export function isGuardianAssessment(value: unknown): value is GuardianAssessmen
     && (value.risk_level === undefined || ["low", "medium", "high", "critical"].includes(String(value.risk_level)))
     && (value.user_authorization === undefined || ["unknown", "low", "medium", "high"].includes(String(value.user_authorization)))
     && optionalText(value.rationale) && optionalText(value.review_reason)
+    && (value.strict_auto_review === undefined || typeof value.strict_auto_review === "boolean")
     && (value.decision_source === undefined || value.decision_source === "agent");
 }

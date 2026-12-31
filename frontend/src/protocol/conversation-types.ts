@@ -35,7 +35,8 @@ export type ConversationServerEventType =
   | "conversation.switched"
   | "user_message.queue.updated"
   // LLM settings
-  | "llm.model.updated";
+  | "llm.model.updated"
+  | "model_rerouted";
 
 // ──────────────────────────────────────────────────────────────────
 // Client command type strings (conversation domain)
@@ -392,6 +393,16 @@ export interface LlmModelUpdatedEvent {
   service_tier?: string | null;
   personality?: string | null;
   working_directory?: string | null;
+}
+
+export interface ModelReroutedEvent {
+  type: "model_rerouted";
+  conversation_id: string;
+  message_id?: string;
+  turn_id?: string;
+  from_model: string;
+  to_model: string;
+  reason?: string;
 }
 
 export interface UserMessageQueueUpdatedEvent {

@@ -42,6 +42,15 @@ describe("deriveSendState", () => {
     ).toBe("disabled");
   });
 
+  it("disables sending while a chat handoff is running", () => {
+    expect(
+      deriveSendState({ hasContent: true, isStreaming: false, isConnected: true, handoffRunning: true }),
+    ).toBe("disabled");
+    expect(
+      deriveSendState({ hasContent: true, isStreaming: true, isConnected: true, handoffRunning: true }),
+    ).toBe("disabled");
+  });
+
   it("never returns an unexpected state", () => {
     const valid = new Set(["idle", "sending", "queue", "offline-queue", "stop", "disabled"]);
     fc.assert(
