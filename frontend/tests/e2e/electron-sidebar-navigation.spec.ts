@@ -1,5 +1,6 @@
 import { expect } from "@playwright/test";
 import { test } from "./fixtures/desktop-session";
+import { installNativeContextMenuProbe } from "./fixtures/native-context-menu";
 import { openSidebarDestination } from "./fixtures/sidebar-destination";
 
 test("Scheduled and the plugin catalog open on the first click after Projects", async ({ desktop: { page } }, info) => {
@@ -54,6 +55,117 @@ test("Scheduled and the plugin catalog open on the first click after Projects", 
   await expect(composer).toBeVisible();
   await expect(composer).toHaveText(text);
   await page.screenshot({ path: info.outputPath("draft.png") });
+});
+
+test("Sidebar context menus customize the live destinations and restore focus after pinning and reset", async ({ desktop: { app, page } }, info) => {
+  test.setTimeout(65_000);
+  const sidebar = page.locator(".mc-sidebar-left");
+  const nav = sidebar.locator("nav.mc-sidebar-nav");
+  const button = (name: string) => nav.getByRole("button", { name, exact: true });
+  const search = sidebar.getByRole("button", { name: "搜索", exact: true });
+  const more = button("更多");
+  const scheduled = button("定时任务");
+  const panel = page.getByRole("dialog", { name: "自定义边栏", exact: true });
+  const done = panel.getByRole("button", { name: "完成侧边栏自定义" });
+  const checkbox = (name: string) => panel.getByRole("checkbox", { name, exact: true });
+  const composer = page.getByRole("textbox", { name: "消息输入", exact: true });
+  const draft = "侧栏自定义时保留的草稿";
+  const owner = await app.browserWindow(page);
+  const native = await installNativeContextMenuProbe(app);
+  try {
+    const windowId = await owner.evaluate(window => window.id);
+    const inspect = async (labels: string[]) => {
+      const menu = await native.waitForMenu();
+      expect(menu.windowId).toBe(windowId);
+      expect(menu.items.map(item => item.type === "separator" ? "|" : item.label)).toEqual(labels);
+      expect(menu.items.filter(item => item.type !== "separator").every(item => item.enabled)).toBe(true);
+    };
+    // Expose Projects by switching to the flat list through the live section menu.
+    await openSidebarDestination(page, "项目");
+    await expect(page.locator("main.mc-projects-page")).toBeVisible();
+    await openSidebarDestination(page, "新聊天");
+    await composer.fill(draft);
+    for (const row of [button("新聊天"), search, button("插件"), button("项目"), button("代码审查")]) {
+      await row.click({ button: "right" });
+      await inspect(["自定义边栏"]);
+      await native.choose("自定义边栏");
+      await expect(done).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(panel).toBeHidden();
+      await expect(row).toBeFocused();
+      await expect(composer).toHaveText(draft);
+    }
+
+    await search.press("Shift+F10");
+    await inspect(["自定义边栏"]);
+    await native.choose("自定义边栏");
+    await expect(done).toBeFocused();
+    await expect(panel.getByRole("checkbox")).toHaveCount(4);
+    await expect(checkbox("插件")).toBeChecked();
+    await expect(checkbox("定时任务")).not.toBeChecked();
+    // 49173 BwGo.td + 8ede4fdf3d50.css surface-bjllBZ (Electron).
+    const bounds = (await sidebar.locator(".mc-sidebar-left-inner").boundingBox())!;
+    const first = (await button("新聊天").boundingBox())!;
+    const dialog = (await panel.boundingBox())!;
+    expect(dialog.x).toBeCloseTo(bounds.x + 5, 1);
+    expect(dialog.y).toBeCloseTo(Math.max(bounds.y + 4, first.y - 4), 1);
+    expect(dialog.width).toBeCloseTo(Math.max(220, bounds.width - 10), 1);
+    expect(dialog.height).toBe(5 * 30 + 4 + 8);
+    const rows = await panel.locator(".mc-sidebar-customize-header, [data-sidebar-customization-row]").evaluateAll(nodes =>
+      nodes.map(node => { const rect = node.getBoundingClientRect(); return { y: rect.y, height: rect.height }; }));
+    expect(rows).toEqual(Array.from({ length: 5 }, (_, index) => ({ y: dialog.y + 4 + index * 31, height: 30 })));
+    await expect(panel.locator('[data-source-icon="drag-light-16"]')).toHaveCount(4);
+    await panel.screenshot({ path: info.outputPath("sidebar-customization.png") });
+
+    // Search still exists on close. The fallback to New chat applies only
+    // when pinning the final hidden destination removes the More trigger.
+    await done.click();
+    await expect(search).toBeFocused();
+    await more.press("ArrowUp");
+    const customize = page.getByRole("menu", { name: "更多" }).getByRole("menuitem", { name: "自定义边栏" });
+    await expect(customize).toBeFocused();
+    await customize.press("Enter");
+    await expect(done).toBeFocused();
+    await checkbox("定时任务").press("Space");
+    await expect(checkbox("定时任务")).toBeChecked();
+    await done.click();
+    await expect(more).toHaveCount(0);
+    await expect(button("新聊天")).toBeFocused();
+    const readAt = () => page.evaluate(() => localStorage.getItem("minicode.automations.readAt"));
+    const before = await readAt();
+    await scheduled.press("ContextMenu");
+    await inspect(["全部标记为已读", "|", "自定义边栏"]);
+    await native.choose("全部标记为已读");
+    await expect.poll(readAt).not.toBe(before);
+    await expect(page.locator("main.scheduled-tasks-main")).toBeHidden();
+
+    await scheduled.click({ button: "right" });
+    await inspect(["全部标记为已读", "|", "自定义边栏"]);
+    await native.choose("自定义边栏");
+    await checkbox("插件").click();
+    await expect(checkbox("插件")).not.toBeChecked();
+    await panel.locator(".mc-sidebar-customize-title").click({ button: "right" });
+    await inspect(["重置自定义设置"]);
+    await native.choose("重置自定义设置");
+    await expect(checkbox("插件")).toBeChecked();
+    await expect(checkbox("定时任务")).not.toBeChecked();
+    await done.press("Enter");
+    await expect(panel).toBeHidden();
+    await expect(more).toBeFocused();
+    await more.press("ArrowDown");
+    const menu = page.getByRole("menu", { name: "更多", exact: true });
+    const item = menu.getByRole("menuitem", { name: "定时任务", exact: true });
+    await expect(item).toBeFocused();
+    await item.press("Shift+F10");
+    await inspect(["全部标记为已读"]);
+    await native.dismiss();
+    await expect(more).toBeFocused();
+    await expect(menu).toBeHidden();
+    await expect(composer).toHaveText(draft);
+  } finally {
+    try { await native.dispose(); }
+    finally { await owner.dispose(); }
+  }
 });
 
 test("Pinned waits for the live sort preference after SQLite restores the chat", async ({ desktop }) => {
