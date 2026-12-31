@@ -13,6 +13,8 @@ import {
   X,
 } from "../lib/icons";
 import { useI18n } from "../i18n";
+import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
+import type { GitPreferences } from "../protocol/git-preferences";
 import {
   classifyCheckStatus,
   evaluatePullRequestMergeEligibility,
@@ -636,6 +638,8 @@ export function PullRequestSidePanel({
   );
 }
 
+type MergeMethod = GitPreferences["pull_request_merge_method"] | "rebase";
+
 export function PullRequestMergeModal({
   open,
   detail,
@@ -649,8 +653,8 @@ export function PullRequestMergeModal({
   detail: WorkspacePullRequestDetail;
   targetSummary?: string;
   onClose: () => void;
-  onMerge: (options: { method: "merge" | "squash" | "rebase"; headSha?: string }) => Promise<PullRequestMutationResult>;
-  onToggleAutoMerge: (options: { enabled: boolean; method: "merge" | "squash" | "rebase"; headSha?: string }) => Promise<PullRequestMutationResult>;
+  onMerge: (options: { method: MergeMethod; headSha?: string }) => Promise<PullRequestMutationResult>;
+  onToggleAutoMerge: (options: { enabled: boolean; method: MergeMethod; headSha?: string }) => Promise<PullRequestMutationResult>;
   onSendCliToChat: (command: string, reason: string) => void;
 }) {
   const { t: tr, locale } = useI18n();
@@ -660,8 +664,19 @@ export function PullRequestMergeModal({
   useEscapeKey(onClose, open, dialogRef);
   const isGitLab = detail.provider === "gitlab";
   const numberPrefix = isGitLab ? "!" : "#";
-  const allowMergeCommit = detail.allowMergeCommit !== false;
-  const [method, setMethod] = useState<"merge" | "squash" | "rebase">(allowMergeCommit ? "merge" : "squash");
+  const allowed = {
+    merge: detail.allowMergeCommit !== false,
+    squash: detail.allowSquashMerge !== false,
+    rebase: detail.allowRebaseMerge !== false,
+  };
+  // Codex 49173 worker.js returns squash then merge. MiniCode also supports rebase.
+  const allowedMethods = (["squash", "merge", "rebase"] as const).filter((id) => allowed[id]);
+  const [preferredMethod, setPreferredMethod] = useState<GitPreferences["pull_request_merge_method"] | null>(null);
+  const [selectedMethod, setSelectedMethod] = useState<MergeMethod | null>(null);
+  const requestedMethod = selectedMethod ?? preferredMethod ?? "merge";
+  const method = allowed[requestedMethod] ? requestedMethod : allowedMethods[0] ?? requestedMethod;
+  const methodReady = allowedMethods.length === 1
+    || (allowedMethods.length > 0 && (selectedMethod !== null || preferredMethod !== null));
   const [expectedSha, setExpectedSha] = useState(detail.headRefOid ?? "");
   const [busy, setBusy] = useState(false);
   const [resultError, setResultError] = useState<PullRequestMutationResult | null>(null);
@@ -669,12 +684,27 @@ export function PullRequestMergeModal({
   useEffect(() => {
     setExpectedSha(detail.headRefOid ?? "");
     setResultError(null);
-  }, [detail.number, detail.headRefOid, detail.provider, open]);
+  }, [detail.number, detail.headRefOid, detail.provider, detail.host, detail.owner, detail.repo, detail.url, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    setSelectedMethod(null);
+    setPreferredMethod(null);
+    const controller = new AbortController();
+    const { signal } = controller;
+    void fetchWithTimeout(new URL("/api/settings/git", apiBase()), { headers: authHeaders(), signal })
+      .then(async (response) => response.ok ? await response.json() as GitPreferences : null)
+      .catch(() => null)
+      .then((preferences) => {
+        if (!signal.aborted) setPreferredMethod(preferences?.pull_request_merge_method === "squash" ? "squash" : "merge");
+      });
+    return () => controller.abort();
+  }, [detail.number, detail.provider, detail.host, detail.owner, detail.repo, detail.url, open]);
 
   const eligibility = useMemo(() => {
     const base = evaluatePullRequestMergeEligibility(detail, {
       expectedHeadSha: expectedSha,
-      allowMergeCommit,
+      allowMergeCommit: detail.allowMergeCommit,
       selectedMethod: method,
     });
     if (detail.verifiedRemote === false) {
@@ -694,14 +724,16 @@ export function PullRequestMergeModal({
       };
     }
     return base;
-  }, [detail, expectedSha, allowMergeCommit, method, isEn]);
+  }, [detail, expectedSha, method, isEn]);
 
   if (!open) return null;
 
   const autoMergeEnabled = Boolean(detail.autoMergeRequest?.enabled);
+  const canConfirm = !busy && methodReady && eligibility.allowed;
+  const canToggleAutoMerge = !busy && (autoMergeEnabled || methodReady) && eligibility.canAutoMerge;
 
   const handleConfirmMerge = async () => {
-    if (busy || !eligibility.allowed) return;
+    if (!canConfirm) return;
     setBusy(true);
     setResultError(null);
     try {
@@ -714,7 +746,7 @@ export function PullRequestMergeModal({
   };
 
   const handleAutoMerge = async () => {
-    if (busy || !eligibility.canAutoMerge) return;
+    if (!canToggleAutoMerge) return;
     setBusy(true);
     setResultError(null);
     try {
@@ -756,34 +788,26 @@ export function PullRequestMergeModal({
           <div className="mc-cr-strategy-list" role="radiogroup" aria-label={isEn ? "Merge strategy" : "合并策略"}>
             {(
               [
-                ["merge", isEn ? "Merge commit" : "合并提交（Merge commit）", isEn ? "All commits added to base branch via a merge commit" : "保留全部提交并生成合并提交", !allowMergeCommit],
-                ["squash", isEn ? "Squash and merge" : "压缩合并（Squash）", isEn ? "Combine all commits into one commit on base branch" : "将所有提交压缩为单个提交合入基础分支", detail.allowSquashMerge === false],
-                ["rebase", isEn ? "Rebase and merge" : "变基合并（Rebase）", isEn ? "Rebase commits onto base branch linearly" : "将提交线性变基到基础分支", detail.allowRebaseMerge === false],
+                ["merge", isEn ? "Merge commit" : "合并提交（Merge commit）", isEn ? "All commits added to base branch via a merge commit" : "保留全部提交并生成合并提交"],
+                ["squash", isEn ? "Squash and merge" : "压缩合并（Squash）", isEn ? "Combine all commits into one commit on base branch" : "将所有提交压缩为单个提交合入基础分支"],
+                ["rebase", isEn ? "Rebase and merge" : "变基合并（Rebase）", isEn ? "Rebase commits onto base branch linearly" : "将提交线性变基到基础分支"],
               ] as const
-            ).map(([id, label, desc, disabled]) => (
+            ).map(([id, label, desc]) => (
               <button
                 key={id}
                 type="button"
                 role="radio"
-                aria-checked={method === id}
-                disabled={disabled}
+                aria-checked={methodReady && method === id}
+                disabled={busy || !allowed[id]}
                 className="mc-cr-strategy-card"
-                data-active={method === id ? "true" : "false"}
-                onClick={() => setMethod(id)}
+                data-active={methodReady && method === id ? "true" : "false"}
+                onClick={() => setSelectedMethod(id)}
               >
                 <strong>{label}</strong>
                 <span>{desc}</span>
               </button>
             ))}
           </div>
-
-          {!allowMergeCommit && (
-            <p className="mc-cr-muted" role="status">
-              {isEn
-                ? "Merge commits are disabled in this repository. Fallback strategy: Squash."
-                : "当前仓库已禁用 Merge commit，已自动建议 Squash 策略。"}
-            </p>
-          )}
 
           <label className="mc-cr-field">
             <span>{isEn ? "Match Head SHA (safety guard)" : "Head SHA 安全校验"}</span>
@@ -833,7 +857,7 @@ export function PullRequestMergeModal({
             type="button"
             className="mc-cr-btn"
             data-testid="pr-auto-merge-btn"
-            disabled={busy || !eligibility.canAutoMerge}
+            disabled={!canToggleAutoMerge}
             onClick={() => { void handleAutoMerge(); }}
           >
             {autoMergeEnabled ? (isEn ? "Disable auto-merge" : "关闭自动合并") : (isEn ? "Enable auto-merge" : "开启自动合并")}
@@ -844,7 +868,7 @@ export function PullRequestMergeModal({
             className="mc-cr-btn"
             data-primary="true"
             data-testid="pr-confirm-merge-btn"
-            disabled={busy || !eligibility.allowed}
+            disabled={!canConfirm}
             onClick={() => { void handleConfirmMerge(); }}
           >
             {busy ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : null}
