@@ -83,6 +83,7 @@ _NATIVE_MESSAGE_TYPES = {
     "tools": {"history": "history", "notes": "notes", "context_management": "context_management",
         "incremental_tools": "incremental_tools", "functions_namespace_functions_description_prefixes": "string_map",
         "indirect_description_prefixes": "indirect_description_prefixes", "send_user_message_async": "tool_message",
+        "send_message_to_user_async": "tool_message",
         "multi_agent": "multi_agent_tools", "code_mode": "code_mode", "mcp_resources": "mcp_resources"},
     "tool_message": dict.fromkeys(("description", "parameters"), "string"),
     "history": {"namespace_description": "string", **dict.fromkeys(("list_windows", "list_items", "read_item",

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import logging
+from dataclasses import replace
 from typing import Any
 
 from backend.permissions.context import ToolExecutionContext
@@ -97,32 +99,21 @@ class RequestUserInputTool(BaseTool):
         )
 
 
-class RequestUserInputAsyncTool(BaseTool):
-    name = "request_user_input_async"
-    description = "Ask the user questions while continuing independent work. Returns immediately; answers arrive as new user input. Options are optional and free-text answers are always allowed. Use only for missing information, preferences, constraints, clarification, or approval."
+class _AsyncUserTool(BaseTool):
+    """The two async user tools have independent entries in ModelMessages.tools."""
+
+    catalog_key: str
     should_defer = False
     permission = PermissionLevel.AUTO
     read_only = True
     idempotent = False
     result_kind = "status"
-    display_label = "Ask user"
-
-    def get_spec(self):
-        return ToolSpec(name=self.name, capability="user.ask", toolset="core", exposure="direct_model_only", required_args=("questions",))
-
-    def get_schema(self):
-        return ToolSchema(name=self.name, description=self.description, parameters={"type": "object", "properties": {
-            "questions": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {
-                "title": {"type": "string", "minLength": 1},
-                "options": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-            }, "required": ["title"], "additionalProperties": False}},
-        }, "required": ["questions"], "additionalProperties": False})
 
     def _model_message(self, policy) -> dict[str, Any]:
         tools = (getattr(policy, "model_messages", None) or {}).get("tools") or {}
         if not isinstance(tools, dict):
             return {}
-        entry = tools.get("send_user_message_async") or {}
+        entry = tools.get(self.catalog_key) or {}
         return entry if isinstance(entry, dict) else {}
 
     def model_description_for_policy(self, policy) -> str:
@@ -130,14 +121,11 @@ class RequestUserInputAsyncTool(BaseTool):
         return self.description if description is None else str(description)
 
     def model_schema_for_policy(self, policy) -> ToolSchema:
-        from dataclasses import replace
-        import json
-        import logging
-        from backend.tools.mcp_tools import _catalog_parameter_schema
-
         schema = self.get_schema()
         raw = self._model_message(policy).get("parameters")
         if raw is not None:
+            from backend.tools.mcp_tools import _catalog_parameter_schema
+
             try:
                 parameters = json.loads(raw) if isinstance(raw, str) else raw
                 if not isinstance(parameters, dict) or parameters.get("type") != "object":
@@ -153,6 +141,48 @@ class RequestUserInputAsyncTool(BaseTool):
                 schema = replace(schema, parameters=parameters)
         return replace(schema, description=self.model_description_for_policy(policy))
 
+
+# OpenAI Codex 0.180.0-alpha.5.1 (desktop 49173), core/src/tools/handlers/
+# request_user_input_async.rs and send_message_to_user_async.rs.
+class RequestUserInputAsyncTool(_AsyncUserTool):
+    name = "request_user_input_async"
+    catalog_key = "send_user_message_async"
+    description = (
+        "Ask the user one or more questions during ongoing work. Use this tool only to request missing information, "
+        "preferences, constraints, clarification, or approval. The tool returns immediately without ending the turn "
+        "or waiting for a reply; any reply arrives asynchronously as a new user message. Keep questions concise, "
+        "self-contained, and easy to understand, using a level of detail appropriate to the user and task. The UI "
+        "always allows a free-text answer, including when suggested options are provided. A preselected option is "
+        "not submitted automatically."
+    )
+    display_label = "Ask user"
+
+    def get_spec(self):
+        return ToolSpec(name=self.name, capability="user.ask", toolset="core", exposure="direct_model_only", required_args=("questions",))
+
+    def get_schema(self):
+        return ToolSchema(name=self.name, description=self.description, parameters={"type": "object", "properties": {
+            "questions": {
+                "type": "array", "minItems": 1,
+                "description": "One or more self-contained questions to present together, in display order.",
+                "items": {"type": "object", "properties": {
+                    "title": {
+                        "type": "string", "minLength": 1,
+                        "description": "The complete question shown to the user, including any context needed to answer it.",
+                    },
+                    "options": {
+                        "type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1},
+                        "description": (
+                            "Suggested answers, in display order. Put the recommended answer first; the first option is "
+                            "preselected by default. The user can select one option or enter a free-text answer. Do not "
+                            "include an Other option or a free-text placeholder; the UI provides free-text input "
+                            "automatically. Omit options for a free-text-only question."
+                        ),
+                    },
+                }, "required": ["title"], "additionalProperties": False},
+            },
+        }, "required": ["questions"], "additionalProperties": False})
+
     async def execute(self, args, context=None):
         questions = args["questions"]
         if any(not question["title"].strip() or any(not option.strip() for option in question.get("options", [])) for question in questions):
@@ -161,23 +191,30 @@ class RequestUserInputAsyncTool(BaseTool):
         return await emit_async_user_message(context, text=text, questions=questions)
 
 
-class SendMessageToUserAsyncTool(BaseTool):
+class SendMessageToUserAsyncTool(_AsyncUserTool):
     name = "send_message_to_user_async"
-    description = "Send a user-visible message and continue working. Returns immediately; any user response arrives as new input."
-    should_defer = False
-    permission = PermissionLevel.AUTO
-    read_only = True
-    idempotent = False
-    result_kind = "status"
+    catalog_key = name
+    description = (
+        "Send a concise message that needs the user's attention during ongoing work. The tool returns immediately "
+        "without ending the turn or waiting for a reply; any reply arrives asynchronously as a new user message. "
+        "Use this tool to report a critical blocker or a finding that may change the task's direction, or to answer "
+        "a user question or status request received while work is still in progress. Use this tool when a message "
+        "needs the user's immediate attention; use commentary for routine progress and intermediate context. Use "
+        "clear formatting, such as bolding questions, to make requests easy to notice and answer."
+    )
 
     def get_spec(self):
         return ToolSpec(name=self.name, capability="user.reply", toolset="core", exposure="direct_model_only", required_args=("message",))
 
     def get_schema(self):
         return ToolSchema(name=self.name, description=self.description, parameters={"type": "object", "properties": {
-            "message": {"type": "string", "minLength": 1}}, "required": ["message"], "additionalProperties": False})
+            "message": {"type": "string", "minLength": 1,
+                        "description": "The concise question or update to send to the user."}},
+            "required": ["message"], "additionalProperties": False})
 
     async def execute(self, args, context=None):
+        if not args["message"].strip():
+            return self._error_result("message must not be empty")
         return await emit_async_user_message(context, text=args["message"])
 
 
