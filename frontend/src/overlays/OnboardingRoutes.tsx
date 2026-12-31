@@ -39,6 +39,43 @@ const displayRoot = (root: string) => /^\\\\\?\\(?:UNC\\|[A-Z]:[\\/])/i.test(roo
   : root;
 const rootKey = (value: string): string => displayRoot(value.trim()).replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
 
+// Desktop 49173 n0AJ.er -> rRL0 -> workspaceFiles.findExistingPaths.
+// Only validate registered local roots. Validation also checks directory type,
+// whereas the desktop existence probe accepts any successful stat.
+async function missingLocalRoots(projects: RecentWorkspaceProjection[], signal: AbortSignal) {
+  const missing = new Set<string>();
+  const roots = new Set(projects.map(projectExecutionRoot));
+  const queue = roots.values();
+  const deadline = Date.now() + 5000;
+  // Bound requests even if the recent-project store contains many entries.
+  await Promise.all(Array.from({ length: Math.min(4, roots.size) }, async () => {
+    for (const root of queue) {
+      const timeoutMs = deadline - Date.now();
+      if (signal.aborted || timeoutMs <= 0) return;
+      if (!root || !/^(?:\/(?!\/)|[A-Z]:[\\/])/i.test(displayRoot(root))) continue;
+      try {
+        const response = await fetchWithTimeout(new URL("/api/workspace/validate", apiBase()), {
+          method: "POST",
+          headers: authHeaders({ "content-type": "application/json" }),
+          body: JSON.stringify({ path: root }),
+          signal,
+          cache: "no-store",
+        }, { timeoutMs });
+        if (!response.ok) continue;
+        const result = await response.json();
+        if (signal.aborted || Date.now() > deadline) return;
+        if (result?.valid === false && result.error === "路径不存在"
+          && typeof result.normalized_path === "string" && rootKey(result.normalized_path) === rootKey(root)) {
+          missing.add(root);
+        }
+      } catch {
+        // An unavailable check isn't evidence that the project was removed.
+      }
+    }
+  }));
+  return missing;
+}
+
 // 287127.fNyK.V, 182679.HWHJ.S. A partial selection leaves Select all unchecked.
 function ProjectRow({ id, checked, disabled, label, option, onChange }: {
   id: string;
@@ -79,6 +116,7 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
 
   const [projects, setProjects] = useState<RecentWorkspaceProjection[]>([]);
   const [extraRoots, setExtraRoots] = useState<string[]>([]);
+  const [missingRoots, setMissingRoots] = useState(() => new Set<string>());
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [loadNonce, setLoadNonce] = useState(0);
@@ -106,32 +144,39 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
 
   // Codex SelectWorkspacePage loads the available project roots first.
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
     setLoadError("");
     void fetchWithTimeout(new URL("/api/projects", apiBase()), {
       headers: authHeaders(),
-      cache: "no-store" as RequestCache,
+      cache: "no-store",
+      signal,
     }).then(async (response) => {
       if (!response.ok) {
         const text = await response.text().catch(() => "");
         throw new Error(text.trim() || response.statusText);
       }
       const data = await response.json() as { projects?: WorkspaceRecentProjectPayload[] };
-      if (cancelled) return;
-      setProjects(Array.isArray(data.projects) ? data.projects.map(projectProjection) : []);
+      if (signal.aborted) return;
+      const registered = Array.isArray(data.projects) ? data.projects.map(projectProjection) : [];
+      setProjects(registered);
+      const missing = remote || !isDesktop() ? new Set<string>() : await missingLocalRoots(registered, signal);
+      if (!signal.aborted) setMissingRoots(missing);
     }).catch((reason) => {
-      if (!cancelled) setLoadError(reason instanceof Error ? reason.message : String(reason));
+      if (!signal.aborted) setLoadError(reason instanceof Error ? reason.message : String(reason));
     }).finally(() => {
-      if (!cancelled) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     });
-    return () => { cancelled = true; };
-  }, [loadNonce]);
+    return () => controller.abort();
+  }, [loadNonce, remote]);
 
   const options = useMemo<ProjectOption[]>(() => {
     const byKey = new Map<string, ProjectOption>();
     for (const project of projects) {
       const root = projectExecutionRoot(project);
+      // A subsequent native choice confirms that a previously missing root is back.
+      if (missingRoots.has(root) && !extraRoots.includes(root)) continue;
       const key = rootKey(root);
       if (!key || byKey.has(key)) continue;
       byKey.set(key, {
@@ -146,7 +191,7 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
       byKey.set(key, { root, label: workspaceDisplayName(root) });
     }
     return [...byKey.values()].sort((left, right) => left.root.localeCompare(right.root));
-  }, [projects, extraRoots]);
+  }, [projects, extraRoots, missingRoots]);
 
   const selectedByKey = useMemo(() => new Set(selected.map(rootKey)), [selected]);
   const selectedOptions = useMemo(
@@ -217,8 +262,9 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
       ));
       const resolvedRoot = existing?.root ?? root;
       const hadNoRoots = options.length === 0;
-      if (!existing) {
-        setExtraRoots((prev) => (prev.some((item) => rootKey(item) === key) ? prev : [...prev, root]));
+      if (!existing || rootKey(existing.root) === key) {
+        // A fresh native choice takes precedence over a check already in flight.
+        setExtraRoots((prev) => (prev.some((item) => rootKey(item) === key) ? prev : [...prev, resolvedRoot]));
       }
       setSelected((prev) => (prev.some((item) => rootKey(item) === rootKey(resolvedRoot)) ? prev : [...prev, resolvedRoot]));
       // Codex auto-continues when there were no existing project roots.
@@ -400,6 +446,8 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
   }, [menuOpen]);
 
   const blocked = Boolean(pendingAction) || loading;
+  // n0AJ.eo disables rows and Continue during paths-exist, but not Add project.
+  const addBlocked = Boolean(pendingAction) || (loading && !projects.length);
   // Desktop 49173, 182679 DropdownMenuTrigger / MenuContentImpl / RovingFocusGroupItem.
   // Opening focuses the menu itself. Only a subsequent key picks the first or last item.
   const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -441,9 +489,9 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
   const menuItemProps = {
     role: "menuitem",
     tabIndex: -1,
-    disabled: blocked,
+    disabled: addBlocked,
     onPointerMove(event: React.PointerEvent<HTMLButtonElement>) {
-      if (event.pointerType === "mouse" && !blocked) event.currentTarget.focus({ preventScroll: true });
+      if (event.pointerType === "mouse" && !addBlocked) event.currentTarget.focus({ preventScroll: true });
     },
     onPointerLeave(event: React.PointerEvent<HTMLButtonElement>) {
       if (event.pointerType === "mouse") event.currentTarget.parentElement?.focus({ preventScroll: true });
@@ -495,14 +543,14 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
                     className={empty ? "onboarding-primary onboarding-first-project" : "onboarding-outline"}
                     aria-haspopup={remote ? undefined : "menu"} aria-expanded={remote ? undefined : menuOpen}
                     aria-controls={menuOpen ? menuId : undefined}
-                    disabled={blocked}
+                    disabled={addBlocked}
                     onPointerDown={event => {
-                      if (remote || blocked || event.button !== 0 || event.ctrlKey) return;
+                      if (remote || addBlocked || event.button !== 0 || event.ctrlKey) return;
                       if (!menuOpen) event.preventDefault();
                       setMenuOpen(open => !open);
                     }}
                     onKeyDown={event => {
-                      if (remote || blocked || !["ArrowDown", "Enter", " "].includes(event.key)) return;
+                      if (remote || addBlocked || !["ArrowDown", "Enter", " "].includes(event.key)) return;
                       event.preventDefault();
                       setMenuOpen(event.key === "ArrowDown" || !menuOpen);
                     }}

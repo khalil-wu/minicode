@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
+  validate: vi.fn(),
   activate: vi.fn(),
   desktop: vi.fn(),
   pickSources: vi.fn(),
@@ -66,9 +67,13 @@ beforeEach(() => {
   mocks.pickDirectory.mockResolvedValue(null);
   mocks.trustDialog.mockResolvedValue("trust");
   mocks.trustWorkspace.mockImplementation(async (path: string) => path);
+  mocks.validate.mockImplementation(async (path: string) => Response.json({ valid: true, normalized_path: path }));
   mocks.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = init?.method || "GET";
+    if (url.pathname === "/api/workspace/validate" && method === "POST") {
+      return mocks.validate(JSON.parse(String(init?.body)).path, init?.signal);
+    }
     if (url.pathname === "/api/workspace/trust-state" && method === "GET") {
       const path = url.searchParams.get("path")!;
       return Response.json({ path, trusted: trusted.has(path), trustLevel: restricted.has(path) ? "untrusted" : null });
@@ -114,7 +119,8 @@ const pickFolder = () => {
 const existingProject: Payload = {
   path: "/work/a", name: "Alpha", project_type: "project", last_opened: 2, source_folders: ["/work/a"], pinned: true, named: true,
 };
-const createCalls = () => mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST");
+const createCalls = () => mocks.fetch.mock.calls.filter(([url, init]) =>
+  init?.method === "POST" && new URL(String(url)).pathname === "/api/projects");
 
 describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
   it("lists available projects, supports select-all and single selection, and continues into the chosen project", async () => {
@@ -149,7 +155,125 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     fireEvent.click(continueButton);
     await waitFor(() => expect(mocks.activate).toHaveBeenCalledWith("/work/b", "cowork"));
     expect(onComplete).toHaveBeenCalledTimes(1);
-    expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+    expect(mocks.validate).toHaveBeenCalledTimes(2);
+    expect(createCalls()).toHaveLength(0);
+  });
+
+  it("hides only confirmed missing execution roots and keeps unavailable checks selectable", async () => {
+    const roots = ["/missing", "/kept", "/file", "/offline", "/denied", "/different", "/kept"];
+    projects = roots.map((root, index) => ({
+      ...existingProject, path: `/registered/${index}`, name: root, source_folders: [root],
+    }));
+    mocks.validate.mockImplementation(async (path: string) => {
+      if (path === "/offline") throw new Error("offline");
+      if (path === "/denied") return new Response(null, { status: 401 });
+      if (path === "/file") return Response.json({ valid: false, normalized_path: path, error: "不是目录" });
+      if (path === "/kept") return Response.json({ valid: true, normalized_path: path });
+      return Response.json({ valid: false, normalized_path: "/missing", error: "路径不存在" });
+    });
+    renderOnboarding();
+    await waitFor(() => expect(screen.queryByTestId("onboarding-loading")).toBeNull());
+    expect(mocks.validate).toHaveBeenCalledTimes(6);
+    expect(screen.queryByTestId("onboarding-project-option:/missing")).toBeNull();
+    for (const root of roots.slice(1)) expect(screen.getByTestId(`onboarding-project-option:${root}`)).toBeTruthy();
+    fireEvent.click(screen.getByText("选择全部"));
+    expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(6);
+    expect(mocks.activate).not.toHaveBeenCalled();
+    expect(mocks.trustDialog).not.toHaveBeenCalled();
+    expect(mocks.confirmSources).not.toHaveBeenCalled();
+    expect(mocks.trustWorkspace).not.toHaveBeenCalled();
+    expect(createCalls()).toHaveLength(0);
+  });
+
+  it("retains a missing registration when its folder is explicitly picked again", async () => {
+    projects = [existingProject];
+    mocks.validate.mockResolvedValueOnce(Response.json({ valid: false, normalized_path: "/work/a", error: "路径不存在" }));
+    mocks.pickSources.mockResolvedValueOnce(["/work/a"]);
+    const complete = renderOnboarding();
+    await screen.findByTestId("onboarding-empty");
+    pickFolder();
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(mocks.activate).toHaveBeenCalledExactlyOnceWith("/work/a", "cowork");
+    expect(mocks.validate).toHaveBeenCalledTimes(1);
+    expect(createCalls()).toHaveLength(0);
+  });
+
+  it("does not probe relative paths, network shares or projects on a remote host", async () => {
+    projects = ["../relative", "//server/share", String.raw`\\server\share`, "ssh://host/work"].map(path => ({
+      ...existingProject, path, source_folders: [path],
+    }));
+    renderOnboarding();
+    await waitFor(() => expect(screen.queryByTestId("onboarding-loading")).toBeNull());
+    expect(mocks.validate).not.toHaveBeenCalled();
+    cleanup();
+    vi.stubGlobal("__MINICODE_RUNTIME__", { remoteHost: { home: "/remote" } });
+    projects = [existingProject];
+    renderOnboarding();
+    await screen.findByTestId("onboarding-project-option:/work/a");
+    expect(mocks.validate).not.toHaveBeenCalled();
+  });
+
+  it("keeps a new native selection when an older missing result arrives later", async () => {
+    projects = [existingProject];
+    let reply!: (response: Response) => void;
+    mocks.validate.mockReturnValueOnce(new Promise<Response>(resolve => { reply = resolve; }));
+    mocks.pickSources.mockResolvedValueOnce(["/work/a"]);
+    const complete = renderOnboarding();
+    await screen.findByTestId("onboarding-project-option:/work/a");
+    expect(screen.getByTestId("onboarding-add-project")).toHaveProperty("disabled", false);
+    pickFolder();
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Alpha /work/a" })).toHaveProperty("checked", true));
+    const proceed = screen.getByTestId("onboarding-continue");
+    expect(proceed).toHaveProperty("disabled", true);
+    await act(async () => reply(Response.json({ valid: false, normalized_path: "/work/a", error: "路径不存在" })));
+    expect(proceed).toHaveProperty("disabled", false);
+    fireEvent.click(proceed);
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(mocks.activate).toHaveBeenCalledExactlyOnceWith("/work/a", "cowork");
+    expect(createCalls()).toHaveLength(0);
+  });
+
+  it("shares a single time budget across checks and keeps late or unchecked roots", async () => {
+    projects = Array.from({ length: 8 }, (_, index) => ({
+      ...existingProject, path: `/work/${index}`, source_folders: [`/work/${index}`],
+    }));
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      mocks.validate.mockImplementation(async (path: string) => {
+        now += 6000;
+        return Response.json({ valid: false, normalized_path: path, error: "路径不存在" });
+      });
+      renderOnboarding();
+      await waitFor(() => expect(screen.queryByTestId("onboarding-loading")).toBeNull());
+      expect(mocks.validate).toHaveBeenCalledTimes(1);
+      expect(screen.getAllByRole("checkbox")).toHaveLength(9);
+      expect(screen.getByRole("checkbox", { name: "选择全部" })).toHaveProperty("disabled", false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("bounds outstanding checks, disables placeholder rows and aborts the queue on unmount", async () => {
+    projects = Array.from({ length: 9 }, (_, index) => ({
+      ...existingProject, path: `/work/${index}`, source_folders: [`/work/${index}`],
+    }));
+    const finish: Array<() => void> = [];
+    mocks.validate.mockImplementation((path: string) => new Promise<Response>(resolve => {
+      finish.push(() => resolve(Response.json({ valid: true, normalized_path: path })));
+    }));
+    const complete = renderOnboarding();
+    await waitFor(() => expect(mocks.validate).toHaveBeenCalledTimes(4));
+    expect(screen.getByRole("list").getAttribute("aria-busy")).toBe("true");
+    expect(screen.getAllByRole("checkbox").every(box => (box as HTMLInputElement).disabled)).toBe(true);
+    await act(async () => finish[2]());
+    expect(mocks.validate).toHaveBeenCalledTimes(5);
+    cleanup();
+    expect(mocks.validate.mock.calls.every(([, signal]) => signal.aborted)).toBe(true);
+    await act(async () => { finish.forEach(resolve => resolve()); });
+    expect(mocks.validate).toHaveBeenCalledTimes(5);
+    expect(mocks.activate).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
   });
 
   it("links project labels and descriptions to distinct checkboxes and paints only the checked marks", async () => {
