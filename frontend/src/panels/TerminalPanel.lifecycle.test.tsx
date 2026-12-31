@@ -2172,26 +2172,45 @@ describe("terminal lifecycle", () => {
 
       // 1. Workspace/Worktree mismatch warning bar & Open new terminal action
       const warning = await screen.findByTestId("terminal-workspace-warning");
-      expect(warning.textContent).toContain("工作区之外");
-      fireEvent.click(screen.getByRole("button", { name: "在当前工作区新建终端" }));
+      expect(warning.textContent).toContain("此终端不在与此聊天关联的工作空间内");
+      expect(screen.getByRole("button", { name: "关闭" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "打开新终端" }));
       await waitFor(() => expect(mocks.spawn).toHaveBeenCalledWith("/repo/.worktrees/feat-a", "conv-a"));
       await terminalFor("term-wt");
 
       // OSC 7 cd to /tmp triggers mismatch warning again, and Dismiss hides it
       act(() => { mocks.oscHandlers.get(7)?.("file://localhost/tmp"); });
       expect(await screen.findByTestId("terminal-workspace-warning")).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "忽略" }));
+      fireEvent.click(screen.getByRole("button", { name: "关闭" }));
       expect(screen.queryByTestId("terminal-workspace-warning")).toBeNull();
 
       // 2. Multi-root source directories hint & Opt/Alt+2 shortcut sends shell cd command
       const rootsHint = screen.getByTestId("terminal-workspace-roots-hint");
+      expect(rootsHint.getAttribute("aria-label")).toBe("终端源目录");
+      expect(rootsHint.textContent).toContain("源目录");
+      expect(rootsHint.textContent).toContain("按 ⌥ Opt + 数字键切换目录");
       expect(rootsHint.textContent).toContain("frontend");
       expect(rootsHint.textContent).toContain("backend");
+      expect(screen.queryByRole("button", { name: /收起/ })).toBeNull();
       mocks.write.mockClear();
       const wtTerm = mocks.instances.find((inst) => inst.host?.dataset.terminalSession === "term-wt")!;
+      // Only event.code Digit[1-9] with Alt (no Shift/IME) is accepted; bare digits pass through.
+      const bareDigit = terminalKey(wtTerm, { key: "2", altKey: true });
+      expect(bareDigit.result).toBe(true);
+      const shifted = terminalKey(wtTerm, { key: "™", code: "Digit2", altKey: true, shiftKey: true });
+      expect(shifted.result).toBe(true);
+      const composing = terminalKey(wtTerm, { key: "Process", code: "Digit2", altKey: true, keyCode: 229 });
+      expect(composing.result).toBe(true);
+      expect(mocks.write).not.toHaveBeenCalled();
       const shortcut = terminalKey(wtTerm, { key: "™", code: "Digit2", altKey: true });
       expect(shortcut.result).toBe(false);
       expect(mocks.write).toHaveBeenCalledWith("term-wt", `${formatShellChangeDirectoryCommand("/bin/zsh", "/repo/backend")}\r`, "conv-a");
+      // The first shortcut interaction disables Opt+Number and hides the hint (Codex 570327 Z/G).
+      await waitFor(() => expect(screen.queryByTestId("terminal-workspace-roots-hint")).toBeNull());
+      mocks.write.mockClear();
+      const afterInteraction = terminalKey(wtTerm, { key: "™", code: "Digit2", altKey: true });
+      expect(afterInteraction.result).toBe(true);
+      expect(mocks.write).not.toHaveBeenCalled();
 
       // 3. ContextMenu quote to chat & ask in side chat (no silent swallow on right-click with selection)
       wtTerm.selectionText = "TypeError: cannot read property 'id' of undefined";
@@ -2209,6 +2228,36 @@ describe("terminal lifecycle", () => {
       expect(term).toBeTruthy();
     } finally {
       window.removeEventListener("composer:focus", composerFocusSpy);
+      view.unmount();
+    }
+  });
+
+  it("F79: hides the source-directory hint and disables Opt+Number after the user types in the terminal session", async () => {
+    useAppStore.setState({
+      conversationId: "conv-a",
+      workingDirectory: "/repo",
+      conversations: [{ id: "conv-a", title: "conv-a", updatedAt: "2026-06-01", workspaceRoot: "/repo", executionCwd: "/repo" }],
+      recentWorkspaces: [{
+        path: "/repo", name: "repo", projectType: "local", lastOpened: "2026-06-01",
+        sourceFolders: ["/repo/frontend", "/repo/backend"],
+      }],
+    });
+    mocks.list.mockResolvedValue([{ ...pty("conv-a", "term-a"), cwd: "/repo", shell: "/bin/zsh" }]);
+    mocks.snapshot.mockResolvedValueOnce({ ...pty("conv-a", "term-a"), cwd: "/repo", shell: "/bin/zsh" });
+    const view = render(<TerminalPanel />);
+    try {
+      const term = await terminalFor("term-a");
+      expect(screen.getByTestId("terminal-workspace-roots-hint")).toBeTruthy();
+      mocks.write.mockClear();
+      act(() => { term.input!("ls"); });
+      expect(mocks.write).toHaveBeenCalledWith("term-a", "ls", "conv-a");
+      await waitFor(() => expect(screen.queryByTestId("terminal-workspace-roots-hint")).toBeNull());
+      mocks.write.mockClear();
+      const afterTyping = terminalKey(term, { key: "™", code: "Digit2", altKey: true });
+      expect(afterTyping.result).toBe(true);
+      expect(mocks.write).not.toHaveBeenCalled();
+      view.unmount();
+    } finally {
       view.unmount();
     }
   });

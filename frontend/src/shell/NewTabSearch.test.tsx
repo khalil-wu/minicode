@@ -179,8 +179,8 @@ it("handles Cmd/Ctrl+L and focusBrowserAddressBar in-place on newtab, and routes
     fireEvent.keyDown(document, { key: "l", code: "KeyL", ...mod });
     expect(useAppStore.getState().rightStackTab).toBe("newtab");
     expect(document.activeElement).toBe(input);
-    expect(screen.getByRole("listbox")).toBeTruthy();
-    expect(screen.getByRole("option", { name: "index.ts" })).toBeTruthy();
+    // Codex 219529 workspace provider returns no suggestions for an empty query.
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     rerender(<>
       <ShortcutHarness />
@@ -209,7 +209,8 @@ it("falls back to Google search on plain-text Enter, supports ArrowDown file sel
     await act(async () => {
       await vi.advanceTimersByTimeAsync(160);
     });
-    expect(screen.queryByRole("option")).toBeNull();
+    // Browser new-tab surfaces append the Codex "Search the web for ‘{query}’" suggestion.
+    expect(screen.getByRole("option", { name: /parity audit unusual query/ })).toBeTruthy();
 
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
     fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
@@ -276,4 +277,79 @@ it("renders the two-layer Codex search capsule DOM and focuses the input when cl
   prevented.preventDefault();
   input!.dispatchEvent(prevented);
   expect(document.activeElement).toBe(input);
+});
+
+it("suggests open tabs and panel actions with Codex word-boundary matching, aria labels, and activation", () => {
+  fixture.search.mockResolvedValue([]);
+  const onSwitchTab = vi.fn();
+  const onSelectAction = vi.fn();
+  const onOpenUrl = vi.fn();
+  render(<LanguageProvider locale="zh-CN"><NewTabSearch active
+    openTabs={[{ id: "terminal:1", title: "终端" }, { id: "terminal:settings", title: "终端设置" }, { id: "diff", title: "变更" }]}
+    onSwitchTab={onSwitchTab}
+    actions={[{ id: "browser", title: "浏览器" }, { id: "sidechat", title: "侧边聊天" }]}
+    onSelectAction={onSelectAction}
+    onOpenFile={vi.fn()} onOpenUrl={onOpenUrl} /></LanguageProvider>);
+  const input = screen.getByRole("combobox");
+  fireEvent.focus(input);
+  // Empty query matches Codex: no workspace suggestions yet.
+  expect(screen.queryByRole("listbox")).toBeNull();
+  fireEvent.change(input, { target: { value: "终端" } });
+  const tabOptions = screen.getAllByRole("option").filter(option => option.getAttribute("aria-label")?.startsWith("切换到标签页"));
+  // Exact match ranks before prefix match.
+  expect(tabOptions.map(option => option.getAttribute("aria-label"))).toEqual(["切换到标签页 终端", "切换到标签页 终端设置"]);
+  expect(tabOptions[0].textContent).toContain("切换到标签页");
+  fireEvent.click(tabOptions[0]);
+  expect(onSwitchTab).toHaveBeenCalledExactlyOnceWith("terminal:1");
+  expect(onOpenUrl).not.toHaveBeenCalled();
+
+  fireEvent.focus(input);
+  fireEvent.change(input, { target: { value: "浏览器" } });
+  const actionOption = screen.getByRole("option", { name: "浏览器" });
+  fireEvent.click(actionOption);
+  expect(onSelectAction).toHaveBeenCalledExactlyOnceWith("browser");
+
+  // Codex requires a word-boundary start: a substring inside a word is not a suggestion.
+  fireEvent.focus(input);
+  fireEvent.change(input, { target: { value: "览" } });
+  expect(screen.queryByRole("option", { name: /浏览器/ })).toBeNull();
+  expect(screen.queryByRole("option", { name: /切换到标签页/ })).toBeNull();
+  // URL-like input suppresses workspace tab/action suggestions.
+  fireEvent.change(input, { target: { value: "www.example.test" } });
+  expect(screen.queryByRole("option", { name: /切换到标签页/ })).toBeNull();
+  expect(screen.queryByRole("option", { name: /浏览器/ })).toBeNull();
+});
+
+it("uses the English Codex switch-tab labels and lets files and tabs share Enter selection", async () => {
+  vi.useFakeTimers();
+  try {
+    fixture.search.mockResolvedValue([{ path: "C:/workspace-a/terminal.ts", name: "terminal.ts" }]);
+    const onSwitchTab = vi.fn();
+    const onOpenFile = vi.fn();
+    render(<LanguageProvider locale="en-US"><NewTabSearch active
+      openTabs={[{ id: "terminal:1", title: "Terminal" }]} onSwitchTab={onSwitchTab}
+      actions={[{ id: "browser", title: "Browser" }]} onSelectAction={vi.fn()}
+      onOpenFile={onOpenFile} onOpenUrl={vi.fn()} /></LanguageProvider>);
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "term" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(160); });
+    const tabOption = screen.getByRole("option", { name: "Switch to tab Terminal" });
+    expect(tabOption.textContent).toContain("Switch to tab");
+    // Open tabs rank before matching workspace files for the same query.
+    const options = screen.getAllByRole("option").map(option => option.getAttribute("aria-label") ?? option.textContent);
+    expect(options.indexOf("Switch to tab Terminal")).toBeLessThan(options.findIndex(text => text?.includes("terminal.ts")));
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSwitchTab).toHaveBeenCalledExactlyOnceWith("terminal:1");
+    expect(onOpenFile).not.toHaveBeenCalled();
+
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith({ path: "C:/workspace-a/terminal.ts", name: "terminal.ts" });
+  } finally {
+    vi.useRealTimers();
+  }
 });

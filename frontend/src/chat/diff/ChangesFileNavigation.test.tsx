@@ -11,6 +11,17 @@ const workspaceIo = vi.hoisted(() => ({
   listWorkspaceTree: vi.fn(),
   searchWorkspaceFiles: vi.fn(),
 }));
+const fileIo = vi.hoisted(() => ({ readOriginal: vi.fn(), save: vi.fn(), upload: vi.fn() }));
+const desktopFixture = vi.hoisted(() => ({
+  targets: {
+    fileOpenTargets: [
+      { id: "minicode", label: "MiniCode", kind: "editor" },
+      { id: "cursor", label: "Cursor", kind: "editor" },
+      { id: "system", label: "Default application", kind: "systemDefault" },
+    ],
+    terminalShellTargets: [],
+  },
+}));
 vi.mock("motion/react", async original => ({ ...await original<typeof import("motion/react")>(),
   animate: movement.animate }));
 vi.mock("../../protocol/workspace", async original => ({
@@ -18,6 +29,13 @@ vi.mock("../../protocol/workspace", async original => ({
   listWorkspaceTree: (...args: unknown[]) => workspaceIo.listWorkspaceTree(...args),
   searchWorkspaceFiles: (...args: unknown[]) => workspaceIo.searchWorkspaceFiles(...args),
 }));
+vi.mock("../../protocol/file-workspace", async original => ({
+  ...await original<typeof import("../../protocol/file-workspace")>(),
+  readFileWorkspaceOriginal: (...args: unknown[]) => fileIo.readOriginal(...args),
+}));
+vi.mock("../../lib/save-blob", () => ({ saveBlobFile: (...args: unknown[]) => fileIo.save(...args) }));
+vi.mock("../../composer/uploads", () => ({ uploadComposerFiles: (...args: unknown[]) => fileIo.upload(...args) }));
+vi.mock("../../hooks/useDesktopPreferenceTargets", () => ({ useDesktopPreferenceTargets: () => ({ targets: desktopFixture.targets }) }));
 
 const entries: ChangesFileEntry[] = [
   { path: "src/chat/ChatPane.tsx", additions: 12, deletions: 3, commentCount: 2 },
@@ -39,6 +57,9 @@ beforeEach(() => {
   movement.animate.mockReset().mockReturnValue({ stop: vi.fn() });
   workspaceIo.listWorkspaceTree.mockReset();
   workspaceIo.searchWorkspaceFiles.mockReset().mockResolvedValue([]);
+  fileIo.readOriginal.mockReset();
+  fileIo.save.mockReset().mockResolvedValue(true);
+  fileIo.upload.mockReset();
   useAppStore.setState({ reducedMotion: true, fileTreeVersion: 0 });
 });
 afterEach(() => {
@@ -442,5 +463,52 @@ describe("ChangedFilesTree", () => {
     expect(parentKeySpy).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(anchor);
+  });
+
+  it("F76: opens the Codex review context menu on file and directory rows with open-in, save-as, copy-path and add-to-chat", async () => {
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: clipboard } });
+    fileIo.readOriginal.mockResolvedValue(new Blob(["hello"], { type: "text/plain" }));
+    const onOpenWorkspaceFile = vi.fn();
+    const owner = { scopeId: "conversation:conv-a", conversationId: "conv-a", executionCwd: "/repo", browserRoot: "/repo" };
+    render(<ChangedFilesTree open entries={entries} activePath={entries[0].path} parentWidth={1000}
+      onSelect={vi.fn()} onClose={vi.fn()} workspaceRoot="/repo" fileOwner={owner} onOpenWorkspaceFile={onOpenWorkspaceFile} />);
+    const fileRow = screen.getByRole("treeitem", { name: entries[0].path });
+
+    fireEvent.contextMenu(fileRow, { clientX: 40, clientY: 60 });
+    expect(screen.getAllByRole("menuitem").map(item => item.textContent)).toEqual([
+      "在 MiniCode 中打开", "打开方式", "另存为…", "复制路径", "添加到聊天",
+    ]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "在 MiniCode 中打开" }));
+    expect(onOpenWorkspaceFile).toHaveBeenCalledExactlyOnceWith(entries[0].path);
+
+    fireEvent.contextMenu(fileRow, { clientX: 40, clientY: 60 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "复制路径" }));
+    await waitFor(() => expect(clipboard).toHaveBeenCalledWith("/repo/src/chat/ChatPane.tsx"));
+
+    fireEvent.contextMenu(fileRow, { clientX: 40, clientY: 60 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "另存为…" }));
+    await waitFor(() => expect(fileIo.save).toHaveBeenCalledWith(expect.any(Blob), "ChatPane.tsx"));
+    expect(fileIo.readOriginal).toHaveBeenCalledWith(owner, entries[0].path);
+
+    fireEvent.contextMenu(fileRow, { clientX: 40, clientY: 60 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "添加到聊天" }));
+    await waitFor(() => expect(fileIo.upload).toHaveBeenCalledWith([expect.any(File)]));
+
+    const openWith = (() => {
+      fireEvent.contextMenu(fileRow, { clientX: 40, clientY: 60 });
+      return screen.getByRole("menuitem", { name: "打开方式" });
+    })();
+    openWith.focus();
+    fireEvent.keyDown(openWith, { key: "ArrowRight" });
+    expect(await screen.findByRole("menuitem", { name: "Cursor" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Default application" })).toBeTruthy();
+
+    // Directories expose only Copy path and strip the trailing slash from the absolute path.
+    fireEvent.contextMenu(screen.getByRole("treeitem", { name: "src/chat" }), { clientX: 40, clientY: 70 });
+    expect(screen.getAllByRole("menuitem").map(item => item.textContent)).toEqual(["复制路径"]);
+    clipboard.mockClear();
+    fireEvent.click(screen.getByRole("menuitem", { name: "复制路径" }));
+    await waitFor(() => expect(clipboard).toHaveBeenCalledWith("/repo/src/chat"));
   });
 });

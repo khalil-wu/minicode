@@ -632,7 +632,7 @@ describe("Files All changes repository ownership", () => {
     fireEvent.click(screen.getByRole("button", { name: "“变更”选项" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "复制 git apply 命令" }));
     await waitFor(() => expect(readFileWorkspaceApplyPatch).toHaveBeenCalledWith(owner, { source: "branch", baseBranch: "origin/main" }, "C:/B"));
-    expect(copy).toHaveBeenCalledWith(expect.stringContaining(patch), "git apply", "已复制 git apply 命令");
+    expect(copy).toHaveBeenCalledWith(expect.stringContaining(patch), "git apply", "已将 git apply 命令复制到剪贴板");
     fireEvent.click(screen.getByRole("button", { name: "打开位置" }));
     expect(useAppStore.getState().workspaceFileTabs).toMatchObject([{ owner, path: "foreign.ts" }]);
     expect(useAppStore.getState()).toMatchObject({ conversationId, workingDirectory: "C:/A", draft: "keep draft" });
@@ -1018,7 +1018,8 @@ describe("DiffPanel", () => {
     });
     render(<DiffPanel />);
 
-    expect(screen.getByText("当前文件夹未启用 Git")).toBeTruthy();
+    expect(screen.getByText("创建 Git 代码仓库")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "创建 Git 存储库" })).toBeTruthy();
     expect(screen.queryByText("没有未提交的更改")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "刷新", exact: true }));

@@ -9,11 +9,22 @@ import { useAppStore } from "../../stores";
 import type { WorkspaceFileOwner } from "../../stores/types";
 import { workspaceRootsEqual } from "../../lib/workspace-path";
 import { listWorkspaceTree, searchWorkspaceFiles, type WorkspaceTreeNode } from "../../protocol/workspace";
-import { fileWorkspaceRequestOwner, readFileWorkspaceTree, searchFileWorkspace } from "../../protocol/file-workspace";
+import { fileWorkspaceRequestOwner, readFileWorkspaceOriginal, readFileWorkspaceTree, searchFileWorkspace, workspaceFileAbsolutePath } from "../../protocol/file-workspace";
 import { workspaceRequestOwner } from "../../protocol/workspace-owner";
 import { rankChangedFilePaths } from "./changes-file-matcher";
 import { buildChangedFilesTree, type ChangesFileEntry, type TreeNode } from "./changed-files-tree";
 import { isImeComposingEvent } from "../../hooks/useFocusTrap";
+import { ContextMenu, type ContextMenuItem } from "../../components/ContextMenu";
+import { FileOpenTargetIcon } from "../../components/FileOpenTargetIcon";
+import { useDesktopPreferences } from "../../hooks/useDesktopPreferences";
+import { useDesktopPreferenceTargets } from "../../hooks/useDesktopPreferenceTargets";
+import { desktop, type FileOpenTargetId } from "../../desktop/runtime";
+import { isNativeExternalFile, preferredFileTargetForWorkspace } from "../../lib/open-preferred-target";
+import { copyText } from "../../lib/clipboard";
+import { saveBlobFile } from "../../lib/save-blob";
+import { uploadComposerFiles } from "../../composer/uploads";
+import { pushToast } from "../../overlays/ToastContainer";
+import { openWorkspaceSourceFile } from "../../workspace/open-workspace-folder";
 import "./ChangesFileNavigation.css";
 
 export { buildChangedFilesTree } from "./changed-files-tree";
@@ -279,8 +290,11 @@ export function ChangedFilesTree({
   onToggleFilterGeneratedFiles,
   generatedHiddenCount = 0,
 }: ChangedFilesTreeProps) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
+  const { preferences } = useDesktopPreferences();
+  const [menu, setMenu] = useState<{ x: number; y: number; path: string; isDir: boolean } | null>(null);
+  const { targets: openTargets } = useDesktopPreferenceTargets(Boolean(menu));
   const pane = useRef<HTMLElement>(null);
   const tree = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
@@ -326,6 +340,8 @@ export function ChangedFilesTree({
     ],
   );
   const effectiveRefreshKey = `${refreshVersion ?? ""}:${fileTreeVersion}`;
+
+  useEffect(() => { setMenu(null); }, [scopeIdentityKey]);
 
   const abortAllDirectoryLoads = useCallback(() => {
     for (const controller of dirControllersRef.current.values()) {
@@ -826,6 +842,93 @@ export function ChangedFilesTree({
     }
   };
 
+  const menuRoot = fileOwner?.browserRoot ?? workspaceRoot ?? "";
+  const menuOwner = fileOwner ?? { browserRoot: workspaceRoot ?? "" };
+  const menuAbsolutePath = (path: string) => menuRoot ? workspaceFileAbsolutePath(menuOwner, path) : path;
+  const openMenuInApp = (path: string) => {
+    if (onOpenWorkspaceFile) onOpenWorkspaceFile(path);
+    else if (menuRoot) openWorkspaceSourceFile(menuAbsolutePath(path), menuRoot);
+    else onSelect(path);
+  };
+  const openMenuWithTarget = (path: string, targetId?: FileOpenTargetId) => {
+    const preferred = preferences ? preferredFileTargetForWorkspace(preferences, menuRoot) : "minicode";
+    const resolved = targetId ?? (preferred !== "minicode" && isNativeExternalFile(path) ? "system" : preferred);
+    const api = desktop();
+    if (!api || resolved === "minicode") {
+      openMenuInApp(path);
+      return;
+    }
+    void api.openPreferredPath(menuAbsolutePath(path), undefined, { workspaceRoot: menuRoot, ...(targetId ? { targetId } : {}) })
+      .then(result => { if (result?.openInEditor) openMenuInApp(path); })
+      .catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error"));
+  };
+  const runMenuBlobAction = async (path: string, action: "save" | "attach") => {
+    if (!fileOwner) return;
+    try {
+      const blob = await readFileWorkspaceOriginal(fileOwner, path);
+      const fileName = path.split(/[\\/]/).at(-1) || path;
+      if (action === "attach") {
+        uploadComposerFiles([new File([blob], fileName, { type: blob.type })]);
+        return;
+      }
+      await saveBlobFile(blob, fileName);
+    } catch (reason) {
+      pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+    }
+  };
+  const buildMenuItems = (target: { path: string; isDir: boolean }): ContextMenuItem[] => {
+    const items: ContextMenuItem[] = [];
+    if (!target.isDir) {
+      const targets = openTargets?.fileOpenTargets ?? [];
+      const preferred = preferences ? preferredFileTargetForWorkspace(preferences, menuRoot) : "minicode";
+      const effectiveTarget = preferred !== "minicode" && isNativeExternalFile(target.path) ? "system" : preferred;
+      const primaryLabel = effectiveTarget === "system"
+        ? t("默认应用")
+        : targets.find(candidate => candidate.id === effectiveTarget)?.label ?? "MiniCode";
+      const visibleTargets = targets.filter(candidate => isNativeExternalFile(target.path)
+        ? candidate.id === "system" || candidate.kind === "fileManager" : !candidate.hidden);
+      if (targets.length > 0) {
+        items.push({
+          id: "open-in-primary",
+          label: formatMessage({ id: "codex.review.fileTree.contextMenu.openInTarget" }, { target: primaryLabel }),
+          onClick: () => openMenuWithTarget(target.path),
+        });
+        if (visibleTargets.length > 0) {
+          items.push({
+            id: "open-with",
+            label: formatMessage({ id: "codex.review.fileTree.contextMenu.openWith" }),
+            submenu: visibleTargets.map(candidate => ({
+              label: formatMessage({ id: "codex.review.fileTree.contextMenu.openWithTarget" }, { target: candidate.label }),
+              icon: <FileOpenTargetIcon target={candidate} />,
+              onClick: () => openMenuWithTarget(target.path, candidate.id),
+            })),
+          });
+        }
+        items.push({ label: "", separator: true });
+      }
+      if (fileOwner) {
+        items.push({
+          id: "save-as",
+          label: formatMessage({ id: "markdown.fileReference.saveAs" }),
+          onClick: () => void runMenuBlobAction(target.path, "save"),
+        });
+      }
+    }
+    items.push({
+      id: "copy-path",
+      label: formatMessage({ id: "codex.review.fileTree.contextMenu.copyPath" }),
+      onClick: () => void copyText(menuAbsolutePath(target.path), t("路径")),
+    });
+    if (!target.isDir && fileOwner) {
+      items.push({
+        id: "add-to-chat",
+        label: formatMessage({ id: "threadSidePanel.workspaceBrowser.addToChat" }),
+        onClick: () => void runMenuBlobAction(target.path, "attach"),
+      });
+    }
+    return items;
+  };
+
   if (!mounted && !open) return null;
   return <motion.aside ref={pane} className="mc-changed-files-tree" aria-label={t("已更改文件")}
     aria-hidden={!open} data-open={open} data-resizing={resizing}
@@ -864,22 +967,21 @@ export function ChangedFilesTree({
           <input aria-label={t("筛选文件")} placeholder={t("筛选文件")}
             autoComplete="off" spellCheck={false} value={query} onChange={event => setQuery(event.target.value)} />
         </div>
-        {onToggleFilterGeneratedFiles && (
-          <button
-            type="button"
-            className={`mc-changes-tree-filter-btn${filterGeneratedFiles ? " is-active" : ""}`}
-            aria-label={isEn ? "Filter generated files" : "过滤自动生成文件"}
-            aria-pressed={Boolean(filterGeneratedFiles)}
-            title={
-              filterGeneratedFiles && generatedHiddenCount > 0
-                ? (isEn ? `Filter generated files (${generatedHiddenCount} hidden)` : `过滤自动生成文件（已隐藏 ${generatedHiddenCount} 个）`)
-                : (isEn ? "Filter generated files" : "过滤自动生成文件")
-            }
-            onClick={onToggleFilterGeneratedFiles}
-          >
-            <ListFilter size={13} aria-hidden="true" />
-          </button>
-        )}
+        {onToggleFilterGeneratedFiles && (() => {
+          const filterLabel = formatMessage({ id: "codex.review.fileTree.filterGeneratedFiles" });
+          return (
+            <button
+              type="button"
+              className={`mc-changes-tree-filter-btn${filterGeneratedFiles ? " is-active" : ""}`}
+              aria-label={formatMessage({ id: "codex.review.fileTree.filters" })}
+              aria-pressed={Boolean(filterGeneratedFiles)}
+              title={filterGeneratedFiles && generatedHiddenCount > 0 ? `${filterLabel} (${generatedHiddenCount})` : filterLabel}
+              onClick={onToggleFilterGeneratedFiles}
+            >
+              <ListFilter size={13} aria-hidden="true" />
+            </button>
+          );
+        })()}
       </div>
       <div ref={tree} className="mc-changed-files-tree-rows" role="tree" aria-label={effectiveTreeMode === "all" ? (isEn ? "All files" : "全部文件") : t("已更改文件")}>
         {effectiveTreeMode === "all" && !isFiltering && dirCache[""]?.error && (
@@ -922,6 +1024,13 @@ export function ChangedFilesTree({
               aria-selected={row.node.kind === "file" && row.node.entry.path === selectedPath}
               tabIndex={row.node.key === focusKey ? 0 : -1} style={{ paddingInlineStart: (row.depth - 1) * 14 + 4 }}
               onFocus={() => setFocusedKey(row.node.key)} onKeyDown={event => rowKeyDown(event, row)}
+              onContextMenu={event => {
+                event.preventDefault();
+                event.stopPropagation();
+                const menuPath = row.node.kind === "file" ? row.node.entry.path : row.node.key.replace(/\/+$/, "");
+                if (!menuPath) return;
+                setMenu({ x: event.clientX, y: event.clientY, path: menuPath, isDir: row.node.kind === "directory" });
+              }}
               onClick={() => {
                 if (row.node.kind === "directory") {
                   toggle(row.node.key);
@@ -942,5 +1051,6 @@ export function ChangedFilesTree({
           })}
       </div>
     </div>
+    {menu && <ContextMenu position={{ x: menu.x, y: menu.y }} onClose={() => setMenu(null)} items={buildMenuItems(menu)} />}
   </motion.aside>;
 }

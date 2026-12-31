@@ -27,6 +27,7 @@ import { registerTerminalSnapshotReader } from "../composer/workbench-context-so
 import { terminalFontFamily as themeTerminalFontFamily, prepareThemeFonts } from "../lib/theme-fonts";
 import { terminalSessionLabel } from "../lib/terminal-session-title";
 import { isTerminalClearShortcut } from "../lib/shortcut-context";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { fitTerminalPreservingSelection, type TerminalForSelectionFit } from "../lib/terminal-fit-selection";
 import "./TerminalPanel.css";
 
@@ -550,7 +551,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   visible = true, hostLocation, externalTabs = false, tabHosts, tabInteractions, onTabsChanged, onSplitChanged, onTabClosed, onLastTabClosed,
   onActivateTab, tabIdPrefix = "terminal-tab", panelId = "terminal-panel",
 }, ref) {
-  const { locale, t: tr } = useI18n();
+  const { locale, t: tr, formatMessage } = useI18n();
   const trRef = useRef(tr);
   trRef.current = tr;
   const prevLocaleRef = useRef(locale);
@@ -582,7 +583,16 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const splitActiveTerminalRef = useRef<() => Promise<void>>(async () => {});
   const [liveCwdBySession, setLiveCwdBySession] = useState<Record<string, string>>({});
   const [dismissedWorkspaceWarningKey, setDismissedWorkspaceWarningKey] = useState<string | null>(null);
-  const [workspaceRootsHintDismissed, setWorkspaceRootsHintDismissed] = useState(false);
+  const [userInteractedSessionIds, setUserInteractedSessionIds] = useState<ReadonlySet<string>>(() => new Set());
+  const userInteractedSessionIdsRef = useRef(userInteractedSessionIds);
+  userInteractedSessionIdsRef.current = userInteractedSessionIds;
+  const markUserInteraction = (sessionId?: string | null) => {
+    if (!sessionId || userInteractedSessionIdsRef.current.has(sessionId)) return;
+    const next = new Set(userInteractedSessionIdsRef.current);
+    next.add(sessionId);
+    userInteractedSessionIdsRef.current = next;
+    setUserInteractedSessionIds(next);
+  };
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -1032,7 +1042,6 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     setSplitSessionId(null);
     setContextMenu(null);
     setDragOverSessionId(null);
-    setWorkspaceRootsHintDismissed(false);
     deleteOutputBuffer("web-fallback");
     disposeTerminalView(`fallback:${conversationId || ""}`);
     // restoreWorkbenchState has already projected the target conversation's
@@ -1218,6 +1227,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           (s) => s.id === sessionId && s.status === "running" && (s.conversationId ?? "") === taskOwner,
         );
         if (!target) return;
+        markUserInteraction(sessionId);
         writeToSession(sessionId, `${req.executionCommand}\r`);
         termRef.current?.focus?.();
       }, 120);
@@ -2092,6 +2102,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       }
       const writeInput = (input: string) => {
         if (!isCurrentConversation(owner)) return;
+        markUserInteraction(sessionId);
         if (sessionId) writeToSession(sessionId, input);
         else if (hasOutputBuffer("web-fallback")) writeWebFallbackInput(input);
       };
@@ -2812,6 +2823,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       : null;
     if (!session || session.status !== "running") return;
     const cmd = formatShellChangeDirectoryCommand(session.shell, targetRoot, desktopPlatform);
+    markUserInteraction(session.id);
     writeToSession(session.id, `${cmd}\r`);
     setLiveCwdBySession((prev) => (prev[session.id] === targetRoot ? prev : { ...prev, [session.id]: targetRoot }));
     const view = terminalViewsRef.current.get(session.id);
@@ -2819,14 +2831,13 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   };
 
   const handleWorkspaceRootShortcut = (event: KeyboardEvent, targetSessionId?: string | null): boolean => {
-    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
     if (workspaceRoots.length < 2) return false;
-    let digit = 0;
-    if (/^Digit[1-9]$/.test(event.code)) {
-      digit = Number(event.code.slice(5));
-    } else if (/^[1-9]$/.test(event.key)) {
-      digit = Number(event.key);
-    }
+    if (targetSessionId && userInteractedSessionIdsRef.current.has(targetSessionId)) return false;
+    if (event.type !== "keydown" || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+    if (isImeComposingEvent(event)) return false;
+    const match = /^Digit([1-9])$/.exec(event.code ?? "");
+    if (!match) return false;
+    const digit = Number(match[1]);
     if (digit < 1 || digit > Math.min(9, workspaceRoots.length)) return false;
     const targetRoot = workspaceRoots[digit - 1];
     if (!targetRoot) return false;
@@ -2972,7 +2983,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const activeWorkspaceRootIndex = workspaceRoots.length >= 2
     ? workspaceRoots.findIndex((root) => workspacePathWithin(activeTerminalCwd || workingDirectory, root))
     : -1;
-  const showWorkspaceRootsHint = workspaceRoots.length >= 2 && !workspaceRootsHintDismissed;
+  const showWorkspaceRootsHint = workspaceRoots.length >= 2 && !(activeSession && userInteractedSessionIds.has(activeSession.id));
 
   return <div ref={panelRef} className="mc-terminal-panel" data-terminal-visible={visible ? "true" : "false"}
     onKeyDown={(event) => {
@@ -3019,11 +3030,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       <div className="mc-terminal-workspace-warning" role="status" data-testid="terminal-workspace-warning">
         <span className="mc-terminal-workspace-warning-copy" title={activeTerminalCwd}>
           <AlertTriangle size={14} aria-hidden="true" />
-          <span>
-            {locale === "en-US"
-              ? "This terminal is outside this chat's workspaces"
-              : "当前终端目录位于本会话工作区之外"}
-          </span>
+          <span>{formatMessage({ id: "terminal.workspaceWarning.message" })}</span>
         </span>
         <span className="mc-terminal-workspace-warning-actions">
           <button
@@ -3031,7 +3038,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
             className="mc-terminal-workspace-warning-btn"
             onClick={() => setDismissedWorkspaceWarningKey(workspaceWarningKey)}
           >
-            {locale === "en-US" ? "Dismiss" : "忽略"}
+            {formatMessage({ id: "terminal.workspaceWarning.dismiss" })}
           </button>
           <button
             type="button"
@@ -3042,7 +3049,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
               void createSession(undefined, { cwd: expectedTerminalCwd || workingDirectory });
             }}
           >
-            {locale === "en-US" ? "Open new terminal" : "在当前工作区新建终端"}
+            {formatMessage({ id: "terminal.workspaceWarning.openNewTerminal" })}
           </button>
         </span>
       </div>
@@ -3052,10 +3059,10 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         className="mc-terminal-workspace-roots"
         role="group"
         data-testid="terminal-workspace-roots-hint"
-        aria-label={locale === "en-US" ? "Terminal source directories" : "终端工作区源目录"}
+        aria-label={formatMessage({ id: "codex.terminal.workspaceRootPromptHint.label" })}
       >
         <span className="mc-terminal-workspace-roots-title">
-          {locale === "en-US" ? "Source directories" : "源目录"}
+          {formatMessage({ id: "codex.terminal.workspaceRootPromptHint.title" })}
         </span>
         <div className="mc-terminal-workspace-roots-list">
           {workspaceRoots.slice(0, 9).map((root, index) => {
@@ -3067,7 +3074,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
                 type="button"
                 className="mc-terminal-workspace-root-item"
                 title={root}
-                aria-label={`${index + 1} ${folderName}`}
+                aria-label={formatMessage({ id: "codex.terminal.workspaceRootPromptHint.folderLabel" }, { number: index + 1, folderName })}
                 aria-current={isCurrent ? "location" : undefined}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => changeDirectoryToWorkspaceRoot(root)}
@@ -3080,18 +3087,9 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         </div>
         <span className="mc-terminal-workspace-roots-hint">
           {isMacPlatform
-            ? (locale === "en-US" ? "Press ⌥ Opt + Number to change directory" : "按 ⌥ Opt + 数字切换目录")
-            : (locale === "en-US" ? "Press Alt + Number to change directory" : "按 Alt + 数字切换目录")}
+            ? formatMessage({ id: "codex.terminal.workspaceRootPromptHint.instructions.macOS" })
+            : formatMessage({ id: "codex.terminal.workspaceRootPromptHint.instructions.otherPlatforms" })}
         </span>
-        <button
-          type="button"
-          className="mc-icon-button mc-icon-button-compact"
-          aria-label={locale === "en-US" ? "Dismiss source directory hint" : "收起源目录切换提示"}
-          title={locale === "en-US" ? "Dismiss" : "收起"}
-          onClick={() => setWorkspaceRootsHintDismissed(true)}
-        >
-          <X size={13} />
-        </button>
       </div>
     )}
     {(statusMessage || removalMessage || activeSession?.status === "exited") && <div className="mc-terminal-status" role="status">
@@ -3198,6 +3196,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           event.preventDefault();
           event.stopPropagation();
           if (targetSession?.status === "running") {
+            markUserInteraction(targetSession.id);
             writeToSession(targetSession.id, `${formatted} `);
             const targetView = terminalViewsRef.current.get(targetSession.id);
             (targetView?.term ?? termRef.current)?.focus?.();
