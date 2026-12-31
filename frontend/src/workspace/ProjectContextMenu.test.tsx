@@ -294,7 +294,12 @@ it("exposes upstream menu shortcuts (P, E, O, A), aria-label, and platform-aware
 });
 
 it("uses the Codex removeProject.dialog copy and reports removal failures with the localized error", async () => {
-  mocks.send.mockResolvedValueOnce({ type: "command.result", command: "workspace.recent.remove", level: "error", message: "history busy" });
+  const { showConfirm } = await vi.importActual<typeof import("../overlays/DialogService")>("../overlays/DialogService");
+  mocks.confirm.mockImplementationOnce(showConfirm);
+  let rejectFirst!: () => void;
+  mocks.send.mockImplementationOnce(() => new Promise(resolve => {
+    rejectFirst = () => resolve({ type: "command.result", command: "workspace.recent.remove", level: "error", message: "history busy" });
+  }));
   menu();
   fireEvent.click(screen.getByRole("menuitem", { name: "移除项目", exact: true }));
   await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
@@ -304,5 +309,22 @@ it("uses the Codex removeProject.dialog copy and reports removal failures with t
     pendingLabel: "移除中…",
     danger: true,
   })));
+  const dialog = await screen.findByRole("dialog", { name: "移除 Project A？" });
+  const remove = screen.getByRole("button", { name: "移除项目" });
+  fireEvent.click(remove);
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
+  expect(remove.textContent).toBe("移除中…");
+  expect(remove.hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "取消" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(remove);
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(mocks.send).toHaveBeenCalledTimes(1);
+  await act(async () => rejectFirst());
   await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("未成功移除 Project A: history busy", "error"));
+  expect(screen.getByRole("dialog")).toBe(dialog);
+  expect(remove.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(remove);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(mocks.send).toHaveBeenCalledTimes(2);
+  expect(mocks.send).toHaveBeenLastCalledWith({ type: "workspace.recent.remove", path: "C:/A" }, "workspace.recent.remove");
 });

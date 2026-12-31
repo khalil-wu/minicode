@@ -121,21 +121,24 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
   const remove = async () => {
     // ChatGPT 26.1218.102019 (49173), 509236 H6pI: sidebarElectron.removeProject.dialog.*
     const projectLabel = project.name || workspaceDisplayName(project.path);
-    if (!await showConfirm({
+    await showConfirm({
       title: formatMessage({ id: "sidebarElectron.removeProject.dialog.title", defaultMessage: "Remove {projectLabel}?" }, { projectLabel }),
       message: formatMessage({ id: "sidebarElectron.removeProject.dialog.description.local", defaultMessage: "This only removes the project from the app. Files on your computer and existing chats won't be deleted." }),
       confirmLabel: formatMessage({ id: "sidebarElectron.removeProject.dialog.confirm.local", defaultMessage: "Remove project" }),
       pendingLabel: formatMessage({ id: "sidebarElectron.removeProject.removing", defaultMessage: "Removing…" }),
       danger: true,
-    })) return;
-    try {
-      const result = await sendClientCommandAwaitResult({ type: "workspace.recent.remove", path }, "workspace.recent.remove");
-      if (!commandResultSucceeded(result)) throw new Error(result.message);
-    } catch (reason) {
-      const detail = String(reason instanceof Error ? reason.message : reason).replace(/^Error:\s*/, "");
-      const message = formatMessage({ id: "sidebarElectron.removeProject.error", defaultMessage: "Failed to remove {projectLabel}" }, { projectLabel });
-      pushToast(detail ? `${message}: ${detail}` : message, "error");
-    }
+      onConfirm: async () => {
+        try {
+          const result = await sendClientCommandAwaitResult({ type: "workspace.recent.remove", path }, "workspace.recent.remove");
+          if (!commandResultSucceeded(result)) throw new Error(result.message);
+        } catch (reason) {
+          const detail = String(reason instanceof Error ? reason.message : reason).replace(/^Error:\s*/, "");
+          const message = formatMessage({ id: "sidebarElectron.removeProject.error", defaultMessage: "Failed to remove {projectLabel}" }, { projectLabel });
+          pushToast(detail ? `${message}: ${detail}` : message, "error");
+          return false;
+        }
+      },
+    });
   };
   const archive = async () => {
     let targetChats: ConversationMeta[];

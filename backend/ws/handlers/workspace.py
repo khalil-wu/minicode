@@ -73,38 +73,34 @@ async def handle_workspace_recent_remove(session: "WebSocketSession", data: dict
     # Source removeLocal detaches project membership before deleting the project;
     # a failed metadata write on EITHER store must leave the other consistent for retry.
     repositories = {owner.conversation_repo.storage_root: owner.conversation_repo for owner in owners}
-    previous_memberships: list[tuple[Any, list[tuple[str, str]]]] = []
-    membership_changed = set()
-    for repository in repositories.values():
-        snapshot_before: list[tuple[str, str]] = []
+    def detach_and_remove():
+        # Keep the writes and compensation in the same cancellation-safe worker.
+        # Record actual memberships under each conversation lock, including None
+        # (implicit membership), before writing the first changed manifest.
+        undo: dict[Any, dict[str, str | None]] = {}
         try:
-            list_fn = getattr(repository, "list_conversations", None)
-            if callable(list_fn):
-                for conv in await to_thread_cancel_safe(list_fn):
-                    cid = str(getattr(conv, "id", "") or "")
-                    pid = str(getattr(conv, "project_id", "") or "")
-                    if cid and pid:
-                        snapshot_before.append((cid, pid))
+            for root, repository in repositories.items():
+                undo[root] = {}
+                repository.remove_project_memberships(path, workspace_roots, undo=undo[root])
+            removed, payload = remove_workspace_recent(path)
+            return removed, payload, {root for root, entries in undo.items() if entries}
         except Exception:
-            snapshot_before = []
-        changed = await to_thread_cancel_safe(repository.remove_project_memberships, path, workspace_roots)
-        if changed:
-            membership_changed.add(repository.storage_root)
-            if snapshot_before:
-                previous_memberships.append((repository, snapshot_before))
+            failures = []
+            for root, entries in undo.items():
+                for cid, prior in entries.items():
+                    try:
+                        repositories[root].restore_project_membership(cid, prior)
+                    except Exception:
+                        failures.append(cid)
+                        logger.exception("Failed to restore project membership for %s", cid)
+            if failures:
+                raise RuntimeError("Project removal failed and some chat memberships could not be restored")
+            raise
+
     try:
-        removed, payload = await to_thread_cancel_safe(remove_workspace_recent, path)
+        removed, payload, membership_changed = await to_thread_cancel_safe(detach_and_remove)
     except RecentProjectPersistenceError:
         logger.exception("Failed to persist removal of recent workspace metadata")
-        # Roll back any detached project memberships so state truly remains unchanged.
-        for repository, prior_items in previous_memberships:
-            for cid, prev_pid in prior_items:
-                try:
-                    current = await to_thread_cancel_safe(repository.get_conversation_summary, cid)
-                    if current is not None and not str(getattr(current, "project_id", "") or ""):
-                        await to_thread_cancel_safe(repository.set_conversation_project, cid, prev_pid)
-                except Exception:
-                    logger.warning("Failed to roll back project membership for %s", cid, exc_info=True)
         await session.emit_command_result(
             "workspace.recent.remove",
             "Recent workspace metadata could not be saved; the list was left unchanged and no project files were touched.",

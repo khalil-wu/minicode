@@ -192,3 +192,60 @@ async def test_real_metadata_write_failure_keeps_project_and_retry_completes(tmp
     assert recent_projects.RecentProjectStore().list() == []
     assert ConversationRepository(repo.storage_root).get_conversation(chat.id).project_id == ""
     assert session.active_conversation_id == chat.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["recent", "second_manifest", "second_repository"])
+async def test_remove_rolls_back_exact_memberships_and_pins_then_retries(tmp_path, monkeypatch, failure):
+    monkeypatch.setattr(recent_projects, "DEFAULT_STORE_PATH", tmp_path / "recent.json")
+    root = tmp_path / "project"
+    root.mkdir()
+    keep = root / "keep.txt"
+    keep.write_text("unchanged")
+    repo = ConversationRepository(tmp_path / "live")
+    legacy = repo.create_conversation(workspace_root=str(root))
+    project = recent_projects.RecentProjectStore().create("Preserve", [str(root)])
+    explicit = repo.create_conversation(workspace_root=str(root))
+    peer = ConversationRepository(tmp_path / "peer")
+    second = peer.create_conversation(workspace_root=str(root))
+    assert legacy.project_id is None and explicit.project_id == project.path
+    owners = [session_for(repo, legacy.id), session_for(peer, second.id)]
+    monkeypatch.setattr("backend.ws.conversation_activity.live_sessions", lambda _: owners)
+    records = [(repo, legacy), (repo, explicit), (peer, second)]
+    for store, conversation in records:
+        store.set_conversation_pinned(conversation.id, True)
+    before = [store.get_conversation(c.id) for store, c in records]
+    if failure == "recent":
+        def fail_recent(*_args, **_kwargs):
+            raise recent_projects.RecentProjectPersistenceError("metadata unavailable")
+        with monkeypatch.context() as patch:
+            patch.setattr("backend.services.workspace_service.remove_workspace_recent", fail_recent)
+            await handle_workspace_recent_remove(owners[0], {"path": project.path})
+        assert owners[0].emit_command_result.await_args.kwargs["data"]["retryable"]
+    else:
+        failing = repo if failure == "second_manifest" else peer
+        write = failing._safe_write_text
+        writes = 0
+        def fail_next(path, content, **kwargs):
+            nonlocal writes
+            if path in [failing._manifest_path_for(c.id) for store, c in records if store is failing]:
+                writes += 1
+                if writes == (2 if failing is repo else 1):
+                    raise OSError("manifest unavailable")
+            return write(path, content, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(failing, "_safe_write_text", fail_next)
+            with pytest.raises(OSError, match="manifest unavailable"):
+                await handle_workspace_recent_remove(owners[0], {"path": project.path})
+    assert recent_projects.RecentProjectStore().list()[0].path == project.path
+    for (store, chat), prior in zip(records, before):
+        cold = ConversationRepository(store.storage_root).get_conversation(chat.id)
+        assert cold.project_id == prior.project_id
+        assert cold.pinned and cold.pinned_at == prior.pinned_at
+        assert cold.updated_at == prior.updated_at
+    await handle_workspace_recent_remove(owners[0], {"path": project.path})
+    assert recent_projects.RecentProjectStore().list() == []
+    for store, chat in records:
+        cold = ConversationRepository(store.storage_root).get_conversation(chat.id)
+        assert cold.project_id == "" and cold.pinned
+    assert keep.read_text() == "unchanged"

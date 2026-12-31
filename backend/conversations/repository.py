@@ -2809,18 +2809,34 @@ class ConversationRepository:
             selected.sort(key=lambda record: (record.created_at, record.id), reverse=True)
             return [record.id for record in selected]
 
-    def remove_project_memberships(self, project_path: str, workspace_roots: tuple[str, ...]) -> list[str]:
+    def remove_project_memberships(
+        self, project_path: str, workspace_roots: tuple[str, ...],
+        *, undo: dict[str, str | None] | None = None,
+    ) -> list[str]:
         """Source removeLocal detaches membership without changing pins or execution."""
         changed: list[str] = []
         for conversation_id in self.project_conversation_ids(project_path, workspace_roots):
             def mutate(record: ConversationRecord) -> bool:
                 if not self._belongs_to_project(record, project_path, workspace_roots):
                     return False
+                if undo is not None:
+                    undo[record.id] = record.project_id
                 record.project_id = ""
                 changed.append(record.id)
                 return True
             self._mutate_meta(conversation_id, mutate, touch_updated_at=False)
         return changed
+
+    def restore_project_membership(self, conversation_id: str, project_id: str | None) -> None:
+        # Reassignment also changes pins and sidebar order. Undo only our detach,
+        # and never overwrite a newer explicit assignment from another window.
+        def restore(record: ConversationRecord) -> bool:
+            if record.project_id != "":
+                return False
+            record.project_id = project_id
+            return True
+
+        self._mutate_meta(conversation_id, restore, touch_updated_at=False)
 
     def rename_conversation(
         self, conversation_id: str, title: str
