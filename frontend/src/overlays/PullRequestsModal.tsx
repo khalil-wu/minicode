@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { desktop, isDesktop, openExternal } from "../desktop/runtime";
+import { openCodeReviewLink } from "../lib/code-review-links";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useI18n } from "../i18n";
@@ -394,11 +394,7 @@ export function PullRequestsModal({
 
   const handleOpenInBrowser = (url: string) => {
     if (!url) return;
-    if (isDesktop() && desktop()?.openExternal) {
-      void openExternal(url);
-      return;
-    }
-    window.open(url, "_blank", "noopener");
+    void openCodeReviewLink(url);
   };
 
   const handleCheckout = async (prNumber: number) => {

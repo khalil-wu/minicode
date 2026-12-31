@@ -6948,5 +6948,8 @@
   "settings.computerUse.messages.sendAccess.allowAll": "Always allow sending to all chats",
   "settings.computerUse.messages.sendAccess.allowAllDescription": "When on, ChatGPT can send to any chat without asking you to approve the message or its recipients",
   "settings.computerUse.messages.sendAccess.saveError": "Unable to update send permission",
-  "settings.computerUse.messages.sendAccess.title": "Send access"
+  "settings.computerUse.messages.sendAccess.title": "Send access",
+  "codeReview.menu.copy": "Copy link",
+  "codeReview.originalLinkCopied": "Original link copied",
+  "codeReview.siteLinkCopied": "{site} link copied"
 }

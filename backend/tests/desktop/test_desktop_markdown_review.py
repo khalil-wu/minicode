@@ -101,3 +101,12 @@ def test_review_turn_uses_default_collaboration_without_changing_parent_permissi
     assert state.prompt_context["collaboration_mode"] == "default"
     assert state.prompt_context["agent_mode"] == "build"
     assert permission.mode == "bypass" and metadata["agent_mode"] == stored_mode
+
+
+def test_local_review_instructions_append_after_guidelines_and_before_request(repo: Path) -> None:
+    prepared = prepare_code_review(repo, "uncommitted", request_message="请审阅未提交的更改", local_instructions="关注数据模型")
+    assert "## Review instructions:\n关注数据模型" in prepared["prompt"]
+    assert prepared["prompt"].endswith("## My request:\n请审阅未提交的更改")
+    assert prepared["prompt"].index("## Review instructions:") < prepared["prompt"].index("## My request:")
+    baseline = prepare_code_review(repo, "uncommitted", request_message="请审阅未提交的更改")
+    assert "## Review instructions:" not in baseline["prompt"]

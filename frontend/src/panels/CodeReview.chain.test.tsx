@@ -10,6 +10,7 @@ import { DiffPanel } from "./DiffPanel";
 import type { PreparedCodeReview } from "../protocol/code-review-types";
 import {
   closeCodeReview,
+  getCodeReviewRoute,
   evaluatePullRequestMergeEligibility,
   formatCheckElapsed,
   isSafeHttpUrl,
@@ -271,4 +272,44 @@ it("W10FW8-08 + W10FW8-09: blocks non-HTTP(S) protocol injection in PR URLs & ex
   expect(openSpy).not.toHaveBeenCalled();
   openSpy.mockRestore();
   vi.unstubAllGlobals();
+});
+
+it("applies Code Review link preferences to copy-link and open-link actions", async () => {
+  const pr = {
+    number: 99, title: "Preference PR", state: "OPEN",
+    headRefName: "feat/x", baseRefName: "main",
+    url: "https://github.com/org/repo/pull/99",
+    statusCheckRollup: [], files: [], comments: [],
+  };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/workspace/github/prs") return Response.json({ items: [pr] });
+    if (url.pathname === "/api/workspace/github/prs/99") return Response.json(pr);
+    return Response.json({});
+  }));
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const base = useAppStore.getState().workbenchPreferences;
+  useAppStore.setState({
+    workingDirectory: "/workspace/repo",
+    workbenchPreferences: { ...base, codeReviewCopyLinksAs: "provider", codeReviewOpenLinksIn: "code-review" },
+  });
+  try {
+    render(
+      <LanguageProvider locale="zh-CN">
+        <CodeReviewPage route={{ open: true, view: "workspace", prRef: null, initialNumber: 99 }} />
+      </LanguageProvider>,
+    );
+    const copy = await screen.findByTestId("cr-copy-link-btn");
+    fireEvent.click(copy);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://github.com/org/repo/pull/99"));
+    const openLink = (await screen.findAllByRole("button", { name: "在浏览器中打开" }))[0];
+    fireEvent.click(openLink);
+    expect(getCodeReviewRoute()).toMatchObject({
+      open: true, view: "detail", prRef: { number: 99, owner: "org", repo: "repo", host: "github.com" },
+    });
+  } finally {
+    closeCodeReview();
+    vi.unstubAllGlobals();
+  }
 });

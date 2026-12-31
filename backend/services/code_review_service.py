@@ -177,6 +177,7 @@ async def prepare_code_review_on_executor(
     commit_sha="",
     commit_title="",
     custom_instructions="",
+    local_instructions="",
 ):
     directory, git_root = await _review_location(cwd, service)
     if service is None:
@@ -191,6 +192,7 @@ async def prepare_code_review_on_executor(
             commit_sha=commit_sha,
             commit_title=commit_title,
             custom_instructions=custom_instructions,
+            local_instructions=local_instructions,
         )
     from backend.workspace.executor_editor import ExecutorEditorService
 
@@ -210,6 +212,7 @@ async def prepare_code_review_on_executor(
             commit_sha=commit_sha,
             commit_title=commit_title,
             custom_instructions=custom_instructions,
+            local_instructions=local_instructions,
         )
 
 
@@ -225,6 +228,7 @@ async def _prepare_repository_review(
     commit_sha="",
     commit_title="",
     custom_instructions="",
+    local_instructions="",
 ):
     from backend.diff.comparison import branch_comparison
     from backend.diff.git_integration import (get_comparison_diff, get_uncommitted_diff, get_untracked_files,
@@ -298,7 +302,7 @@ async def _prepare_repository_review(
     if len(patch.encode("utf-8")) > _MAX_REVIEW_DIFF_BYTES:
         patch = patch.encode("utf-8")[:_MAX_REVIEW_DIFF_BYTES].decode("utf-8", errors="ignore")
     request = request_message or request
-    prompt = "\n".join(["## Code review guidelines:", _GUIDELINES.read_text(encoding="utf-8").strip(), instructions, "## My request:", request])
+    prompt = _build_review_prompt(instructions, request, local_instructions)
     return {"scope": scope, "prompt": prompt, "requestMessage": request, "diff": patch}
 
 
@@ -321,6 +325,17 @@ def normalize_code_review_scope(raw: Any) -> dict[str, Any]:
     }
 
 
+def _build_review_prompt(instructions: str, request: str, local_instructions: str = "") -> str:
+    """Same installed prompt, with the user's Code Review › Review instructions appended."""
+    guidelines = _GUIDELINES.read_text(encoding="utf-8").strip()
+    local = str(local_instructions or "").strip()
+    parts = ["## Code review guidelines:", guidelines, instructions]
+    if local:
+        parts.extend(["## Review instructions:", local])
+    parts.extend(["## My request:", request])
+    return "\n".join(parts)
+
+
 def prepare_code_review(
     cwd: Path,
     mode: str,
@@ -331,6 +346,7 @@ def prepare_code_review(
     commit_sha: str = "",
     commit_title: str = "",
     custom_instructions: str = "",
+    local_instructions: str = "",
 ) -> dict[str, Any]:
     git_root = Path(_git(cwd, "rev-parse", "--show-toplevel"))
     scope: dict[str, Any] = {"mode": mode, "cwd": str(cwd), "gitRoot": str(git_root)}
@@ -390,5 +406,5 @@ def prepare_code_review(
     if len(patch.encode("utf-8")) > _MAX_REVIEW_DIFF_BYTES:
         patch = patch.encode("utf-8")[:_MAX_REVIEW_DIFF_BYTES].decode("utf-8", errors="ignore")
     request = request_message or request
-    prompt = "\n".join(["## Code review guidelines:", _GUIDELINES.read_text(encoding="utf-8").strip(), instructions, "## My request:", request])
+    prompt = _build_review_prompt(instructions, request, local_instructions)
     return {"scope": scope, "prompt": prompt, "requestMessage": request, "diff": patch}

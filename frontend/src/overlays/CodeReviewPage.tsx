@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   ExternalLink,
   GitBranch,
   GitMerge,
@@ -24,7 +25,7 @@ import {
   Trash2,
   X,
 } from "../lib/icons";
-import { desktop, isDesktop, openExternal } from "../desktop/runtime";
+import { copyCodeReviewLink, openCodeReviewLink } from "../lib/code-review-links";
 import { useI18n } from "../i18n";
 import {
   closeCodeReview,
@@ -1056,11 +1057,7 @@ export function CodeReviewPage({
       );
       return;
     }
-    if (isDesktop() && desktop()?.openExternal) {
-      void openExternal(url);
-      return;
-    }
-    window.open(url, "_blank", "noopener");
+    void openCodeReviewLink(url);
   };
 
   const prContextHeader = useMemo(() => {
@@ -2586,6 +2583,17 @@ export function CodeReviewPage({
                     <span>{isEn ? "Merge" : "合并"}</span>
                   </button>
                 </>
+              )}
+              {(detail?.url || matchingPrRef?.url) && (
+                <button
+                  type="button"
+                  className="mc-cr-btn"
+                  data-testid="cr-copy-link-btn"
+                  onClick={() => { void copyCodeReviewLink((detail?.url ?? matchingPrRef?.url)!); }}
+                >
+                  <Copy size={13} aria-hidden="true" />
+                  <span>{formatMessage({ id: "codeReview.menu.copy", defaultMessage: "Copy link" })}</span>
+                </button>
               )}
               <button
                 type="button"

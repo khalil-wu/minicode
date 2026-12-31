@@ -46,12 +46,15 @@ async def test_review_delivery_retains_source_and_original_executor_through_sepa
         with (session.event_outbox.bind_client_command("review-" + delivery, "review.create"),
               session.event_outbox.capture_command_results(include_data=True) as results):
             await handle_code_review(session, {"conversation_id": source_id,
-                "execution_cwd": str(server.view), "mode": "uncommitted", "request_message": "Only check discount correctness"}, command="review.create")
+                "execution_cwd": str(server.view), "mode": "uncommitted", "request_message": "Only check discount correctness",
+                "local_instructions": "Focus on the data model."}, command="review.create")
         result = results.results[-1]
         assert result["level"] == "success", result
         prepared = result["data"]
         assert prepared["delivery"] == delivery and prepared["sourceConversationId"] == source_id
         assert prepared["prompt"].startswith("## Code review guidelines:\n# Review Guidelines")
+        assert "## Review instructions:\nFocus on the data model." in prepared["prompt"]
+        assert prepared["prompt"].index("## Review instructions:") < prepared["prompt"].index("## My request:")
         assert "+value = 2" in prepared["diff"]
         assert session.active_conversation_id == source_id
         assert session.conversation_repo.get_conversation(source_id).to_dict() == source_before

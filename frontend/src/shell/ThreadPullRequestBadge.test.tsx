@@ -7,10 +7,11 @@ import { useAppStore } from "../stores";
 import { fireConfetti } from "../desktop/confetti";
 vi.mock("../desktop/confetti", () => ({ fireConfetti: vi.fn(async () => true) }));
 
-const mocks = vi.hoisted(() => ({ request: vi.fn(), open: vi.fn(), sessionId: "original-session" }));
+const mocks = vi.hoisted(() => ({ request: vi.fn(), open: vi.fn(), openReviewLink: vi.fn(async () => true), sessionId: "original-session" }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: mocks.sessionId }) }));
 vi.mock("../protocol/thread-metadata", () => ({ threadMetadataRequest: mocks.request }));
 vi.mock("../desktop/runtime", async load => ({ ...await load<Record<string, unknown>>(), openExternal: mocks.open }));
+vi.mock("../lib/code-review-links", () => ({ openCodeReviewLink: mocks.openReviewLink }));
 const pr = (number = 1, state: LinkedPullRequest["state"] = "OPEN", isDraft = false): LinkedPullRequest => ({
   number, title: `Actual PR ${number}`, state, isDraft, url: `https://github.enterprise/owner/repo/pull/${number}`,
   headRefName: "original-branch", statusCheckRollup: [],
@@ -93,5 +94,5 @@ it.each([
 ] as const)("renders the upstream status and opens its original URL: %s", (status, _label, name) => {
   render(<ThreadPullRequestBadge pr={status} />);
   fireEvent.click(screen.getByRole("button", { name }));
-  expect(mocks.open).toHaveBeenCalledExactlyOnceWith(status.url);
+  expect(mocks.openReviewLink).toHaveBeenCalledExactlyOnceWith(status.url);
 });

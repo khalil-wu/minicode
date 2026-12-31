@@ -41,4 +41,5 @@ export type CodeReviewCommand = {
   base_branch?: string;
   merge_base_sha?: string;
   request_message?: string;
+  local_instructions?: string;
 };

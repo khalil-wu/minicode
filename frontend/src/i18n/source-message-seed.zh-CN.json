@@ -6910,5 +6910,8 @@
   "settings.computerUse.messages.sendAccess.allowAll": "始终允许向所有聊天发送消息",
   "settings.computerUse.messages.sendAccess.allowAllDescription": "开启后，ChatGPT 可以向任何聊天发送消息，无需你批准消息内容或收件人。",
   "settings.computerUse.messages.sendAccess.saveError": "无法更新发送权限",
-  "settings.computerUse.messages.sendAccess.title": "发送权限"
+  "settings.computerUse.messages.sendAccess.title": "发送权限",
+  "codeReview.menu.copy": "复制链接",
+  "codeReview.originalLinkCopied": "已复制原始链接",
+  "codeReview.siteLinkCopied": "已复制 {site} 链接"
 }

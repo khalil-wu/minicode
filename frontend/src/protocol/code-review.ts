@@ -11,12 +11,14 @@ export function fetchCodeReviewOptions(conversationId: string | undefined, cwd: 
   return request({ type: "review.options", conversation_id: conversationId, execution_cwd: cwd });
 }
 
-export function prepareCodeReview(conversationId: string | undefined, cwd: string, mode: "uncommitted" | "base-branch", baseBranch?: string, mergeBaseSha?: string, requestMessage?: string): Promise<PreparedCodeReview> {
+export function prepareCodeReview(conversationId: string | undefined, cwd: string, mode: "uncommitted" | "base-branch", baseBranch?: string, mergeBaseSha?: string, requestMessage?: string, localInstructions?: string): Promise<PreparedCodeReview> {
   return request({ type: "review.prepare", conversation_id: conversationId, execution_cwd: cwd,
-    mode, base_branch: baseBranch, merge_base_sha: mergeBaseSha, request_message: requestMessage });
+    mode, base_branch: baseBranch, merge_base_sha: mergeBaseSha, request_message: requestMessage,
+    ...(localInstructions?.trim() ? { local_instructions: localInstructions.trim() } : {}) });
 }
 
-export function createCodeReview(conversationId: string | undefined, cwd: string, mode: "uncommitted" | "base-branch", baseBranch?: string, mergeBaseSha?: string, requestMessage?: string): Promise<CreatedCodeReview> {
+export function createCodeReview(conversationId: string | undefined, cwd: string, mode: "uncommitted" | "base-branch", baseBranch?: string, mergeBaseSha?: string, requestMessage?: string, localInstructions?: string): Promise<CreatedCodeReview> {
   return request({ type: "review.create", conversation_id: conversationId, execution_cwd: cwd,
-    mode, base_branch: baseBranch, merge_base_sha: mergeBaseSha, request_message: requestMessage });
+    mode, base_branch: baseBranch, merge_base_sha: mergeBaseSha, request_message: requestMessage,
+    ...(localInstructions?.trim() ? { local_instructions: localInstructions.trim() } : {}) });
 }

@@ -25,7 +25,8 @@ async def handle_code_review(session: Any, data: dict[str, Any], *, command: str
                 payload = await code_review_options_on_executor(owner.workspace_root, service)
             else:
                 payload = await prepare_code_review_on_executor(owner.workspace_root, service, data["mode"],
-                    data.get("base_branch", ""), data.get("merge_base_sha", ""), data.get("request_message", ""))
+                    data.get("base_branch", ""), data.get("merge_base_sha", ""), data.get("request_message", ""),
+                    local_instructions=data.get("local_instructions", ""))
     except Exception as error:
         await _emit_git_error(session, command, error, scope=owner, identity=identity)
         return True

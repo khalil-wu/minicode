@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft } from "../lib/icons";
 import { workspacePathsEqual } from "../lib/workspace-path";
-import { openExternal } from "../desktop/runtime";
+import { openCodeReviewLink } from "../lib/code-review-links";
 import { Tip } from "../components/Tooltip";
 import { useI18n } from "../i18n";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -213,7 +213,7 @@ export function ThreadPullRequestBadge({
           data-pr-status="reference"
           aria-label={statusLabel}
           style={{ display: "inline-flex", padding: 2, border: 0, color: "var(--text-muted)" }}
-          onClick={event => { event.stopPropagation(); void openExternal(fallbackUrl); }}
+          onClick={event => { event.stopPropagation(); void openCodeReviewLink(fallbackUrl); }}
         >
           <GitPullRequest size={14} aria-hidden="true" />
         </button>
@@ -255,7 +255,7 @@ export function ThreadPullRequestBadge({
       data-pr-check-status={checkStatus ?? undefined}
       aria-label={ariaLabel}
       style={{ position: "relative", display: "inline-flex", padding: 2, border: 0, color: badgeColor }}
-      onClick={event => { event.stopPropagation(); void openExternal(pr.url); }}>
+      onClick={event => { event.stopPropagation(); void openCodeReviewLink(pr.url); }}>
       <Icon size={14} aria-hidden="true" />
       {checkStatus && (
         <span
