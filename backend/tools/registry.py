@@ -772,17 +772,19 @@ class CapabilityRegistry:
             for v in direct_views
         ]
         if not active_policy.nested_surface and "exec" in visible_names:
-            from backend.tools.source_code_mode import build_exec_description, namespace_prefixes
+            from backend.tools.source_code_mode import build_exec_description, namespace_prefixes, select_nested_schemas
 
             enabled_schemas = []
             if active_policy.code_mode_only:
                 nested_schemas = self._schemas_from_specs(tool_specs,
                     permission_checker=permission_checker, permission_context=permission_context,
                     toolset_policy=replace(active_policy, nested_surface=True), permission_decisions=permission_decisions)
-                enabled_schemas = [schema for schema in nested_schemas if active_policy.project_tool_spec(
-                    tool_specs[schema["function"]["name"]]).exposure not in {"deferred", "deferred_model_only"}]
+                # spec_plan.rs::register_code_mode_executors resolves collisions before
+                # hiding deferred entries. Their names still belong to the runtime.
                 registration_order = {tool.name: index for index, tool in enumerate(self.get_tools())}
-                enabled_schemas.sort(key=lambda schema: registration_order[schema["function"]["name"]])
+                registered = sorted(nested_schemas, key=lambda schema: registration_order[schema["function"]["name"]])
+                enabled_schemas = [schema for schema in select_nested_schemas(registered) if active_policy.project_tool_spec(
+                    tool_specs[schema["function"]["name"]]).exposure not in {"deferred", "deferred_model_only"}]
             description = build_exec_description(active_policy, enabled_schemas=enabled_schemas,
                 prefixes=namespace_prefixes(active_policy, self))
             for schema in schemas:

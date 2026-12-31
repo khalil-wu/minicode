@@ -294,6 +294,35 @@ def test_native_prompt_uses_first_nonempty_namespace_description_before_sorting(
     assert prompt.index("### `box_first`") < prompt.index("### `box_second`") < prompt.index("### `box_third`")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deferred_first", [True, False])
+async def test_native_collision_winner_is_selected_before_hiding_deferred_tools(tmp_path, monkeypatch, deferred_first):
+    flags = FeatureFlags({"code_mode_tool_search": True})
+    monkeypatch.setattr("backend.tests.code_execution.test_code_execution.AppConfig", partial(AppConfig, feature_flags=flags))
+    deferred = AliasedEcho("z_deferred", "alias-x", "read", exposure="deferred")
+    deferred.description = "Silvermoth lookup."
+    core = AliasedEcho("a_core", "alias_x", "read")
+    core.description = "Immediate alias instructions."
+    tools = [deferred, core] if deferred_first else [core, deferred]
+    model = ScriptModel("""
+        const entries = ALL_TOOLS.filter(t => t.name === "alias_x__read");
+        text(entries.length);
+        const found = await tools.tool_search({query: "Silvermoth", limit: 1});
+        text(found.tools.length);
+        if (found.tools.length) text(found.tools[0].description === entries[0].description);
+        text(await tools.alias_x__read({}));
+    """, exec_name="exec", wait_name="wait")
+    model._settings = LLMSettings(api_key="source", supports_search_tool=True)
+    state, _, _, _, _ = await run_model(tmp_path, model, tools, model_info=definition(search=True), canonical_registry=True)
+    assert state.terminal_status == "completed", model.reports
+    assert [tool.calls for tool in tools] == [1, 0]
+    prompt = model.visible_tool_descriptions[0]["exec"]
+    assert deferred.description not in prompt
+    assert (core.description in prompt) is (not deferred_first)
+    assert prompt.count("### `alias_x__read`") == (0 if deferred_first else 1)
+    assert model.reports[-1]["output"] == (["1", "1", "true", "z_deferred"] if deferred_first else ["1", "0", "a_core"])
+
+
 @pytest.mark.parametrize("schema,expected", [
     ({"$ref": "#/$defs/Label", "enum": ["A"], "$defs": {"Label": {"type": "string"}}}, '(string) & ("A")'),
     ({"$ref": "#/$defs/Foo%20Bar", "$defs": {"Foo Bar": {"type": "string"}}}, "string"),

@@ -154,9 +154,8 @@ def build_exec_description(policy=None, *, enabled_schemas=(), prefixes=None):
     preamble = _selected(messages.get("mcp_typescript_preamble"), _ASSETS["MCP_TYPESCRIPT_PREAMBLE"])
     if preamble:
         sections.append(f"Shared MCP Types:\n```ts\n{preamble}\n```")
-    selected_schemas = select_nested_schemas(enabled_schemas)
     namespaces = {}
-    for schema in selected_schemas:
+    for schema in enabled_schemas:
         namespace = schema.get("_minicode_namespace")
         if namespace and not namespace.get("top_level") and not namespaces.get(namespace["name"]):
             # spec_plan.rs::code_mode_namespace_descriptions keeps the first nonempty description.
@@ -174,7 +173,7 @@ def build_exec_description(policy=None, *, enabled_schemas=(), prefixes=None):
             namespace = "functions"
         return namespace if namespace in namespaces else None
 
-    for schema in sorted(selected_schemas, key=lambda item: (group(item) is not None, group(item) or "",
+    for schema in sorted(enabled_schemas, key=lambda item: (group(item) is not None, group(item) or "",
             (item.get("_minicode_namespace") or {}).get("tool_name", item["function"]["name"]), raw_tool_name(item))):
         raw_name = raw_tool_name(schema)
         name = normalize_identifier(raw_name)
