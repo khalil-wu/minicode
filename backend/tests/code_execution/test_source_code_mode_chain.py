@@ -6,11 +6,13 @@ from functools import partial
 import httpx
 import pytest
 
+from backend.agent.context import ContextBuilder
 from backend.agent.tool_schema_derivation import effective_toolset_policy
 from backend.config import AppConfig, LLMSettings
 from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerStack
 from backend.feature_flags import FeatureFlags
-from backend.llm.base import ToolCallEvent
+from backend.llm.base import LLMMessage, ToolCallEvent
+from backend.llm.native_compaction import NATIVE_COMPACTION_TYPE, validate_compaction_window
 from backend.llm.openai_adapter import OpenAIAdapter
 from backend.llm.provider_contracts import ModelDefinition
 from backend.tests.code_execution.test_code_execution import ScriptModel, run_model
@@ -122,6 +124,62 @@ async def test_source_freeform_grammar_declarations_and_runtime_metadata_reach_r
     texts = [item["text"] for item in output if item["type"] == "input_text"]
     assert "true" in texts and "actual call" in texts
     assert owner.toolset_policy.default_exec_yield_time_ms == 30_000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["text('finished');", "throw new Error('probe failure');"])
+async def test_native_exec_notify_keeps_custom_output_identity_on_responses_wire_and_replay(tmp_path, finish):
+    call = {"type": "custom_tool_call", "name": "exec", "id": "ctc_origin", "call_id": "source-parent",
+            "input": "notify('进度 ready');" + finish, "status": "completed"}
+    done = completed([{"type": "message", "role": "assistant", "phase": "final_answer",
+                       "content": [{"type": "output_text", "text": "Done."}]}])
+    endpoint = ResponsesEndpoint([[completed([call])], [done], [done]])
+    settings = LLMSettings(api_key="source", provider="openai", base_url="https://source.invalid/v1",
+                           model="source-probe-model", wire_api="responses", supports_custom_tools=True)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(endpoint)) as client:
+        adapter = OpenAIAdapter(settings, http_client=client)
+        state, builder, _, _, _ = await run_model(tmp_path, adapter, model_info=definition(), canonical_registry=True)
+        assert state.terminal_status == "completed"
+        restored = ContextBuilder(workspace_root=tmp_path)
+        restored.load_snapshot(builder.export_snapshot())
+        replay = OpenAIAdapter(settings, http_client=client)
+        async for _ in replay.stream_chat([*restored._history, LLMMessage(role="user", content="Continue")]):
+            pass
+    assert len(endpoint.requests) == 3
+    for request in endpoint.requests[1:]:
+        items = request["input"]
+        outputs = [item for item in items if item.get("call_id") == call["call_id"] and item["type"].endswith("_output")]
+        assert len(outputs) == 2
+        result, notification = outputs
+        assert result["type"] == "custom_tool_call_output"
+        texts = [item["text"] for item in result["output"] if item["type"] == "input_text"]
+        assert texts[0].startswith("Script failed" if "throw" in finish else "Script completed")
+        assert any(("probe failure" if "throw" in finish else "finished") in text for text in texts[1:])
+        assert notification["type"] == "custom_tool_call_output" and notification["name"] == "exec"
+        assert notification["output"] == "进度 ready"
+        assert not any("[code_mode notify" in str(item) for item in items)
+
+
+def test_native_exec_notify_respects_compacted_origin_and_function_fallback():
+    adapter = OpenAIAdapter(LLMSettings(api_key="source", provider="openai", base_url="https://source.invalid/v1",
+        model="source-probe-model", wire_api="responses", supports_custom_tools=True))
+    note = LLMMessage(role="tool", name="exec", content_kind="code_mode.notify", tool_call_id="parent", content="ready")
+    call = {"type": "custom_tool_call", "call_id": "parent", "name": "exec", "input": "notify('ready');"}
+    completed_call = {"type": "custom_tool_call_output", "call_id": "parent", "output": "completed"}
+    compacted = {"type": "compaction", "encrypted_content": "fixture-state"}
+
+    def project(items):
+        window = validate_compaction_window({"type": NATIVE_COMPACTION_TYPE, "origin": adapter.native_context_origin,
+                                             "output": [compacted, *items]})
+        return adapter._build_responses_input([LLMMessage(role="user", content="", provider_items=[window]), note])
+
+    assert project([call, completed_call]) == [compacted, call, completed_call,
+        {"type": "custom_tool_call_output", "call_id": "parent", "name": "exec", "output": "ready"}]
+    assert project([]) == [compacted]
+    function = {"type": "function_call", "name": "exec", "call_id": "parent", "arguments": "{}"}
+    result = {"type": "function_call_output", "call_id": "parent", "output": "finished"}
+    assert project([function, result]) == [compacted, function, result, {"type": "message", "role": "user",
+        "content": [{"type": "input_text", "text": "[code_mode notify (parent)]\nready"}]}]
 
 
 def test_source_catalog_overrides_preserve_literal_text_and_harness_grammar():

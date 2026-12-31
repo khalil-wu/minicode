@@ -6790,6 +6790,7 @@ class OpenAIAdapter(LLMAdapter):
             messages = request_messages
         result: list[dict[str, Any]] = []
         custom_call_names: dict[str, str] = {}
+        exec_call_types: dict[str, str] = {}
         search_call_ids: set[str] = set()
         pending_function_ids: set[tuple[str, bool]] = set()
         untyped_search_results: set[str] = set()
@@ -6801,6 +6802,8 @@ class OpenAIAdapter(LLMAdapter):
                     search_call_ids.add(call_id)
                 elif item.get("type") in {"function_call", "custom_tool_call", "local_shell_call"}:
                     custom = item["type"] == "custom_tool_call"
+                    if item.get("name") == "exec":
+                        exec_call_types[call_id] = item["type"]
                     if custom:
                         custom_call_names[call_id] = item["name"]
                     pending_function_ids.add((call_id, custom))
@@ -6954,13 +6957,22 @@ class OpenAIAdapter(LLMAdapter):
                         and insert_missing_tool_output(result, msg.tool_call_id, search=False, custom=custom)):
                     pending_function_ids.discard(slot)
                     continue
-                output_item = _responses_function_call_output_item(msg)
                 if msg.content_kind == "code_mode.notify":
-                    # Emit code_mode notifications as user messages after the
-                    # contiguous tool outputs so Responses never sees a mismatched
-                    # or duplicate custom_tool_call_output for a function_call.
-                    deferred_tool_notes.append(output_item)
+                    # Codex 49173, code_mode/delegate.rs::CoreTurnHost::notify.
+                    # A notification references the originating exec even after its
+                    # normal result. It neither consumes nor reopens that result slot.
+                    if msg.name == "exec" and self._settings.supports_custom_tools:
+                        origin = exec_call_types.get(msg.tool_call_id)
+                        if origin is None:
+                            # normalize.rs removes orphan outputs after compaction.
+                            continue
+                        if origin == "custom_tool_call":
+                            deferred_tool_notes.append({"type": "custom_tool_call_output",
+                                "call_id": msg.tool_call_id, "name": "exec", "output": msg.content})
+                            continue
+                    deferred_tool_notes.append(_responses_function_call_output_item(msg))
                     continue
+                output_item = _responses_function_call_output_item(msg)
                 if custom and msg.tool_search_output is None:
                     output_item["type"] = "custom_tool_call_output"
                     output_item.pop("status", None)
