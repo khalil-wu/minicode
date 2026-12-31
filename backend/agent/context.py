@@ -15,7 +15,7 @@ import weakref
 from contextlib import aclosing
 from copy import copy, deepcopy
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -39,6 +39,7 @@ from backend.agent.context_ledger import (
     estimate_native_attachments,
 )
 from backend.agent.persistent_mode_world_state import PersistentModeState, matches_fragment as matches_persistent_mode
+from backend.agent import persistent_turn_budget
 from backend.agent.state import AgentState
 from backend.agent.message import AgentEvent
 from backend.agent.history_store import (
@@ -165,6 +166,7 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "reference_context_item", "turn_context_items", "world_state",
     "previous_turn_settings", "prefix_model_slug", "last_announced_model_slug",
     "prefix_collaboration_mode", "last_emitted_collaboration_mode", "prefix_persistent_mode",
+    "prefix_persistent_turn_budget",
     "prefix_permissions_instructions", "last_emitted_permissions_instructions", "prefix_agents_md",
     "prefix_skill_instructions",
     "last_emitted_environment_state", "last_emitted_non_env_runtime",
@@ -322,6 +324,7 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
     cloned.guardian_evidence = deepcopy(builder.guardian_evidence) if copy_history else builder.guardian_evidence
     cloned._withheld_media_timestamps = set()
     cloned._tool_execution_context = None
+    cloned._persistent_turn_clock = None
     cloned._guardian_model_execution = None
     cloned._async_compaction = None
     cloned._async_compaction_execution = None
@@ -872,6 +875,7 @@ class _LocalCompactionContext:
     permissions: PermissionsState | CompactPermissionsState
     collaboration: str | None
     persistent_mode: PersistentModeState | None
+    turn_budget: persistent_turn_budget.PersistentTurnBudgetState | None
     environment_message: LLMMessage | None
     environment_state: dict[str, Any] | None
 
@@ -1046,6 +1050,8 @@ class ContextBuilder:
         self._last_announced_model_slug: str | None = None
         self._prefix_collaboration_mode: str | None = None
         self._prefix_persistent_mode: str | None = None
+        self._prefix_persistent_turn_budget: str | None = None
+        self._persistent_turn_clock: persistent_turn_budget.PersistentTurnClock | None = None
         self._last_emitted_collaboration_mode: str | None = None
         self._prefix_permissions_instructions: str | None = None
         self._prefix_agents_md: dict[str, str] | None = None
@@ -1431,6 +1437,13 @@ class ContextBuilder:
     def bind_tool_context(self, context: ToolExecutionContext | None) -> None:
         """Use this turn's captured execution authority for repository probes."""
         self._tool_execution_context = context
+        if context is None or not getattr(context, "turn_id", ""):
+            self._persistent_turn_clock = None
+        elif self._persistent_turn_clock is None or self._persistent_turn_clock.turn_id != context.turn_id:
+            turn_started_at_unix_ms = getattr(context.run_context, "turn_started_at_unix_ms", None)
+            self._persistent_turn_clock = (persistent_turn_budget.PersistentTurnClock(
+                context.turn_id, datetime.fromtimestamp(turn_started_at_unix_ms / 1000, timezone.utc))
+                if turn_started_at_unix_ms is not None else None)
         if context is not None and context.model_execution is not None:
             self.bind_guardian_model(context.model_execution)
         if context is None:
@@ -2266,6 +2279,10 @@ class ContextBuilder:
         self._sync_realtime_world_state()
         self._sync_model_switch_world_state(active_state)
         self._sync_agents_md_world_state(prompt_parts, workspace_root)
+        # The turn loop checks the clock at sampling boundaries, never for
+        # previews, token estimates or repeated renders of a prepared request.
+        if (budget := self._persistent_turn_budget_config()) and budget.get("refresh_interval_seconds"):
+            await self._persistent_turn_clock.refresh(self._tool_execution_context, budget["refresh_interval_seconds"])
         self._sync_world_state_deltas(active_state)
         self._sync_usage_instruction_world_state(active_state)
         self._sync_model_catalog(active_state)
@@ -2551,6 +2568,40 @@ class ContextBuilder:
         if update is not None:
             self._history_store.append(update, raw_content=update.content)
 
+    def _persistent_turn_budget_config(self) -> Mapping[str, Any] | None:
+        context = self._tool_execution_context
+        if context is None or self._persistent_turn_clock is None:
+            return None
+        run = context.run_context
+        if (context.metadata.get("internal_session_source") or getattr(run, "is_subagent", False)
+                or getattr(run, "session_source", None) in {"guardian", "subagent"}):
+            return None
+        execution = context.model_execution or self._prompt_model_execution
+        if execution is None or execution.thinking_level != "persistent":
+            return None
+        messages, _ = self._captured_prompt_model_messages()
+        budget = (messages or {}).get("persistent_turn_budget")
+        return budget if isinstance(budget, Mapping) else None
+
+    def _persistent_turn_budget_state(self) -> persistent_turn_budget.PersistentTurnBudgetState | None:
+        budget = self._persistent_turn_budget_config()
+        return self._persistent_turn_clock.resolve(budget) if budget else None
+
+    def _sync_persistent_turn_budget(self) -> None:
+        section = persistent_turn_budget.SECTION
+        current = self._persistent_turn_budget_state()
+        previous = self._usage_instruction_world_state.get(section)
+        if not current and (not previous or self._persistent_turn_clock is None):
+            return
+        if self._history_frozen_count <= 0:
+            self._prefix_persistent_turn_budget = current.block if current else None
+            self._usage_instruction_world_state[section] = current.snapshot() if current else {}
+            return
+        snapshot, update = persistent_turn_budget.render_diff(current, previous)
+        self._usage_instruction_world_state[section] = snapshot
+        if update is not None:
+            self._history_store.append(update, raw_content=update.content)
+
     def _sync_world_state_deltas(self, state: AgentState) -> None:
         """Codex WorldState parity (world_state/mod.rs): append dynamic deltas to history tail."""
         prompt_context = self._prompt_context(state)
@@ -2572,6 +2623,7 @@ class ContextBuilder:
         if self._history_frozen_count <= 0:
             self._sync_permissions_world_state(state)
             self._sync_persistent_mode_world_state()
+            self._sync_persistent_turn_budget()
             return
 
         ref = self.reference_context_item()
@@ -2612,6 +2664,7 @@ class ContextBuilder:
                 )
                 self._last_emitted_collaboration_mode = current_collab
         self._sync_persistent_mode_world_state()
+        self._sync_persistent_turn_budget()
 
     def _apps_turn_enabled(self) -> bool:
         context = self._tool_execution_context
@@ -2910,14 +2963,15 @@ class ContextBuilder:
 
     @staticmethod
     def _initial_developer_fragments(skills: str | None, permissions: str | None,
-        collaboration_mode: str | None, persistent_mode: str | None) -> list[LLMMessage]:
+        collaboration_mode: str | None, persistent_mode: str | None, turn_budget: str | None = None) -> list[LLMMessage]:
         # Codex 37103d7f session/world_state.rs:262-329,399-418 and
         # context/world_state/mod.rs:596-609 register host_skills just
         # before PermissionsState when present, otherwise at the end.
         fragments = []
         for kind, content in (("permissions.instructions", permissions),
                 ("collaboration_mode.instructions", collaboration_mode),
-                ("persistent_mode.instructions", persistent_mode)):
+                ("persistent_mode.instructions", persistent_mode),
+                (persistent_turn_budget.KIND, turn_budget)):
             if content:
                 fragments.append(LLMMessage(role="developer", content=content, content_kind=kind,
                     content_metadata={"provenance": {"type": "harness", "hook": False}}, private_model_only=True))
@@ -2952,7 +3006,8 @@ class ContextBuilder:
         from backend.agent.agents_md_world_state import AgentsMdState
 
         fragments = self._initial_developer_fragments(self._prefix_skill_instructions,
-            self._prefix_permissions_instructions, self._prefix_collaboration_mode, self._prefix_persistent_mode)
+            self._prefix_permissions_instructions, self._prefix_collaboration_mode, self._prefix_persistent_mode,
+            self._prefix_persistent_turn_budget)
         agents_state = AgentsMdState.from_snapshot(self._prefix_agents_md)
         if agents_state is not None and (agents := agents_state.fragment()) is not None:
             fragments.append(agents)
@@ -3054,9 +3109,13 @@ class ContextBuilder:
             # Budget previews precede the first committed world-state snapshot.
             persistent = self._persistent_mode_state()
             persistent_block = persistent.block if persistent is not None else None
+        budget_block = self._prefix_persistent_turn_budget
+        if self._history_frozen_count <= 0 and persistent_turn_budget.SECTION not in self._usage_instruction_world_state:
+            budget = self._persistent_turn_budget_state()
+            budget_block = budget.block if budget else None
         messages.extend(self._initial_developer_fragments(
             prompt_parts.render_skill_instructions() if self._include_skill_instructions else None,
-            prompt_parts.permissions_instructions, collab_block, persistent_block))
+            prompt_parts.permissions_instructions, collab_block, persistent_block, budget_block))
         context = self._tool_execution_context
         policy = context.metadata.get("_toolset_policy") if context is not None else None
         coordination = policy.coordination_options if policy is not None else None
@@ -6307,6 +6366,7 @@ class ContextBuilder:
             collaboration=(self._build_collaboration_mode_block(state)
                 if self._prompt_config_flag("include_collaboration_mode_instructions", state) else None),
             persistent_mode=self._persistent_mode_state(),
+            turn_budget=self._persistent_turn_budget_state(),
             environment_message=message, environment_state=environment[-1] if environment else None,
         )
 
@@ -6328,6 +6388,9 @@ class ContextBuilder:
         if replacement.persistent_mode is not None:
             self._prefix_persistent_mode = replacement.persistent_mode.block
             self._usage_instruction_world_state["persistent_mode"] = replacement.persistent_mode.snapshot()
+        if replacement.turn_budget is not None:
+            self._prefix_persistent_turn_budget = replacement.turn_budget.block
+            self._usage_instruction_world_state[persistent_turn_budget.SECTION] = replacement.turn_budget.snapshot()
         self._pending_environment_state = replacement.environment_state
         self._needs_post_compaction_environment_context = False
         self._commit_emitted_world_state_baselines(replacement.parts, state)
@@ -6771,6 +6834,7 @@ class ContextBuilder:
         self._last_announced_model_slug = None
         self._prefix_collaboration_mode = None
         self._prefix_persistent_mode = None
+        self._prefix_persistent_turn_budget = None
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
@@ -6778,6 +6842,7 @@ class ContextBuilder:
         self._usage_instruction_world_state.pop("agents_md", None)
         self._usage_instruction_world_state.pop("collaboration_mode", None)
         self._usage_instruction_world_state.pop("persistent_mode", None)
+        self._usage_instruction_world_state.pop(persistent_turn_budget.SECTION, None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
@@ -6954,6 +7019,7 @@ class ContextBuilder:
         self._last_announced_model_slug = None
         self._prefix_collaboration_mode = None
         self._prefix_persistent_mode = None
+        self._prefix_persistent_turn_budget = None
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
@@ -6961,6 +7027,7 @@ class ContextBuilder:
         self._usage_instruction_world_state.pop("agents_md", None)
         self._usage_instruction_world_state.pop("collaboration_mode", None)
         self._usage_instruction_world_state.pop("persistent_mode", None)
+        self._usage_instruction_world_state.pop(persistent_turn_budget.SECTION, None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
@@ -7395,6 +7462,7 @@ class ContextBuilder:
         self._last_announced_model_slug = None
         self._prefix_collaboration_mode = None
         self._prefix_persistent_mode = None
+        self._prefix_persistent_turn_budget = None
         self._last_emitted_collaboration_mode = None
         self._prefix_permissions_instructions = None
         self._prefix_agents_md = None
@@ -7402,6 +7470,7 @@ class ContextBuilder:
         self._usage_instruction_world_state.pop("agents_md", None)
         self._usage_instruction_world_state.pop("collaboration_mode", None)
         self._usage_instruction_world_state.pop("persistent_mode", None)
+        self._usage_instruction_world_state.pop(persistent_turn_budget.SECTION, None)
         self._usage_instruction_world_state.pop("permissions", None)
         self._usage_instruction_world_state.pop("approved_command_prefixes", None)
         self._last_emitted_permissions_instructions = None
@@ -7659,6 +7728,8 @@ class ContextBuilder:
             **({"prefix_model_slug": self._prefix_model_slug} if self._prefix_model_slug is not None else {}),
             **({"last_announced_model_slug": self._last_announced_model_slug} if self._last_announced_model_slug is not None else {}),
             **({"prefix_persistent_mode": self._prefix_persistent_mode} if self._prefix_persistent_mode is not None else {}),
+            **({"prefix_persistent_turn_budget": self._prefix_persistent_turn_budget}
+                if self._prefix_persistent_turn_budget is not None else {}),
             **({"prefix_collaboration_mode": self._prefix_collaboration_mode} if self._prefix_collaboration_mode is not None else {}),
             **({"last_emitted_collaboration_mode": self._last_emitted_collaboration_mode} if self._last_emitted_collaboration_mode is not None else {}),
             **({"prefix_permissions_instructions": self._prefix_permissions_instructions} if self._prefix_permissions_instructions is not None else {}),
@@ -8133,6 +8204,9 @@ class ContextBuilder:
         raw_persistent = snapshot.get("prefix_persistent_mode")
         self._prefix_persistent_mode = (raw_persistent
             if isinstance(raw_persistent, str) and matches_persistent_mode(raw_persistent) else None)
+        raw_budget = snapshot.get("prefix_persistent_turn_budget")
+        self._prefix_persistent_turn_budget = (raw_budget if isinstance(raw_budget, str)
+            and raw_budget.startswith("<developer_instructions>") and "</developer_instructions>\n\n" in raw_budget else None)
         raw_prefix_collab = snapshot.get("prefix_collaboration_mode")
         self._prefix_collaboration_mode = raw_prefix_collab if isinstance(raw_prefix_collab, str) else None
         raw_last_collab = snapshot.get("last_emitted_collaboration_mode")

@@ -226,6 +226,7 @@ class RunContext:
     time_provider: Any | None = None
     clock_source: str = "system"
     nonfatal_clock_read_errors: bool = False
+    turn_started_at_unix_ms: int | None = None
 
     @property
     def elicitations(self):

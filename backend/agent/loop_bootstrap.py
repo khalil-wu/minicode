@@ -398,6 +398,7 @@ async def _bootstrap_agent_loop_impl(
     # The absolute turn fence includes hooks and skill preflight, rather than
     # starting only at the first provider request.
     turn_started_at = turn_kernel.run_record.started_at
+    run_context.turn_started_at_unix_ms = turn_started_at
     deadline_controller.start_turn()
     workspace_root = session_context.workspace_root if session_context is not None else None
     if workspace_root is None:
