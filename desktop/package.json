@@ -124,6 +124,7 @@
       "task-presence.js",
       "build/trayTemplate.png",
       "dictation-hotkeys.js",
+      "dictation-playback-ducking.js",
       "dictation-setup-window.js",
       "dictation-setup-preload.js",
       "appshots.js",

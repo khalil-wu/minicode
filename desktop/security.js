@@ -409,6 +409,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:realtimeVoice:ready", "minicode:realtimeVoice:reply",
   "minicode:realtimeVoice:controlActive", "minicode:realtimeVoice:setDictationActive", "minicode:realtimeVoice:getState",
   "minicode:realtimeVoice:setHotkey", "minicode:realtimeVoice:getHotkeyState",
+  "minicode:playbackDucking:setActive",
   "minicode:quickChat:toggle", "minicode:quickChat:getHotkeyState", "minicode:quickChat:setHotkey",
   "minicode:help:openAbout", "minicode:help:openTaskManager", "minicode:help:getTaskMetrics",
   "minicode:help:traceToggle", "minicode:help:traceGetState", "minicode:help:restartRecordStartup",
