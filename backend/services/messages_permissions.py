@@ -74,7 +74,7 @@ def _load(raw: bytes | None) -> dict:
         seen = set()
         for key, entry in entries.items():
             if (not key.strip() or key.strip() != key or key.lower() in seen or not isinstance(entry, dict)
-                    or entry.get("readDecision") not in (None, "ask", "allow", "never")
+                    or ("readDecision" in entry and entry["readDecision"] not in ("ask", "allow", "never"))
                     or any(field in entry and not isinstance(entry[field], bool) for field in ("read", "send"))
                     or not isinstance(entry.get("displayName") or "", str)):
                 raise ValueError
@@ -101,7 +101,8 @@ def _apply(doc: dict, change: Change) -> None:
             entry.pop("read", None)
         else:
             entry.pop("send", None)
-        if not entry.get("send") and not entry.get("read") and not entry.get("readDecision"):
+        # Legacy read=False is an explicit denial, even with a permissive default.
+        if not entry.get("send") and "read" not in entry and "readDecision" not in entry:
             del entries[contact]
 
 

@@ -353,6 +353,10 @@ def test_messages_legacy_approvals_and_corrupt_document(tmp_path, monkeypatch):
     assert state["rules"][0]["send"] == "allow" and not state["rules"][0]["hasReadDecision"]
     state = messages_permissions(RemoveApproval(action="removeSendApproval", contact="id"), state["revision"])
     assert state["rules"] == []
+    path.write_text(json.dumps({"readDefault": "allow", "chats": {"id": {"read": False, "send": True}}}))
+    state = messages_permissions(RemoveApproval(action="removeSendApproval", contact="id"), messages_permissions()["revision"])
+    assert state == messages_permissions()
+    assert state["rules"][0]["read"] == "never" and state["rules"][0]["send"] == "ask"
     path.write_text("{broken")
     with pytest.raises(HTTPException):
         messages_permissions(RemoveApproval(action="removeSendApproval", contact="id"), state["revision"])
