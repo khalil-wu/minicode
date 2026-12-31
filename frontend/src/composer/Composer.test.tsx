@@ -1207,7 +1207,7 @@ describe("Composer goal bar", () => {
     expect(mocks.buildContextPayload).not.toHaveBeenCalled();
     expect(mocks.promptResponse).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "允许使用工具" }));
+    fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
     await waitFor(() => expect(screen.getByRole("textbox", { name: "composer" })).toBe(input));
     expect(input.value).toBe("unfinished task");
     expect([input.selectionStart, input.selectionEnd]).toEqual([3, 7]);

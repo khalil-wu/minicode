@@ -37,6 +37,7 @@ function ProcessTimelineBody({ expanded, manualExit, children }: {
 
 export const AgentTurn = memo(function AgentTurn({
   turn,
+  conversationId,
   renderCell,
   defaultProcessExpanded,
   allowCollapseBeforeFinal = false,
@@ -47,6 +48,7 @@ export const AgentTurn = memo(function AgentTurn({
   collapsedContent,
 }: {
   turn: AgentLoopTurnProjection;
+  conversationId?: string;
   renderCell: RenderAgentCell;
   defaultProcessExpanded?: boolean;
   allowCollapseBeforeFinal?: boolean;
@@ -316,6 +318,8 @@ export const AgentTurn = memo(function AgentTurn({
             isActive={Boolean(turn.activeAnswerCell)}
             renderCell={renderCell}
             afterContent={fileChanges}
+            conversationId={conversationId}
+            announcementId={turn.id}
           />
         </section>
       )}

@@ -336,7 +336,7 @@ const PermissionsApprovalCard = ({ request, queueNav }: { request: PendingApprov
       setResponding(false);
     }
   };
-  return <section className="inline-approval-bar" aria-label="Agent is waiting for input" aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
+  return <section className="inline-approval-bar" aria-label={tr("Agent 正在等待输入")} aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
     <div className="inline-approval-heading">
       <Hand size={18} aria-hidden="true" />
       <span>{fileSystem ? tr("权限") : tr("互联网访问")}</span>
@@ -354,7 +354,7 @@ const PermissionsApprovalCard = ({ request, queueNav }: { request: PendingApprov
 };
 
 const NetworkApprovalCard = ({ request, queueNav }: { request: PendingApproval; queueNav?: ApprovalQueueNav }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, formatMessage } = useI18n();
   const [localResponding, setResponding] = useState(false);
   const responding = localResponding || request.status === "submitted";
   const subagents = useAppStore((s) => s.subagents);
@@ -378,7 +378,7 @@ const NetworkApprovalCard = ({ request, queueNav }: { request: PendingApproval; 
       setResponding(false);
     }
   };
-  return <section className="inline-approval-bar inline-native-network-approval" aria-label="Agent is waiting for input" aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
+  return <section className="inline-approval-bar inline-native-network-approval" aria-label={tr("Agent 正在等待输入")} aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
     <div className="inline-approval-heading">
       <NativeApprovalSourceIcon kind="hand" />
       <span>{tr("互联网访问")}</span>
@@ -394,8 +394,8 @@ const NetworkApprovalCard = ({ request, queueNav }: { request: PendingApproval; 
     </div>
     <ApprovalActions responding={responding} onDeny={() => void respond("abort")}
       onAllow={choices.includes("approved") ? () => void respond("approved") : undefined}
-      nativeScopeApproval={choices.includes("approved_for_session") ? { label: tr("允许此对话"), onAllow: () => void respond("approved_for_session") } : undefined}
-      leadingApproval={amendment ? { label: tr("始终允许"), onAllow: () => void respond(amendment) } : undefined} />
+      nativeScopeApproval={choices.includes("approved_for_session") ? { label: formatMessage({ id: "approvalRequestCard.allowConversation" }), onAllow: () => void respond("approved_for_session") } : undefined}
+      leadingApproval={amendment ? { label: formatMessage({ id: "approvalRequestCard.alwaysAllow" }), onAllow: () => void respond(amendment) } : undefined} />
   </section>;
 };
 
@@ -479,7 +479,7 @@ const ToolApprovalCard = ({ request, queue, queueNav }: { request: PendingApprov
     } => typeof choice === "object" && "approved_execpolicy_amendment" in choice);
     const prefixLabel = prefixDecision
       ? sourceApprovalPrefix(prefixDecision.approved_execpolicy_amendment.proposed_execpolicy_amendment) : null;
-    return <section className="inline-approval-bar inline-native-command-approval" aria-label="Agent is waiting for input" aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
+    return <section className="inline-approval-bar inline-native-command-approval" aria-label={tr("Agent 正在等待输入")} aria-busy={responding} data-request-id={request.requestId} data-turn-id={request.turnId || undefined} tabIndex={-1}>
       <div className="inline-approval-heading">
         <NativeApprovalSourceIcon kind="terminal" />
         <span>{tr("终端")}</span>
@@ -502,7 +502,7 @@ const ToolApprovalCard = ({ request, queue, queueNav }: { request: PendingApprov
   return (
     <section
       className="inline-approval-bar"
-      aria-label="Agent is waiting for input"
+      aria-label={tr("Agent 正在等待输入")}
       aria-busy={responding}
       data-request-id={request.requestId}
       data-turn-id={request.turnId || undefined}
@@ -666,7 +666,7 @@ const NativeCommandApprovalPreview = ({ command }: { command: string }) => {
 const NativeApprovalScopeMenu = ({ responding, onAllow, scopedAction }: {
   responding: boolean; onAllow?: () => void; scopedAction: { label: string; onAllow: () => void; tooltip?: string };
 }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, formatMessage } = useI18n();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const menuId = useId();
@@ -677,7 +677,7 @@ const NativeApprovalScopeMenu = ({ responding, onAllow, scopedAction }: {
       onClick={() => setOpen(value => !value)}><PromptSourceIcon icon="chevron-down" size={14} /></Button>
     {open && <ContextMenu id={menuId} ariaLabel={tr("选择允许范围")} className="inline-approval-native-scope-menu" position={{ x: 0, y: 0 }}
       anchor={triggerRef.current!} side="top" returnFocusTo={triggerRef.current!} onClose={() => setOpen(false)} items={[
-        ...(onAllow ? [{ label: tr("允许一次"), onClick: onAllow, disabled: responding }] : []),
+        ...(onAllow ? [{ label: formatMessage({ id: "approvalRequestCard.allowOnce" }), onClick: onAllow, disabled: responding }] : []),
         { label: scopedAction.label, onClick: scopedAction.onAllow, disabled: responding,
           ...(scopedAction.tooltip ? { rightIcon: <NativeApprovalSourceIcon kind="info" />, rightIconTooltip: scopedAction.tooltip } : {}) },
       ]} />}
@@ -698,24 +698,28 @@ const ApprovalActions = ({ responding, onDeny, onAllow, onAllowConversation, onA
   denyLabel?: string;
   allowLabel?: string;
 }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, formatMessage } = useI18n();
   const actionsRef = useApprovalShortcuts({ responding, onDeny, onAllow });
+  const denyText = formatMessage({ id: "approvalRequestCard.deny" });
+  const allowOnceText = formatMessage({ id: "approvalRequestCard.allowOnce" });
+  const allowConversationText = formatMessage({ id: "approvalRequestCard.allowConversation" });
+  const alwaysAllowText = formatMessage({ id: "approvalRequestCard.alwaysAllow" });
   return <div ref={actionsRef} className="inline-approval-actions">
     {leadingApproval && <Button variant="secondary" size="sm" className="inline-approval-leading" disabled={responding}
       onClick={leadingApproval.onAllow}>{leadingApproval.label}</Button>}
-    <Button variant="secondary" size="sm" onClick={onDeny} disabled={responding} aria-label={denyLabel ?? tr("拒绝使用工具")}
-      className="inline-approval-deny">{tr("拒绝")}{!responding && <kbd>Esc</kbd>}</Button>
+    <Button variant="secondary" size="sm" onClick={onDeny} disabled={responding} aria-label={denyLabel}
+      className="inline-approval-deny">{denyText}{!responding && <kbd aria-hidden="true">Esc</kbd>}</Button>
     {(onAllow || nativeScopeApproval) && <div className="inline-approval-allow-group">
-      {onAllow && <Button variant="primary" size="sm" onClick={onAllow} disabled={responding} loading={responding} aria-label={allowLabel ?? tr("允许使用工具")}
-        className="inline-approval-allow">{tr("允许一次")}{!responding && <kbd>↵</kbd>}</Button>}
+      {onAllow && <Button variant="primary" size="sm" onClick={onAllow} disabled={responding} loading={responding} aria-label={allowLabel}
+        className="inline-approval-allow">{allowOnceText}{!responding && <kbd aria-hidden="true">↵</kbd>}</Button>}
       {prefixApproval || nativeScopeApproval ? <NativeApprovalScopeMenu responding={responding} onAllow={onAllow}
         scopedAction={prefixApproval ? { label: tr("允许类似命令"), onAllow: prefixApproval.onAllow,
           tooltip: tr("允许在此对话中使用以 {command} 开头的命令", { command: prefixApproval.prefixLabel }) } : nativeScopeApproval!} />
         : (onAllowConversation || onAllowFuture) && <SelectMenu value="once" ariaLabel={tr("选择允许范围")} align="end" disabled={responding}
         className="inline-approval-scope" onValueChange={(scope) => scope === "future" ? onAllowFuture?.() : scope === "conversation" ? onAllowConversation?.() : onAllow?.()}>
-        <option value="once">{tr("允许一次")}</option>
-        {onAllowConversation && <option value="conversation">{tr("允许此次对话")}</option>}
-        {onAllowFuture && <option value="future">{tr("始终允许此工具")}</option>}
+        <option value="once">{allowOnceText}</option>
+        {onAllowConversation && <option value="conversation">{allowConversationText}</option>}
+        {onAllowFuture && <option value="future">{alwaysAllowText}</option>}
       </SelectMenu>}
     </div>}
   </div>;

@@ -18,7 +18,7 @@ import {
   projectRecentMessagesToTurns,
 } from "./chat-surface-state";
 import { LoaderCircle } from "../lib/icons";
-import { SafeBoundary } from "../shell/ChunkErrorBoundary";
+import { isChunkLoadError, SafeBoundary } from "../shell/ChunkErrorBoundary";
 import {
   clearHistoryPaginationError,
   loadEarlierConversationMessages,
@@ -45,13 +45,29 @@ const ChatTurn = lazy(() => import("./components/ChatTurn").then(module => ({ de
 const ThreadNavigation = lazy(() => import("./ThreadNavigation").then(module => ({ default: module.ThreadNavigation })));
 
 // A turn that throws while rendering must not take the rest of the transcript
-// down with it: the row keeps its place and offers the same recovery as the pane.
-const TurnRenderFallback = () => {
-  const { t: tr } = useI18n();
+// down with it: the row keeps its place and offers a local reset/retry, matching
+// Codex's turn render error copy. Only a failed chunk load requires a reload.
+const TurnRenderFallback = ({ error, resetError }: { error?: Error; resetError?: () => void }) => {
+  const { t: tr, formatMessage } = useI18n();
+  const chunkLoadError = isChunkLoadError(error);
   return (
     <div role="alert" style={{ padding: "8px 12px", color: "var(--text-muted)", fontSize: "var(--text-sm)" }}>
-      {tr("此回复渲染失败")}
-      <button type="button" onClick={() => window.location.reload()} style={{ marginLeft: 8 }}>{tr("重新加载")}</button>
+      {chunkLoadError
+        ? tr("此回复渲染失败")
+        : formatMessage({ id: "localConversation.turnRenderError.title" })}
+      <button
+        type="button"
+        onClick={() => {
+          if (chunkLoadError) window.location.reload();
+          else if (resetError) resetError();
+          else window.location.reload();
+        }}
+        style={{ marginLeft: 8 }}
+      >
+        {chunkLoadError
+          ? tr("重新加载")
+          : formatMessage({ id: "localConversation.turnRenderError.retry" })}
+      </button>
     </div>
   );
 };

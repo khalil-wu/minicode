@@ -1,15 +1,18 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import type { ChatMessage } from "../stores/types";
 import { MessageList } from "./MessageList";
 import { releaseConversationReadingState } from "./transcript-reading-state";
 
+const mockState = vi.hoisted(() => ({ shouldThrow: true }));
 vi.mock("./components/ChatTurn", () => ({
   ChatTurn: ({ turn }: { turn: { id: string } }) => {
-    if (JSON.stringify(turn).includes("BROKEN")) throw new Error("cell exploded");
+    if (JSON.stringify(turn).includes("BROKEN") && mockState.shouldThrow) {
+      throw new Error("cell exploded");
+    }
     return <div data-testid={`turn-${turn.id}`}>rendered {turn.id}</div>;
   },
 }));
@@ -25,6 +28,7 @@ const messages: ChatMessage[] = [
 ];
 
 beforeEach(() => {
+  mockState.shouldThrow = true;
   releaseConversationReadingState(CONVERSATION);
   useAppStore.setState({
     conversationId: CONVERSATION,
@@ -42,7 +46,7 @@ afterEach(() => {
   useAppStore.setState({ conversationId: null, conversations: [], messages: [], isStreaming: false, turnDiffs: {} });
 });
 
-it("keeps the other turns rendered when one turn throws while rendering", async () => {
+it("keeps the other turns rendered and retries only the failed turn without reloading the page", async () => {
   const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
   const swallow = (event: Event) => event.preventDefault();
   window.addEventListener("error", swallow);
@@ -50,8 +54,12 @@ it("keeps the other turns rendered when one turn throws while rendering", async 
     render(<MessageList />);
     expect(await screen.findAllByText(/^rendered /)).toHaveLength(2);
     const alerts = screen.getAllByRole("alert").map((element) => element.textContent ?? "");
-    expect(alerts.some((text) => text.includes("此回复渲染失败"))).toBe(true);
-    expect(screen.getByRole("button", { name: "重新加载" })).toBeTruthy();
+    expect(alerts.some((text) => text.includes("此轮内容无法显示"))).toBe(true);
+    const retry = screen.getByRole("button", { name: "重试" });
+    mockState.shouldThrow = false;
+    fireEvent.click(retry);
+    expect(await screen.findAllByText(/^rendered /)).toHaveLength(3);
+    expect(screen.queryByText("此轮内容无法显示")).toBeNull();
   } finally {
     window.removeEventListener("error", swallow);
     consoleError.mockRestore();

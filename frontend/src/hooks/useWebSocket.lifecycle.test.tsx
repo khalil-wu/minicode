@@ -892,15 +892,15 @@ describe("useWebSocketConnection socket ownership", () => {
         pendingDiffReview: null, diffReviewQueue: [], pendingAskUser: null, askUserQueue: [] });
       useAppStore.getState().setApproval({ requestId: "real-unconfirmed", conversationId: "conv-inline", toolName: "write_file", args: {} });
     });
-    fireEvent.click(screen.getByRole("button", { name: "允许使用工具" }));
+    fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
     const first = sentCommands(socket).find((command) => command.type === "control_response")!;
     act(() => socket.emitMessage({ type: "client.command.ack", client_command_id: first.client_command_id,
       command_type: "control_response", accepted: false, reason: "command.persistence" }));
     await flushQueuedCommands();
     expect(useAppStore.getState().pendingApproval).toMatchObject({ requestId: "real-unconfirmed", status: "error", error: "command.persistence" });
-    expect((screen.getByRole("button", { name: "允许使用工具" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "允许一次" }) as HTMLButtonElement).disabled).toBe(false);
     expect(sentCommandCount(socket, "control_response")).toBe(1);
-    fireEvent.click(screen.getByRole("button", { name: "允许使用工具" }));
+    fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
     const retry = sentCommands(socket).filter((command) => command.type === "control_response").at(-1)!;
     expect(retry.client_command_id).not.toBe(first.client_command_id);
     act(() => socket.emitMessage({ type: "client.command.ack", client_command_id: retry.client_command_id,

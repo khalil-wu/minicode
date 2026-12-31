@@ -357,12 +357,12 @@ describe("session gate replay", () => {
           const request = useAppStore.getState().pendingApproval;
           expect(request?.requestId).toBe(command.request_id);
           expect(useAppStore.getState().approvalQueue).toEqual([]);
-          expect(screen.getAllByRole("region", { name: "Agent is waiting for input" })).toHaveLength(1);
+          expect(screen.getAllByRole("region", { name: "Agent 正在等待输入" })).toHaveLength(1);
           const response = (command.response as { response: { action: string; feedback?: string } }).response;
           if (response.action === "approve") {
-            await step(() => { fireEvent.click(screen.getByRole("button", { name: "允许使用工具" })); });
+            await step(() => { fireEvent.click(screen.getByRole("button", { name: "允许一次" })); });
           } else {
-            await step(() => { fireEvent.click(screen.getByRole("button", { name: "拒绝使用工具" })); });
+            await step(() => { fireEvent.click(screen.getByRole("button", { name: "拒绝" })); });
           }
           // These captures predate correlated control command results. Sending
           // the decision is not semantic acceptance: keep the card until the
@@ -576,7 +576,7 @@ describe("session gate replay", () => {
     const final = useAppStore.getState();
     expect(final.pendingApproval).toBeNull();
     expect(final.approvalQueue).toEqual([]);
-    expect(screen.queryByRole("region", { name: "Agent is waiting for input" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Agent 正在等待输入" })).toBeNull();
     expect(final.connectionPhase).toBe("connected");
     expect(final.conversationId).toBe(C);
     expect(final.isStreaming).toBe(false);

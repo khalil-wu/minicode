@@ -77,7 +77,7 @@ export function isComputerUseApproval(request: PendingAskUser): request is Compu
 // Computer-use app approval is app access, not a generic empty MCP form. The
 // existing prompt owner/queue still owns settlement.
 export function ComputerUseApprovalCard({ request }: { request: ComputerUseRequest }) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const meta = request.elicitation.meta;
   const appId = typeof meta.tool_params?.app === "string" ? meta.tool_params.app : "";
   const appDisplayName = extractAppDisplayName(meta) ?? appId;
@@ -86,7 +86,7 @@ export function ComputerUseApprovalCard({ request }: { request: ComputerUseReque
     ? meta.connector_name.trim()
     : "Computer Use";
   const subtitleText = typeof meta.subtitle === "string" ? meta.subtitle.trim() : "";
-  const title = t("允许 ChatGPT 使用 {appDisplayName}？", { appDisplayName });
+  const title = formatMessage({ id: "composer.computerUseAppApproval.title.chatgpt" }, { appDisplayName });
   const [showDisclosure] = useState(readDisclosureFlag);
   const responding = request.status === "submitted";
   const pending = useRef(false);
@@ -122,7 +122,7 @@ export function ComputerUseApprovalCard({ request }: { request: ComputerUseReque
   const allowConversation = () => void respond("accept", persistModes.includes("session") ? "session" : undefined);
   const actions = useApprovalShortcuts({ responding, onDeny: () => void respond("decline"), onAllow: allowConversation });
   const elevated = meta.riskLevel === "high";
-  const subtitles = [showDisclosure ? t("电脑操作应用访问说明") : "", subtitleText].filter(Boolean);
+  const subtitles = [showDisclosure ? formatMessage({ id: "composer.computerUseAppApproval.disclosure" }) : "", subtitleText].filter(Boolean);
   return <section className="inline-approval-bar inline-computer-use-approval" aria-label={title}
     aria-busy={responding} data-computer-use-app-id={appId}>
     <div className="inline-approval-heading" style={elevated ? { color: "var(--warning-yellow)" } : undefined}>
@@ -140,11 +140,11 @@ export function ComputerUseApprovalCard({ request }: { request: ComputerUseReque
     {request.error && <div role="alert" className="inline-prompt-error">{request.error}</div>}
     <div ref={actions} className="inline-approval-actions">
       {persistModes.includes("always") && <Button variant="secondary" size="sm" className="inline-approval-leading"
-        disabled={responding} onClick={() => void respond("accept", "always")}>{t("始终允许")}</Button>}
+        disabled={responding} onClick={() => void respond("accept", "always")}>{formatMessage({ id: "composer.computerUseAppApproval.action.alwaysApprove" })}</Button>}
       <Button variant="secondary" size="sm" className="inline-approval-deny" disabled={responding}
-        onClick={() => void respond("decline")}>{t("拒绝")}<kbd>Esc</kbd></Button>
+        onClick={() => void respond("decline")}>{formatMessage({ id: "approvalRequestCard.deny" })}<kbd aria-hidden="true">Esc</kbd></Button>
       <div className="inline-approval-allow-group"><Button variant="primary" size="sm" className="inline-approval-allow"
-        disabled={responding} loading={responding} onClick={allowConversation}>{t("允许此对话")}{!responding && <kbd>↵</kbd>}</Button></div>
+        disabled={responding} loading={responding} onClick={allowConversation}>{formatMessage({ id: "composer.computerUseAppApproval.action.approve" })}{!responding && <kbd aria-hidden="true">↵</kbd>}</Button></div>
     </div>
   </section>;
 }

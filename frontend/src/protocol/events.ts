@@ -134,6 +134,7 @@ export type {
   ConversationSwitchCommand,
   ConversationClearCommand,
   ConversationTruncateCommand,
+  ContextCompactCommand,
   ContextForkCommand,
   ConversationDeleteCommand,
   ConversationWorktreeCleanupCommand,
@@ -584,6 +585,7 @@ export interface UntypedClientCommand {
     | "conversation.switch"
     | "conversation.clear"
     | "conversation.truncate"
+    | "context.compact"
     | "context.fork"
     | "conversation.delete"
     | "conversation.worktree.cleanup"
@@ -938,6 +940,7 @@ import type {
   ConversationSwitchCommand,
   ConversationClearCommand,
   ConversationTruncateCommand,
+  ContextCompactCommand,
   ContextForkCommand,
   ConversationDeleteCommand,
   ConversationWorktreeCleanupCommand,
@@ -1111,6 +1114,7 @@ type ClientCommandPayload =
   | ConversationSwitchCommand
   | ConversationClearCommand
   | ConversationTruncateCommand
+  | ContextCompactCommand
   | ContextForkCommand
   | ConversationDeleteCommand
   | ConversationWorktreeCleanupCommand

@@ -73,7 +73,7 @@ describe("Source native command prefix approval", () => {
     expect(view.container.querySelector(".inline-approval-escalation")).toBeNull();
     expect(screen.queryByText(/login|raw argument reason|__INTERNAL_WRAPPER__|来源：|C:\/owned/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /选择允许范围/ }));
-    expect(screen.queryByRole("menuitem", { name: "允许此次对话" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "允许此对话" })).toBeNull();
     expect(screen.queryByRole("menuitemradio")).toBeNull();
     expect(screen.queryByRole("listbox")).toBeNull();
     const prefix = screen.getByRole("menuitem", { name: "允许类似命令" });
@@ -104,7 +104,7 @@ describe("Source native command prefix approval", () => {
         available_decisions: ["approved", { approved_execpolicy_amendment: { proposed_execpolicy_amendment: prefix } }, "abort"] } });
     render(<InlineAgentPrompt />);
     expect(screen.queryByRole("button", { name: /选择允许范围/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "允许使用工具" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "允许一次" })).toBeTruthy();
   });
   it("uses Source's quoted prefix only in the tooltip and sends the exact original token array", async () => {
     const prefix = ["C:/work folder/tool", "$state", "O'Reilly"];

@@ -105,7 +105,7 @@ it("preserves dialog/menu/editable and native Enter handling instead of approvin
   expect(fireEvent.keyDown(screen.getByRole("link", { name: "Local link" }), { key: "Enter" })).toBe(true);
   expect(mocks.response).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Native action" })); expect(click).toHaveBeenCalledOnce();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "允许使用工具" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "允许一次" })); });
   expect(mocks.response).toHaveBeenCalledExactlyOnceWith(originalResponse("A"));
 });
 
