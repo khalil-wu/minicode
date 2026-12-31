@@ -45,94 +45,19 @@ class ResponsesModelCatalogEntry:
 
 
 _RESPONSES_MODEL_CATALOG: dict[str, ResponsesModelCatalogEntry] = {
-    # Codex models-manager/models.json at 970111f6.
-    "gpt-6.1-sol": ResponsesModelCatalogEntry(
-        context_window=272_000,
-        max_context_window=872_000,
-        reasoning_effort_levels=("low", "medium", "high", "xhigh", "max", "ultra"),
-        default_reasoning_effort="low",
-        default_reasoning_summary="none",
-        multi_agent_reasoning_effort="xhigh",
-    ),
-    "gpt-6.1-terra": ResponsesModelCatalogEntry(
-        context_window=500_000,
-        max_context_window=872_000,
-        reasoning_effort_levels=("low", "medium", "high", "xhigh", "max", "ultra"),
-        default_reasoning_effort="low",
-        default_reasoning_summary="none",
-        multi_agent_reasoning_effort="xhigh",
-    ),
-    "gpt-6-sol": ResponsesModelCatalogEntry(
-        context_window=272_000,
-        max_context_window=872_000,
-        reasoning_effort_levels=("low", "medium", "high", "xhigh", "max", "ultra"),
-        default_reasoning_effort="medium",
-        default_reasoning_summary="none",
-    ),
-    "gpt-6-luna": ResponsesModelCatalogEntry(
-        context_window=272_000,
-        max_context_window=872_000,
-        reasoning_effort_levels=("low", "medium", "high", "xhigh", "max"),
-        default_reasoning_effort="medium",
-        default_reasoning_summary="none",
-    ),
-    "gpt-6-astra": ResponsesModelCatalogEntry(
-        context_window=272_000,
-        max_context_window=872_000,
-        reasoning_effort_levels=("low", "medium", "high", "xhigh", "max", "ultra"),
-        default_reasoning_effort="low",
-        default_reasoning_summary="none",
-        multi_agent_reasoning_effort="xhigh",
-    ),
-    "gpt-5.6-sol": ResponsesModelCatalogEntry(
-        context_window=272_000,
-        max_context_window=872_000,
-        reasoning_effort_levels=("low", "medium", "high", "xhigh", "max", "ultra"),
-        default_reasoning_effort="low",
-        default_reasoning_summary="none",
-    ),
-    "gpt-5.6-terra": ResponsesModelCatalogEntry(
-        context_window=272_000,
-        max_context_window=872_000,
-        reasoning_effort_levels=("low", "medium", "high", "xhigh", "max", "ultra"),
-        default_reasoning_effort="medium",
-        default_reasoning_summary="none",
-    ),
-    "gpt-5.6-luna": ResponsesModelCatalogEntry(
-        context_window=272_000,
-        max_context_window=872_000,
-        reasoning_effort_levels=("low", "medium", "high", "xhigh", "max"),
-        default_reasoning_effort="medium",
-        default_reasoning_summary="none",
-    ),
-    "gpt-daybreak-blue-latest": ResponsesModelCatalogEntry(
-        context_window=272_000,
-        max_context_window=872_000,
-        reasoning_effort_levels=("low", "medium", "high", "xhigh", "max", "ultra"),
-        default_reasoning_effort="low",
-        default_reasoning_summary="none",
-    ),
-    "gpt-daybreak-red-latest": ResponsesModelCatalogEntry(
-        context_window=372_000,
-        max_context_window=372_000,
-        reasoning_effort_levels=("low", "medium", "high", "xhigh", "max", "ultra"),
-        default_reasoning_effort="medium",
-        default_reasoning_summary="none",
-    ),
-    "codex-auto-review": ResponsesModelCatalogEntry(
-        context_window=272_000,
-        max_context_window=872_000,
-        reasoning_effort_levels=("low", "medium", "high", "xhigh", "max"),
-        default_reasoning_effort="medium",
-        default_reasoning_summary="none",
-    ),
-    "gpt-5.5": ResponsesModelCatalogEntry(
-        context_window=272_000,
-        max_context_window=272_000,
-        reasoning_effort_levels=("low", "medium", "high", "xhigh"),
-        default_reasoning_effort="medium",
-        default_reasoning_summary="none",
-    ),
+    # Keep the adapter and the native model manager on the same bundled records.
+    **{
+        model["slug"]: ResponsesModelCatalogEntry(
+            context_window=model["context_window"],
+            max_context_window=model["max_context_window"],
+            reasoning_effort_levels=tuple(level["effort"] for level in model["supported_reasoning_levels"]),
+            default_reasoning_effort=model["default_reasoning_level"],
+            default_reasoning_summary=model["default_reasoning_summary"],
+            multi_agent_reasoning_effort=model.get("multi_agent_reasoning_effort") or "",
+        )
+        for model in json.loads(Path(__file__).with_name("source_models_catalog.json").read_text(encoding="utf-8"))["models"]
+    },
+    # Older models retained for configured providers.
     "gpt-5.4": ResponsesModelCatalogEntry(
         context_window=272_000,
         max_context_window=1_000_000,

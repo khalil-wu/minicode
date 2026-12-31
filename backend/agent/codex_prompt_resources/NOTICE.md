@@ -190,3 +190,12 @@ Actual captured environment fields match the isolated source renderer inputs,
 but the current XML still has a `system-reminder` wrapper, a `platform` element
 and different filesystem formatting. These text and metadata differences remain
 unclosed alongside complete initial-context installation.
+
+Desktop catalog update for ChatGPT 26.1218.102019 (49173)
+
+The bundled Codex CLI 0.180.0-alpha.5.1 contains the models-manager JSON.
+The copy in backend/llm/source_models_catalog.json has SHA-256
+46a084eb29fd60c0c70794695f30cf0a427f02622e5c5888001bd010de64d8cb (LF).
+The context, admission, request and model-instructions tables project the
+same 15 records. The source identifier desktop-49173 denotes the app build.
+The earlier Git revisions above document the original imports.

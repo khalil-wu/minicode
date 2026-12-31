@@ -1,6 +1,80 @@
 {
-  "source_commit": "822e58cc3d666166c7446c5b1ea2e52f5d09594c",
+  "source_commit": "desktop-49173",
+  "source_sha256": "46a084eb29fd60c0c70794695f30cf0a427f02622e5c5888001bd010de64d8cb",
+  "source_file": "codex-rs/models-manager/models.json",
   "models": {
+    "gpt-6.3-astra": {
+      "support_verbosity": true,
+      "default_verbosity": "low",
+      "supports_reasoning_summary_parameter": true,
+      "service_tiers": [
+        {
+          "id": "priority",
+          "name": "Fast",
+          "description": "2x speed, increased usage"
+        }
+      ],
+      "multi_agent_version": "v2",
+      "experimental_supported_tools": [
+        "request_user_input_async",
+        "send_message_to_user_async",
+        "clock",
+        "literature_search_query",
+        "multi_agent_v2_in_code_mode"
+      ],
+      "description": "Our most capable and intuitive model.",
+      "visibility": "list",
+      "shell_type": "shell_command",
+      "apply_patch_tool_type": "freeform"
+    },
+    "gpt-6.2-sol": {
+      "support_verbosity": true,
+      "default_verbosity": "low",
+      "supports_reasoning_summary_parameter": true,
+      "service_tiers": [
+        {
+          "id": "priority",
+          "name": "Fast",
+          "description": "2x speed, increased usage"
+        }
+      ],
+      "multi_agent_version": "v2",
+      "experimental_supported_tools": [
+        "request_user_input_async",
+        "send_message_to_user_async",
+        "clock",
+        "literature_search_query",
+        "multi_agent_v2_in_code_mode"
+      ],
+      "description": "Fast, go-to model for coding and everyday work.",
+      "visibility": "list",
+      "shell_type": "shell_command",
+      "apply_patch_tool_type": "freeform"
+    },
+    "gpt-6.2-astra": {
+      "support_verbosity": true,
+      "default_verbosity": "low",
+      "supports_reasoning_summary_parameter": true,
+      "service_tiers": [
+        {
+          "id": "priority",
+          "name": "Fast",
+          "description": "2x speed, increased usage"
+        }
+      ],
+      "multi_agent_version": "v2",
+      "experimental_supported_tools": [
+        "request_user_input_async",
+        "send_message_to_user_async",
+        "clock",
+        "literature_search_query",
+        "multi_agent_v2_in_code_mode"
+      ],
+      "description": "Previous generation model for complex coding and professional work.",
+      "visibility": "list",
+      "shell_type": "shell_command",
+      "apply_patch_tool_type": "freeform"
+    },
     "gpt-6-astra": {
       "support_verbosity": true,
       "default_verbosity": "low",
@@ -17,7 +91,7 @@
         "send_user_message_async",
         "clock"
       ],
-      "description": "Frontier intelligence for the most demanding work.",
+      "description": "Previous generation model for complex coding and professional work.",
       "visibility": "list",
       "shell_type": "shell_command",
       "apply_patch_tool_type": "freeform"
@@ -38,7 +112,7 @@
         "send_user_message_async",
         "clock"
       ],
-      "description": "Latest workhorse model for coding and everyday work.",
+      "description": "Previous generation model for coding and everyday work.",
       "visibility": "list",
       "shell_type": "shell_command",
       "apply_patch_tool_type": "freeform"
@@ -49,9 +123,9 @@
       "supports_reasoning_summary_parameter": true,
       "service_tiers": [
         {
+          "description": "1.5x speed",
           "id": "priority",
-          "name": "Fast",
-          "description": "1.5x speed"
+          "name": "Fast"
         }
       ],
       "multi_agent_version": "v2",
@@ -59,7 +133,7 @@
         "send_user_message_async",
         "clock"
       ],
-      "description": "GPT-6.1 Terra Codex model.",
+      "description": "Efficient model that excels at visual understanding and computer use.",
       "visibility": "list",
       "shell_type": "shell_command",
       "apply_patch_tool_type": "freeform"
@@ -80,7 +154,7 @@
         "send_user_message_async",
         "clock"
       ],
-      "description": "Previous generation workhorse model.",
+      "description": "Legacy model for coding and everyday work.",
       "visibility": "list",
       "shell_type": "shell_command",
       "apply_patch_tool_type": "freeform"
@@ -119,7 +193,7 @@
       ],
       "multi_agent_version": "v2",
       "experimental_supported_tools": [],
-      "description": "Older generation workhorse model.",
+      "description": "Legacy model for coding and everyday work.",
       "visibility": "list",
       "shell_type": "shell_command",
       "apply_patch_tool_type": "freeform"
@@ -137,7 +211,7 @@
       ],
       "multi_agent_version": "v2",
       "experimental_supported_tools": [],
-      "description": "Older balanced model for straightforward work.",
+      "description": "Legacy balanced model for agentic coding.",
       "visibility": "list",
       "shell_type": "shell_command",
       "apply_patch_tool_type": "freeform"
@@ -155,7 +229,7 @@
       ],
       "multi_agent_version": "v1",
       "experimental_supported_tools": [],
-      "description": "Older fast and efficient model.",
+      "description": "Legacy fast model for simpler tasks.",
       "visibility": "list",
       "shell_type": "shell_command",
       "apply_patch_tool_type": "freeform"

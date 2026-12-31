@@ -38,7 +38,7 @@ async def test_terra_source_context_and_admission_metadata_reach_runtime_and_res
     from backend.agent.codex_prompts import codex_model_instructions
     from backend.agent.prompting import split_sys_prompt_prefix
 
-    template_sha = "35bd51b5f577cb7b24cd5f4629e49e37cb724ab57754ce6f8f202001635bab8a"
+    template_sha = "4ddce5803b638f01342f657002289d1307634c677df840eeefdd4bc5b451276d"
     runtime = ModelRuntime(provider_configs={"owned": {
         "api": "openai-responses", "base_url": "https://source-audit.invalid/v1", "api_key": "offline",
         "models": [{"id": "gpt-6.1-terra"}],

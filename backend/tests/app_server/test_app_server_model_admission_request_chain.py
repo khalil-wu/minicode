@@ -28,7 +28,8 @@ from backend.tests.config.test_settings_default_active_owner_request_chain impor
 
 
 CASES = [
-    ("unsafe_destination", True, {"model": "gpt-6.2-sol"}, "error", "fallback metadata"),
+    ("unsafe_destination", True, {"model": "unregistered-model"}, "error", "fallback metadata"),
+    ("different_review", True, {"model": "gpt-6.2-sol"}, "error", "node REPL review requirement"),
     ("disabled_model", False, {"model": MODEL_B}, "error", "step_model_switching"),
     ("disabled_empty", False, {}, "error", "step_model_switching"),
     ("disabled_same_model", False, {"model": MODEL_A}, "error", "step_model_switching"),
@@ -135,9 +136,9 @@ async def test_actual_model_admission_preserves_held_and_future_owners(tmp_path,
                 "llm": {"provider": PROVIDER, "provider_profiles": {PROVIDER: {
                     "provider": "custom", "model": MODEL_A, "base_url": receiver.url,
                     "wire_api": "responses", "auth_header": False, "proxy_mode": "direct",
-                    "responses_websocket": False, "available_models": [MODEL_A, MODEL_B, "gpt-6.2-sol"],
+                    "responses_websocket": False, "available_models": [MODEL_A, MODEL_B, "gpt-6.2-sol", "unregistered-model"],
                     "model_metadata": {model: {"input_modalities": DECLARATION}
-                        for model in [MODEL_A, MODEL_B, "gpt-6.2-sol"]},
+                        for model in [MODEL_A, MODEL_B, "gpt-6.2-sol", "unregistered-model"]},
                 }}},
             }))
             settings_hash = hashlib.sha256(settings_path.read_bytes()).hexdigest()
