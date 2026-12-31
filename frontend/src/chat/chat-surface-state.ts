@@ -39,7 +39,8 @@ import { codeModeToolKind, isImageViewToolRecord, isToolCallAwaitingApproval, is
 import { shallow } from "zustand/shallow";
 import { getRecordOutputText, isAgentSpawnTool, isAgentWaitTool, knownFilePathsForCell, recordInputTarget, recordOutcomeMeta, taskResultAgentIds } from "./cells/activity-cell-helpers";
 import { multiAgentActionStatusFromRecord, parseListedAgents } from "./cells/multi-agent-action-copy";
-import type { CollaborationCodexAction } from "./cells/cell-types";
+import type { AutoReviewStatsCommand, CollaborationCodexAction } from "./cells/cell-types";
+import type { GuardianAction } from "../protocol/guardian-types";
 import { readableToolLabel } from "./tool-display-name";
 import { purifyToolErrorText } from "./error-messages";
 import { formatSourceMessage, getAppLocale, translateApp } from "../i18n";
@@ -49,6 +50,23 @@ import { applyAuthoritativeTurnDiff } from "../lib/turn-diff";
 import { isProviderStreamError } from "../lib/provider-progress";
 
 type CommittedCellState = ChatTurnState["committedCells"][number];
+
+/** Codex `i4qt.n`: shell-quotes one argv token before joining a command line. */
+function shellQuoteAutomaticApprovalArgument(value: string): string {
+  if (/^[A-Za-z0-9_@+=:,./-]+$/.test(value)) return value;
+  if (/[`$\\!]/.test(value) || value.includes('"')) return `'${value.replace(/'/g, "'\\''")}'`;
+  return `"${value}"`;
+}
+
+/** Codex `whWs.J`: only command/execve reviews carry a raw command string. */
+function automaticApprovalReviewCommand(action: GuardianAction | undefined): string | null {
+  if (!action) return null;
+  if (action.type === "command") return action.command;
+  if (action.type === "execve") {
+    return [action.program, ...action.argv].map(shellQuoteAutomaticApprovalArgument).join(" ");
+  }
+  return null;
+}
 
 const statusForActivity = (item: TurnActivityItem): ActivityCellState["status"] => {
   if (item.status === "running" || item.status === "pending") {
@@ -1089,7 +1107,22 @@ function buildTurn(
     const skills: TurnDiagnosticsSummary["skills"] = [];
     const seenSkills = new Set<string>();
 
-    const recordReview = (review: { id?: string; status?: string; risk_level?: string; rationale?: string }) => {
+    // Codex `autoReviewStats`: approved/denied auto-reviews that carry a
+    // command (or execve argv) and a completed duration become command-history
+    // entries; aborted/timed-out/in-progress reviews are not counted.
+    const autoReviewCommands: AutoReviewStatsCommand[] = [];
+    let autoReviewAcceptedCount = 0;
+    let autoReviewRejectedCount = 0;
+    let autoReviewTotalDurationMs = 0;
+    const recordReview = (review: {
+      id?: string;
+      status?: string;
+      risk_level?: string;
+      rationale?: string;
+      action?: GuardianAction;
+      started_at_ms?: number;
+      completed_at_ms?: number;
+    }) => {
       const id = String(review.id || "").trim() || `review-${autoReviews.length}`;
       if (seenReviewIds.has(id)) return;
       seenReviewIds.add(id);
@@ -1099,6 +1132,25 @@ function buildTurn(
         riskLevel: review.risk_level ? String(review.risk_level) : undefined,
         rationale: review.rationale ? String(review.rationale) : undefined,
       });
+      if (
+        (review.status === "approved" || review.status === "denied")
+        && typeof review.started_at_ms === "number"
+        && typeof review.completed_at_ms === "number"
+        && review.completed_at_ms >= review.started_at_ms
+      ) {
+        const command = automaticApprovalReviewCommand(review.action);
+        if (!command) return;
+        const durationMs = Math.max(0, review.completed_at_ms - review.started_at_ms);
+        if (review.status === "approved") autoReviewAcceptedCount += 1;
+        else autoReviewRejectedCount += 1;
+        autoReviewTotalDurationMs += durationMs;
+        autoReviewCommands.push({
+          command,
+          decision: review.status === "approved" ? "accepted" : "rejected",
+          durationMs,
+          ...(review.rationale ? { rationale: review.rationale } : {}),
+        });
+      }
     };
 
     for (const cell of committedCells) {
@@ -1244,6 +1296,14 @@ function buildTurn(
     if (autoReviews.length > 0 || hooks.length > 0 || memoryCitations.length > 0 || skills.length > 0) {
       finalAnswerCell.turnDiagnostics = {
         autoReviews,
+        autoReviewStats: autoReviewCommands.length > 0
+          ? {
+              acceptedCount: autoReviewAcceptedCount,
+              rejectedCount: autoReviewRejectedCount,
+              totalDurationMs: autoReviewTotalDurationMs,
+              commands: autoReviewCommands,
+            }
+          : null,
         hooks,
         memoryCitations,
         skills,

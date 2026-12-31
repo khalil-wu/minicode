@@ -1340,8 +1340,115 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
       );
       expect(screen.getByTestId("assistant-sent-at").getAttribute("dateTime")).toBe(new Date(olderMs).toISOString());
 
-    } finally {
+     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("renders the inline rejected auto-review indicator and the Codex auto-review stats dialog", () => {
+    useAppStore.setState({ appMode: "chat", conversationId: "conv-review", workingDirectory: "" });
+    render(
+      <AssistantMarkdownCell
+        conversationId="conv-review"
+        workspaceRoot=""
+        cell={cell({
+          id: "a-review",
+          messageId: "a-review",
+          markdownSource: "hello",
+          turnDiagnostics: {
+            autoReviews: [{ id: "r1", status: "denied", rationale: "too risky" }],
+            autoReviewStats: {
+              acceptedCount: 1,
+              rejectedCount: 2,
+              commands: [
+                { command: "npm test", decision: "accepted", durationMs: 120 },
+                { command: "rm -rf /tmp/x", decision: "rejected", durationMs: 80, rationale: "Blocked destructive command" },
+                { command: "echo one" + String.fromCharCode(10) + "echo two", decision: "rejected", durationMs: 40 },
+              ],
+            },
+            hooks: [],
+            memoryCitations: [],
+            skills: [],
+          },
+        })}
+      />,
+    );
+
+    const rejectedButton = screen.getByRole("button", { name: "自动审查统计（2 项被拒绝）" });
+    fireEvent.click(rejectedButton);
+    const dialog = screen.getByRole("dialog", { name: "自动审查统计" });
+    expect(within(dialog).getByTestId("auto-review-accepted-count").textContent).toBe("1");
+    expect(within(dialog).getByTestId("auto-review-rejected-count").textContent).toBe("2");
+    expect(within(dialog).getByText("命令历史")).toBeTruthy();
+    expect(within(dialog).getByText("npm test")).toBeTruthy();
+    expect(within(dialog).getAllByText("已接受").length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText("已拒绝").length).toBeGreaterThan(0);
+
+    // Single-line rejected command expands to reveal its rationale.
+    expect(within(dialog).queryByText("Blocked destructive command")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: /已拒绝.*rm -rf \/tmp\/x/ }));
+    expect(within(dialog).getByText("Blocked destructive command")).toBeTruthy();
+
+    // Multiline rejected command without rationale shows the Codex fallback and full command.
+    fireEvent.click(within(dialog).getByRole("button", { name: /已拒绝.*echo one/ }));
+    expect(within(dialog).getByText("自动审查未提供理由")).toBeTruthy();
+    expect(dialog.querySelector(".turn-auto-review-command-full")?.textContent).toBe("echo one" + String.fromCharCode(10) + "echo two");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("uses Codex menu labels for auto-review stats, hook stats, memory citations and skills dialogs", () => {
+    useAppStore.setState({ appMode: "chat", conversationId: "conv-diag", workingDirectory: "" });
+    render(
+      <AssistantMarkdownCell
+        conversationId="conv-diag"
+        workspaceRoot=""
+        cell={cell({
+          id: "a-diag",
+          messageId: "a-diag",
+          markdownSource: "hello",
+          turnDiagnostics: {
+            autoReviews: [{ id: "r1", status: "approved" }],
+            autoReviewStats: {
+              acceptedCount: 2,
+              rejectedCount: 0,
+              commands: [{ command: "ls -la", decision: "accepted", durationMs: 25 }],
+            },
+            hooks: [{ title: "lint", status: "ok" }],
+            memoryCitations: [{ id: "m1", title: "memory note" }],
+            skills: [{ name: "review-skill" }],
+          },
+        })}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: /项被拒绝/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    expect(screen.getByRole("menuitem", { name: "自动审查统计" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "钩子统计" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "1 条记忆引用" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "技能" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "自动审查统计" }));
+    const autoDialog = screen.getByRole("dialog", { name: "自动审查统计" });
+    expect(within(autoDialog).getByTestId("auto-review-rejected-count").textContent).toBe("0");
+    expect(within(autoDialog).getByText("ls -la")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "1 条记忆引用" }));
+    const memoryDialog = screen.getByRole("dialog", { name: "引用的记忆" });
+    expect(within(memoryDialog).getByText("memory note")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "技能" }));
+    const skillsDialog = screen.getByRole("dialog", { name: "技能" });
+    expect(within(skillsDialog).getByText("review-skill")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

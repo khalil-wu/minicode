@@ -46,11 +46,26 @@
   height: 16px;
   align-items: center;
   justify-content: center;
-  color: var(--accent-primary);
+  color: var(--codex-chart-blue, var(--accent-primary));
 }
 
-.turn-plan-progress[data-status="completed"] .turn-plan-pill-icon { color: var(--state-success); }
-.turn-plan-progress[data-status="failed"] .turn-plan-pill-icon { color: var(--state-danger); }
+.turn-plan-ring {
+  display: block;
+  overflow: visible;
+}
+
+.turn-plan-ring-track {
+  stroke: color-mix(in oklch, var(--codex-chart-blue, var(--accent-primary)) 22%, transparent);
+}
+
+.turn-plan-ring-fill {
+  stroke: var(--codex-chart-blue, var(--accent-primary));
+  transition: stroke-dashoffset var(--transition-fast);
+}
+
+.turn-plan-progress[data-status="completed"] .turn-plan-ring-fill {
+  stroke: var(--codex-chart-blue, var(--accent-primary));
+}
 
 .turn-plan-spinner,
 .turn-plan-step-spinner {
@@ -59,25 +74,19 @@
 
 .turn-plan-pill-count {
   color: var(--text-secondary);
-  font-weight: var(--fw-medium);
-}
-
-.turn-plan-pill-current {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--fw-regular, 400);
 }
 
 .turn-plan-popover {
   position: absolute;
   left: 50%;
-  bottom: calc(100% + 10px);
+  bottom: calc(100% + 8px);
   z-index: var(--z-popover, 550);
-  width: min(520px, calc(100vw - 32px));
+  width: min(384px, calc(100vw - 32px));
   max-height: min(430px, 52vh);
   overflow: auto;
-  padding: 11px 10px;
+  padding: 8px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-xl);
   background: var(--surface-elevated);

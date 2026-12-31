@@ -1,5 +1,5 @@
 import { useI18n } from "../../i18n";
-import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, Maximize2, MoreHorizontal, PhotoSparkle, Quote, RefreshCw, X } from "../../lib/icons";
+import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, Maximize2, MoreHorizontal, PhotoSparkle, Quote, RefreshCw, ShieldAlert, X } from "../../lib/icons";
 import { fileIcon } from "../../lib/file-icons";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -52,6 +52,7 @@ import { extractInlineCitationIndexes } from "../../lib/markdown";
 import "./cells.css";
 import "./OutputFileCards.css";
 import { ProposedPlanAnswer } from "./ProposedPlanAnswer";
+import { AutoReviewStatsDialogContent, MemoryCitationsDialogContent, SkillsDialogContent } from "./TurnDiagnosticsDialogs";
 import { useOrdinaryVisualizations } from "../visualizations/useOrdinaryVisualizations";
 
 const MIN_DISPLAYABLE_SENT_AT_MS = 946_684_800_000; // 2000-01-01T00:00:00Z
@@ -106,7 +107,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   const [forking, setForking] = useState(false);
   const [copying, setCopying] = useState(false);
   const [moreActionsAnchor, setMoreActionsAnchor] = useState<HTMLButtonElement | null>(null);
-  const [activeDiagnosticPanel, setActiveDiagnosticPanel] = useState<"autoReview" | "hooks" | "memory" | "skills" | null>(null);
+  const [activeDiagnosticDialog, setActiveDiagnosticDialog] = useState<"autoReview" | "hooks" | "memory" | "skills" | null>(null);
   const copyingRef = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const isChatMode = useAppStore((s) => s.appMode === "chat");
@@ -225,11 +226,21 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
     && !(progress.status === "completed" && progress.toolCallId && cell.terminalStatus));
   const isSettled = !cell.isStreaming && !hasPendingImage;
   const canFork = Boolean(cell.messageId && canEditConversation);
-  const hasDiagnosticActions = Boolean(cell.turnDiagnostics && (
-    cell.turnDiagnostics.autoReviews.length || cell.turnDiagnostics.hooks.length
-    || cell.turnDiagnostics.memoryCitations.length || cell.turnDiagnostics.skills.length
-  ));
-  const hasMoreActions = canFork || hasDiagnosticActions;
+  // MiniCode keeps regenerate / quote reply as chat-specific actions; they are
+  // independent of fork capability and never appear in Code mode.
+  const canChatReplyActions = Boolean(isChatMode && cell.messageId && canEditConversation);
+  const autoReviewStats = cell.turnDiagnostics?.autoReviewStats ?? null;
+  const hasRejectedAutoReview = Boolean(autoReviewStats && autoReviewStats.rejectedCount > 0);
+  // Codex `nT`: auto-review stats only enter the menu when nothing was rejected;
+  // otherwise they render as the inline rejected indicator in the action row.
+  const hasAutoReviewMenuItem = Boolean(autoReviewStats && autoReviewStats.rejectedCount === 0);
+  const hasDiagnosticMenuActions = Boolean(
+    hasAutoReviewMenuItem
+    || cell.turnDiagnostics?.hooks.length
+    || cell.turnDiagnostics?.memoryCitations.length
+    || cell.turnDiagnostics?.skills.length,
+  );
+  const hasMoreActions = canFork || canChatReplyActions || hasDiagnosticMenuActions;
 
   const copy = useCallback(async () => {
     if (copyingRef.current || copied) return;
@@ -548,6 +559,22 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
               <ReplyActionIcon name={copied ? "copied" : "copy"} size={16} />
             </button>
           )}
+          {hasRejectedAutoReview && autoReviewStats && (
+            <button
+              type="button"
+              className="cell-action-btn assistant-auto-review-rejected-btn"
+              data-testid="assistant-auto-review-rejected-btn"
+              title={formatMessage({ id: "assistantMessage.autoReviewStats.rejectedLabel" }, { count: autoReviewStats.rejectedCount })}
+              aria-label={formatMessage({ id: "assistantMessage.autoReviewStats.rejectedLabel" }, { count: autoReviewStats.rejectedCount })}
+              aria-haspopup="dialog"
+              onClick={(event) => {
+                event.stopPropagation();
+                setActiveDiagnosticDialog("autoReview");
+              }}
+            >
+              <ShieldAlert size={16} aria-hidden="true" />
+            </button>
+          )}
           {hasMoreActions && <button
             type="button"
             className="cell-action-btn"
@@ -571,54 +598,43 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
       )}
       {moreActionsAnchor && (() => {
         const primaryItems: ContextMenuItem[] = [
-          ...(canFork ? [
-            {
-              label: formatMessage({ id: "assistantMessageContent.branchInNewChatTooltip" }),
-              ariaLabel: formatMessage({ id: "assistantMessageContent.forkAriaLabel" }),
-              icon: <SummaryDetachedWorktreeIcon size={16} aria-hidden="true" />,
-              disabled: forking,
-              onClick: () => { void forkConversation(); },
-            },
-            ...(isChatMode ? [{
-              label: tr("重新生成"),
-              icon: <RefreshCw size={14} />,
-              onClick: () => { void regenerate(); },
-            },
-            {
-              label: tr("引用回复"),
-              icon: <Quote size={14} />,
-              onClick: quoteReply,
-            }] : []),
-          ] : []),
+          ...(canFork ? [{
+            label: formatMessage({ id: "assistantMessageContent.branchInNewChatTooltip" }),
+            ariaLabel: formatMessage({ id: "assistantMessageContent.forkAriaLabel" }),
+            icon: <SummaryDetachedWorktreeIcon size={16} aria-hidden="true" />,
+            disabled: forking,
+            onClick: () => { void forkConversation(); },
+          }] : []),
+          ...(canChatReplyActions ? [{
+            label: tr("重新生成"),
+            icon: <RefreshCw size={14} />,
+            onClick: () => { void regenerate(); },
+          },
+          {
+            label: tr("引用回复"),
+            icon: <Quote size={14} />,
+            onClick: quoteReply,
+          }] : []),
         ];
         const diagnosticItems: ContextMenuItem[] = cell.turnDiagnostics ? [
-          ...(cell.turnDiagnostics.autoReviews.length > 0 ? [{
-            label: pick(
-              `自动审阅统计 (${cell.turnDiagnostics.autoReviews.length})`,
-              `Auto-review stats (${cell.turnDiagnostics.autoReviews.length})`,
-            ),
-            onClick: () => setActiveDiagnosticPanel((current) => current === "autoReview" ? null : "autoReview"),
+          ...(hasAutoReviewMenuItem ? [{
+            label: formatMessage({ id: "assistantMessage.autoReviewStats.title" }),
+            onClick: () => setActiveDiagnosticDialog((current) => current === "autoReview" ? null : "autoReview"),
           }] : []),
           ...(cell.turnDiagnostics.hooks.length > 0 ? [{
-            label: pick(
-              `Hook 统计 (${cell.turnDiagnostics.hooks.length})`,
-              `Hook stats (${cell.turnDiagnostics.hooks.length})`,
-            ),
-            onClick: () => setActiveDiagnosticPanel((current) => current === "hooks" ? null : "hooks"),
+            label: formatMessage({ id: "assistantMessage.hookStats.dialogTitle" }),
+            onClick: () => setActiveDiagnosticDialog((current) => current === "hooks" ? null : "hooks"),
           }] : []),
           ...(cell.turnDiagnostics.memoryCitations.length > 0 ? [{
-            label: pick(
-              `${cell.turnDiagnostics.memoryCitations.length} 条记忆引用`,
-              `${cell.turnDiagnostics.memoryCitations.length} memory citations`,
+            label: formatMessage(
+              { id: "assistantMessage.memoryCitations.summary" },
+              { count: cell.turnDiagnostics.memoryCitations.length },
             ),
-            onClick: () => setActiveDiagnosticPanel((current) => current === "memory" ? null : "memory"),
+            onClick: () => setActiveDiagnosticDialog((current) => current === "memory" ? null : "memory"),
           }] : []),
           ...(cell.turnDiagnostics.skills.length > 0 ? [{
-            label: pick(
-              `已用技能 (${cell.turnDiagnostics.skills.length})`,
-              `Skills (${cell.turnDiagnostics.skills.length})`,
-            ),
-            onClick: () => setActiveDiagnosticPanel((current) => current === "skills" ? null : "skills"),
+            label: formatMessage({ id: "assistantMessage.usedSkills.label" }),
+            onClick: () => setActiveDiagnosticDialog((current) => current === "skills" ? null : "skills"),
           }] : []),
         ] : [];
         const menuItems: ContextMenuItem[] = [
@@ -641,79 +657,30 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
           />
         );
       })()}
-      {activeDiagnosticPanel === "hooks" && cell.turnDiagnostics && (
+      {activeDiagnosticDialog === "hooks" && cell.turnDiagnostics && (
         <HookStatsDialogContent
           hooks={cell.turnDiagnostics.hooks}
           isEn={locale === "en-US"}
-          onClose={() => setActiveDiagnosticPanel(null)}
+          onClose={() => setActiveDiagnosticDialog(null)}
         />
       )}
-      {activeDiagnosticPanel && activeDiagnosticPanel !== "hooks" && cell.turnDiagnostics && (
-        <div
-          className="assistant-turn-diagnostics-panel"
-          data-testid={`turn-diagnostics-${activeDiagnosticPanel}`}
-          role="region"
-          aria-label={pick("轮次诊断详情", "Turn diagnostics")}
-          style={{
-            marginTop: 8,
-            padding: "8px 10px",
-            borderRadius: "var(--radius-sm, 6px)",
-            border: "1px solid var(--border-subtle)",
-            background: "var(--surface-soft)",
-            fontSize: "var(--text-xs)",
-            color: "var(--text-secondary)",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
-            <strong style={{ color: "var(--text-primary)" }}>
-              {activeDiagnosticPanel === "autoReview"
-                ? pick("自动审阅统计", "Auto-review stats")
-                : activeDiagnosticPanel === "memory"
-                  ? pick("记忆引用", "Memory citations")
-                  : pick("已用技能", "Skills")}
-            </strong>
-            <button
-              type="button"
-              className="cell-action-btn"
-              aria-label={pick("关闭", "Close")}
-              onClick={() => setActiveDiagnosticPanel(null)}
-            >
-              <X size={12} />
-            </button>
-          </div>
-          {activeDiagnosticPanel === "autoReview" && (
-            <ul style={{ margin: 0, paddingLeft: 16, display: "grid", gap: 4 }}>
-              {cell.turnDiagnostics.autoReviews.map((review) => (
-                <li key={review.id}>
-                  <span>{review.status}</span>
-                  {review.riskLevel ? <span>{` · ${review.riskLevel}`}</span> : null}
-                  {review.rationale ? <span>{` — ${review.rationale}`}</span> : null}
-                </li>
-              ))}
-            </ul>
-          )}
-          {activeDiagnosticPanel === "memory" && (
-            <ul style={{ margin: 0, paddingLeft: 16, display: "grid", gap: 4 }}>
-              {cell.turnDiagnostics.memoryCitations.map((citation) => (
-                <li key={citation.id}>
-                  <span>{citation.title}</span>
-                  {citation.detail ? <span>{` — ${citation.detail}`}</span> : null}
-                </li>
-              ))}
-            </ul>
-          )}
-          {activeDiagnosticPanel === "skills" && (
-            <ul style={{ margin: 0, paddingLeft: 16, display: "grid", gap: 4 }}>
-              {cell.turnDiagnostics.skills.map((skill, idx) => (
-                <li key={`${skill.name}-${idx}`}>
-                  <span>{skill.name}</span>
-                  {skill.sourceLevel ? <span>{` · ${skill.sourceLevel}`}</span> : null}
-                  {skill.triggerMode ? <span>{` (${skill.triggerMode})`}</span> : null}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+      {activeDiagnosticDialog === "autoReview" && autoReviewStats && (
+        <AutoReviewStatsDialogContent
+          stats={autoReviewStats}
+          onClose={() => setActiveDiagnosticDialog(null)}
+        />
+      )}
+      {activeDiagnosticDialog === "memory" && cell.turnDiagnostics && (
+        <MemoryCitationsDialogContent
+          citations={cell.turnDiagnostics.memoryCitations}
+          onClose={() => setActiveDiagnosticDialog(null)}
+        />
+      )}
+      {activeDiagnosticDialog === "skills" && cell.turnDiagnostics && (
+        <SkillsDialogContent
+          skills={cell.turnDiagnostics.skills}
+          onClose={() => setActiveDiagnosticDialog(null)}
+        />
       )}
     </div>
   );
@@ -761,6 +728,7 @@ function HookStatsDialogContent({
   isEn: boolean;
   onClose: () => void;
 }) {
+  const { formatMessage } = useI18n();
   const titleId = useId();
   const dialogRef = useFocusTrap(true);
   useWorkbenchFocusGuard(true);
@@ -839,7 +807,7 @@ function HookStatsDialogContent({
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
           <h2 id={titleId} style={{ margin: 0, fontSize: "var(--text-md)", fontWeight: "var(--fw-semibold)" }}>
-            {isEn ? "Hook stats" : "Hook 运行统计"}
+            {formatMessage({ id: "assistantMessage.hookStats.dialogTitle" })}
           </h2>
           <button
             type="button"

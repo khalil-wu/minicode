@@ -1,5 +1,5 @@
 import { Check, Circle, LoaderCircle } from "../../lib/icons";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { hasActiveFocusTrap, isImeComposingEvent } from "../../hooks/useFocusTrap";
 import { useAppStore } from "../../stores";
 import { useI18n } from "../../i18n";
@@ -12,22 +12,25 @@ interface TurnPlanProgressProps {
 }
 
 /**
- * MiniCode-shaped current-turn plan surface.
+ * Codex todoPlan pill (`iZSZ`): a circular completion ring plus
+ * "Step {stepNumber} / {stepCount}" that opens the step list in an
+ * interactive hover/focus tooltip.
  *
  * The pill is intentionally owned by the canonical update_plan snapshot. It
  * never falls back to todos, subagents, background conversations, or generic
  * progress records. Child agents have their own transcript/detail surface.
  */
 export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const plan = useAppStore((state) => state.plan);
   const currentTurnId = useAppStore((state) => state.isStreaming && state.plan?.threadId === state.conversationId
     ? streamingTurnId(state.messages) : undefined);
   const isStreaming = useAppStore((state) => state.isStreaming);
   const conversationId = useAppStore((state) => state.conversationId);
-  const [expanded, setExpanded] = useState(false);
+  const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
   const listId = useId();
 
   const livePlan = isStreaming && planBelongsToCurrentTurn(plan, conversationId, currentTurnId)
@@ -38,14 +41,38 @@ export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
   const progress = steps.length > 0 ? planProgress(steps) : null;
   const visible = Boolean(progress);
 
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const openTooltip = useCallback(() => {
+    clearCloseTimer();
+    setOpen(true);
+  }, [clearCloseTimer]);
+
+  const scheduleClose = useCallback(() => {
+    clearCloseTimer();
+    // Moving from the pill into the interactive tooltip crosses the gap; keep
+    // it open briefly so the pointer can arrive (Codex tooltip is interactive).
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setOpen(false);
+    }, 150);
+  }, [clearCloseTimer]);
+
+  useEffect(() => () => clearCloseTimer(), [clearCloseTimer]);
+
   useEffect(() => {
-    setExpanded(false);
+    setOpen(false);
   }, [visible, livePlan?.threadId, livePlan?.turnId]);
 
   useEffect(() => {
-    if (!expanded) return;
+    if (!open) return;
     const closeOnOutside = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setExpanded(false);
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event) || hasActiveFocusTrap()) return;
@@ -62,7 +89,7 @@ export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
       const hadFocus = inRoot(active);
       event.preventDefault();
       event.stopPropagation();
-      setExpanded(false);
+      setOpen(false);
       if (hadFocus && triggerRef.current?.isConnected) {
         queueMicrotask(() => triggerRef.current?.focus({ preventScroll: true }));
       }
@@ -73,22 +100,27 @@ export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
       document.removeEventListener("pointerdown", closeOnOutside);
       document.removeEventListener("keydown", closeOnEscape);
     };
-  }, [expanded]);
+  }, [open]);
 
-  if (!visible) return null;
+  if (!visible || !progress) return null;
 
-  const progressLabel = progress ? t("已完成 {completed} / {total} 项", { completed: progress.completed, total: progress.total }) : "";
+  const progressLabel = formatMessage(
+    { id: "codex.todoPlan.pillProgress" },
+    { stepNumber: progress.stepNumber, stepCount: progress.total },
+  );
   const ariaLabel = [
     progressLabel,
-    progress?.activeStep,
+    progress.activeStep,
   ].filter(Boolean).join(" · ");
 
   return (
     <div
       ref={rootRef}
       className="turn-plan-progress"
-      data-status={progress?.status ?? "running"}
+      data-status={progress.status}
       style={{ maxWidth: wide ? "min(560px, calc(100% - 32px))" : "min(480px, calc(100% - 32px))" }}
+      onPointerEnter={openTooltip}
+      onPointerLeave={scheduleClose}
     >
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {ariaLabel}
@@ -97,32 +129,28 @@ export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
         ref={triggerRef}
         type="button"
         className="turn-plan-pill"
-        aria-label={ariaLabel}
-        aria-controls={expanded ? listId : undefined}
-        aria-expanded={expanded}
-        onClick={() => setExpanded((current) => !current)}
+        aria-label={progressLabel}
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        onClick={openTooltip}
+        onFocus={openTooltip}
+        onBlur={(event) => {
+          if (!rootRef.current?.contains(event.relatedTarget as Node | null)) scheduleClose();
+        }}
       >
         <span className="turn-plan-pill-icon" aria-hidden="true">
-          {progress?.status === "completed"
-            ? <Check size={14} />
-            : progress?.status === "running"
-              ? <LoaderCircle size={14} className="turn-plan-spinner" />
-              : <Circle size={14} />}
+          <PlanProgressRing percent={progress.percent} />
         </span>
-        {progress && (
-          <span className="turn-plan-pill-count">
-            {progressLabel}
-          </span>
-        )}
-        {progress?.activeStep && <span className="turn-plan-pill-current">{progress.activeStep}</span>}
+        <span className="turn-plan-pill-count">{progressLabel}</span>
       </button>
-      {expanded && steps.length > 0 && (
+      {open && steps.length > 0 && (
         <div
           id={listId}
           className="turn-plan-popover"
           data-composer-overlay="true"
-          role="dialog"
+          role="tooltip"
           aria-label={t("当前计划")}
+          onPointerEnter={openTooltip}
         >
           {explanation && (
             <div className="turn-plan-popover-explanation">{explanation}</div>
@@ -138,6 +166,37 @@ export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
         </div>
       )}
     </div>
+  );
+}
+
+/** Codex `g.G` donut: a 16px circular ring filled by completed percent. */
+function PlanProgressRing({ percent }: { percent: number }) {
+  const radius = 6;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = Math.max(0, Math.min(100, percent));
+  return (
+    <svg
+      className="turn-plan-ring"
+      viewBox="0 0 16 16"
+      width="16"
+      height="16"
+      aria-hidden="true"
+      data-percent={Math.round(clamped)}
+    >
+      <circle className="turn-plan-ring-track" cx="8" cy="8" r={radius} fill="none" strokeWidth="1.8" />
+      <circle
+        className="turn-plan-ring-fill"
+        cx="8"
+        cy="8"
+        r={radius}
+        fill="none"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeDasharray={circumference}
+        strokeDashoffset={circumference * (1 - clamped / 100)}
+        transform="rotate(-90 8 8)"
+      />
+    </svg>
   );
 }
 
@@ -187,17 +246,25 @@ function planBelongsToCurrentTurn(
 function planProgress(steps: TurnPlanStep[]): {
   total: number;
   completed: number;
+  percent: number;
+  stepNumber: number;
   activeStep?: string;
   status: "pending" | "running" | "completed";
 } {
-  const active = steps.findIndex((step) => step.status === "in_progress");
+  const activeIndex = steps.findIndex((step) => step.status === "in_progress");
+  const nextIncompleteIndex = steps.findIndex((step) => step.status !== "completed");
+  const focusIndex = activeIndex >= 0 ? activeIndex : nextIncompleteIndex;
   const completed = steps.filter((step) => step.status === "completed").length;
   const allCompleted = completed === steps.length;
   return {
     total: steps.length,
     completed,
-    activeStep: active >= 0 ? steps[active].step : undefined,
-    status: allCompleted ? "completed" : active >= 0 ? "running" : "pending",
+    percent: steps.length > 0 ? (completed / steps.length) * 100 : 0,
+    // Codex: in-progress index + 1; otherwise the first incomplete step; when
+    // everything is complete the pill shows Step N / N.
+    stepNumber: focusIndex < 0 ? steps.length : focusIndex + 1,
+    activeStep: activeIndex >= 0 ? steps[activeIndex].step : undefined,
+    status: allCompleted ? "completed" : activeIndex >= 0 ? "running" : "pending",
   };
 }
 
