@@ -8,6 +8,7 @@ import { VoiceInput } from "./VoiceInput";
 import { getDraftExtendedOptions } from "../stores/conversation-drafts";
 import { desktop } from "../desktop/runtime";
 import { openSettings } from "../lib/settings-navigation";
+import { getDiffCommentScope, readComposerDiffCommentState, subscribeDiffComments } from "../lib/diff-comment-storage";
 import "./realtime.css";
 
 const RealtimeVoiceOnboardingModal = lazy(() => import("./RealtimeVoiceOnboardingModal"));
@@ -46,17 +47,20 @@ export function RealtimeComposerActions({ sendButton }: { sendButton: ReactNode 
   const dictation = useSyncExternalStore(dictationController.subscribe, dictationController.getSnapshot);
   const conversationId = useAppStore(state => state.conversationId);
   const activeDraftId = useAppStore(state => state.activeConversationDraftId);
+  const workingDirectory = useAppStore(state => state.workingDirectory);
   const conversations = useAppStore(state => state.conversations);
+  const commentScope = getDiffCommentScope(conversationId || activeDraftId, workingDirectory);
+  const hasDiffComments = useSyncExternalStore(subscribeDiffComments, () => readComposerDiffCommentState(commentScope).comments.length > 0);
   const isStreaming = useAppStore(state => state.isStreaming);
   const effortLevel = useAppStore(state => state.effortLevel);
   const setEffortLevel = useAppStore(state => state.setEffortLevel);
   const requestConversationSwitch = useAppStore(state => state.requestConversationSwitch);
   const capability = useAppStore(state => state.runtimeCapabilities?.realtime);
   const hasMessage = useAppStore(state => !!state.draft.trim() || !!state.attachments.length
-    || !!state.quotedMessage || !!state.selectedMentions.length || !!state.selectedSkills.length);
+    || !!state.quotedMessage || !!state.selectedMentions.length || !!state.selectedSkills.length) || hasDiffComments;
   const blocked = useAppStore(state => !state.isConnected || !!state.pendingConversationSwitchId
     || !!state.pendingConversationCreateId || state.isStreaming || !!state.draft.trim() || !!state.attachments.length
-    || !!state.quotedMessage || !!state.selectedMentions.length || !!state.selectedSkills.length || state.goalMode);
+    || !!state.quotedMessage || !!state.selectedMentions.length || !!state.selectedSkills.length || state.goalMode) || hasDiffComments;
 
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [latencyBannerDismissed, setLatencyBannerDismissed] = useState(false);

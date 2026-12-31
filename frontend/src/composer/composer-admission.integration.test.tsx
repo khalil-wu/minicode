@@ -882,12 +882,11 @@ describe("actual composer durable admission boundary", () => {
     render(<Composer />); submit();
     await waitFor(() => expect(wire.commands).toHaveLength(1));
     const first = wire.commands[0];
-    let send = screen.getByRole("button", { name: "发送" }) as HTMLButtonElement;
-    expect(send.disabled).toBe(true);
+    // Codex 26.1218.102019: with the draft released the composer button returns to the voice action.
+    let send = screen.getByRole("button", { name: "开始语音聊天" }) as HTMLButtonElement;
     expect(send.getAttribute("aria-busy")).toBeNull();
     expect(send.querySelector("svg.animate-spin")).toBeNull();
     expect(useAppStore.getState().draft).toBe("");
-    fireEvent.click(send);
     fireEvent.keyDown(screen.getByRole("textbox", { name: "消息输入" }), { key: "Enter", code: "Enter" });
     expect(wire.commands).toHaveLength(1);
 
@@ -898,7 +897,7 @@ describe("actual composer durable admission boundary", () => {
     submit(); await waitFor(() => expect(wire.commands).toHaveLength(2));
     const second = wire.commands[1];
     expect(second.conversation_id).toBe("other");
-    expect(screen.getByRole("button", { name: "发送" }).getAttribute("aria-busy")).toBeNull();
+    expect(screen.getByRole("button", { name: "开始语音聊天" }).getAttribute("aria-busy")).toBeNull();
     expect(useAppStore.getState().draft).toBe("");
     fireEvent.change(screen.getByRole("textbox", { name: "消息输入" }), { target: { value: "B newer input" } });
 
@@ -968,7 +967,7 @@ describe("actual composer durable admission boundary", () => {
       status: "interrupted", usage: {} } as ServerEvent));
     expect(useAppStore.getState().isStreaming).toBe(false);
     expect(screen.queryByRole("button", { name: "停止当前回复" })).toBeNull();
-    expect(screen.getByRole("button", { name: "发送" }).getAttribute("aria-busy")).toBeNull();
+    expect(screen.getByRole("button", { name: "开始语音聊天" }).getAttribute("aria-busy")).toBeNull();
     await act(async () => handleCommandResultEvent({ type: "command.result", command: "interrupt", client_command_id: command.client_command_id,
       level: "success", message: "", data: { conversation_id: "main" } }));
     expect(useAppStore.getState().messages[0].terminalStatus).toBe("interrupted");
