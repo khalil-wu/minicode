@@ -3,17 +3,17 @@
   position: fixed;
   inset: 0;
   z-index: var(--z-dialog, 1200);
-  display: grid;
-  place-items: center;
-  padding: 16px;
   background: #0002;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
 
 .mc-folder-trust-dialog {
-  position: relative;
-  width: min(400px, 100%);
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  width: min(400px, calc(100% - 32px));
   max-height: calc(100dvh - 32px);
   overflow: auto;
   padding: 20px;
@@ -118,3 +118,8 @@
   font-weight: var(--font-ui-weight);
 }
 :root[data-minicode-window-type="electron"] .mc-folder-trust-dialog h2 { font-size: 18px; }
+
+/* Keep the desktop sRGB mix at paint time, including on GPU-backed text. */
+:root:not([data-contrast="high"]) .mc-folder-trust-body {
+  color: color-mix(in srgb, var(--text-primary) 65%, transparent);
+}

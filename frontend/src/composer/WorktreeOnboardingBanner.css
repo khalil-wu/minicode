@@ -137,3 +137,8 @@
   gap: 4px;
 }
 :root[data-minicode-window-type="electron"] .worktree-onboarding-dismiss { width: 28px; }
+
+/* Keep the desktop sRGB mix at paint time, including on GPU-backed text. */
+:root:not([data-contrast="high"]) .worktree-onboarding aside {
+  color: color-mix(in srgb, var(--text-primary) 65%, transparent);
+}
