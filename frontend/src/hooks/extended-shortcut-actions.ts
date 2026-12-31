@@ -1,4 +1,4 @@
-import { openWorkspaceReviewTab } from "../desktop/workspace-tabs-bridge";
+import { openWorkspaceReviewTab, toggleWorkspaceTabsLayout } from "../desktop/workspace-tabs-bridge";
 import { useAppStore } from "../stores";
 import { startExtendedConversationDraft } from "../stores/conversation-drafts";
 import { sendClientCommand, sendClientCommandAwaitResult, commandResultSucceeded } from "../protocol/ws-outbox";
@@ -298,6 +298,10 @@ export function runExtendedShortcutAction(
     const root = active.executionCwd || active.worktreePath || active.workspaceRoot || "";
     const value = root ? `${root.replace(/[\\/]+$/, "")}/${active.id}` : active.id;
     void copyText(value, isEn ? "Conversation path" : "对话路径", isEn ? "Copied conversation path" : "已复制对话路径");
+    return true;
+  }
+  if (action === "toggleWorkspaceTabs") {
+    toggleWorkspaceTabsLayout();
     return true;
   }
   if (action === "stepWorkspaceLayout") {

@@ -1662,7 +1662,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
         },
         { ...hidden(label("打开审查标签页", "Open Review Tab"), "Ctrl+Shift+G", () => send("minicode:menu:open-review-tab")), enabled: true },
         { ...hidden(label("切换审查标签页", "Toggle Review Tab"), undefined, () => send("minicode:menu:toggle-review-tab")), enabled: true },
-        { ...hidden(label("切换工作区标签页", "Toggle Workspace Tabs"), undefined, () => send("minicode:menu:toggle-workspace-tabs")), enabled: true },
+        { ...hidden(label("在聊天和标签页之间切换", "Switch between Chat and tabs"), undefined, () => send("minicode:menu:toggle-workspace-tabs")), enabled: true },
         ...Array.from({ length: 9 }, (_, idx) => {
           const tabNum = idx + 1;
           return {
@@ -1849,7 +1849,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
     ["pinnedSummary", ["切换摘要面板固定状态", "Toggle Pinned Summary"]], ["terminal", ["打开终端", "Open Terminal"]],
     ["fileTree", ["显示/隐藏导航面板", "Toggle navigation panel"]], ["sidePanel", ["显示/隐藏“变更”面板", "Toggle Changes Panel"]],
     ["openReviewTab", ["打开审查标签页", "Open Review Tab"]], ["toggleReviewTab", ["切换审查标签页", "Toggle Review Tab"]],
-    ["toggleWorkspaceTabs", ["切换工作区标签页", "Toggle Workspace Tabs"]],
+    ["toggleWorkspaceTabs", ["在聊天和标签页之间切换", "Switch between Chat and tabs"]],
     ...Array.from({ length: 9 }, (_, idx) => [`focusTab${idx + 1}`, [`聚焦标签页 ${idx + 1}`, `Focus Tab ${idx + 1}`]]),
     ["showWorkspaceTabView", ["完整视图", "Full view"]], ["stepWorkspaceLayout", ["循环切换工作区布局", "Cycle workspace layout"]],
     ["browserTab", ["新建标签页", "New tab"]], ["browserAddress", ["聚焦浏览器地址栏", "Focus Browser Address Bar"]], ["browserCopyUrl", ["复制浏览器网址", "Copy Browser URL"]],

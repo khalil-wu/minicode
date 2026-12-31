@@ -423,9 +423,19 @@ it("W11DESK-10 + W10FW9A-07: deduplicates focus-tab/focus-tab-N, aligns 1..9 ove
   expect(useAppStore.getState().rightStackTab).toBe("diff");
   expect(useAppStore.getState().rightPanelOpen).toBe(true);
 
-  // toggle-workspace-tabs opens lazy WorkspaceTabsOverview with all 6 card kinds
+  // toggle-workspace-tabs is the Codex layout command: split view hides/shows tabs.
   act(() => {
     window.dispatchEvent(new Event("toggle-workspace-tabs"));
+  });
+  expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: false, rightPanelExpanded: false });
+  act(() => {
+    window.dispatchEvent(new Event("toggle-workspace-tabs"));
+  });
+  expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightPanelExpanded: false });
+
+  // The MiniCode-local overview command/event opens the lazy WorkspaceTabsOverview with all 6 card kinds.
+  act(() => {
+    window.dispatchEvent(new Event("toggle-workspace-tabs-overview"));
   });
   const overview = await screen.findByTestId("workspace-tabs-overview");
   for (const kind of ["file", "review", "pullRequest", "conversation", "localSources", "automation"]) {

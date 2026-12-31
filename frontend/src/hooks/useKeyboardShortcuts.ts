@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { toggleChangesPanel } from "../lib/changes-panel";
-import { openWorkspaceReviewTab, toggleWorkspaceReviewTab, toggleWorkspaceTabsOverview } from "../desktop/workspace-tabs-bridge";
+import { openWorkspaceReviewTab, toggleWorkspaceReviewTab } from "../desktop/workspace-tabs-bridge";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
@@ -27,7 +27,7 @@ const EXTENDED_SHORTCUT_ACTION_IDS = new Set<ShortcutActionId>([
   "temporaryChat", "forkThread", "nextThreadNeedingAttention", "clearAllUnreads",
   "togglePriorityFilter", "searchChatsPrevious", "previousRecentThread", "nextRecentThread",
   "recentThread1", "recentThread2", "recentThread3", "recentThread4", "recentThread5", "recentThread6",
-  "copyConversationPath", "stepWorkspaceLayout", "showWorkspaceTabView", "closeOtherTabs",
+  "copyConversationPath", "toggleWorkspaceTabs", "stepWorkspaceLayout", "showWorkspaceTabView", "closeOtherTabs",
   "reopenClosedTab", "editorNavigateBack", "editorNavigateForward", "focusMainChat", "focusSideChat", "toggleChatFocus",
   "switchToMode1", "switchToMode2", "switchToMode3",
   "environmentAction1", "environmentAction2", "environmentAction3", "environmentAction4",
@@ -293,7 +293,7 @@ export const useKeyboardShortcuts = () => {
       }
       if (match("toggleWorkspaceTabs")) {
         e.preventDefault();
-        toggleWorkspaceTabsOverview();
+        executeExtendedShortcutAction("toggleWorkspaceTabs");
         return;
       }
       if (match("openPreview")) {
@@ -432,7 +432,7 @@ export const useKeyboardShortcuts = () => {
         "temporaryChat", "forkThread", "nextThreadNeedingAttention", "clearAllUnreads", "togglePriorityFilter",
         "searchChatsPrevious", "previousRecentThread", "nextRecentThread",
         "recentThread1", "recentThread2", "recentThread3", "recentThread4", "recentThread5", "recentThread6",
-        "copyConversationPath", "stepWorkspaceLayout", "showWorkspaceTabView", "closeOtherTabs",
+        "copyConversationPath", "toggleWorkspaceTabs", "stepWorkspaceLayout", "showWorkspaceTabView", "closeOtherTabs",
         "editorNavigateBack", "editorNavigateForward", "focusMainChat", "focusSideChat", "toggleChatFocus",
         "switchToMode1", "switchToMode2", "switchToMode3",
         "environmentAction1", "environmentAction2", "environmentAction3", "environmentAction4", "environmentAction5",

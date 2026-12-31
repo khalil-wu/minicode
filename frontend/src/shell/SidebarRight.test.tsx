@@ -3496,11 +3496,12 @@ describe("SidebarRight diagnostics", () => {
     expect(screen.getByRole("tab", { name: "文件" }).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("renames in the tab, cancels Escape and IME, commits blur, and preserves the conversation owner", async () => {
+  it("renames in the tab from the context menu and F2, cancels Escape and IME, commits blur, and preserves the conversation owner", async () => {
     useAppStore.setState({ conversationId: "rename-owner", rightPanelOpen: true, rightStackTab: "newtab" });
     render(<SidebarRight />);
     const tab = await screen.findByRole("tab", { name: "打开新标签页" });
-    fireEvent.doubleClick(tab);
+    fireEvent.contextMenu(tab);
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名…" }));
     const input = screen.getByRole("textbox", { name: "标签页标题" });
     expect(document.activeElement).toBe(input);
     fireEvent.change(input, { target: { value: "中文输入中" } });
@@ -3516,11 +3517,23 @@ describe("SidebarRight diagnostics", () => {
     fireEvent.blur(next);
     expect(await screen.findByRole("tab", { name: "打开我的标签" })).toBe(tab);
     expect(JSON.parse(localStorage.getItem("minicode:right-tab-titles:v1")!)["rename-owner"].newtab).toBe("我的标签");
-    fireEvent.doubleClick(tab);
+    fireEvent.keyDown(tab, { key: "F2" });
     fireEvent.change(screen.getByRole("textbox", { name: "标签页标题" }), { target: { value: "未提交" } });
     act(() => useAppStore.setState({ conversationId: "different-owner" }));
     expect(screen.queryByRole("textbox", { name: "标签页标题" })).toBeNull();
     expect(JSON.parse(localStorage.getItem("minicode:right-tab-titles:v1")!)["rename-owner"].newtab).toBe("我的标签");
+  });
+
+  it("double-click toggles the workspace tab full/split layout instead of renaming", async () => {
+    useAppStore.setState({ conversationId: "layout-owner", rightPanelOpen: true, rightPanelExpanded: false, rightStackTab: "newtab" });
+    render(<SidebarRight />);
+    const tab = await screen.findByRole("tab", { name: "打开新标签页" });
+    fireEvent.doubleClick(tab);
+    expect(useAppStore.getState().rightPanelExpanded).toBe(true);
+    expect(screen.queryByRole("textbox", { name: "标签页标题" })).toBeNull();
+    fireEvent.doubleClick(tab);
+    expect(useAppStore.getState().rightPanelExpanded).toBe(false);
+    expect(useAppStore.getState().rightPanelOpen).toBe(true);
   });
 
   it("does not snap scroll back to the active tab on ResizeObserver callbacks when width has not shrunk", async () => {

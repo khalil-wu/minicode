@@ -862,6 +862,18 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     cancelTabFocus();
     setRenamingTab({ scope: tabScopeKey, key, value: customTabTitlesByScope[tabScopeKey]?.[key] || frame.label });
   };
+  // Codex 49173 (509236.6d399853fc.js FGgR tab double click):
+  // `E.x(en, Z, 'full' === ed ? 'split' : 'full')` toggles the workspace tab
+  // layout between full and split view. Rename stays on the context menu and F2.
+  const toggleTabFullSplitLayout = () => {
+    const state = useAppStore.getState();
+    if (state.rightPanelExpanded) {
+      state.setRightPanelExpanded(false);
+      return;
+    }
+    if (!state.rightPanelOpen) state.toggleRightPanel();
+    useAppStore.getState().setRightPanelExpanded(true);
+  };
   const renameFor = (key: string): PanelTabRenameState | undefined => {
     if (renamingTab?.scope !== tabScopeKey || renamingTab.key !== key) return undefined;
     const scope = renamingTab.scope;
@@ -875,7 +887,13 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   const tabInteractions = (key: string, onActivate: () => void): React.HTMLAttributes<HTMLDivElement> & { "data-workspace-tab-key": string } => ({
     "data-workspace-tab-key": key,
     style: { touchAction: "none" },
-    onDoubleClick: () => beginTabRename(key),
+    onDoubleClick: () => toggleTabFullSplitLayout(),
+    onKeyDown: event => {
+      if (event.key !== "F2" || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      beginTabRename(key);
+    },
     onMouseDown: event => {
       cancelTabFocus();
       if (event.button !== 0 || (event.ctrlKey && isMacShortcutPlatform())
@@ -2042,6 +2060,12 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
                   data-sidebar-tab={t.id}
                   data-sidechat-id={isSideChatNative ? nativeId : undefined}
                   onClick={onActivate}
+                  onKeyDown={event => {
+                    if (event.key !== "F2" || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    beginTabRename(key);
+                  }}
                   title={displayLabel}
                   aria-label={t.id === "files" ? formatMessage({ id: "thread.sidePanel.openFile", defaultMessage: "Files" }) : tr("打开{label}", { label: displayLabel })}
                   className="mc-sidebar-right-tab"

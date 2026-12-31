@@ -81,6 +81,28 @@ export function toggleWorkspaceTabsOverview(): boolean {
   return next;
 }
 
+/**
+ * Codex 49173 toggleSidePanel command (displayed as codex.command.toggleWorkspaceTabs):
+ * "Switch between Chat and tabs in full view, or show or hide tabs in split view".
+ * MiniCode's layout model: full view = rightPanelOpen + rightPanelExpanded;
+ * split view = rightPanelOpen without expanded; hidden tabs / Chat full view = panel closed.
+ */
+export function toggleWorkspaceTabsLayout(): void {
+  const state = useAppStore.getState();
+  if (!state.rightPanelOpen) {
+    // Chat-only view -> show tabs beside Chat in split view.
+    state.toggleRightPanel();
+    state.setRightPanelExpanded(false);
+  } else if (state.rightPanelExpanded) {
+    // Full view on tabs -> switch to Chat full view.
+    state.setRightPanelExpanded(false);
+    state.toggleRightPanel();
+  } else {
+    // Split view -> hide tabs beside Chat.
+    state.toggleRightPanel();
+  }
+}
+
 export function openWorkspaceReviewTab(): void {
   const state = useAppStore.getState();
   const maximizedEditor = state.appMode === "code"
@@ -323,6 +345,9 @@ export function attachWorkspaceTabsBridge(): () => void {
     toggleWorkspaceReviewTab();
   };
   const onToggleWorkspaceTabs = () => {
+    toggleWorkspaceTabsLayout();
+  };
+  const onToggleWorkspaceTabsOverview = () => {
     toggleWorkspaceTabsOverview();
   };
   const onFocusTab = (event: Event) => {
@@ -334,6 +359,7 @@ export function attachWorkspaceTabsBridge(): () => void {
   window.addEventListener("open-review-tab", onOpenReviewTab);
   window.addEventListener("toggle-review-tab", onToggleReviewTab);
   window.addEventListener("toggle-workspace-tabs", onToggleWorkspaceTabs);
+  window.addEventListener("toggle-workspace-tabs-overview", onToggleWorkspaceTabsOverview);
   window.addEventListener("focus-tab", onFocusTab);
 
   const numberedHandlers: Array<[string, () => void]> = [];
@@ -350,6 +376,7 @@ export function attachWorkspaceTabsBridge(): () => void {
     window.removeEventListener("open-review-tab", onOpenReviewTab);
     window.removeEventListener("toggle-review-tab", onToggleReviewTab);
     window.removeEventListener("toggle-workspace-tabs", onToggleWorkspaceTabs);
+    window.removeEventListener("toggle-workspace-tabs-overview", onToggleWorkspaceTabsOverview);
     window.removeEventListener("focus-tab", onFocusTab);
     for (const [name, handler] of numberedHandlers) {
       window.removeEventListener(name, handler);
