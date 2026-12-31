@@ -397,6 +397,23 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
       </SettingsRow>
     </SettingsGroup>
     <SettingsGroup title={t("常规")}>
+      <SettingsRow
+        title={formatMessage({ id: "settings.general.startScreen", defaultMessage: "Start screen" })}
+        description={formatMessage({ id: "settings.general.startScreen.description", defaultMessage: "Choose what opens when you start the app" })}
+        searchAnchor="general-start-screen"
+      >
+        <SelectMenu
+          ariaLabel={formatMessage({ id: "settings.general.startScreen", defaultMessage: "Start screen" })}
+          className="settings-select settings-select-regular"
+          align="end"
+          disabled={!active}
+          value={preferences.startScreen === "chat" ? "chat" : "last"}
+          onValueChange={(value) => void update({ startScreen: value === "chat" ? "chat" : "last" })}
+        >
+          <option value="last">{formatMessage({ id: "settings.general.startScreen.lastItem", defaultMessage: "Last item" })}</option>
+          <option value="chat">{formatMessage({ id: "settings.general.startScreen.chat", defaultMessage: "New chat" })}</option>
+        </SelectMenu>
+      </SettingsRow>
       <SettingsRow title={formatMessage({ id: "settings.general.projectlessChatFolder.label" })} description={formatMessage({ id: "settings.general.projectlessChatFolder.description" })}>
         <TaskDirectoryPath text={preferences.defaultTaskDirectory} />
         <div className="settings-general-task-actions">
@@ -527,6 +544,7 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
       <SettingsRow
         title={formatMessage({ id: "settings.general.autoInstallUpdates.label" })}
         description={formatMessage({ id: "settings.general.autoInstallUpdates.description" })}
+        searchAnchor="agent-automatic-idle-updates"
       >
         <button
           type="button"
@@ -743,6 +761,7 @@ const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
       <SettingsRow
         title={educationalTipsLabel}
         description={educationalTipsHelp}
+        searchAnchor="general-composer-tips"
       >
         <button
           type="button"
@@ -760,6 +779,7 @@ const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
       <SettingsRow
         title={scheduledTaskSuggestionsLabel}
         description={scheduledTaskSuggestionsHelp}
+        searchAnchor="general-homepage-suggestions"
       >
         <button
           type="button"
@@ -777,6 +797,7 @@ const GeneralExperiencePreferences = ({ active }: { active: boolean }) => {
       <SettingsRow
         title={isEn ? "Show predictions" : "显示下一条消息预测"}
         description={isEn ? "Predict inline follow-up prompt completions from conversation history." : "基于对话与历史提示词预测并展示行内幽灵补全。"}
+        searchAnchor="general-show-predictions"
       >
         <button
           type="button"
@@ -924,7 +945,7 @@ const PopoutWindowPreferences = ({ active }: { active: boolean }) => {
   }, [active, capturing, update, t]);
   if (!preferences) return null;
   return <SettingsGroup title={t("弹出窗口")}>
-    <SettingsRow title={t("弹出窗口快捷键")} description={<>
+    <SettingsRow title={t("弹出窗口快捷键")} searchAnchor="general-popout-window-shortcut" description={<>
       {t("为弹出窗口设置全局快捷键。不设置则保持关闭。")}
       {conflictOwner && (
         <span className="settings-popout-error" role="alert" data-testid="popout-hotkey-conflict">
@@ -942,7 +963,7 @@ const PopoutWindowPreferences = ({ active }: { active: boolean }) => {
         </button>
       </div>
     </SettingsRow>
-    <SettingsRow title={t("默认使用独立聊天")} description={t("在任何项目外开始新聊天")}>
+    <SettingsRow title={t("默认使用独立聊天")} searchAnchor="general-popout-window-projectless" description={t("在任何项目外开始新聊天")}>
       <button type="button" className="settings-toggle" role="switch" aria-label={t("默认将弹出窗口设为独立聊天")}
         aria-checked={preferences.popoutWindowProjectlessDefault} data-active={preferences.popoutWindowProjectlessDefault}
         onClick={() => void update({ popoutWindowProjectlessDefault: !preferences.popoutWindowProjectlessDefault })}><span /></button>
@@ -1010,6 +1031,7 @@ const QuickChatHotkeyPreferences = ({ active }: { active: boolean }) => {
   return <SettingsGroup title={isEn ? "Quick Chat Overlay" : "快速聊天浮层"}>
     <SettingsRow
       title={isEn ? "Global Quick Chat hotkey" : "快速聊天全局热键"}
+      searchAnchor="general-quick-chat-hotkey"
       description={<>
         {isEn
           ? "Summon or hide the Mini Quick Chat floating overlay from anywhere."
@@ -1185,6 +1207,7 @@ const RegionScreenshotHotkeyPreferences = ({ active }: { active: boolean }) => {
           <SettingsRow
             key={row.key}
             title={row.title}
+            searchAnchor={row.key === "screenshotToCurrentChat" ? "general-region-screenshot-current-chat" : "general-region-screenshot-new-chat"}
             description={<>
               {row.description}
               {statusError && (
@@ -1266,6 +1289,7 @@ const DesktopHelpDiagnosticsPreferences = ({ active }: { active: boolean }) => {
   return <SettingsGroup title={isEn ? "Help & Diagnostics" : "帮助与诊断"}>
     <SettingsRow
       title={isEn ? "About & Task Manager" : "关于与进程任务管理器"}
+      searchAnchor="general-about-task-manager"
       description={isEn
         ? "Inspect build metadata or monitor real-time CPU and memory usage across processes."
         : "查看应用版本信息，或打开进程任务管理器监控各进程 CPU 与内存占用。"}
@@ -1289,6 +1313,7 @@ const DesktopHelpDiagnosticsPreferences = ({ active }: { active: boolean }) => {
     </SettingsRow>
     <SettingsRow
       title={isEn ? "Performance & Startup Trace" : "性能与启动 Trace 录制"}
+      searchAnchor="general-performance-trace"
       description={<span data-help-trace-status={traceState.state}>
         {isRecording
           ? (isEn ? "Recording performance trace… Click Stop to finish and export." : "正在录制性能 Trace… 点击停止以完成并导出。")
@@ -1332,6 +1357,7 @@ const DesktopHelpDiagnosticsPreferences = ({ active }: { active: boolean }) => {
     </SettingsRow>
     <SettingsRow
       title={isEn ? "Send Feedback & Diagnostics" : "发送反馈与本地诊断归档"}
+      searchAnchor="general-send-feedback"
       description={isEn
         ? "Generate a redacted local diagnostics ZIP archive and report an issue."
         : "收集本地脱敏日志与诊断归档 ZIP，复制报告 ID 或前往 GitHub Issue 反馈。"}

@@ -6966,5 +6966,18 @@
   "composerTips.steering.content": "在 ChatGPT 工作时告诉它要改什么。",
   "composerTips.steering.prompt": "按以下方式调整当前方法：",
   "chat-window.composer.queue.moveUp": "上移",
-  "chat-window.composer.queue.moveDown": "下移"
+  "chat-window.composer.queue.moveDown": "下移",
+  "codex.space.page.settings.fullWidth.description": "以全宽显示页面，仅影响你的视图",
+  "codeReview.collapseTestFilesByDefault": "默认折叠测试文件",
+  "settings.appearance.pages.smartPunctuation.description": "在输入时自动设置引号、破折号、省略号、箭头和数学符号的格式",
+  "settings.general.messagePredictions.description": "根据对话内容预测你的下一条消息。按 Tab 键即可接受。",
+  "settings.general.messagePredictions.label": "显示预测消息",
+  "settings.general.startScreen": "启动界面",
+  "settings.general.startScreen.chat": "新聊天",
+  "settings.general.startScreen.description": "选择启动应用时打开的内容",
+  "settings.general.startScreen.lastItem": "上次打开的项目",
+  "worktreePreference.always": "始终允许",
+  "worktreePreference.creationDefaultHelp": "Codex 可根据需要创建工作树，将修改与你的修改分开。",
+  "worktreePreference.creationLabel": "创建工作树以进行编辑",
+  "worktreePreference.inherit": "使用默认设置"
 }

@@ -906,6 +906,7 @@ export const registeredSettingsEditorOwner = (path: string, workspaceRoot: strin
   registeredSettingsEditorRoutes.get(registeredSettingsEditorKey(path, workspaceRoot));
 
 export interface DesktopPreferences extends DictationPreferences {
+  startScreen: "last" | "chat";
   sidebarWidth?: number;
   autoArchiveAfterDays: 0 | 1 | 7 | 14 | 30 | 90;
   localHistoryCompression: boolean;

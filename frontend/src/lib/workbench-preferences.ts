@@ -110,6 +110,7 @@ export interface WorkbenchPreferences {
   codeReviewInstance: string;
   codeReviewOpenLinksIn: "browser-settings" | "code-review" | "provider";
   codeReviewCopyLinksAs: "app" | "provider";
+  codeReviewCollapseTestFiles: boolean;
   voicePlaybackDucking: boolean;
   voiceDictationChimes: boolean;
   voiceAlwaysLiveTranscribe: boolean;
@@ -197,6 +198,7 @@ export const defaultWorkbenchPreferences: WorkbenchPreferences = {
   codeReviewInstance: "github.com",
   codeReviewOpenLinksIn: "browser-settings",
   codeReviewCopyLinksAs: "app",
+  codeReviewCollapseTestFiles: true,
   voicePlaybackDucking: true,
   voiceDictationChimes: true,
   voiceAlwaysLiveTranscribe: false,
@@ -217,6 +219,7 @@ export function migrateWorkbenchPreferences(stored: Partial<WorkbenchPreferences
     ...defaultWorkbenchPreferences,
     ...preferences,
     composerSpellCheck: typeof preferences.composerSpellCheck === "boolean" ? preferences.composerSpellCheck : true,
+    codeReviewCollapseTestFiles: typeof preferences.codeReviewCollapseTestFiles === "boolean" ? preferences.codeReviewCollapseTestFiles : true,
     dictationDictionary: Array.isArray(preferences.dictationDictionary)
       ? preferences.dictationDictionary
       : (typeof speechVocabulary === "string" && speechVocabulary.trim() ? [speechVocabulary.trim()] : []),

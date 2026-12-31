@@ -7004,5 +7004,18 @@
   "composerTips.steering.content": "Tell ChatGPT what to change while it’s working.",
   "composerTips.steering.prompt": "Change the current approach by ",
   "chat-window.composer.queue.moveUp": "Move up",
-  "chat-window.composer.queue.moveDown": "Move down"
+  "chat-window.composer.queue.moveDown": "Move down",
+  "codex.space.page.settings.fullWidth.description": "Use the full page width, just for you",
+  "codeReview.collapseTestFilesByDefault": "Collapse test files by default",
+  "settings.appearance.pages.smartPunctuation.description": "Automatically format quotes, dashes, ellipses, arrows, and math symbols as you type",
+  "settings.general.messagePredictions.description": "Suggest your next message based on the conversation. Press Tab to accept it.",
+  "settings.general.messagePredictions.label": "Show predictions",
+  "settings.general.startScreen": "Start screen",
+  "settings.general.startScreen.chat": "New chat",
+  "settings.general.startScreen.description": "Choose what opens when you start the app",
+  "settings.general.startScreen.lastItem": "Last item",
+  "worktreePreference.always": "Always allow",
+  "worktreePreference.creationDefaultHelp": "Codex can create a worktree as needed to keep its edits separate from yours.",
+  "worktreePreference.creationLabel": "Create worktrees for edits",
+  "worktreePreference.inherit": "Use default"
 }

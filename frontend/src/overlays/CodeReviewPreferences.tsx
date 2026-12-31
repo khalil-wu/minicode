@@ -19,7 +19,7 @@ import { pushToast } from "./ToastContainer";
  * Code Review page uses as the workspace-prs target host.
  */
 export function CodeReviewPreferences({ active = true }: { active?: boolean }) {
-  const { formatMessage } = useI18n();
+  const { t, formatMessage } = useI18n();
   const workbenchPreferences = useAppStore((state) => state.workbenchPreferences);
   const setWorkbenchPreferences = useAppStore((state) => state.setWorkbenchPreferences);
   const {
@@ -91,6 +91,11 @@ export function CodeReviewPreferences({ active = true }: { active?: boolean }) {
   const providerLabel = formatMessage({ id: "settings.codeReview.provider.label", defaultMessage: "Review provider" });
   const openLinksLabel = formatMessage({ id: "settings.codeReview.githubLinks.label", defaultMessage: "Open review links in" });
   const copyLinksLabel = formatMessage({ id: "settings.codeReview.copyLinkTarget.label", defaultMessage: "Copy links from Code Review as" });
+  const collapseTestFilesLabel = formatMessage({ id: "codeReview.collapseTestFilesByDefault", defaultMessage: "Collapse test files by default" });
+  const collapseTestFilesDescription = formatMessage({
+    id: "settings.codeReview.collapseTestFiles.description",
+    defaultMessage: "Turn off to see test diffs expanded when you open a review",
+  });
   const instructionsTitle = formatMessage({ id: "settings.codeReview.localInstructions.title", defaultMessage: "Review instructions" });
   const instructionsDescription = formatMessage({
     id: "settings.codeReview.localInstructions.description",
@@ -246,6 +251,32 @@ export function CodeReviewPreferences({ active = true }: { active?: boolean }) {
                 {formatMessage({ id: "settings.codeReview.copyLinkTarget.provider", defaultMessage: "Provider link" })}
               </option>
             </SelectMenu>
+          </div>
+        </div>
+        <div className="settings-row settings-row-compact" id="code-review-collapse-test-files" data-settings-search-entry="code-review-collapse-test-files" tabIndex={-1}>
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{collapseTestFilesLabel}</div>
+            <div className="settings-row-description">{collapseTestFilesDescription}</div>
+          </div>
+          <div className="settings-row-control">
+            <button
+              type="button"
+              className="settings-toggle"
+              role="switch"
+              aria-label={collapseTestFilesLabel}
+              aria-checked={workbenchPreferences.codeReviewCollapseTestFiles}
+              data-active={workbenchPreferences.codeReviewCollapseTestFiles}
+              data-testid="cr-collapse-test-files-toggle"
+              disabled={!active}
+              onClick={() => {
+                const saved = setWorkbenchPreferences({
+                  codeReviewCollapseTestFiles: !workbenchPreferences.codeReviewCollapseTestFiles,
+                });
+                if (!saved) pushToast(t("保存失败"), "error", 5000);
+              }}
+            >
+              <span />
+            </button>
           </div>
         </div>
         <div className="settings-row settings-row-compact">

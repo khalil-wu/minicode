@@ -208,11 +208,11 @@ function AppearanceSettings({ active }: { active: boolean }) {
           <button type="button" className="settings-toggle" role="switch" aria-label={t("字体平滑")} aria-checked={preferences.useFontSmoothing} data-active={preferences.useFontSmoothing}
             onClick={() => { void update({ useFontSmoothing: !preferences.useFontSmoothing }); }}><span /></button>
         </div>}
-        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{formatMessage({ id: "codex.space.page.settings.fullWidth.label", defaultMessage: "Full width pages" })}</div><div className="settings-row-description">{t("扩展聊天与内容区域宽度以铺满可用窗口")}</div></div>
+        <div className="settings-row" {...searchAnchor("appearance-pages-full-width")}><div className="settings-row-copy"><div className="settings-row-title">{formatMessage({ id: "codex.space.page.settings.fullWidth.label", defaultMessage: "Full width pages" })}</div><div className="settings-row-description">{t("扩展聊天与内容区域宽度以铺满可用窗口")}</div></div>
           <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "codex.space.page.settings.fullWidth.label", defaultMessage: "Full width pages" })} aria-checked={workbenchPreferences.fullWidthPages} data-active={workbenchPreferences.fullWidthPages}
             onClick={() => setWorkbenchPreferences({ fullWidthPages: !workbenchPreferences.fullWidthPages })}><span /></button>
         </div>
-        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("智能标点")}</div><div className="settings-row-description">{t("在长文本阅读与写作时启用智能标点排版")}</div></div>
+        <div className="settings-row" {...searchAnchor("appearance-pages-smart-punctuation")}><div className="settings-row-copy"><div className="settings-row-title">{t("智能标点")}</div><div className="settings-row-description">{t("在长文本阅读与写作时启用智能标点排版")}</div></div>
           <button type="button" className="settings-toggle" role="switch" aria-label={t("智能标点")} aria-checked={workbenchPreferences.smartPunctuation} data-active={workbenchPreferences.smartPunctuation}
             onClick={() => setWorkbenchPreferences({ smartPunctuation: !workbenchPreferences.smartPunctuation })}><span /></button>
         </div>

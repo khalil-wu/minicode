@@ -1,4 +1,6 @@
 import { create } from "zustand";
+import type { Tab } from "../overlays/settings-shared";
+import { settingsTabForCodexSlug } from "./settings-route-slugs";
 
 export type OnboardingStep = "welcome" | "select-workspace" | "first-run";
 
@@ -24,7 +26,9 @@ export type ExtraSettingsRouteTarget =
   | { kind: "mcp-extension"; server: string; toolName: string }
   | { kind: "browser-bookmarks" }
   | { kind: "computer-use-messages" }
-  | { kind: "computer-use-browser"; browserFamily: string };
+  | { kind: "computer-use-browser"; browserFamily: string }
+  | { kind: "open-source-licenses" }
+  | { kind: "settings-section"; slug: string; tab: Tab; subpath?: string };
 
 export interface ThreadReviewDeepLink {
   conversationId: string;
@@ -137,6 +141,7 @@ export function parseExtraSettingsRoute(
   if (lower === "/settings/debug") return { kind: "debug" };
   if (lower === "/settings/extension") return { kind: "extension" };
   if (lower === "/settings/chronicle") return { kind: "chronicle" };
+  if (lower === "/settings/open-source-licenses") return { kind: "open-source-licenses" };
   if (lower === "/settings/browser-use/bookmarks") return { kind: "browser-bookmarks" };
   if (lower === "/settings/computer-use/messages") return { kind: "computer-use-messages" };
 
@@ -155,6 +160,17 @@ export function parseExtraSettingsRoute(
       server: decodeURIComponent(mcpPluginSettingsMatch[1]),
       toolName: decodeURIComponent(mcpPluginSettingsMatch[2]),
     };
+  }
+
+  // Codex 26.1218 settings routes: /settings/<section-slug>[/<subpath>].
+  const settingsSlugMatch = candidate.match(/^\/settings\/([A-Za-z0-9._~-]+)(?:\/(.+))?$/);
+  if (settingsSlugMatch) {
+    const slug = settingsSlugMatch[1].toLowerCase();
+    const tab = settingsTabForCodexSlug(slug);
+    if (tab) {
+      const subpath = (settingsSlugMatch[2] || "").replace(/^\/+|\/+$/g, "");
+      return { kind: "settings-section", slug, tab, ...(subpath ? { subpath } : {}) };
+    }
   }
 
   return null;

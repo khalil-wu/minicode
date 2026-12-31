@@ -1515,3 +1515,20 @@ test("W10DW7-02: restoreDetachedTarget and focusSourceWindow reject non-detached
     isRemote: true,
   });
 });
+
+test("start screen preference opens a fresh chat route instead of restoring the last conversation", async (t) => {
+  const preferences = require("../../preferences");
+  const profile = temporaryProfile(t);
+  preferences.init(path.join(profile, "preferences.json"));
+  preferences.setPreferences({ startScreen: "chat" });
+  const { manager } = windowFixture(t);
+  const fresh = await manager.createMainWindow();
+  const freshNavigation = manager.getWindowRecord(fresh).initialNavigation;
+  assert.equal(freshNavigation.conversationId, null);
+  assert.deepEqual(Object.keys(freshNavigation), ["conversationId"]);
+
+  preferences.init(path.join(profile, "last.json"));
+  const { manager: restoreManager } = windowFixture(t);
+  const restored = await restoreManager.createMainWindow();
+  assert.equal(restoreManager.getWindowRecord(restored).initialNavigation, null);
+});

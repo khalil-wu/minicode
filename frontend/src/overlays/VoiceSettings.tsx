@@ -454,7 +454,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
           </div>
         )}
         {voiceAvailable && isDesktop() && (
-          <div className="settings-row" data-voice-screen-context="true">
+          <div className="settings-row" data-voice-screen-context="true" id="voice-screen-context" data-settings-search-entry="voice-screen-context" tabIndex={-1}>
             <div className="settings-row-copy">
               <div className="settings-row-title">{tr("共享屏幕上下文")}</div>
               <div className="settings-row-description">
@@ -488,7 +488,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
             </div>
           </div>
         )}
-        {voiceAvailable && <div className="settings-row" data-voice-realtime-hotkey="true">
+        {voiceAvailable && <div className="settings-row" data-voice-realtime-hotkey="true" id="voice-realtime-hotkey" data-settings-search-entry="voice-realtime-hotkey" tabIndex={-1}>
           <div className="settings-row-copy">
             <div className="settings-row-title">{formatMessage({ id: "settings.general.realtimeVoiceHotkey.label" })}</div>
             <div className="settings-row-description">{formatMessage({ id: "settings.general.realtimeVoiceHotkey.description" })}</div>
@@ -610,7 +610,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
           </div>
         </div>
       )}
-      <div className="settings-row">
+      <div className="settings-row" id="voice-live-transcription" data-settings-search-entry="voice-live-transcription" tabIndex={-1}>
         <div className="settings-row-copy">
           <div className="settings-row-title">{formatMessage({ id: "settings.voice.alwaysShowLiveTranscription.label" })}</div>
           <div className="settings-row-description">{formatMessage({ id: "settings.voice.alwaysShowLiveTranscription.help" })}</div>
@@ -631,7 +631,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
           </button>
         </div>
       </div>
-      <div className="settings-row">
+      <div className="settings-row" id="voice-playback-ducking" data-settings-search-entry="voice-playback-ducking" tabIndex={-1}>
         <div className="settings-row-copy">
           <div className="settings-row-title">{formatMessage({ id: "settings.voice.dictationPlaybackDucking.label" })}</div>
           <div className="settings-row-description">{formatMessage({ id: "settings.voice.dictationPlaybackDucking.description" })}</div>
@@ -652,7 +652,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
           </button>
         </div>
       </div>
-      <div className="settings-row">
+      <div className="settings-row" id="voice-dictation-sounds" data-settings-search-entry="voice-dictation-sounds" tabIndex={-1}>
         <div className="settings-row-copy">
           <div className="settings-row-title">{formatMessage({ id: "settings.voice.dictation.startStopSounds" })}</div>
         </div>
@@ -713,7 +713,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       </div>)}
     </div></section>
     <section className="settings-group"><h3 className="settings-group-title">{tr("音频")}</h3><div className="settings-card">
-      <div className="settings-row">
+      <div className="settings-row" id="voice-audio-output" data-settings-search-entry="voice-audio-output" tabIndex={-1}>
         <div className="settings-row-copy">
           <div className="settings-row-title">{tr("输出扬声器")}</div>
           <div className="settings-row-description">

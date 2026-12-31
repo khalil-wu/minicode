@@ -16,7 +16,14 @@ import "./WorktreesTab.css";
 
 type CreationPreference = "ask" | "always" | "dirty" | "never";
 type RepositoryPreference = { repository: { host_id: string; common_dir: string; root: string }; preference: CreationPreference | null; cwd: string | null };
-const creationLabels = { ask: "需要时询问", always: "始终允许", dirty: "工作区有未提交更改时允许", never: "从不创建" } as const;
+// Codex 26.1218 326149.88f6826a04.js btqX: worktreePreference.{ask,always,dirty,never}.
+const creationPreferenceDefaultMessages: Record<CreationPreference, string> = {
+  ask: "Ask when needed",
+  always: "Always allow",
+  dirty: "Allow when checkout is dirty",
+  never: "Never create",
+};
+const CREATION_PREFERENCE_ORDER: readonly CreationPreference[] = ["ask", "always", "dirty", "never"];
 type Preferences = { default_creation_preference: CreationPreference; confirm_before_delete: boolean; worktree_root: string; default_worktree_root: string; auto_cleanup_enabled: boolean; keep_count: number; upstream_refresh_mode: "best-effort" | "never" };
 type ManagedWorktree = {
   path: string;
@@ -645,6 +652,26 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
     )}
     <div className="settings-worktrees-content" data-settings-host={hostId}>
       <section className="settings-group"><h3 className="settings-group-title">{formatMessage({ id: "settings.worktrees.preferences.title", defaultMessage: "Creation and cleanup" })}</h3><div className="settings-card">
+        <div className="settings-row settings-row-compact" id="worktree-creation-preference" data-settings-search-entry="worktree-creation-preference" tabIndex={-1}>
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{formatMessage({ id: "worktreePreference.creationLabel", defaultMessage: "Create worktrees for edits" })}</div>
+            <div className="settings-row-description">{formatMessage({ id: "worktreePreference.creationDefaultHelp", defaultMessage: "Codex can create a worktree as needed to keep its edits separate from yours." }).replaceAll("Codex", "MiniCode")}</div>
+          </div>
+          <SelectMenu
+            ariaLabel={formatMessage({ id: "worktreePreference.creationLabel", defaultMessage: "Create worktrees for edits" })}
+            className="settings-select settings-worktrees-creation-select"
+            align="end"
+            disabled={!preferences || busy}
+            value={preferences?.default_creation_preference ?? "ask"}
+            onValueChange={value => {
+              const preference = value as CreationPreference;
+              if (!preferences || preference === preferences.default_creation_preference) return;
+              void save({ default_creation_preference: preference });
+            }}
+          >
+            {CREATION_PREFERENCE_ORDER.map(value => <option key={value} value={value}>{formatMessage({ id: `worktreePreference.${value}`, defaultMessage: creationPreferenceDefaultMessages[value] })}</option>)}
+          </SelectMenu>
+        </div>
         {visibleRepositories.length > 0 && <div className="settings-worktrees-repository-rules">
           <button type="button" className="settings-row settings-row-compact settings-worktrees-repository-toggle" aria-expanded={repositoriesExpanded} aria-controls={repositoryListId} onClick={() => setRepositoriesExpanded(value => !value)}>
             <span className="settings-row-title">{savedRepositoryCount ? t("仓库规则 · 已保存 {count} 项", { count: savedRepositoryCount }) : t("仓库规则")}</span>{repositoriesExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
@@ -654,7 +681,7 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
             return <div key={row.repository.common_dir} className="settings-row settings-row-compact settings-worktrees-repository-row"><div className="settings-row-copy"><div className="settings-row-title" title={row.repository.root}>{name}</div>{duplicate && <div className="settings-row-description">{row.repository.root}</div>}</div>
               <div className="settings-worktrees-repository-actions">{row.preference !== null && <button type="button" className="settings-action-button" disabled={busy} aria-label={t("将 {repository} 重置为默认值", { repository: label })} onClick={() => void saveRepository(row, null)}>{t("重置")}</button>}
                 <SelectMenu ariaLabel={t("{repository} 的工作树偏好", { repository: label })} className="settings-select settings-worktrees-creation-select" align="end" disabled={busy} value={row.preference ?? "inherit"} onValueChange={value => { const preference = value === "inherit" ? null : value as CreationPreference; if (preference !== row.preference) void saveRepository(row, preference); }}>
-                  <option value="inherit">{t("使用默认值")}</option>{Object.entries(creationLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+                  <option value="inherit">{formatMessage({ id: "worktreePreference.inherit", defaultMessage: "Use default" })}</option>{CREATION_PREFERENCE_ORDER.map(value => <option key={value} value={value}>{formatMessage({ id: `worktreePreference.${value}`, defaultMessage: creationPreferenceDefaultMessages[value] })}</option>)}
                 </SelectMenu></div></div>;
           })}</div>}
         </div>}
