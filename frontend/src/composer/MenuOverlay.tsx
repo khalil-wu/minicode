@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { isDesktop, fsListTree, fsSearchFiles, type FsSearchResult } from "../desktop/runtime";
 import { useAppStore } from "../stores";
 import { listWorkspaceTree, searchWorkspaceFiles } from "../protocol/workspace";
-import { fuzzyFilter } from "../lib/fuzzy-match";
+import { fuzzyFilter, fuzzyScore } from "../lib/fuzzy-match";
 import { buildRuntimeSlashArgMenuItems, buildRuntimeSlashMenuItems, isRuntimeSlashSkillPicker } from "../lib/runtime-commands";
 import { mentionSearchCache, mentionTreeCache, type MentionFileItem } from "./mention-cache";
 import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
@@ -58,6 +58,7 @@ interface Props {
   composing?: boolean;
   leadingItems?: ComposerMenuLeadingItem[];
   onLeadingItemSelect?: (item: ComposerMenuLeadingItem) => void;
+  onEmptyChange?: (empty: boolean) => void;
 }
 
 type FileItem = MentionFileItem;
@@ -107,14 +108,33 @@ const CODEX_CORE_SLASH_ITEMS: ReadonlyArray<{
   { name: "/mcp", labelZh: "MCP", labelEn: "MCP", descZh: "显示 MCP 服务器状态", descEn: "Show MCP server status", keywords: ["mcp", "connector", "连接器", "服务器"], hasSubmenu: true },
   { name: "/init", labelZh: "初始化", labelEn: "Init", descZh: "创建包含 MiniCode 指令的 AGENTS.md 文件", descEn: "Create an AGENTS.md file with MiniCode instructions", keywords: ["init", "agents", "初始化"] },
   { name: "/feedback", labelZh: "反馈", labelEn: "Feedback", descZh: "发送有关此聊天的反馈", descEn: "Send feedback about this chat", keywords: ["feedback", "反馈", "日志"] },
-  { name: "/local", labelZh: "在项目中使用 Work", labelEn: "Work in a project", descZh: "为新聊天选择项目", descEn: "Choose a project for a new chat", keywords: ["work", "local", "project", "项目"], hasSubmenu: true },
+  { name: "/local", labelZh: "在本地处理", labelEn: "Work locally", descZh: "在本地运行此聊天", descEn: "Run this chat locally", keywords: ["local", "本地", "work"] },
+  { name: "/worktree", labelZh: "工作树", labelEn: "Worktree", descZh: "在新的工作树中运行此聊天", descEn: "Run this chat in a new worktree", keywords: ["worktree", "工作树", "branch"] },
+  { name: "/project", labelZh: "在项目中使用 Work", labelEn: "Work in a project", descZh: "为新聊天选择项目", descEn: "Choose project for new chats", keywords: ["work", "project", "项目"], hasSubmenu: true },
   { name: "/pet", labelZh: "智能伙伴", labelEn: "Companion", descZh: "唤醒或收起桌面智能伙伴", descEn: "Show or hide desktop companion", keywords: ["pet", "companion", "mini", "智能伙伴", "宠物"] },
   { name: "/status", labelZh: "状态", labelEn: "Status", descZh: "显示聊天 ID、上下文用量和速率限制", descEn: "Show chat ID, context usage, and rate limits", keywords: ["status", "状态", "usage", "速率"] },
   { name: "/goal", labelZh: "目标", labelEn: "Goal", descZh: "设置要持续追求的目标", descEn: "Set an ongoing goal to pursue", keywords: ["goal", "目标"] },
   { name: "/sketch", labelZh: "绘图", labelEn: "Sketch", descZh: "绘制草图", descEn: "Draw a sketch", keywords: ["sketch", "draw", "绘图", "草图"] },
   { name: "/chat", labelZh: "聊天", labelEn: "Chat", descZh: "不要在项目中工作", descEn: "Don't work in a project", keywords: ["chat", "聊天", "对话"] },
-  { name: "/plan", labelZh: "计划模式", labelEn: "Plan mode", descZh: "开启计划模式", descEn: "Turn on Plan mode", keywords: ["plan", "计划", "计划模式"] },
+  { name: "/model", labelZh: "模型", labelEn: "Model", descZh: "", descEn: "", keywords: ["model", "模型"], hasSubmenu: true },
+  { name: "/reasoning", labelZh: "推理", labelEn: "Reasoning", descZh: "", descEn: "", keywords: ["reasoning", "推理", "effort"], hasSubmenu: true },
+  { name: "/speed", labelZh: "速度", labelEn: "Speed", descZh: "切换回复速度档位", descEn: "Switch response speed", keywords: ["speed", "fast", "速度", "快速"], hasSubmenu: true },
+  { name: "/voice", labelZh: "语音", labelEn: "Voice", descZh: "开始语音聊天", descEn: "Start voice chat", keywords: ["voice", "语音", "realtime"], hasSubmenu: true },
+  { name: "/plan", labelZh: "计划模式", labelEn: "Plan mode", descZh: "开启计划模式", descEn: "Turn plan mode on", keywords: ["plan", "计划", "计划模式"] },
 ];
+
+const REASONING_EFFORT_LABEL_KEYS: Record<string, string> = {
+  none: "composer.mode.local.reasoning.none.label",
+  off: "composer.mode.local.reasoning.none.label",
+  minimal: "composer.mode.local.reasoning.minimal.label",
+  low: "composer.mode.local.reasoning.low.label.v2",
+  medium: "composer.mode.local.reasoning.medium.label",
+  high: "composer.mode.local.reasoning.high.label",
+  xhigh: "composer.mode.local.reasoning.xhigh.label",
+  ultra: "composer.mode.local.reasoning.ultra.label",
+  max: "composer.mode.local.reasoning.max.label",
+  persistent: "composer.mode.local.reasoning.persistent.label",
+};
 
 function stripMacPrivatePrefix(pathStr: string): string {
   if (pathStr.startsWith("/private/var/")) return pathStr.slice("/private".length);
@@ -227,8 +247,8 @@ const rememberMentionResults = (cache: Map<string, FileItem[]>, key: string, res
 };
 
 export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, placement = "above", workspaceRoot, ownerKey, variant, source, composing = false,
-  leadingItems = [], onLeadingItemSelect, codeAddTrigger }: Props) => {
-  const { t: tr, locale } = useI18n();
+  leadingItems = [], onLeadingItemSelect, codeAddTrigger, onEmptyChange }: Props) => {
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const [activeSelection, setActiveSelection] = useState({ scope: "", index: 0, key: null as string | null });
   const [mentionTab, setMentionTab] = useState<"all" | "files" | "threads">("all");
@@ -240,6 +260,8 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
   const storeCommands = useAppStore((s) => s.slashCommands);
   const guardianOwner = useAppStore(s => s.conversationId ?? "");
   const appMode = useAppStore(s => s.appMode);
+  const agentMode = useAppStore(s => s.agentMode);
+  const effortLevel = useAppStore(s => s.effortLevel);
   const availableSkills = useAppStore((s) => s.availableSkills);
   const selectedSkills = useAppStore((s) => s.selectedSkills);
   const selectedMentions = useAppStore((s) => open && kind === "mention" ? s.selectedMentions : NO_MENTIONS);
@@ -266,10 +288,19 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
   const slashBaseItems: MenuItem[] = buildRuntimeSlashMenuItems(storeCommands).map((item) => {
     const command = storeCommands.find(command => (command.label?.startsWith("/") ? command.label : `/${command.command}`) === item.name);
     const native = command?.source === "builtin" ? CODEX_CORE_SLASH_ITEMS.find(entry => entry.name === item.name) : undefined;
+    let description = native ? (isEn ? native.descEn : native.descZh) : item.description;
+    if (native?.name === "/plan") {
+      description = agentMode === "plan"
+        ? formatMessage({ id: "composer.planSlashCommand.disableDescription" })
+        : formatMessage({ id: "composer.planSlashCommand.enableDescription" });
+    } else if (native?.name === "/reasoning") {
+      const labelKey = REASONING_EFFORT_LABEL_KEYS[String(effortLevel || "").toLowerCase()];
+      if (labelKey) description = formatMessage({ id: labelKey });
+    }
     return {
       ...item,
       displayName: native ? (isEn ? native.labelEn : native.labelZh) : undefined,
-      description: native ? (isEn ? native.descEn : native.descZh) : item.description,
+      description,
       type: "command" as const,
       path: item.name,
       hasSubmenu: native?.hasSubmenu,
@@ -316,11 +347,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
         (c) => [c.name, c.displayName, c.description, c.defaultPrompt, ...(c.mcpDependencies ?? [])].filter(Boolean).join(" "),
       )
     : slashFilter && slashFilter !== "/"
-      ? fuzzyFilter(
-          [...slashBaseItems, ...slashSkillItems],
-          slashFilter.replace(/^\//, ""),
-          (c) => [c.name, c.displayName, c.description, ...(c.keywords ?? [])].filter(Boolean).join(" "),
-        )
+      ? filterSlashItems([...slashBaseItems, ...slashSkillItems], slashFilter.replace(/^\//, ""))
       : [...slashBaseItems, ...slashSkillItems];
   const slashItems = prioritizeExactSlashCommand(slashCommandItems, slashFilter);
 
@@ -699,6 +726,12 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
   // OOvA preserves a navigated item by key as asynchronous source sections change.
   const activeIndex = activeSelection.scope === selectionScope && enabledIndices.includes(retainedIndex)
     ? retainedIndex : enabledIndices[0] ?? -1;
+  const searchingMentionItems = kind === "mention" && (searching || (pluginSourceOpen && pluginLoading));
+  const noSelectableResults = enabledIndices.length === 0 && !searchingMentionItems;
+  useEffect(() => {
+    onEmptyChange?.(noSelectableResults);
+  }, [noSelectableResults, onEmptyChange]);
+  useEffect(() => () => { onEmptyChange?.(false); }, [onEmptyChange]);
   const setActiveIndex = (index: number) => setActiveSelection({ scope: selectionScope, index, key: items[index]?.path ?? items[index]?.name ?? null });
   const selectItem = (item: MenuItem) => {
     if (item.disabled) return;
@@ -758,10 +791,9 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
         return;
       }
       if (enabledIndices.length === 0) {
-        if (e.key === "Enter" || e.key === "Tab") {
-          e.preventDefault();
-          e.stopPropagation();
-        }
+        // With zero selectable results the menu must not consume Enter/Tab:
+        // the editor submits or inserts as if no suggestion were open. Escape
+        // still dismisses the empty menu.
         if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
@@ -906,7 +938,9 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
               ? tr("正在搜索…")
               : kind === "mention"
                   ? tr("未找到文件或插件")
-                  : (skillsPickerActive || explicitSkillPickerActive) ? tr("未找到技能") : tr("无匹配项")}
+                  : (skillsPickerActive || explicitSkillPickerActive)
+                    ? formatMessage({ id: "composer.skillMentionList.noResults" })
+                    : formatMessage({ id: "composer.slashCommands.noResults" })}
           </div>
         ) : (
           items.map((it, i) => {
@@ -1180,6 +1214,28 @@ function formatSourceLevel(level: string | undefined, tr: Translate): string {
 
 function stripLineAnchor(value: string): string {
   return value.replace(/#L?\d+(?:-L?\d+)?$/i, "");
+}
+
+function filterSlashItems(items: MenuItem[], rawQuery: string): MenuItem[] {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return items;
+  const scored = items.flatMap((item, index) => {
+    if (item.type !== "command") {
+      const skillScore = fuzzyScore(query, [item.name, item.displayName, item.description, item.defaultPrompt, ...(item.keywords ?? [])].filter(Boolean).join(" "));
+      return skillScore === null ? [] : [{ item, index, score: skillScore }];
+    }
+    // Slash commands match on their command name/title; descriptions and
+    // aliases only count as literal substrings so a typo like "/foo" never
+    // selects "/fork" through scattered character matches.
+    const nameTarget = [item.name, item.displayName, ...(item.keywords ?? [])].filter(Boolean).join(" ").toLowerCase();
+    const detailTarget = [item.description, ...(item.keywords ?? [])].filter(Boolean).join(" ").toLowerCase();
+    const nameScore = fuzzyScore(query, nameTarget);
+    const substringHit = nameTarget.includes(query) || detailTarget.includes(query);
+    if (nameScore === null && !substringHit) return [];
+    return [{ item, index, score: (nameScore ?? 0) + (substringHit ? 4 : 0) }];
+  });
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored.map(entry => entry.item);
 }
 
 function prioritizeExactSlashCommand(items: MenuItem[], filter: string): MenuItem[] {

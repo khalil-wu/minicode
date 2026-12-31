@@ -77,6 +77,8 @@ describe("executeRuntimeSlashCommand", () => {
     await executeRuntimeSlashCommand("/fast flex", deps);
     await executeRuntimeSlashCommand("/fast enterprisecapacity", deps);
     expect(tierWire.apply.mock.calls).toHaveLength(count);
+    await executeRuntimeSlashCommand("/speed", deps);
+    expect(tierWire.apply).toHaveBeenLastCalledWith({ type: "llm.config.set", conversation_id: "runtime-speed", service_tier: "priority" }, "llm.config.set");
     expect(deps.sendChatMessage).not.toHaveBeenCalled();
   });
 
@@ -164,6 +166,128 @@ describe("executeRuntimeSlashCommand", () => {
       backendContent: "/review:security inspect auth",
       skipLocalAppend: false,
     });
+  });
+
+  it("toggles conversational Plan mode for bare /plan and enables it before sending /plan <prompt>", async () => {
+    const setAgentMode = vi.fn();
+    const deps = makeDeps({ agentMode: "build", setAgentMode });
+    await executeRuntimeSlashCommand("/plan", deps);
+    expect(setAgentMode).toHaveBeenLastCalledWith("plan");
+    expect(deps.sendChatMessage).not.toHaveBeenCalled();
+
+    deps.state = { agentMode: "plan", setAgentMode };
+    await executeRuntimeSlashCommand("/plan ", deps);
+    expect(setAgentMode).toHaveBeenLastCalledWith("build");
+    expect(deps.sendChatMessage).not.toHaveBeenCalled();
+
+    deps.state = { agentMode: "build", setAgentMode };
+    await executeRuntimeSlashCommand("/plan inspect the queue flow", deps);
+    expect(setAgentMode).toHaveBeenLastCalledWith("plan");
+    expect(deps.sendChatMessage).toHaveBeenCalledWith({
+      displayContent: "/plan inspect the queue flow",
+      backendContent: "/plan inspect the queue flow",
+      skipLocalAppend: true,
+    });
+  });
+
+  it("opens the model picker for bare /model and forwards /model <name> to the backend dispatcher", async () => {
+    const listener = vi.fn();
+    document.addEventListener("open-model-menu", listener);
+    try {
+      const deps = makeDeps();
+      await executeRuntimeSlashCommand("/model", deps);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(deps.sendChatMessage).not.toHaveBeenCalled();
+
+      await executeRuntimeSlashCommand("/model gpt-5 high", deps);
+      expect(deps.sendChatMessage).toHaveBeenCalledWith({
+        displayContent: "/model gpt-5 high",
+        backendContent: "/model gpt-5 high",
+        skipLocalAppend: true,
+      });
+    } finally {
+      document.removeEventListener("open-model-menu", listener);
+    }
+  });
+
+  it("opens the project picker for /project and switches /chat to projectless chat mode", async () => {
+    const picker = vi.fn();
+    window.addEventListener("composer:open-project-picker", picker);
+    try {
+      const deps = makeDeps({ appMode: "code" });
+      await executeRuntimeSlashCommand("/project", deps);
+      expect(picker).toHaveBeenCalledTimes(1);
+      expect(deps.sendChatMessage).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("composer:open-project-picker", picker);
+    }
+  });
+
+  it("sets reasoning effort from /reasoning <level>, rejects undeclared levels, and opens the model picker when bare", async () => {
+    tierWire.toast.mockClear();
+    const setEffortLevel = vi.fn(async () => true);
+    const deps = makeDeps({
+      currentModel: "catalog-model",
+      availableModelOptions: [{ model: "catalog-model", reasoningEffortLevels: ["low", "high"] }],
+      setEffortLevel,
+    });
+    await executeRuntimeSlashCommand("/reasoning high", deps);
+    expect(setEffortLevel).toHaveBeenCalledWith("high");
+
+    await executeRuntimeSlashCommand("/reasoning ultra", deps);
+    expect(setEffortLevel).toHaveBeenCalledTimes(1);
+    expect(tierWire.toast).toHaveBeenCalledWith(expect.stringContaining("ultra"), "warning", 3500);
+
+    const listener = vi.fn();
+    document.addEventListener("open-model-menu", listener);
+    try {
+      await executeRuntimeSlashCommand("/reasoning", deps);
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      document.removeEventListener("open-model-menu", listener);
+    }
+    expect(deps.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("opens the real feedback modal and sketch editor for /feedback and /sketch", async () => {
+    const { closeFeedbackDiagnosticsModal, getFeedbackDiagnosticsState } = await import("./feedback-diagnostics-navigation");
+    const deps = makeDeps();
+    await executeRuntimeSlashCommand("/feedback", deps);
+    expect(getFeedbackDiagnosticsState().open).toBe(true);
+    closeFeedbackDiagnosticsModal();
+
+    const listener = vi.fn();
+    window.addEventListener("composer:open-sketch", listener);
+    try {
+      await executeRuntimeSlashCommand("/sketch", deps);
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("composer:open-sketch", listener);
+    }
+    expect(deps.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("routes /voice through the realtime capability, voice settings and inactive states", async () => {
+    tierWire.toast.mockClear();
+    await executeRuntimeSlashCommand("/voice", makeDeps());
+    expect(tierWire.toast).toHaveBeenCalledTimes(1);
+    expect(tierWire.toast.mock.calls[0][1]).toBe("info");
+
+    useAppStore.setState({ settingsOpen: false, settingsTab: "general" });
+    const realtimeDeps = makeDeps({
+      runtimeCapabilities: {
+        realtime: { enabled: true, configured: true, transports: ["websocket"], version: 1, model: "gpt-realtime", inputSampleRate: 24000, inputChannels: 1 },
+      },
+    });
+    await executeRuntimeSlashCommand("/voice settings", realtimeDeps);
+    expect(useAppStore.getState().settingsOpen).toBe(true);
+    expect(useAppStore.getState().settingsTab).toBe("voice");
+
+    tierWire.toast.mockClear();
+    await executeRuntimeSlashCommand("/voice bogus", realtimeDeps);
+    expect(tierWire.toast).toHaveBeenCalledTimes(1);
+    expect(tierWire.toast.mock.calls[0][1]).toBe("info");
+    useAppStore.setState({ settingsOpen: false, settingsTab: "general" });
   });
 });
 

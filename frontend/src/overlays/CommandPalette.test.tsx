@@ -440,10 +440,12 @@ describe("CommandPalette pending user action guard", () => {
       rightPanelOpen: true, rightStackTab: "browser", commandPaletteOpen: false });
   });
 
-  it("sends /plan to the backend-owned slash executor", async () => {
+  it("toggles conversational plan mode for /plan instead of sending a legacy permission command", async () => {
     useAppStore.setState({
       runtimeSession: null,
       permissionMode: "auto",
+      agentMode: "build",
+      conversationId: null,
       rightStackTab: "preview",
       rightPanelOpen: false,
       slashCommands: [
@@ -463,11 +465,8 @@ describe("CommandPalette pending user action guard", () => {
     // The matched substring is highlighted, so the label spans multiple elements.
     fireEvent.click(screen.getByRole("option", { name: /运行 \/plan/ }));
 
-    await waitFor(() => expect(sendChatMessage).toHaveBeenCalledWith({
-      displayContent: "/plan",
-      backendContent: "/plan",
-      skipLocalAppend: true,
-    }));
+    await waitFor(() => expect(useAppStore.getState().agentMode).toBe("plan"));
+    expect(sendChatMessage).not.toHaveBeenCalled();
     expect(useAppStore.getState().permissionMode).toBe("auto");
     expect(useAppStore.getState().rightStackTab).toBe("preview");
   });

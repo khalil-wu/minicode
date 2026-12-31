@@ -1475,17 +1475,17 @@ describe("actual composer durable admission boundary", () => {
 
   it("a local catalog command waits past permission results then projects real model admission and clears consumed context", async () => {
     const { attachment } = fileDraft();
-    useAppStore.setState({ draft: "/plan inspect real source", attachments: [attachment],
+    useAppStore.setState({ draft: "/permissions auto inspect real source", attachments: [attachment],
       quotedMessage: { id: "model-quote", role: "user", content: "actual quoted input" },
-      slashCommands: [{ name: "plan", command: "plan", label: "/plan", description: "Plan", type: "local" }] });
+      slashCommands: [{ name: "permissions", command: "permissions", label: "/permissions", description: "Permissions", type: "local" }] });
     render(<Composer />); submit(); await waitFor(() => expect(wire.commands).toHaveLength(1));
     const command = wire.commands[0];
     expect(command).toMatchObject({ attachments: [expect.objectContaining({ artifact_id: "artifact-original" })],
       quoted_message: { id: "model-quote", content: "actual quoted input" } });
     await act(async () => handleCommandResultEvent({ type: "command.result", command: "conversation.permission_mode.set",
       client_command_id: command.client_command_id, client_command_type: "user_message", level: "success", message: "",
-      data: { conversation_id: "main", mode: "plan" } } as CommandResultEvent));
-    expect(useAppStore.getState().draft).toBe("/plan inspect real source");
+      data: { conversation_id: "main", mode: "auto" } } as CommandResultEvent));
+    expect(useAppStore.getState().draft).toBe("/permissions auto inspect real source");
     expect(useAppStore.getState().messages).toEqual([]);
     await act(async () => { started(command); handleCommandResultEvent(receipt(command, { admitted: true })); });
     expect(useAppStore.getState().messages.map(message => message.id)).toEqual([command.user_message_id, command.assistant_message_id]);

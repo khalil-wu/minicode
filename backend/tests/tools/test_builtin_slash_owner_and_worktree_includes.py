@@ -84,7 +84,7 @@ async def send_target_b(session, content):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('content,expected_mode,cleared', [
     ('/permissions bypass', 'bypass', False),
-    ('/plan', 'plan', False),
+    ('/plan', None, False),
     ('/clear', 'confirm', True),
 ])
 async def test_targeted_builtin_keeps_a_context_approval_and_active_owner(session, content, expected_mode, cleared):
@@ -94,7 +94,12 @@ async def test_targeted_builtin_keeps_a_context_approval_and_active_owner(sessio
     a = session.conversation_repo.get_conversation('conv-original-a')
     b = session.conversation_repo.get_conversation('conv-target-b')
     assert a.to_dict() == a_before
-    assert b.permission_mode == expected_mode
+    if expected_mode is None:
+        # /plan selects the conversational plan agent mode, not legacy readonly permissions.
+        assert b.agent_mode == 'plan'
+        assert b.permission_mode == 'confirm'
+    else:
+        assert b.permission_mode == expected_mode
     assert session.active_conversation_id == a.id
     assert session.permission_context.mode == 'confirm'
     assert session.context_builder.export_snapshot() == context_before
@@ -112,20 +117,20 @@ async def test_targeted_builtin_keeps_a_context_approval_and_active_owner(sessio
 
 
 @pytest.mark.asyncio
-async def test_plan_remainder_admission_uses_original_b_permission_context(session):
+async def test_plan_remainder_admission_uses_conversational_plan_agent_mode(session):
     admissions = []
 
     async def capture_admission(content, *, conversation_id, metadata, attachments, turn_settings=None):
         record = session.conversation_repo.get_conversation(conversation_id)
         if turn_settings is not None:
             record = turn_settings.preview(record)
-        admissions.append((content, conversation_id, record.permission_mode))
+        admissions.append((content, conversation_id, record.agent_mode, record.permission_mode))
         # This is the scheduling boundary, not a claim of provider/tool execution.
         return 'captured-b-admission'
 
     session.start_agent_run = capture_admission
     await send_target_b(session, '/plan inspect B')
-    assert admissions == [('inspect B', 'conv-target-b', 'plan')]
+    assert admissions == [('inspect B', 'conv-target-b', 'plan', 'confirm')]
     assert session.active_conversation_id == 'conv-original-a'
     assert session.permission_context.mode == 'confirm'
     assert not session._oracle_a_future.done()

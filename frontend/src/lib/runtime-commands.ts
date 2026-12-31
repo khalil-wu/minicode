@@ -2,6 +2,7 @@ import type { ClientCommand } from "../protocol/events";
 import type { ChatMessage, FileContextRef, SkillContextRef, SkillInfo, SlashCommand } from "../stores/types";
 import { workspaceFilePathsEqual } from "./workspace-path";
 import type { AgentProviderCapabilities, ModelServiceTier } from "../protocol/capabilities";
+import type { RealtimeCapability } from "../protocol/realtime-types";
 import { applyServiceTierSetting, getComposerServiceTier, resolveModelServiceTiers, selectedServiceTier, serviceTierIconKind } from "../composer/service-tier-state";
 
 type SendClientCommand = (command: ClientCommand) => boolean | void;
@@ -18,8 +19,11 @@ export type RuntimeCommandState = {
   conversationId?: string | null;
   activeConversationDraftId?: string | null;
   currentModel?: string;
-  availableModelOptions?: { model: string; serviceTiers?: ModelServiceTier[] }[];
-  runtimeCapabilities?: { provider_capabilities?: AgentProviderCapabilities } | null;
+  availableModelOptions?: { model: string; serviceTiers?: ModelServiceTier[]; reasoningEffortLevels?: string[]; defaultReasoningEffort?: string }[];
+  runtimeCapabilities?: {
+    provider_capabilities?: AgentProviderCapabilities;
+    realtime?: RealtimeCapability;
+  } | null;
   appMode?: "cowork" | "code" | "chat";
   agentMode?: "build" | "plan" | "review" | "explore";
   permissionMode?: "confirm" | "plan" | "auto" | "bypass";
@@ -52,7 +56,8 @@ export type RuntimeCommandState = {
     options?: { activate?: boolean; isStreaming?: boolean },
   ) => void;
   toggleSkillsMarketplace?: () => void;
-  setAgentMode?: (mode: "build" | "plan" | "review" | "explore") => void;
+  setAgentMode?: (mode: "build" | "plan" | "review" | "explore") => void | Promise<unknown>;
+  setEffortLevel?: (level: string) => void | Promise<unknown>;
   setPermissionMode?: (mode: "confirm" | "plan" | "auto" | "bypass") => void;
   upsertSystemMessage?: (
     id: string,
@@ -151,17 +156,21 @@ export const buildRuntimeSlashMenuItems = (slashCommands: SlashCommand[]): Runti
     seen.add(name);
     const provenance = commandProvenanceLabel(command);
     const availabilityReason = String(command.availability?.reason || "").trim();
+    // Builtin metadata ("local", "session", "builtin") is routing detail, not
+    // search vocabulary; exposing it makes typos like "/local" fuzzy-match
+    // unrelated commands. Project/extension commands keep their provenance.
+    const keywords = command.source === "builtin" ? [] : [
+      command.source,
+      command.kind,
+      command.availability?.scope,
+      command.extensionPath,
+      command.sourcePath,
+    ].filter((value): value is string => Boolean(value));
     return [{
       name,
       description: [command.description, provenance, availabilityReason].filter(Boolean).join(" · "),
       section: "Commands" as const,
-      keywords: [
-        command.source,
-        command.kind,
-        command.availability?.scope,
-        command.extensionPath,
-        command.sourcePath,
-      ].filter((value): value is string => Boolean(value)),
+      keywords,
     }];
   });
 };
@@ -401,6 +410,11 @@ export const executeRuntimeSlashCommand = async (
 ): Promise<RuntimeSlashCommandResult> => {
   const parsed = parseRuntimeSlashInput(commandLine);
   const command = parsed?.command ?? (commandLine.match(/^(\/[a-z0-9][a-z0-9._:-]*)/i)?.[1]?.toLowerCase() ?? commandLine);
+  const notifySource = async (id: string, values?: Record<string, string | number>, level: "info" | "warning" = "info") => {
+    if (typeof window === "undefined") return;
+    const [{ pushToast }, i18n] = await Promise.all([import("../overlays/ToastContainer"), import("../i18n")]);
+    pushToast(i18n.formatSourceMessage(i18n.getAppLocale(), { id }, values), level, 3500);
+  };
   if (command === "/project") {
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("composer:open-project-picker"));
@@ -408,9 +422,8 @@ export const executeRuntimeSlashCommand = async (
     return result(true, "input");
   }
   if (command === "/chat") {
-    const state = deps.getState();
-    const targetMode = parsed?.rest.toLowerCase() === "chat" ? "chat" : "cowork";
-    state.setAppMode?.(targetMode);
+    // Codex /chat leaves project work and enters the projectless chat mode.
+    deps.getState().setAppMode?.("chat");
     return result(true, "input");
   }
   if (command === "/ide") {
@@ -418,7 +431,88 @@ export const executeRuntimeSlashCommand = async (
     state.setAppMode?.("code");
     return result(true, "input");
   }
-  if (command === "/fast") {
+  if (command === "/feedback") {
+    if (typeof window !== "undefined") {
+      const { openFeedbackDiagnosticsModal } = await import("../lib/feedback-diagnostics-navigation");
+      openFeedbackDiagnosticsModal();
+    }
+    return result(true, "input");
+  }
+  if (command === "/sketch") {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("composer:open-sketch"));
+    }
+    return result(true, "input");
+  }
+  if (command === "/model") {
+    if (!parsed?.rest && typeof document !== "undefined") {
+      document.dispatchEvent(new CustomEvent("open-model-menu"));
+      return result(true, "input");
+    }
+  }
+  if (command === "/plan") {
+    const state = deps.getState();
+    const rest = (parsed?.rest ?? "").trim();
+    if (!rest) {
+      const next = state.agentMode === "plan" ? "build" : "plan";
+      await state.setAgentMode?.(next);
+      return result(true, "input");
+    }
+    if (state.agentMode !== "plan") {
+      await state.setAgentMode?.("plan");
+    }
+    // Fall through: the authoritative dispatcher strips /plan and runs the
+    // remainder as a conversational-plan turn.
+  }
+  if (command === "/reasoning") {
+    const state = deps.getState();
+    const arg = (parsed?.rest ?? "").trim().toLowerCase();
+    if (!arg) {
+      if (typeof document !== "undefined") document.dispatchEvent(new CustomEvent("open-model-menu"));
+      return result(true, "input");
+    }
+    const option = state.availableModelOptions?.find(item => item.model === state.currentModel);
+    const allowed = option?.reasoningEffortLevels?.map(level => String(level).toLowerCase());
+    if (allowed?.length && !allowed.includes(arg)) {
+      await notifySource("settings.automations.reasoning.unsupported", { effort: arg }, "warning");
+      return result(true, "input");
+    }
+    await state.setEffortLevel?.(arg);
+    return result(true, "input");
+  }
+  if (command === "/voice") {
+    const state = deps.getState();
+    const arg = (parsed?.rest ?? "").trim().toLowerCase();
+    const capability = state.runtimeCapabilities?.realtime;
+    if (!capability?.enabled || !capability?.configured) {
+      await notifySource("composer.voiceSlashCommand.unavailable");
+      return result(true, "input");
+    }
+    if (arg === "settings") {
+      const { openSettings } = await import("../lib/settings-navigation");
+      openSettings("voice");
+      return result(true, "input");
+    }
+    if (arg && arg !== "mute" && arg !== "stop") {
+      await notifySource("composer.voiceSlashCommand.usage");
+      return result(true, "input");
+    }
+    const { realtimeController } = await import("../composer/realtime-controller");
+    const call = realtimeController.getSnapshot();
+    if (!arg) {
+      if (call.phase === "inactive") await realtimeController.start(capability);
+      else await realtimeController.stop();
+      return result(true, "input");
+    }
+    if (call.phase === "inactive") {
+      await notifySource("composer.voiceSlashCommand.inactive");
+      return result(true, "input");
+    }
+    if (arg === "mute") realtimeController.toggleMicrophone();
+    else await realtimeController.stop();
+    return result(true, "input");
+  }
+  if (command === "/fast" || command === "/speed") {
     const state = deps.getState();
     const arg = (parsed?.rest ?? "").trim();
     const alias = arg.toLowerCase();

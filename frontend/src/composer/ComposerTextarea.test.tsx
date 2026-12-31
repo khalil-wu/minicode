@@ -191,6 +191,15 @@ describe("ComposerTextarea paste-to-attachment", () => {
     expect(submit).toHaveBeenCalledOnce();
   });
 
+  it("lets Enter submit past a suggestion menu that has no selectable results", () => {
+    useAppStore.setState({ sendShortcut: "enter" });
+    const submit = vi.fn();
+    render(<ComposerTextarea value="/missing-command" onChange={vi.fn()} onSubmit={submit} menuOpen menuEmpty />);
+    const input = screen.getByRole("textbox");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
   it("preserves one textarea and its font declarations from Latin placeholder to CJK input", () => {
     const onChange = vi.fn(), onSubmit = vi.fn();
     const composer = (value: string) => <ComposerTextarea value={value} onChange={onChange} onSubmit={onSubmit} placeholder="Ask MiniCode" />;
