@@ -55,6 +55,25 @@ def raw_tool_name(schema):
     return schema["function"]["name"]
 
 
+def public_tool_name(schema):
+    return normalize_identifier(raw_tool_name(schema))
+
+
+def select_nested_schemas(schemas):
+    """Codex 49173, core/src/tools/spec_plan.rs::code_mode_tools, in registration order."""
+    selected = []
+    seen = set()
+    for schema in schemas:
+        raw_name = raw_tool_name(schema)
+        if raw_name in {"exec", "wait"}:
+            continue
+        name = normalize_identifier(raw_name)
+        if name not in seen:
+            seen.add(name)
+            selected.append(schema)
+    return selected
+
+
 def _mcp_structured_schema(output):
     if not isinstance(output, dict) or not isinstance(output.get("properties"), dict):
         return None
@@ -71,7 +90,7 @@ def _mcp_structured_schema(output):
 
 def render_tool_declaration(schema, *, input_schema_max_bytes=None, description=None):
     function = schema["function"]
-    name = normalize_identifier(raw_tool_name(schema))
+    name = public_tool_name(schema)
     freeform = schema.get("_minicode_freeform") is not None
     mcp_budget = (schema.get("_minicode_namespace") or {}).get("mcp_input_schema_max_bytes")
     input_type = "string" if freeform else render_json_schema_to_typescript(function.get("parameters"),
@@ -135,28 +154,23 @@ def build_exec_description(policy=None, *, enabled_schemas=(), prefixes=None):
     preamble = _selected(messages.get("mcp_typescript_preamble"), _ASSETS["MCP_TYPESCRIPT_PREAMBLE"])
     if preamble:
         sections.append(f"Shared MCP Types:\n```ts\n{preamble}\n```")
-    selected_schemas = []
-    selected_names = set()
-    for schema in enabled_schemas:
-        name = normalize_identifier(raw_tool_name(schema))
-        if name not in selected_names:
-            selected_schemas.append(schema)
-            selected_names.add(name)
+    selected_schemas = select_nested_schemas(enabled_schemas)
     namespaces = {}
     for schema in selected_schemas:
         namespace = schema.get("_minicode_namespace")
-        if namespace:
+        if namespace and not namespace.get("top_level") and not namespaces.get(namespace["name"]):
+            # spec_plan.rs::code_mode_namespace_descriptions keeps the first nonempty description.
             namespaces[namespace["name"]] = namespace["description"].strip()
     prefixes = prefixes or {}
     for name, prefix in prefixes.items():
         namespaces[name] = f"{prefix}\n\n{namespaces[name]}" if namespaces.get(name) else prefix
     entries = []
     current_namespace = None
-    seen_names = set()
 
     def group(schema):
-        namespace = (schema.get("_minicode_namespace") or {}).get("name")
-        if namespace is None and "functions" in prefixes:
+        metadata = schema.get("_minicode_namespace") or {}
+        namespace = None if metadata.get("top_level") else metadata.get("name")
+        if not namespace and "functions" in prefixes:
             namespace = "functions"
         return namespace if namespace in namespaces else None
 
@@ -164,9 +178,6 @@ def build_exec_description(policy=None, *, enabled_schemas=(), prefixes=None):
             (item.get("_minicode_namespace") or {}).get("tool_name", item["function"]["name"]), raw_tool_name(item))):
         raw_name = raw_tool_name(schema)
         name = normalize_identifier(raw_name)
-        if name in seen_names:
-            continue
-        seen_names.add(name)
         namespace = group(schema)
         if namespace != current_namespace and namespace is not None and namespaces[namespace].strip():
             entries.append(f"## {namespace}\n{namespaces[namespace].strip()}")

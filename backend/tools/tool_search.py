@@ -390,7 +390,7 @@ class ToolSearchTool(BaseTool):
         entries = catalog.search(query, limit, nested=nested)
         if nested:
             from backend.tools.schema import code_mode_parameters, code_mode_tool_description, code_mode_tool_name
-            from backend.tools.source_code_mode import namespace_prefixes, runtime_tool_description
+            from backend.tools.source_code_mode import namespace_prefixes, public_tool_name, runtime_tool_description
             tools = []
             model = context.model_execution
             description_first = model is not None and model.config.feature_flags.enabled("code_mode_tool_description_first")
@@ -403,7 +403,7 @@ class ToolSearchTool(BaseTool):
                     continue
                 function = schema["function"]
                 if source_native:
-                    tools.append({"name": code_mode_tool_name(schema),
+                    tools.append({"name": public_tool_name(schema),
                         "description": runtime_tool_description(schema, policy, prefixes=prefixes)})
                     continue
                 if schema.get("_minicode_freeform"):

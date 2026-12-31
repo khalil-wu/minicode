@@ -119,17 +119,26 @@ class CodeExecutionRuntime:
                 toolset_policy=replace(policy, include_deferred_directly=True))
             model = parent.model_execution
             description_first = model is not None and model.config.feature_flags.enabled("code_mode_tool_description_first")
-            from backend.tools.source_code_mode import namespace_prefixes, runtime_tool_description
+            from backend.tools.source_code_mode import (
+                namespace_prefixes, raw_tool_name, runtime_tool_description, select_nested_schemas,
+            )
             source_native = tool_name == "exec"
             prefixes = namespace_prefixes(policy, registry) if source_native else {}
+            if source_native:
+                # spec_plan.rs resolves JS collisions in registration order. execute_handler.rs
+                # then sorts by the flattened external name, before the host normalizes it.
+                registration_order = {tool.name: index for index, tool in enumerate(registry.get_tools())}
+                registered = sorted(schemas, key=lambda schema: registration_order[schema["function"]["name"]])
+                schemas = sorted(select_nested_schemas(registered), key=raw_tool_name)
             # Desktop 49173, core/src/tools/code_mode/tool_definitions.rs: prepare_code_mode_tool_definitions
             # drops both schemas after rendering the native declaration. The registry retains the originals.
             catalog = [{"name": schema["function"]["name"],
                         "description": runtime_tool_description(schema, policy, prefixes=prefixes) if source_native
                             else code_mode_tool_description(schema, tool_description_first=description_first),
                         **({} if source_native else {"parameters": schema["function"]["parameters"]}),
-                        "public_name": code_mode_tool_name(schema),
-                        **({"namespace": schema["_minicode_namespace"]["name"],
+                        "public_name": raw_tool_name(schema) if source_native else code_mode_tool_name(schema),
+                        **({"namespace": None if source_native and schema["_minicode_namespace"].get("top_level")
+                            else schema["_minicode_namespace"]["name"],
                             "namespace_tool_name": schema["_minicode_namespace"]["tool_name"]}
                            if isinstance(schema.get("_minicode_namespace"), dict)
                            and schema["_minicode_namespace"].get("name")
@@ -138,15 +147,11 @@ class CodeExecutionRuntime:
                         **({"output_schema": schema["_minicode_output_schema"]}
                            if not source_native and "_minicode_output_schema" in schema else {}),
                         **({"freeform": schema["_minicode_freeform"]} if "_minicode_freeform" in schema else {})} for schema in schemas]
-            winners = {}
-            if source_native:
-                registration_order = {tool.name: index for index, tool in enumerate(registry.get_tools())}
-                catalog.sort(key=lambda entry: registration_order[entry["name"]])
-            for entry in catalog:
-                winners.setdefault(entry["public_name"], entry)
-            catalog = list(winners.values())
-            if source_native:
-                catalog.sort(key=lambda entry: entry["name"])
+            if not source_native:
+                winners = {}
+                for entry in catalog:
+                    winners.setdefault(entry["public_name"], entry)
+                catalog = list(winners.values())
             names = frozenset(entry["name"] for entry in catalog)
             cell_id = "cell_" + uuid4().hex
             cell = CodeCell(cell_id, parent, code, names, catalog, registry, base_policy,

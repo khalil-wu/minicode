@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 
 import httpx
@@ -44,6 +45,19 @@ class SourceEcho(BaseTool):
         self.calls += 1
         result = self.result + (" " + args["value"] if args.get("value") else "")
         return ToolResult(result, runtime_metadata={"code_mode_result": result})
+
+
+class AliasedEcho(SourceEcho):
+    def __init__(self, key, namespace, leaf, *, instructions="", exposure="core"):
+        super().__init__(key, namespace=namespace, exposure=exposure, result=key)
+        self.leaf = leaf
+        self.instructions = instructions
+
+    def get_spec(self):
+        return replace(super().get_spec(), namespace=self.namespace or "functions")
+
+    def get_schema(self):
+        return replace(super().get_schema(), namespace_tool_name=self.leaf, namespace_description=self.instructions)
 
 
 def definition(*, messages=None, search=False):
@@ -197,6 +211,87 @@ async def test_source_normalized_tool_collision_keeps_registration_winner_in_pro
     assert model.reports[-1]["output"] == ["1", "first"]
     description = model.visible_tool_descriptions[0]["exec"]
     assert "First registered source tool." in description and "Second registered source tool." not in description
+
+
+@pytest.mark.asyncio
+async def test_native_catalog_sorts_external_names_before_js_normalization_and_dispatches_registry_keys(tmp_path, monkeypatch):
+    from backend.agent import native_code_host
+
+    original = native_code_host.encode_frame
+    sent = []
+
+    def record(frame):
+        request = frame.get("request", {})
+        if request.get("method") == "session/execute":
+            sent.extend(request["request"]["enabled_tools"])
+        return original(frame)
+
+    monkeypatch.setattr(native_code_host, "encode_frame", record)
+    # The registry keys, raw names and JS identifiers each give a different sort order.
+    tools = [
+        AliasedEcho("z_private", "probe-x", "read-item"),
+        AliasedEcho("a_private", "functions", "probe0"),
+        AliasedEcho("m_private", "", "probeQ"),
+        AliasedEcho("b_private", "probe_x", "read_item"),
+        AliasedEcho("reserved_exec", "functions", "exec"),
+        AliasedEcho("reserved_wait", "", "wait"),
+    ]
+    model = ScriptModel("""
+        const names = ALL_TOOLS.map(t => t.name).filter(n => /^(probe|functions__probe|exec$|wait$)/.test(n));
+        text(names.join(","));
+        for (const name of names) text(await tools[name]({}));
+    """, exec_name="exec", wait_name="wait")
+    model._settings = LLMSettings(api_key="source")
+    state, _, _, _, _ = await run_model(tmp_path, model, tools, model_info=definition(), canonical_registry=True)
+    assert state.terminal_status == "completed", model.reports
+    assert [entry["name"] for entry in sent] == sorted(entry["name"] for entry in sent)
+    assert [(entry["name"], entry["tool_name"]) for entry in sent if entry["name"].startswith("probe")] == [
+        ("probe-x__read-item", {"name": "read-item", "namespace": "probe-x"}),
+        ("probe0", {"name": "probe0", "namespace": "functions"}),
+        ("probeQ", {"name": "probeQ", "namespace": None}),
+    ]
+    assert model.reports[-1]["output"] == ["probe_x__read_item,probe0,probeQ", "z_private", "a_private", "m_private"]
+    assert [tool.calls for tool in tools] == [1, 1, 1, 0, 0, 0]
+    prompt = model.visible_tool_descriptions[0]["exec"]
+    assert "### `probe_x__read_item` (`probe-x__read-item`)" in prompt
+    assert "### `probe0`" in prompt and "### `probeQ`" in prompt
+    assert all(f"### `{name}`" not in prompt for name in ("exec", "wait", "functions__probe0"))
+
+
+@pytest.mark.asyncio
+async def test_native_default_namespace_search_returns_the_callable_js_name(tmp_path, monkeypatch):
+    flags = FeatureFlags({"code_mode_tool_search": True})
+    monkeypatch.setattr("backend.tests.code_execution.test_code_execution.AppConfig", partial(AppConfig, feature_flags=flags))
+    tool = AliasedEcho("private_lookup", "functions", "find-item", exposure="deferred")
+    tool.description = "Asterlark lookup."
+    model = ScriptModel("""
+        const found = await tools.tool_search({query: "Asterlark"});
+        text(found.tools.map(t => t.name).join(","));
+        const item = found.tools[0];
+        text(ALL_TOOLS.some(t => t.name === item.name && t.description === item.description));
+        text(await tools[item.name]({}));
+    """, exec_name="exec", wait_name="wait")
+    model._settings = LLMSettings(api_key="source", supports_search_tool=True)
+    state, _, _, _, _ = await run_model(tmp_path, model, [tool], model_info=definition(search=True), canonical_registry=True)
+    assert state.terminal_status == "completed" and tool.calls == 1, model.reports
+    assert model.reports[-1]["output"] == ["find_item", "true", "private_lookup"]
+    assert "### `find_item`" not in model.visible_tool_descriptions[0]["exec"]
+
+
+def test_native_prompt_uses_first_nonempty_namespace_description_before_sorting():
+    registry = registry_with(
+        AliasedEcho("probe_empty", "box_", "first", instructions="  "),
+        AliasedEcho("probe_winner", "box_", "third", instructions=" Original instructions. "),
+        AliasedEcho("probe_later", "box_", "second", instructions="Unexpected replacement."),
+        AliasedEcho("probe_hidden", "box", "_second", instructions="Unexpected duplicate."),
+    )
+    policy = source_policy(registry)
+    schemas = registry.get_schemas(toolset_policy=policy)
+    prompt = next(s["function"]["description"] for s in schemas if s["function"]["name"] == "exec")
+    assert prompt.count("## box_\nOriginal instructions.") == 1
+    assert "Unexpected replacement." not in prompt and "Unexpected duplicate." not in prompt
+    assert prompt.count("### `box_second`") == 1
+    assert prompt.index("### `box_first`") < prompt.index("### `box_second`") < prompt.index("### `box_third`")
 
 
 @pytest.mark.parametrize("schema,expected", [
