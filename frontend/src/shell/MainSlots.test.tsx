@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -37,6 +38,8 @@ vi.mock("../panels/file-viewer/FileViewerPanel", () => ({
 import { useAppStore } from "../stores";
 import { setCodeMainChatVisible } from "./code-main-chat";
 import { MainSlots } from "./MainSlots";
+import { HeaderBar } from "./HeaderBar";
+import { useArchivedPreviewStore } from "../chat/archived-preview-store";
 import { SidebarLeft } from "./SidebarLeft";
 import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 
@@ -727,19 +730,48 @@ describe("MainSlots", () => {
   });
 });
 
-it("retains the separate native overflow menu when the conversation title changes", async () => {
+it("moves the native overflow to the named title without exposing the previous owner during archived previews", async () => {
   useAppStore.setState({ appMode: "cowork", conversationId: "blank-title", pendingConversationSwitchId: null,
-    conversations: [{ id: "blank-title", title: "", updatedAt: "today" }], activeConversationDraftId: null,
+    conversations: [{ id: "blank-title", title: "", updatedAt: "today", workspaceRoot: "/a/project" }], activeConversationDraftId: null,
     messages: [], panelSlots: [{ id: "chat", kind: "chat", focused: true }], rightPanelOpen: false,
-    rightPanelExpanded: false });
-  const host = document.createElement("div");
-  document.body.append(host);
-  const view = render(<MainSlots forceChat titlebarActions={host} />);
+    rightPanelExpanded: false, settingsOpen: false, projectsOpen: false });
+  function NativeWorkbench() {
+    const [actions, setActions] = useState<HTMLDivElement | null>(null);
+    return <>
+      <HeaderBar nativeTitlebar showConversationTitle chatActionsRef={setActions} leftPanelAvailable leftPanelOpen
+        rightPanelAvailable rightPanelOpen={false} onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} />
+      <MainSlots forceChat titlebarActions={actions} />
+    </>;
+  }
+  const view = render(<NativeWorkbench />);
+  const overflow = () => screen.queryByRole("button", { name: "聊天操作" });
+  const title = () => view.container.querySelector("button.mc-header-thread-title");
   try {
     expect(await screen.findByRole("button", { name: "聊天操作" })).toBeTruthy();
-    act(() => useAppStore.setState({ conversations: [{ id: "blank-title", title: "Named chat", updatedAt: "today" }] }));
-    expect(screen.getAllByRole("button", { name: "聊天操作" })).toHaveLength(1);
-  } finally { view.unmount(); host.remove(); }
+    expect(title()).toBeNull();
+    act(() => useAppStore.setState(state => ({ conversations: [{ ...state.conversations[0], title: "Named chat" }] })));
+    const trigger = await screen.findByRole("button", { name: "Named chat" });
+    expect(title()).toBe(trigger);
+    expect(overflow()).toBeNull();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menuitem", { name: "重命名" })).toBeTruthy();
+    act(() => useArchivedPreviewStore.setState({ conversation: { id: "old", title: "Archive", archived: true, updatedAt: "today" } }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(overflow()).toBeNull();
+    expect(title()).toBeNull();
+    expect(view.container.querySelector(".mc-header-thread-title-text")?.textContent).toBe("Archive");
+    expect(view.container.querySelector(".mc-header-thread-project")).toBeNull();
+    act(() => useAppStore.setState(state => ({ conversations: [{ ...state.conversations[0], title: "   " }] })));
+    expect(overflow()).toBeNull();
+    act(() => useArchivedPreviewStore.setState({ conversation: null }));
+    expect(await screen.findByRole("button", { name: "聊天操作" })).toBeTruthy();
+    act(() => useAppStore.setState({ conversationId: null }));
+    expect(title()).toBeNull();
+    expect(overflow()).toBeNull();
+  } finally {
+    view.unmount();
+    useArchivedPreviewStore.setState({ conversation: null });
+  }
 });
 
 it("FE-CODE-WORKSPACE-EMPTY-TOOLBAR-70: eliminates the extra 70px toolbar under native titlebar across empty, open, focused, and split Code states", async () => {
@@ -1059,7 +1091,7 @@ it("W10FW2-05 (UI13-02): PullRequestsModal opens Create PR form on requestPullRe
     workingDirectory: "/workspace/repo",
     workspaceGit: { branch: "feat/pr-form", isWorktree: false, currentPath: "/workspace/repo" },
   });
-  requestPullRequestCreate();
+  requestPullRequestCreate(false);
   const view = render(<PullRequestsModal open onClose={() => {}} />);
   try {
     const form = await screen.findByTestId("pr-create-form");
@@ -1069,6 +1101,7 @@ it("W10FW2-05 (UI13-02): PullRequestsModal opens Create PR form on requestPullRe
     fireEvent.change(titleInput, { target: { value: "feat: real Create PR modal" } });
     fireEvent.change(bodyInput, { target: { value: "Closes W10FW2-05." } });
     fireEvent.click(draftCheckbox);
+    await vi.waitFor(() => expect(form.querySelector<HTMLButtonElement>("[type=submit]")?.disabled).toBe(false));
     fireEvent.submit(form);
     await vi.waitFor(() => expect(deliveryCalls).toHaveLength(1));
     expect(deliveryCalls[0].url).toContain("workspace_root=%2Fworkspace%2Frepo");

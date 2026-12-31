@@ -6,6 +6,18 @@
   -webkit-app-region: no-drag;
 }
 
+/* 49173 N0TG.x. Only the title text may shrink between the project marker
+   and chevron. Keep the surrounding native titlebar draggable. */
+.mc-header-center button.mc-header-thread-title {
+  cursor: var(--cursor-interaction, pointer);
+  -webkit-app-region: no-drag;
+}
+.mc-header-center button.mc-header-thread-title:disabled { cursor: default; }
+.mc-header-thread-title > .mc-tip:has(> .mc-header-thread-title-text) {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
 /* mJEk.P gap-toolbar-action in native Electron start slot. */
 .mc-header-start > .mc-header-nav-group { gap: 8px; }
 

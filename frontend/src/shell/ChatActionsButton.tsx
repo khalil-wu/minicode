@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { Folder, MoreHorizontal } from "../lib/icons";
 import { conversationMenuIcons } from "./ConversationMenuIcons";
 import { MenuControlSourceIcon } from "../lib/menu-control-source-icons";
@@ -24,8 +24,18 @@ const sourceIcon = (name: "copy" | "fork" | "local" | "worktree" | "new-chat" | 
   width: 16, height: 16, background: "currentColor", mask: `url(${import.meta.env.BASE_URL}apps/thread-${name}.svg) center / contain no-repeat`,
 }} />;
 
+// kh2y.q only shows a bottom tooltip when the title itself overflows.
+function ThreadTitleLabel({ title, menuOpen }: { title: string; menuOpen: boolean }) {
+  const [overflowing, setOverflowing] = useState(false);
+  return <Tip side="bottom" content={overflowing && !menuOpen ? title : null}>
+    <span className="mc-header-thread-title-text" dir="auto"
+      onPointerEnter={({ currentTarget }) => setOverflowing(currentTarget.scrollWidth > currentTarget.clientWidth)}>{title}</span>
+  </Tip>;
+}
+
 /** Header actions capture the selected conversation, just like sidebar actions. */
-export function ChatActionsButton({ title, projectName }: { title?: string; projectName?: string }) {
+export function ChatActionsButton({ title, projectName, projectIcon }: { title?: string; projectName?: string; projectIcon?: ReactNode }) {
+  const menuId = useId();
   const { t: tr, formatMessage } = useI18n();
   const conversationId = useAppStore((state) => state.conversationId);
   const conversation = useAppStore((state) => state.conversations.find((item) => item.id === state.conversationId));
@@ -35,7 +45,7 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
   const shortcutBindings = useAppStore((state) => state.shortcutBindings);
   const conversationRunning = useAppStore(state => Boolean(conversation?.sessionStatus === "running" || conversation?.sessionStatus === "waiting"
     || state.conversationStreaming[conversationId || ""] || state.isStreaming));
-  const [menu, setMenu] = useState<{ owner: MenuOwner; anchor: HTMLButtonElement; position: { x: number; y: number } } | null>(null);
+  const [menu, setMenu] = useState<{ owner: MenuOwner; anchor: HTMLButtonElement; focusFirst: boolean; position: { x: number; y: number } } | null>(null);
   const [busy, setBusy] = useState(false);
   const [automationInventory, setAutomationInventory] = useState<{ ownerId: string; state: "loading" | "ready" | "error"; tasks: ScheduledTaskEntry[]; error?: string } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
@@ -124,24 +134,32 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
       className={title === undefined ? "btn-ghost mc-icon-button" : "mc-header-thread-title"}
       aria-label={title === undefined ? tr("聊天操作") : undefined}
       title={title === undefined ? tr("聊天操作") : undefined}
-      aria-description={title === undefined ? undefined : projectName}
+      aria-description={title !== undefined && projectName
+        ? formatMessage({ id: "localConversation.header.project" }, { projectName }) : undefined}
       aria-haspopup="menu"
+      aria-controls={menu ? menuId : undefined}
       aria-expanded={Boolean(menu)}
       disabled={!conversation || Boolean(pendingOwner) || busy}
+      onKeyDown={event => {
+        if (title === undefined || event.key !== "ArrowDown" || event.repeat || menu) return;
+        event.preventDefault();
+        event.currentTarget.click();
+      }}
       onClick={(event) => {
         if (menu) { closeMenu(); return; }
         const requestedOwner = captureThreadActionOwner();
         if (!requestedOwner) return;
         const rect = event.currentTarget.getBoundingClientRect();
         const x = title === undefined ? rect.right - 228 : rect.left;
-        setMenu({ position: { x, y: rect.bottom + 6 }, owner: requestedOwner, anchor: event.currentTarget });
+        setMenu({ position: { x, y: rect.bottom + 6 }, owner: requestedOwner, anchor: event.currentTarget,
+          focusFirst: title !== undefined && event.detail === 0 });
       }}
     >
       {title === undefined ? <MoreHorizontal size={16} aria-hidden="true" /> : <>
-        {projectName && <Tip content={projectName}>
-          <span className="mc-header-thread-project" aria-hidden="true"><Folder size={16} /></span>
+        {projectName && <Tip content={menu ? null : projectName}>
+          <span className="mc-header-thread-project" aria-hidden="true">{projectIcon ?? <Folder size={16} />}</span>
         </Tip>}
-        <span className="mc-header-thread-title-text">{title}</span>
+        <ThreadTitleLabel title={title} menuOpen={Boolean(menu)} />
         <span className="mc-header-thread-chevron" aria-hidden="true"><MenuControlSourceIcon icon="chevronDownSmall" size={12} /></span>
       </>}
     </button>
@@ -149,7 +167,7 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
 
   return <>
     {trigger}
-    {menu && owner && owner.id === conversationId && !pendingOwner && <ContextMenu className="mc-chat-actions-menu" ariaLabel={title === undefined ? tr("聊天操作") : title} position={menu.position} anchor={menu.anchor} returnFocusTo={menu.anchor}
+    {menu && owner && owner.id === conversationId && !pendingOwner && <ContextMenu id={menuId} focusFirst={menu.focusFirst} className="mc-chat-actions-menu" ariaLabel={title === undefined ? tr("聊天操作") : title} position={menu.position} anchor={menu.anchor} returnFocusTo={menu.anchor}
       align={title === undefined ? "end" : "start"} onClose={closeMenu} items={[
       ...(!owner.archived ? [{ id: "rename", label: tr("重命名"), icon: sourceIcon("rename"), shortcut: formatShortcutForDisplay(shortcutBindings.renameThread), onClick: () => void runThreadAction("renameThread", owner) },
         ...(owner.conversationType !== "side_chat"

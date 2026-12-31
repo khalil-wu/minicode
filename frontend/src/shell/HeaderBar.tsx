@@ -18,7 +18,7 @@ import {
   SquarePen,
 } from "../lib/icons";
 import "./HeaderBar.css";
-import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode, type Ref } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode, type Ref } from "react";
 import { desktop, isDesktop, runtime, type DesktopMenuKey, type DesktopWindowState } from "../desktop/runtime";
 import { getMacTitlebarInset } from "../desktop/platform";
 import { useAppStore } from "../stores";
@@ -41,6 +41,8 @@ import { SidebarModeMenu, useSidebarModeMenu } from "./SidebarModeMenu";
 import {
   SourceNavigationButton, SourceNavigationChevronLeft, SourceNavigationChevronRight, SourceNavigationNewChat, SourceNavigationSidebar,
 } from "../components/SourceNavigationButton";
+
+const LazyChatActionsButton = lazy(() => import("./ChatActionsButton").then(module => ({ default: module.ChatActionsButton })));
 
 interface HeaderBarProps {
   sourceWorkbench?: boolean;
@@ -122,23 +124,15 @@ export const HeaderBar = ({
       && (Boolean(conversation.hasUnreadTurn) || conversation.sessionStatus === "waiting")
     )),
   );
-  const archivedPreviewTitle = useArchivedPreviewStore((state) => state.conversation?.title);
-  const activeConversationTitle = useAppStore((state) => {
-    const active = state.conversations.find(item => item.id === (state.pendingConversationSwitchId || state.conversationId));
-    return isNewChatPlaceholder(active) ? tr("新聊天") : active?.title;
-  });
+  const archivedPreview = useArchivedPreviewStore(state => state.conversation);
+  const activeConversation = useAppStore(state => state.conversations.find(item => item.id === activeConversationId));
   const temporaryTitle = useTemporaryChatTitle();
-  const showTemporaryTitle = archivedPreviewTitle == null && temporaryTitle != null;
-  const conversationTitle = archivedPreviewTitle ?? temporaryTitle ?? activeConversationTitle;
-  const titleProjectName = useAppStore((state) => {
-    const root = state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.workspaceRoot;
-    return root ? state.recentWorkspaces.find((item) => item.path === root)?.name
-      || root.split(/[\\/]/).filter(Boolean).pop() : undefined;
-  });
-  const titleProjectAppearance = useAppStore((state) => {
-    const root = state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.workspaceRoot;
-    return root ? state.recentWorkspaces.find((item) => item.path === root)?.appearance : undefined;
-  });
+  const showTemporaryTitle = !archivedPreview && temporaryTitle != null;
+  const conversationTitle = archivedPreview ? archivedPreview.title : temporaryTitle
+    ?? (isNewChatPlaceholder(activeConversation) ? tr("新聊天") : activeConversation?.title);
+  const titleRoot = (archivedPreview ?? activeConversation)?.workspaceRoot;
+  const titleProject = useAppStore(state => titleRoot ? state.recentWorkspaces.find(item => item.path === titleRoot) : undefined);
+  const titleProjectName = titleProject?.name || titleRoot?.split(/[\\/]/).filter(Boolean).pop();
   const computedWindowTitle = (() => {
     if (showTemporaryTitle) return `${temporaryTitle} — MiniCode`;
     const chatTitle = conversationTitle?.trim();
@@ -305,6 +299,19 @@ export const HeaderBar = ({
     </span>
   ) : null;
 
+  // Codex 49173 qGwR.n → FduK.q → kh2y.q. Only a named, selected thread
+  // owns the title menu. An archived preview overlays a different live owner.
+  const title = conversationTitle?.trim();
+  const projectIcon = titleProject?.appearance
+    ? <ProjectMarkerIcon appearance={titleProject.appearance} size={16} />
+    : <SourceFolder size={16} />;
+  const staticTitle = (
+    <div className="mc-header-thread-title" data-static="true" title={title || tr("聊天")}>
+      {titleProjectName && <span className="mc-header-thread-project" title={titleProjectName} aria-hidden="true">{projectIcon}</span>}
+      <span className="mc-header-thread-title-text">{title || tr("聊天")}</span>
+    </div>
+  );
+
   return (
     <header className="header-bar mc-header" data-code-titlebar={nativeCodeChrome || undefined} data-settings-open={settingsOrModelsOpen ? "true" : undefined} style={nativeTitlebar ? {
       "--spacing-token-safe-header-left": `${getMacTitlebarInset(navigator.userAgent, windowState.isFullScreen) / windowState.zoomFactor + 6}px`,
@@ -417,15 +424,12 @@ export const HeaderBar = ({
           activeConversationId && <div className="mc-header-thread-title" data-static="true">
             <TemporaryChatIndicator title={temporaryTitle} />
           </div>
-        ) : nativeTitlebar && showConversationTitle && (conversationTitle || rightPanelOpen) && (
-          <div className="mc-header-thread-title" data-static="true" title={conversationTitle?.trim() || tr("聊天")}>
-            {titleProjectName && (
-              <span className="mc-header-thread-project" title={titleProjectName} aria-hidden="true">
-                {titleProjectAppearance ? <ProjectMarkerIcon appearance={titleProjectAppearance} size={16} /> : <SourceFolder size={16} />}
-              </span>
-            )}
-            <span className="mc-header-thread-title-text">{conversationTitle?.trim() || tr("聊天")}</span>
-          </div>
+        ) : nativeTitlebar && showConversationTitle && (
+          appMode === "cowork" && !archivedPreview && activeConversation && title
+            ? <Suspense fallback={staticTitle}>
+              <LazyChatActionsButton title={title} projectName={titleProjectName} projectIcon={projectIcon} />
+            </Suspense>
+            : (title || rightPanelOpen) && staticTitle
         )}
         <span className="mc-header-project-accessible" aria-label={projectName} title={workingDirectory || "MiniCode"} />
         <div className="mc-header-drag-region" onDoubleClick={nativeTitlebar ? undefined : () => desktop()?.windowControls.maximize()} />

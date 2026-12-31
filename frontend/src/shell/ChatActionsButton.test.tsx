@@ -257,6 +257,29 @@ it("does not request a local heartbeat inventory for a remote chat", () => {
   expect(screen.queryByRole("menuitem", { name: /定时任务/ })).toBeNull();
 });
 
+it("keeps the accessible full title and displays a bottom hint only when the text is clipped", async () => {
+  const title = "Long title ".repeat(30).trim();
+  render(<ChatActionsButton title={title} projectName="Project A" />);
+  const trigger = screen.getByRole("button", { name: title, exact: true });
+  const label = trigger.querySelector(".mc-header-thread-title-text")!;
+  Object.defineProperties(label, { clientWidth: { value: 100 }, scrollWidth: { value: 480 } });
+  fireEvent.pointerOver(label, { pointerType: "mouse" });
+  expect((await screen.findByRole("tooltip")).textContent).toBe(title);
+  fireEvent.click(trigger);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(screen.getByRole("menu", { name: title })).toBeTruthy();
+});
+
+it("offers only read actions when the selected owner is already archived", () => {
+  useAppStore.setState(state => ({ appMode: "cowork", conversations: [{ ...state.conversations[0], archived: true }] }));
+  render(<ChatActionsButton title="Chat A" />);
+  fireEvent.click(screen.getByRole("button", { name: "Chat A" }));
+  expect(screen.getByRole("menuitem", { name: "复制" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: /重命名|归档|删除|置顶|继续|定时任务/ })).toBeNull();
+  expect(mocks.inventory).not.toHaveBeenCalled();
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+
 it("keeps the title menu on its captured owner and closes it when navigation starts", async () => {
   render(<ChatActionsButton title="Chat A" projectName="Project A" />);
   const trigger = screen.getByRole("button", { name: "Chat A", exact: true });

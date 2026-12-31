@@ -7,6 +7,7 @@ import { ArrowLeft, Check, Code2, Columns2, Folder, History, List, Maximize2, Me
 import { useAppStore } from "../stores";
 import type { PanelSlot } from "../stores/types";
 import { ChatPane } from "../chat/ChatPane";
+import { useArchivedPreviewStore } from "../chat/archived-preview-store";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { Tip } from "../components/Tooltip";
 import { workspaceRootsEqual } from "../lib/workspace-path";
@@ -203,10 +204,15 @@ export const MainSlots = ({
     title={tr("搜索当前对话")}
     onClick={() => window.dispatchEvent(new Event("chat:request-search"))}
   ><Search size={16} /></button>;
+  const previewingArchive = useArchivedPreviewStore(state => state.conversation != null);
+  // HeaderBar owns the only trigger for named native Workbench threads.
+  // Preserve the overflow for untitled and temporary chats, and for Code/web.
+  const showChatOverflow = !nativeTitlebar || appMode !== "cowork"
+    || (!previewingArchive && activeChatId && (temporaryTitle != null || !conversationTitle?.trim()));
   const taskActions = temporaryTitle && !activeChatId ? <TurnOffTemporaryChatButton /> : !home && <>
     <Suspense fallback={null}>
       <LazyLocalEnvironmentActions />
-      <LazyChatActionsButton />
+      {showChatOverflow && <LazyChatActionsButton />}
     </Suspense>
     {visibleSlots.some((slot) => slot.kind === "chat") && <Tip content={tr("切换摘要")} delayDuration={250}>
       <button type="button" className="btn-ghost mc-icon-button" aria-label={tr("切换摘要")}

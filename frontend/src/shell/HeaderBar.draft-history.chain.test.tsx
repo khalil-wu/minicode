@@ -1,8 +1,7 @@
 /* @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HeaderBar } from "./HeaderBar";
-import { ChatActionsButton } from "./ChatActionsButton";
 import { MainSlots } from "./MainSlots";
 import { startExtendedConversationDraft } from "../stores/conversation-drafts";
 import { ToastContainer } from "../overlays/ToastContainer";
@@ -125,14 +124,14 @@ it("returns to an authored local draft and forwards to a real conversation throu
   expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
 });
 
-it("localizes the empty title while leaving stored names and nonempty threads untouched", () => {
+it("localizes the empty title while leaving stored names and nonempty threads untouched", async () => {
   const conversation = { id: "A", title: "New chat", messageCount: 0, updatedAt: "today" };
   useAppStore.setState({ conversations: [conversation] });
   const { container } = render(<HeaderBar nativeTitlebar showConversationTitle leftPanelAvailable leftPanelOpen
     rightPanelAvailable rightPanelOpen onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} />);
   const label = () => container.querySelector(".mc-header-thread-title-text")?.textContent;
   expect(label()).toBe("新聊天");
-  expect(container.querySelector(".mc-header-thread-title")?.getAttribute("title")).toBe("新聊天");
+  await waitFor(() => expect(container.querySelector("button.mc-header-thread-title")?.textContent).toBe("新聊天"));
   expect(useAppStore.getState().conversations[0].title).toBe("New chat");
   act(() => useAppStore.setState({ conversations: [{ ...conversation, messageCount: 1 }] }));
   expect(label()).toBe("New chat");
@@ -140,22 +139,28 @@ it("localizes the empty title while leaving stored names and nonempty threads un
   expect(label()).toBe("Custom name");
 });
 
-it("keeps the title static and opens the separate conversation menu with keyboard focus restoration", async () => {
+it("opens the native title menu from the keyboard and restores focus on Escape", async () => {
   const { container } = render(
-    <><HeaderBar nativeTitlebar showConversationTitle leftPanelAvailable leftPanelOpen rightPanelAvailable rightPanelOpen
-      onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} /><ChatActionsButton /></>,
+    <HeaderBar nativeTitlebar showConversationTitle leftPanelAvailable leftPanelOpen rightPanelAvailable rightPanelOpen
+      onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} />,
   );
-  expect(container.querySelector(".mc-header-thread-title-text")?.textContent).toBe("A");
-  expect(container.querySelector(".mc-header-thread-chevron")).toBeNull();
+  const trigger = await screen.findByRole("button", { name: "A", exact: true });
   expect(container.querySelectorAll(".mc-header-thread-title")).toHaveLength(1);
-  expect(screen.queryByRole("button", { name: "A", exact: true })).toBeNull();
-  const trigger = screen.getByRole("button", { name: "聊天操作" });
+  expect(trigger.querySelector(".mc-header-thread-title-text")?.textContent).toBe("A");
+  expect(trigger.querySelector(".mc-header-thread-chevron")).toBeTruthy();
+  expect(trigger.querySelector(".mc-header-thread-project")).toBeTruthy();
+  expect(trigger.getAttribute("aria-description")).toBe("项目：project");
+  expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+  expect(screen.queryByRole("button", { name: "聊天操作" })).toBeNull();
   trigger.focus();
-  fireEvent.click(trigger);
-  const menu = await screen.findByRole("menu");
-  expect(screen.getByRole("menuitem", { name: "重命名" })).toBeTruthy();
-  fireEvent.keyDown(menu, { key: "Escape" });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  const menu = await screen.findByRole("menu", { name: "A" });
+  expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "重命名" }));
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(screen.queryByRole("menu")).toBeNull();
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
   expect(document.activeElement).toBe(trigger);
 });
 
