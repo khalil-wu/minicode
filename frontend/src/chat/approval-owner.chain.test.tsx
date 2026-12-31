@@ -50,33 +50,33 @@ it("keeps the original tool call id separate across conversations, turns and act
 it("retains the original pending state across a hot conversation switch and late success does not clear B", async () => {
   const completion = deferred(); mocks.response.mockReturnValueOnce(completion.promise);
   receive(event()); render(<InlineAgentPrompt />);
-  fireEvent.click(screen.getByRole("button", { name: "允许使用工具" }));
+  fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
   expect(useAppStore.getState().pendingApproval?.status).toBe("submitted");
   expect(mocks.response.mock.calls[0][0]).toMatchObject({ conversation_id: "A", turn_id: "turn-1", message_id: "turn-1-message", task_id: "task-1" });
   act(() => { receive(event(owner("B"))); useAppStore.setState({ conversationId: "B", draft: "B unsent draft", attachments: [{ id: "B-file", name: "B.txt" } as never] }); });
-  expect((screen.getByRole("button", { name: "允许使用工具" }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole("button", { name: "允许一次" }) as HTMLButtonElement).disabled).toBe(false);
   act(() => useAppStore.setState({ conversationId: "A" }));
-  expect((screen.getByRole("button", { name: "允许使用工具" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByRole("button", { name: "允许使用工具" }).textContent).toBe("允许一次");
-  expect(screen.getByRole("button", { name: "允许使用工具" }).querySelector("svg.animate-spin")).not.toBeNull();
+  expect((screen.getByRole("button", { name: "允许一次" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "允许一次" }).textContent).toBe("允许一次");
+  expect(screen.getByRole("button", { name: "允许一次" }).querySelector("svg.animate-spin")).not.toBeNull();
   act(() => useAppStore.setState({ conversationId: "B" }));
   await act(async () => completion.resolve(receipt()));
   expect(useAppStore.getState().pendingApproval).toMatchObject({ conversationId: "B", requestId: "shared-call" });
   expect(useAppStore.getState().pendingApproval?.status).toBeUndefined();
-  expect((screen.getByRole("button", { name: "允许使用工具" }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole("button", { name: "允许一次" }) as HTMLButtonElement).disabled).toBe(false);
   expect(useAppStore.getState()).toMatchObject({ draft: "B unsent draft", attachments: [{ id: "B-file" }] });
 });
 
 it("keeps a late semantic refusal on its original request and does not show its error on B", async () => {
   const completion = deferred(); mocks.response.mockReturnValueOnce(completion.promise);
-  receive(event()); render(<InlineAgentPrompt />); fireEvent.click(screen.getByRole("button", { name: "允许使用工具" }));
+  receive(event()); render(<InlineAgentPrompt />); fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
   act(() => { receive(event(owner("B"))); useAppStore.setState({ conversationId: "B" }); });
   await act(async () => completion.resolve(receipt("Original A approval was refused", false)));
   expect(screen.queryByText("Original A approval was refused")).toBeNull();
-  expect((screen.getByRole("button", { name: "允许使用工具" }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole("button", { name: "允许一次" }) as HTMLButtonElement).disabled).toBe(false);
   act(() => useAppStore.setState({ conversationId: "A" }));
   expect(screen.getByText("Original A approval was refused").closest('[role="alert"]')).not.toBeNull();
-  expect((screen.getByRole("button", { name: "允许使用工具" }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole("button", { name: "允许一次" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 it("scopes cancellation of all three prompt queues to the original conversation and turn", () => {
@@ -154,12 +154,12 @@ it("keeps Source's original approval label and spinner for an actual MCP approva
   const raw = event();
   receive({ ...raw, request: { subtype: "can_use_tool", tool_name: "mcp__fixture__read", tool_use_id: raw.request_id,
     input: { path: "actual.txt" }, mcp_approval: { server: "fixture", tool_name: "read", approval_mode: "prompt", allow_session_remember: false } } });
-  render(<InlineAgentPrompt />); fireEvent.click(screen.getByRole("button", { name: "允许使用工具" }));
-  const allow = screen.getByRole("button", { name: "允许使用工具" });
+  render(<InlineAgentPrompt />); fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
+  const allow = screen.getByRole("button", { name: "允许一次" });
   expect(allow.textContent).toBe("允许一次");
   expect(allow.querySelector("svg.animate-spin")).not.toBeNull();
   expect(allow.querySelector("kbd")).toBeNull();
-  expect((screen.getByRole("button", { name: "拒绝使用工具" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "拒绝" }) as HTMLButtonElement).disabled).toBe(true);
   await act(async () => completion.resolve(receipt("Actual approval refused", false)));
   expect(screen.getByText("Actual approval refused")).toBeTruthy();
 });

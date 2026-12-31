@@ -50,7 +50,7 @@ describe("Source network approval through wire, owner store, existing surface an
       fireEvent.click(screen.getByRole("button", { name: "选择允许范围" }));
       expect(screen.getAllByRole("menuitem").map(item => item.textContent)).toEqual(["允许一次", "允许此对话"]);
       fireEvent.click(screen.getByRole("menuitem", { name: "允许此对话" }));
-    } else fireEvent.click(screen.getByRole("button", { name: choice === "amendment" ? "始终允许" : choice === "abort" ? "拒绝使用工具" : "允许使用工具" }));
+    } else fireEvent.click(screen.getByRole("button", { name: choice === "amendment" ? "始终允许" : choice === "abort" ? "拒绝" : "允许一次" }));
     await waitFor(() => expect(mocks.response).toHaveBeenCalledWith({ type: "control_response", request_id: event().request_id,
       conversation_id: "owner", turn_id: "review-turn", message_id: "review-message", response: { subtype: "success", response: {
         action: choice === "abort" ? "reject" : "approve", decision: selected, request_digest: "a".repeat(64) } } }));
@@ -75,7 +75,7 @@ describe("Source network approval through wire, owner store, existing surface an
   });
   it("keeps the actual rejection visible and the original draft after a semantic refusal", async () => {
     mocks.response.mockResolvedValueOnce({ type: "command.result", command: "control_response", level: "error", message: "Exact request is stale", data: {} });
-    receive(); render(<InlineAgentPrompt />); fireEvent.click(screen.getByRole("button", { name: "允许使用工具" }));
+    receive(); render(<InlineAgentPrompt />); fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
     expect(await screen.findByText("Exact request is stale")).toBeTruthy();
     expect(useAppStore.getState().pendingApproval?.requestId).toBe(event().request_id);
     expect(useAppStore.getState().draft).toBe("unsent original draft");

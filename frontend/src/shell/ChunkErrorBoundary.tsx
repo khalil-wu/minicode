@@ -1,9 +1,13 @@
 import React from "react";
 import { translateApp } from "../i18n";
 
+export type ChunkErrorFallback =
+  | React.ReactNode
+  | ((error: Error, resetError: () => void) => React.ReactNode);
+
 interface ChunkErrorBoundaryProps {
   children: React.ReactNode;
-  fallback?: React.ReactNode;
+  fallback?: ChunkErrorFallback;
   resetKey?: boolean | string;
 }
 
@@ -11,7 +15,7 @@ interface ChunkErrorBoundaryState {
   error: Error | null;
 }
 
-const isChunkLoadError = (error: Error | null): boolean => {
+export const isChunkLoadError = (error: Error | null | undefined): boolean => {
   const message = String(error?.message || "");
   return /Failed to fetch dynamically imported module|Loading chunk|ChunkLoadError|Importing a module script failed/i.test(message);
 };
@@ -23,6 +27,10 @@ export class ChunkErrorBoundary extends React.Component<ChunkErrorBoundaryProps,
     return { error };
   }
 
+  resetError = () => {
+    this.setState({ error: null });
+  };
+
   componentDidUpdate(previous: ChunkErrorBoundaryProps) {
     if (previous.resetKey !== this.props.resetKey && this.state.error) {
       this.setState({ error: null });
@@ -32,10 +40,15 @@ export class ChunkErrorBoundary extends React.Component<ChunkErrorBoundaryProps,
   render() {
     const { error } = this.state;
     if (!error) return this.props.children;
-    if (this.props.fallback) {
-      return React.isValidElement<{ error?: Error }>(this.props.fallback)
-        ? React.cloneElement(this.props.fallback, { error })
-        : this.props.fallback;
+    const { fallback } = this.props;
+    if (typeof fallback === "function") {
+      return fallback(error, this.resetError);
+    }
+    if (fallback) {
+      if (!React.isValidElement<{ error?: Error; resetError?: () => void }>(fallback)) return fallback;
+      return typeof fallback.type === "string"
+        ? fallback
+        : React.cloneElement(fallback, { error, resetError: this.resetError });
     }
 
     const chunkError = isChunkLoadError(error);

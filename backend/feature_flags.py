@@ -222,6 +222,7 @@ FEATURE_SPECS: dict[str, FeatureSpec] = {
         _spec("local_thread_store_compression", "underDevelopment", False),
         # --- Existing MiniCode runtime flags (defaults preserved) ---
         _spec("reactive_compact", "stable", True),
+        _spec("capacity_error_retries", "stable", True),
         _spec("plugin_lifecycle_api", "stable", True),
         _spec("plugin_skills", "stable", True),
         _spec("sdk_query", "stable", True),

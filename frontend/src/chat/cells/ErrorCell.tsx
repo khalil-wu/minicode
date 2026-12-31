@@ -1,12 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { CircleAlert, GitBranch, Lightbulb, RotateCw, ShieldAlert } from "../../lib/icons";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CircleAlert, GitBranch, Lightbulb, LoaderCircle, RotateCw, ShieldAlert } from "../../lib/icons";
 import { Lexer } from "marked";
 import type { ErrorCellState } from "./cell-types";
 import { purifyToolErrorText } from "../error-messages";
 import { openPreferredWebLink } from "../../lib/open-preferred-target";
 import { useI18n } from "../../i18n";
 import { clearLiveTurnFailure, getTurnError, type StructuredTurnError } from "../turn-error-registry";
-import { classifyTurnError } from "../error-diagnostics";
+import {
+  CAPACITY_ERROR_RETRY_DELAYS_SECONDS,
+  capacityErrorRetryDelaySeconds,
+  classifyTurnError,
+} from "../error-diagnostics";
+import { useAppStore } from "../../stores";
+import { capabilityFeatureEnabled } from "../../protocol/capabilities";
 import "./cells.css";
 
 function ErrorInlineLinks({ text, conversationId }: { text: string; conversationId?: string }) {
@@ -40,25 +46,30 @@ export interface ErrorCellProps {
   onRetry?: () => void;
   onFork?: () => void;
   onChooseModel?: () => void;
+  /** Trigger manual context compaction for a context-window failure. */
+  onCompact?: () => boolean | void | Promise<boolean | void>;
 }
 
 export function ErrorCell({
   cell,
   conversationId,
+  turnId,
   messageId,
   turnError: explicitTurnError,
   allowAutoRetry = false,
   onRetry,
   onFork,
   onChooseModel,
+  onCompact,
 }: ErrorCellProps) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
+  const runtimeCapabilities = useAppStore((state) => state.runtimeCapabilities);
   const isPermissionNotice = cell.source === "permission";
   const tone = isPermissionNotice ? "warning" : "danger";
   const displayMessage = purifyToolErrorText(cell.message);
   const ErrorIcon = isPermissionNotice ? ShieldAlert : CircleAlert;
   const resolvedTurnError = explicitTurnError ?? getTurnError(messageId) ?? getTurnError(cell.id);
-  const hasSelfHealing = Boolean(onRetry || onFork || onChooseModel);
+  const hasSelfHealing = Boolean(onRetry || onFork || onChooseModel || onCompact);
   const attribution = useMemo(
     () => hasSelfHealing
       ? classifyTurnError({
@@ -70,24 +81,55 @@ export function ErrorCell({
       : null,
     [hasSelfHealing, displayMessage, cell.title, cell.rawError, cell.source, resolvedTurnError],
   );
-  const initialCountdown = attribution?.isServerOverloaded
+
+  // Codex gates automatic capacity retries on the backend capability/feature
+  // flag. MiniCode's backend advertises `capacity_error_retries` by default.
+  const capacityRetryEnabled = capabilityFeatureEnabled(runtimeCapabilities, "capacity_error_retries", true);
+  const consecutiveCapacityFailures = useMemo(() => {
+    if (!attribution?.isCapacityError || !conversationId) return 0;
+    const live = useAppStore.getState();
+    const list = live.getVisibleMessages(conversationId);
+    const keys = new Set([messageId, turnId].filter((value): value is string => Boolean(value)));
+    keys.add(cell.id.startsWith("error-") ? cell.id.slice("error-".length) : cell.id);
+    const currentIndex = list.findIndex((item) => item.role === "assistant"
+      && (keys.has(item.id) || Boolean(item.turnId && keys.has(item.turnId))));
+    if (currentIndex < 0) return 0;
+    let count = 0;
+    for (let index = currentIndex - 1; index >= 0 && count < CAPACITY_ERROR_RETRY_DELAYS_SECONDS.length; index -= 1) {
+      const previous = list[index];
+      if (previous.role !== "assistant") continue;
+      if (previous.terminalStatus !== "failed") break;
+      const previousAttribution = classifyTurnError({
+        message: previous.failureMessage || previous.content,
+        turnError: previous.turnError,
+      });
+      if (!previousAttribution.isCapacityError) break;
+      count += 1;
+    }
+    return count;
+  }, [attribution?.isCapacityError, conversationId, messageId, turnId, cell.id]);
+  const capacityDelaySeconds = attribution?.isCapacityError && capacityRetryEnabled
+    ? capacityErrorRetryDelaySeconds(consecutiveCapacityFailures)
+    : null;
+  const initialCountdown = attribution?.isCapacityError
     && allowAutoRetry
-    && typeof attribution.retryAfterSeconds === "number"
-    && attribution.retryAfterSeconds > 0
-    ? attribution.retryAfterSeconds
+    && capacityRetryEnabled
+    && typeof capacityDelaySeconds === "number"
+    && capacityDelaySeconds > 0
+    ? capacityDelaySeconds
     : 0;
   const [countdown, setCountdown] = useState(initialCountdown);
-  const [countdownPaused, setCountdownPaused] = useState(false);
+  const [compactState, setCompactState] = useState<"idle" | "pending" | "requested" | "failed">("idle");
   const onRetryRef = useRef(onRetry);
   onRetryRef.current = onRetry;
 
   useEffect(() => {
     setCountdown(initialCountdown);
-    setCountdownPaused(false);
+    setCompactState("idle");
   }, [initialCountdown, cell.id]);
 
   useEffect(() => {
-    if (!allowAutoRetry || !hasSelfHealing || !attribution?.isServerOverloaded || !onRetryRef.current || countdownPaused || countdown <= 0) return;
+    if (!allowAutoRetry || !hasSelfHealing || !attribution?.isCapacityError || !onRetryRef.current || countdown <= 0) return;
     const timer = window.setTimeout(() => {
       if (countdown <= 1) {
         setCountdown(0);
@@ -98,17 +140,31 @@ export function ErrorCell({
       }
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [allowAutoRetry, hasSelfHealing, attribution?.isServerOverloaded, countdownPaused, countdown]);
+  }, [allowAutoRetry, hasSelfHealing, attribution?.isCapacityError, countdown, messageId, cell.id]);
+
+  const requestCompact = useCallback(async () => {
+    if (!onCompact || compactState === "pending" || compactState === "requested") return;
+    setCompactState("pending");
+    try {
+      const result = await onCompact();
+      setCompactState(result === false ? "failed" : "requested");
+    } catch {
+      setCompactState("failed");
+    }
+  }, [onCompact, compactState]);
 
   const canRetryGeneric = Boolean(onRetry && attribution && !attribution.isWriterConflict
     && !attribution.isServerOverloaded && !attribution.isModelUnavailable
+    && !attribution.isContextWindowExceeded
     && (cell.recoverable || attribution.category === "network" || attribution.category === "quota_rate_limit"));
   const hasRecoveryAction = Boolean(attribution && (
     attribution.isWriterConflict && (onRetry || onFork)
     || attribution.isServerOverloaded && onRetry
+    || attribution.isContextWindowExceeded
     || attribution.isModelUnavailable && onChooseModel
     || canRetryGeneric
   ));
+  const compactFailed = compactState === "failed";
   const selfHealingSection = hasRecoveryAction && attribution ? (
     <div
       className="error-self-heal-panel"
@@ -158,9 +214,9 @@ export function ErrorCell({
         </div>
       )}
 
-      {attribution.isServerOverloaded && onRetry && (
+      {attribution.isContextWindowExceeded && (
         <div
-          data-error-recovery="overload-countdown"
+          data-error-recovery="context-window"
           style={{
             display: "flex",
             alignItems: "center",
@@ -170,56 +226,61 @@ export function ErrorCell({
             borderRadius: "8px",
             border: "1px solid var(--border-subtle)",
             background: "var(--surface-elevated)",
+            flexWrap: "wrap",
           }}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontWeight: 500 }}>
-              {countdown > 0 && !countdownPaused
-                ? t("服务过载 · {countdown} 秒后自动重试", { countdown })
-                : t("服务过载 · 可立即重试")}
-            </div>
-            {initialCountdown > 0 && (
-              <div
-                role="progressbar"
-                aria-valuemin={0}
-                aria-valuemax={initialCountdown}
-                aria-valuenow={Math.max(0, initialCountdown - countdown)}
-                style={{
-                  marginTop: "5px",
-                  height: "4px",
-                  borderRadius: "999px",
-                  background: "var(--border-subtle)",
-                  overflow: "hidden",
-                }}
-              >
-                <div
-                  style={{
-                    height: "100%",
-                    width: `${Math.round(((initialCountdown - countdown) / initialCountdown) * 100)}%`,
-                    background: "var(--accent-primary)",
-                    transition: "width var(--transition-fast)",
-                  }}
-                />
-              </div>
-            )}
+            {formatMessage({ id: "localConversation.contextWindow.review" }, { failed: compactFailed ? "true" : "false" })}
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
-            {countdown > 0 && (
-              <button
-                type="button"
-                className="mc-dialog-btn"
-                data-variant="ghost"
-                style={{ padding: "4px 8px", fontSize: "12px" }}
-                onClick={() => setCountdownPaused((value) => !value)}
-              >
-                {countdownPaused ? t("继续倒计时") : t("暂停")}
-              </button>
-            )}
-            <button type="button" className="mc-dialog-btn" data-variant="primary" style={{ padding: "4px 10px", fontSize: "12px" }} onClick={onRetry}>
-              <RotateCw size={12} aria-hidden="true" />
-              <span>{t("立即重试")}</span>
+          {onCompact && (
+            <button
+              type="button"
+              className="mc-dialog-btn"
+              data-variant="primary"
+              style={{ padding: "4px 10px", fontSize: "12px", flexShrink: 0 }}
+              disabled={compactState === "pending" || compactState === "requested"}
+              onClick={() => void requestCompact()}
+            >
+              {compactState === "pending" && <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />}
+              <span>
+                {formatMessage(
+                  { id: "localConversation.contextWindow.compactAction" },
+                  { state: compactState === "requested" ? "requested" : "other" },
+                )}
+              </span>
             </button>
-          </div>
+          )}
+        </div>
+      )}
+
+      {attribution.isServerOverloaded && onRetry && (
+        <div
+          data-error-recovery="overload-countdown"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-start",
+            gap: "10px",
+            padding: "8px 10px",
+            borderRadius: "8px",
+            border: "1px solid var(--border-subtle)",
+            background: "var(--surface-elevated)",
+          }}
+        >
+          <button
+            type="button"
+            className="mc-dialog-btn"
+            data-variant="primary"
+            style={{ padding: "4px 10px", fontSize: "12px" }}
+            onClick={onRetry}
+          >
+            <RotateCw size={12} aria-hidden="true" />
+            <span>
+              {countdown > 0
+                ? formatMessage({ id: "localConversation.serverOverloaded.retryCountdown" }, { seconds: countdown })
+                : formatMessage({ id: "localConversation.serverOverloaded.retry" })}
+            </span>
+          </button>
         </div>
       )}
 

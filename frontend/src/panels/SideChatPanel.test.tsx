@@ -598,7 +598,7 @@ describe("SideChatPanel server lifecycle", () => {
     await act(async () => Promise.resolve());
     expect(mocks.sendChatMessage).not.toHaveBeenCalled();
     expect(mocks.promptResponse).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "允许使用工具" }));
+    fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
     await waitFor(() => expect(mocks.promptResponse).toHaveBeenCalledWith(expect.objectContaining({
       conversation_id: sideId, turn_id: "side-turn", message_id: "side-answer", request_id: "side-approval",
     })));

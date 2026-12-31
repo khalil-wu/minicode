@@ -3,6 +3,7 @@ export interface StructuredTurnError {
   codexErrorInfo?: unknown;
   additionalDetails?: unknown;
   writerConflict?: boolean;
+  contextWindowExceeded?: boolean;
   retryAfterMs?: number;
 }
 
@@ -27,11 +28,17 @@ export function normalizeStructuredTurnError(raw: unknown): StructuredTurnError 
     : typeof source.writer_conflict === "boolean"
       ? source.writer_conflict
       : undefined;
+  const contextWindowExceeded = typeof source.contextWindowExceeded === "boolean"
+    ? source.contextWindowExceeded
+    : typeof source.context_window_exceeded === "boolean"
+      ? source.context_window_exceeded
+      : undefined;
   const rawRetryAfterMs = source.retryAfterMs ?? source.retry_after_ms;
   const retryAfterMs = typeof rawRetryAfterMs === "number" && Number.isFinite(rawRetryAfterMs) && rawRetryAfterMs > 0
     ? rawRetryAfterMs
     : undefined;
-  if (!message && codexErrorInfo === undefined && additionalDetails === undefined && writerConflict === undefined && retryAfterMs === undefined) {
+  if (!message && codexErrorInfo === undefined && additionalDetails === undefined && writerConflict === undefined
+    && contextWindowExceeded === undefined && retryAfterMs === undefined) {
     return undefined;
   }
   return {
@@ -39,6 +46,7 @@ export function normalizeStructuredTurnError(raw: unknown): StructuredTurnError 
     ...(codexErrorInfo !== undefined ? { codexErrorInfo } : {}),
     ...(additionalDetails !== undefined ? { additionalDetails } : {}),
     ...(writerConflict !== undefined ? { writerConflict } : {}),
+    ...(contextWindowExceeded !== undefined ? { contextWindowExceeded } : {}),
     ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
   };
 }

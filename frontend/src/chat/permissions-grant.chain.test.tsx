@@ -24,7 +24,7 @@ it("accepts the actual wire, replays the profile and submits turn authority with
   render(<InlineAgentPrompt />);
   expect(screen.getByText("连接互联网")).toBeTruthy(); expect(screen.getByTitle("C:/workspace/review.txt").textContent).toBe("review.txt");
   expect(screen.queryByRole("button", { name: "review.txt" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "允许使用工具" }));
+  fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ conversation_id: "owner", turn_id: "turn", message_id: "answer",
     response: { subtype: "success", response: { permissions: request().request.permissions, scope: "turn" } } })));
   expect(useAppStore.getState().pendingApproval).toBeNull();
@@ -33,7 +33,7 @@ it("accepts the actual wire, replays the profile and submits turn authority with
 it("denies with an empty profile, retaining the pending approval after a semantic refusal", async () => {
   mocks.send.mockResolvedValueOnce({ type: "command.result", level: "error", command: "control_response", message: "Owner changed" });
   handleControlEvent(request()); render(<InlineAgentPrompt />);
-  fireEvent.click(screen.getByRole("button", { name: "拒绝使用工具" }));
+  fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ response: { subtype: "success", response: { permissions: {}, scope: "turn" } } })));
   expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Owner changed");
   expect(useAppStore.getState().pendingApproval?.permissionRequest?.permissions).toEqual(request().request.permissions);

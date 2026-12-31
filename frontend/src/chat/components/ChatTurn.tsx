@@ -40,7 +40,35 @@ import { sendChatMessage } from "../send-chat-message";
 import { userMessageAttachmentsForTransport } from "../user-message-input";
 import { conversationWorkspacePath } from "../../stores/shared-helpers";
 import { sendClientCommand } from "../../protocol/ws-outbox";
+import * as protocolOutbox from "../../protocol/ws-outbox";
 import { isLiveTurnFailure } from "../turn-error-registry";
+
+type ContextCompactResult = { level?: string; message?: string };
+
+/**
+ * Send the typed `context.compact` command and await its semantic result.
+ * Keeps a fallback to the existing synchronous sender for transports/tests
+ * that only expose `sendClientCommand`.
+ */
+function sendContextCompactCommand(conversationId: string): boolean | Promise<boolean> {
+  const command = { type: "context.compact" as const, conversation_id: conversationId };
+  let awaitResult: ((cmd: typeof command, expected: string, options?: { timeoutMs?: number }) => Promise<ContextCompactResult>) | null = null;
+  try {
+    const candidate = (protocolOutbox as unknown as {
+      sendClientCommandAwaitResult?: (cmd: typeof command, expected: string, options?: { timeoutMs?: number }) => Promise<ContextCompactResult>;
+    }).sendClientCommandAwaitResult;
+    if (typeof candidate === "function") awaitResult = candidate;
+  } catch {
+    awaitResult = null;
+  }
+  if (!awaitResult) return sendClientCommand(command);
+  // Manual compaction can summarize a full context window; allow the same
+  // long-operation budget as other slow conversation commands.
+  return awaitResult(command, "context.compact", { timeoutMs: 10 * 60_000 }).then((result) => {
+    const level = String(result?.level || "").toLowerCase();
+    return level !== "error" && level !== "failed";
+  }, () => false);
+}
 
 // ── ChatTurn ────────────────────────────────────────────────────────
 
@@ -137,6 +165,7 @@ export const ChatTurn = memo(function ChatTurn({
     <TranscriptReadingContext.Provider key={`${conversationId ?? ""}:${turn.id}`} value={readingState}>
     <AgentTurn
       turn={agentTurn}
+      conversationId={conversationId}
       renderCell={renderCell}
       defaultProcessExpanded={defaultProcessExpanded}
       allowCollapseBeforeFinal={allowCollapseBeforeFinal ?? isTranscriptMode}
@@ -271,6 +300,11 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
     if (canRecover()) document.dispatchEvent(new CustomEvent("open-model-menu", { detail: { view: "advanced" } }));
   }, [canRecover]);
 
+  const compactTurn = useCallback(() => {
+    if (!targetConvId || !canRecover()) return Promise.resolve(false);
+    return sendContextCompactCommand(targetConvId);
+  }, [targetConvId, canRecover]);
+
   switch (cell.kind) {
     case "user_message":
       return <UserMessageCell cell={cell} isTranscriptMode={isTranscriptMode} conversationId={conversationId} turnId={turnId} workspaceRoot={workspaceRoot} />;
@@ -338,6 +372,7 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
           onRetry={!isTranscriptMode && targetConvId ? retryTurn : undefined}
           onFork={!isTranscriptMode && targetConvId ? forkTurn : undefined}
           onChooseModel={!isTranscriptMode && targetConvId ? chooseModel : undefined}
+          onCompact={!isTranscriptMode && targetConvId ? compactTurn : undefined}
         />
       );
     }

@@ -622,6 +622,17 @@ export interface ConversationTruncateCommand {
  * backend resolves the stable id against the persisted transcript before
  * choosing the model-context boundary.
  */
+/**
+ * Request a manual context compaction for a conversation. The backend
+ * handler (`handle_context_compact`) consumes `conversation_id` and the
+ * optional `focus` hint, returning a `command.result` for `context.compact`.
+ */
+export interface ContextCompactCommand {
+  type: "context.compact";
+  conversation_id?: string;
+  focus?: string;
+}
+
 export interface ContextForkCommand {
   type: "context.fork";
   conversation_id?: string;

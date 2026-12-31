@@ -5,6 +5,7 @@ import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCell } from "./ErrorCell";
 import type { ErrorCellState } from "./cell-types";
+import { useAppStore } from "../../stores";
 
 const links = vi.hoisted(() => ({ open: vi.fn(), copy: vi.fn(async () => true) }));
 vi.mock("../../lib/open-preferred-target", () => ({ openPreferredWebLink: links.open }));
@@ -188,8 +189,9 @@ describe("ErrorCell", () => {
       />,
     );
     expect(overloadView.container.querySelector('[data-error-recovery="overload-countdown"]')).toBeTruthy();
-    expect(screen.getByRole("progressbar")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "立即重试" }));
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.getByRole("button", { name: "10 秒后重试" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "10 秒后重试" }));
     expect(onRetry).toHaveBeenCalledOnce();
     overloadView.unmount();
 
@@ -223,9 +225,10 @@ describe("ErrorCell", () => {
           onRetry={onRetry}
           />,
       );
-      // Historical/default allowAutoRetry=false MUST NOT render countdown progressbar or auto-fire onRetry (still keeps manual Retry button)
+      // Historical/default allowAutoRetry=false MUST NOT render a countdown or auto-fire onRetry (still keeps manual Retry button)
       expect(screen.queryByRole("progressbar")).toBeNull();
-      expect(screen.getByRole("button", { name: "立即重试" })).toBeTruthy();
+      expect(screen.queryByText(/秒后重试/)).toBeNull();
+      expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
       vi.advanceTimersByTime(6000);
       expect(onRetry).not.toHaveBeenCalled();
 
@@ -260,7 +263,8 @@ describe("ErrorCell", () => {
         />,
       );
       expect(screen.queryByRole("progressbar")).toBeNull();
-      expect(screen.getByRole("button", { name: "立即重试" })).toBeTruthy();
+      expect(screen.queryByText(/秒后重试/)).toBeNull();
+      expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
       vi.advanceTimersByTime(15000);
       expect(onRetry).not.toHaveBeenCalled();
       view.unmount();
@@ -269,7 +273,7 @@ describe("ErrorCell", () => {
     }
   });
 
-  it("auto-retries once on explicit retryAfterMs and clears live failure state", async () => {
+  it("auto-retries once on the Codex capacity delay sequence (10s) and clears live failure state", async () => {
     const { isLiveTurnFailure, recordTurnError, clearTurnErrorsForTests } = await import("../turn-error-registry");
     const { act } = await import("@testing-library/react");
     vi.useFakeTimers();
@@ -294,10 +298,13 @@ describe("ErrorCell", () => {
           onRetry={onRetry}
         />,
       );
-      expect(screen.getByRole("progressbar")).toBeTruthy();
-      await act(async () => {
-        vi.advanceTimersByTime(1000);
-      });
+      expect(screen.getByRole("button", { name: "10 秒后重试" })).toBeTruthy();
+      for (let second = 0; second < 9; second += 1) {
+        await act(async () => {
+          vi.advanceTimersByTime(1000);
+        });
+      }
+      expect(screen.getByRole("button", { name: "1 秒后重试" })).toBeTruthy();
       expect(onRetry).not.toHaveBeenCalled();
       await act(async () => {
         vi.advanceTimersByTime(1000);
@@ -313,6 +320,155 @@ describe("ErrorCell", () => {
       clearTurnErrorsForTests();
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    { prior: 1, expected: "30 秒后重试" },
+    { prior: 2, expected: "120 秒后重试" },
+    { prior: 3, expected: "300 秒后重试" },
+  ])("escalates the capacity retry countdown after $prior consecutive capacity failure(s)", async ({ prior, expected }) => {
+    const { clearTurnErrorsForTests } = await import("../turn-error-registry");
+    const previous = Array.from({ length: prior }, (_, index) => ({
+      id: `failed-${index}`,
+      role: "assistant" as const,
+      content: "",
+      terminalStatus: "failed" as const,
+      failureMessage: "HTTP 529 Server is overloaded",
+      turnError: { message: "HTTP 529 Server is overloaded", codexErrorInfo: "server_is_overloaded" },
+      artifacts: [],
+      timestamp: index,
+    }));
+    useAppStore.setState({
+      conversationId: "capacity-conv",
+      messages: [
+        ...previous,
+        { id: "current-error", role: "assistant", content: "", terminalStatus: "failed", artifacts: [], timestamp: 99 },
+      ],
+    });
+    try {
+      const view = render(
+        <ErrorCell
+          cell={base({ id: "error-current-error", source: "agent", title: "服务过载", message: "HTTP 529 Server is overloaded" })}
+          conversationId="capacity-conv"
+          messageId="current-error"
+          allowAutoRetry
+          onRetry={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole("button", { name: expected })).toBeTruthy();
+      view.unmount();
+    } finally {
+      clearTurnErrorsForTests();
+      useAppStore.setState({ messages: [] });
+    }
+  });
+
+  it("offers no automatic countdown once the capacity retry sequence is exhausted", () => {
+    const previous = Array.from({ length: 4 }, (_, index) => ({
+      id: `failed-${index}`,
+      role: "assistant" as const,
+      content: "",
+      terminalStatus: "failed" as const,
+      failureMessage: "HTTP 529 Server is overloaded",
+      turnError: { message: "HTTP 529 Server is overloaded", codexErrorInfo: "server_is_overloaded" },
+      artifacts: [],
+      timestamp: index,
+    }));
+    useAppStore.setState({
+      conversationId: "capacity-exhausted",
+      messages: [...previous, { id: "current-error", role: "assistant", content: "", terminalStatus: "failed", artifacts: [], timestamp: 99 }],
+    });
+    try {
+      render(
+        <ErrorCell
+          cell={base({ id: "error-current-error", source: "agent", title: "服务过载", message: "HTTP 529 Server is overloaded" })}
+          conversationId="capacity-exhausted"
+          messageId="current-error"
+          allowAutoRetry
+          onRetry={vi.fn()}
+        />,
+      );
+      expect(screen.queryByText(/秒后重试/)).toBeNull();
+      expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+    } finally {
+      useAppStore.setState({ messages: [] });
+    }
+  });
+
+  it("disables automatic capacity retries when the backend capability is off", () => {
+    useAppStore.setState({ runtimeCapabilities: { feature_flags: { capacity_error_retries: { enabled: false } } } });
+    try {
+      render(
+        <ErrorCell
+          cell={base({ source: "agent", title: "服务过载", message: "HTTP 529 Server is overloaded" })}
+          allowAutoRetry
+          onRetry={vi.fn()}
+        />,
+      );
+      expect(screen.queryByText(/秒后重试/)).toBeNull();
+      expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+    } finally {
+      useAppStore.setState({ runtimeCapabilities: null });
+    }
+  });
+
+  it("shows the Codex context-window review and triggers context.compact with requested/failed states", async () => {
+    const onCompact = vi.fn().mockResolvedValueOnce(true);
+    const view = render(
+      <ErrorCell
+        cell={base({ source: "agent", title: "请求失败", message: "context_length_exceeded: prompt is too long" })}
+        turnError={{ message: "context_length_exceeded", codexErrorInfo: "contextWindowExceeded" }}
+        onRetry={vi.fn()}
+        onCompact={onCompact}
+      />,
+    );
+    const panel = view.container.querySelector('[data-error-recovery="context-window"]');
+    expect(panel).toBeTruthy();
+    expect(screen.getByText("此聊天已达到模型的上下文上限。")).toBeTruthy();
+    const compact = screen.getByRole("button", { name: "压缩聊天" });
+    fireEvent.click(compact);
+    expect(onCompact).toHaveBeenCalledOnce();
+    expect(await screen.findByRole("button", { name: "已请求压缩" })).toHaveProperty("disabled", true);
+    view.unmount();
+
+    const failingCompact = vi.fn().mockResolvedValueOnce(false);
+    render(
+      <ErrorCell
+        cell={base({ source: "agent", title: "请求失败", message: "context_length_exceeded" })}
+        onRetry={vi.fn()}
+        onCompact={failingCompact}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "压缩聊天" }));
+    expect(await screen.findByText("未能压缩此聊天。请重试，或用更简短的请求开始新聊天。")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "压缩聊天" })).toHaveProperty("disabled", false);
+  });
+
+  it("uses Codex English copy for context window and capacity retry controls", async () => {
+    const { LanguageProvider } = await import("../../i18n");
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <ErrorCell
+          cell={base({ source: "agent", title: "Request failed", message: "context_length_exceeded" })}
+          onRetry={vi.fn()}
+          onCompact={vi.fn().mockResolvedValue(true)}
+        />
+      </LanguageProvider>,
+    );
+    expect(screen.getByText("This chat reached the model’s context limit.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Compact chat" })).toBeTruthy();
+    view.unmount();
+
+    render(
+      <LanguageProvider locale="en-US">
+        <ErrorCell
+          cell={base({ source: "agent", title: "Overloaded", message: "HTTP 529 Server is overloaded" })}
+          allowAutoRetry
+          onRetry={vi.fn()}
+        />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Retry in 10s" })).toBeTruthy();
   });
 
   it("W7FE1-07: renders role=alert and inline links on permission card, and generic inline Retry CTA for retryable network errors", () => {

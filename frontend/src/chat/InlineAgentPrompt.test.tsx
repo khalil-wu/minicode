@@ -169,7 +169,7 @@ describe("InlineAgentPrompt control protocol responses", () => {
       }
       render(<InlineAgentPrompt />);
       if (kind === "answer") fireEvent.change(screen.getByPlaceholderText("输入你的回答…"), { target: { value: "yes" } });
-      const label = kind === "approval" ? "允许使用工具" : kind === "plan" ? "批准计划并开始实现"
+      const label = kind === "approval" ? "允许一次" : kind === "plan" ? "批准计划并开始实现"
         : kind === "diff" ? "允许文件更改" : kind === "answer" ? "发送" : "取消";
       fireEvent.click(screen.getByRole("button", { name: label }));
       expect((screen.getByRole("button", { name: label }) as HTMLButtonElement).disabled).toBe(true);
@@ -213,7 +213,7 @@ describe("InlineAgentPrompt control protocol responses", () => {
     });
 
     render(<InlineAgentPrompt />);
-    fireEvent.click(screen.getByRole("button", { name: "允许使用工具" }));
+    fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
 
     expect(mocks.sendPromptResponseCommand).toHaveBeenCalledWith({
       type: "control_response",
@@ -262,7 +262,7 @@ describe("InlineAgentPrompt control protocol responses", () => {
     expect(screen.getByText("权限")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /全局|补充说明|全部允许/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /选择允许范围/ }));
-    fireEvent.click(screen.getByRole("option", { name: "允许此次对话" }));
+    fireEvent.click(screen.getByRole("option", { name: "允许此对话" }));
     expect(mocks.sendPromptResponseCommand).toHaveBeenCalledWith({
       type: "control_response", request_id: "conversation-approval", conversation_id: "conv-inline",
       turn_id: "turn-approval", message_id: "message-approval",
@@ -281,7 +281,7 @@ describe("InlineAgentPrompt control protocol responses", () => {
     } });
     render(<InlineAgentPrompt />);
     expect(screen.queryByRole("button", { name: /选择允许范围/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "允许使用工具" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "允许一次" })).toBeTruthy();
   });
 
   it.each(["multi_agent_v1__spawn_agent", "send_input"])("renders %s approval text without exposing routing ids", toolName => {
@@ -293,7 +293,7 @@ describe("InlineAgentPrompt control protocol responses", () => {
     expect(view.container.textContent).toContain(message);
     expect(view.container.textContent).not.toContain("subagent-1a2b3c4d");
     expect(view.container.textContent).not.toContain(toolName);
-    expect(screen.getByRole("button", { name: "允许使用工具" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "允许一次" })).toBeTruthy();
   });
 
   it("uses permission shortcuts only outside editable text", () => {
@@ -1497,7 +1497,7 @@ describe("InlineAgentPrompt control protocol responses", () => {
     expect(document.querySelector('[data-request-id="appr-3"]')).toBeTruthy();
 
     // Approve the switched item directly -> submits control_response for appr-3
-    fireEvent.click(screen.getByRole("button", { name: "允许使用工具" }));
+    fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
     await waitFor(() => expect(mocks.sendPromptResponseCommand).toHaveBeenCalledWith(expect.objectContaining({
       type: "control_response",
       request_id: "appr-3",
