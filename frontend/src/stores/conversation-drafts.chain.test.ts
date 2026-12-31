@@ -1059,3 +1059,18 @@ it("keeps the current Git snapshot on a repeated click on the same new chat and 
   expect(next).not.toBe(id);
   expect(useAppStore.getState().workspaceGit).toBeNull();
 });
+
+it("keeps project selection on the index for both fresh and reused drafts until New chat is chosen", () => {
+  // 49173 bac0 -> wEbs.T changes SELECTED_PROJECT without navigating.
+  const id = currentDraft();
+  useAppStore.setState({ projectsOpen: true, draft: "unsent in the first project" });
+  const state = useAppStore.getState;
+  const second = root + "-second";
+  state().setWorkingDirectory(second);
+  expect(state()).toMatchObject({ projectsOpen: true, workingDirectory: second, conversationId: null, draft: "" });
+  expect(state().activeConversationDraftId).not.toBe(id);
+  state().setWorkingDirectory(root);
+  expect(state()).toMatchObject({ projectsOpen: true, activeConversationDraftId: id, draft: "unsent in the first project" });
+  expect(currentDraft()).toBe(id);
+  expect(state().projectsOpen).toBe(false);
+});

@@ -301,7 +301,7 @@ export const editConversationDraftOfficialAccount = (account: OfficialDraftAccou
   return true;
 };
 
-export const selectConversationDraft = (id: string, options: { snapshotCurrent?: boolean } = {}) => {
+export const selectConversationDraft = (id: string, options: { snapshotCurrent?: boolean; keepProjectsOpen?: boolean } = {}) => {
   const before = useAppStore.getState(), context = before.conversationDrafts[id];
   if (!context) return;
   if (context.adopted && context.conversationId && !activationFailedDrafts.has(id)) { before.requestConversationSwitch(context.conversationId); return; }
@@ -332,7 +332,8 @@ export const selectConversationDraft = (id: string, options: { snapshotCurrent?:
       ? state.workspaceGit : null,
     previewOwnerConversationId: null,
     pendingConversationSwitchId: null, pendingConversationCreateId: null,
-    settingsOpen: false, modelsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false, availableSkills: [],
+    settingsOpen: false, modelsOpen: false, projectsOpen: Boolean(options.keepProjectsOpen && state.projectsOpen),
+    skillsMarketplaceOpen: false, availableSkills: [],
     mentionResults: [], slashPanelOpen: false, mentionPanelOpen: false, actionChip: null,
   });
   useAppStore.getState().setAppMode(context.appMode);
@@ -341,7 +342,8 @@ export const selectConversationDraft = (id: string, options: { snapshotCurrent?:
     writeLS(LS.conversation.activeId, "");
   }
   requestAnimationFrame(() => {
-    if (useAppStore.getState().activeConversationDraftId === id) window.dispatchEvent(new Event("composer:focus"));
+    const current = useAppStore.getState();
+    if (current.activeConversationDraftId === id && !current.projectsOpen) window.dispatchEvent(new Event("composer:focus"));
   });
   void refreshConversationDraftSelection(id);
   void loadConversationDraftPreferences(id).catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
@@ -404,7 +406,7 @@ function openConversationDraft(options: ConversationDraftOptions, continued?: Co
   );
   if (!options.forceNew && saved && canReuseSaved) {
     if (extended) setDraftExtendedOptions(saved.id, extended);
-    selectConversationDraft(saved.id);
+    selectConversationDraft(saved.id, { keepProjectsOpen: options.keepProjectsOpen });
     return saved.id;
   }
   if (state.conversationId) state.snapshotAgentState(state.conversationId);
@@ -433,7 +435,7 @@ function openConversationDraft(options: ConversationDraftOptions, continued?: Co
       workspaceComposerDrafts: bodies,
       homeConversationDraftIds: context.ephemeral ? current.homeConversationDraftIds : { ...current.homeConversationDraftIds, [key]: context.id } };
   });
-  selectConversationDraft(context.id, { snapshotCurrent: false });
+  selectConversationDraft(context.id, { snapshotCurrent: false, keepProjectsOpen: options.keepProjectsOpen });
   return context.id;
 }
 

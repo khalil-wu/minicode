@@ -932,7 +932,10 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
   setMarketplaceSkills: (skills) => set({ marketplaceSkills: skills }),
   setWorkingDirectory: (d) => {
     if (get().activeConversationDraftId && !workspaceRootsEqual(d, get().workingDirectory)) {
-      get().startConversationDraft({ bindWorkspace: Boolean(d), workspaceRoot: d || undefined, appMode: get().appMode });
+      get().startConversationDraft({
+        bindWorkspace: Boolean(d), workspaceRoot: d || undefined, appMode: get().appMode,
+        keepProjectsOpen: get().projectsOpen,
+      });
       return;
     }
     set((s) => {

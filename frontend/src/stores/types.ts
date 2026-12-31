@@ -1754,6 +1754,8 @@ export interface ConversationDraftContext {
 }
 
 export interface ConversationDraftOptions {
+  /** Select a root behind the open project index without navigating to chat. */
+  keepProjectsOpen?: boolean;
   bindWorkspace?: boolean;
   workspaceRoot?: string;
   appMode?: AppMode;
