@@ -324,6 +324,8 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
         && isLatestTurn
         && isTailErrorMessage
         && !store.isStreaming
+        && !store.settingsOpen
+        && !store.modelsOpen
         && isLiveTurnFailure(resolvedErrorMessageId),
       );
       return (

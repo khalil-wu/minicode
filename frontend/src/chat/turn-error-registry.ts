@@ -63,6 +63,12 @@ export function isLiveTurnFailure(messageId: string | undefined): boolean {
   return liveTurnFailureIds.has(id);
 }
 
+export function clearLiveTurnFailure(messageId: string | undefined): void {
+  const id = normalizeTurnErrorLookupKey(messageId);
+  if (!id) return;
+  liveTurnFailureIds.delete(id);
+}
+
 export function recordTurnError(
   messageId: string,
   error: StructuredTurnError | undefined,
