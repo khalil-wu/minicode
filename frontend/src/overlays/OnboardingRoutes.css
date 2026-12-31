@@ -239,12 +239,16 @@ html[data-theme] #root:has(> .onboarding-route-page) {
   overflow-y: auto;
 }
 
-.onboarding-project-list[aria-busy="true"] { opacity: .5; }
-.onboarding-project-list label {
+.onboarding-project-list[aria-busy="true"] { pointer-events: none; opacity: .5; }
+.onboarding-project-list [role="listitem"] {
   display: flex;
   align-items: flex-start;
-  min-height: 24px;
   gap: 8px;
+}
+
+.onboarding-project-list label {
+  flex: 1;
+  min-width: 0;
   text-align: start;
   font-size: 14px;
   line-height: 20px;
@@ -262,40 +266,44 @@ html[data-theme] #root:has(> .onboarding-route-page) {
 .onboarding-project-list small {
   font-size: var(--onboarding-text-xs);
   line-height: 16px;
-  color: var(--text-secondary);
+  color: color-mix(in srgb, var(--text-primary) 65%, transparent);
 }
 
-.onboarding-project-list input[type="checkbox"] {
-  appearance: none;
+/* fNyK.V keeps the 18px control inside a 24px line box. */
+.onboarding-project-check {
+  display: grid;
+  grid-template: 18px / 18px;
+  place-items: center;
   flex: none;
+  height: 24px;
+  padding-top: .3rem;
+}
+
+.onboarding-project-check input[type="checkbox"] {
+  grid-area: 1 / 1;
+  appearance: none;
   width: 18px;
   height: 18px;
+  margin: 0;
   border-radius: 4px;
-  margin: .3rem 0 0;
+  border: 1px solid color-mix(in oklab, var(--onboarding-ink) 12%, transparent);
   box-shadow: 0 1px 2px -1px rgb(0 0 0 / 8%);
   background: transparent;
-  border: 1px solid color-mix(in oklab, var(--onboarding-ink) 12%, transparent);
 }
 
-.onboarding-project-list input[type="checkbox"]:is(:checked, :indeterminate) {
-  background: var(--onboarding-solid);
+.onboarding-project-check svg {
+  grid-area: 1 / 1;
+  pointer-events: none;
+  color: var(--text-primary);
 }
 
-.onboarding-project-list input:checked::after,
-.onboarding-project-list input:indeterminate::after {
-  content: "";
-  display: block;
-  margin: 2px auto;
-  width: 6px;
-  height: 10px;
-  border: solid var(--surface-base);
-  border-width: 0 1.5px 1.5px 0;
-  transform: rotate(45deg);
+.onboarding-project-check input[type="checkbox"]:focus-visible {
+  border-color: var(--codex-ring-secondary);
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
 }
 
-.onboarding-project-list input:indeterminate::after {
-  width: 10px;
-  height: 0;
-  margin-top: 7px;
-  transform: none;
+@media (hover: hover) {
+  .onboarding-project-check input[type="checkbox"]:enabled:hover {
+    background: light-dark(color-mix(in oklab, #ededed 40%, transparent), #212121);
+  }
 }

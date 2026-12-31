@@ -152,6 +152,87 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
   });
 
+  it("links project labels and descriptions to distinct checkboxes and paints only the checked marks", async () => {
+    projects = [existingProject, { ...existingProject, path: "/work/b", source_folders: ["/work/b"] }];
+    renderOnboarding();
+    const first = await screen.findByTestId("onboarding-project-option:/work/a");
+    const second = screen.getByTestId("onboarding-project-option:/work/b");
+    const list = screen.getByRole("list");
+    const mark = 'svg[data-source-icon="checkmark-lg-bold-12"]';
+    expect(list.querySelectorAll(mark)).toHaveLength(0);
+    const all = screen.getByRole("checkbox", { name: "选择全部" });
+    const alpha = screen.getByRole("checkbox", { name: "Alpha /work/a" });
+    const beta = screen.getByRole("checkbox", { name: "Alpha /work/b" });
+    expect(first.querySelector("label")?.htmlFor).toBe(alpha.id);
+    expect(second.querySelector("label")?.htmlFor).toBe(beta.id);
+    fireEvent.click(screen.getByText("/work/b"));
+    expect(beta).toHaveProperty("checked", true);
+    expect(alpha).toHaveProperty("checked", false);
+    expect(all).toHaveProperty("checked", false);
+    expect(second.querySelector(mark)?.getAttribute("width")).toBe("12");
+    fireEvent.click(first.querySelector("label")!);
+    expect(all).toHaveProperty("checked", true);
+    expect(list.querySelectorAll(mark)).toHaveLength(3);
+    fireEvent.click(screen.getByText("选择全部"));
+    expect(list.querySelectorAll(mark)).toHaveLength(0);
+    expect(screen.getByTestId("onboarding-continue")).toHaveProperty("disabled", true);
+  });
+
+  it("displays Windows drive and UNC roots without the extended prefix, retaining the original activation path", async () => {
+    const drive = String.raw`\\?\C:\Projects\Alpha`;
+    const unc = String.raw`\\?\UNC\server\share\Beta`;
+    projects = [
+      { ...existingProject, path: drive, source_folders: [drive] },
+      { ...existingProject, path: unc, name: "Beta", source_folders: [unc] },
+    ];
+    const complete = renderOnboarding();
+    expect(await screen.findByText(String.raw`C:\Projects\Alpha`)).toBeTruthy();
+    fireEvent.click(screen.getByText(String.raw`\\server\share\Beta`));
+    fireEvent.click(screen.getByTestId("onboarding-continue"));
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(mocks.activate).toHaveBeenCalledExactlyOnceWith(unc, "cowork");
+    expect(createCalls()).toHaveLength(0);
+  });
+
+  it("keeps the list interactive while preventing a second continuation or skip", async () => {
+    projects = [existingProject];
+    let cancel!: () => void;
+    mocks.activate.mockReturnValueOnce(new Promise<null>(resolve => { cancel = () => resolve(null); }));
+    const complete = renderOnboarding();
+    fireEvent.click(await screen.findByText("Alpha"));
+    const proceed = screen.getByTestId("onboarding-continue");
+    fireEvent.click(proceed);
+    expect(proceed.getAttribute("aria-busy")).toBe("true");
+    expect(proceed).toHaveProperty("disabled", true);
+    expect(screen.getByTestId("onboarding-skip")).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByText("选择全部"));
+    expect(screen.getByRole("checkbox", { name: "Alpha /work/a" })).toHaveProperty("checked", false);
+    await act(async () => cancel());
+    expect(proceed.hasAttribute("aria-busy")).toBe(false);
+    expect(proceed).toHaveProperty("disabled", true);
+    expect(mocks.activate).toHaveBeenCalledExactlyOnceWith("/work/a", "cowork");
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it("retains the current selection after the remote picker is cancelled", async () => {
+    vi.stubGlobal("__MINICODE_RUNTIME__", { remoteHost: { home: "/remote" } });
+    projects = [existingProject];
+    const complete = renderOnboarding();
+    fireEvent.click(await screen.findByText("Alpha"));
+    const add = screen.getByTestId("onboarding-add-project");
+    expect(add.hasAttribute("aria-haspopup")).toBe(false);
+    expect(screen.queryByTestId("onboarding-skip")).toBeNull();
+    fireEvent.click(add);
+    await waitFor(() => expect(add).toHaveProperty("disabled", false));
+    expect(mocks.fallbackPicker).toHaveBeenCalledOnce();
+    expect(mocks.pickSources).not.toHaveBeenCalled();
+    expect(mocks.trustDialog).not.toHaveBeenCalled();
+    expect(screen.getByRole("checkbox", { name: "选择全部" })).toHaveProperty("checked", true);
+    fireEvent.click(screen.getByTestId("onboarding-continue"));
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(mocks.activate).toHaveBeenCalledExactlyOnceWith("/work/a", "cowork");
+  });
+
   it("shows the empty state and creates a new project on Skip with Codex error copy on failure", async () => {
     const onComplete = renderOnboarding();
     const empty = await screen.findByTestId("onboarding-empty");

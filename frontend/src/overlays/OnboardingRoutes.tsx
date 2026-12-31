@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./OnboardingRoutes.css";
-import { LoaderCircle } from "../lib/icons";
+import { CheckmarkBold, LoaderCircle } from "../lib/icons";
 import { SourceNavigationAddProject } from "../components/SourceNavigationButton";
 import { SourceFolderIcon, SourceFolderPlusIcon } from "../lib/SourceFolderIcon";
 import { useI18n } from "../i18n";
@@ -30,12 +30,39 @@ interface OnboardingRoutesProps {
 interface ProjectOption {
   root: string;
   label: string;
-  description: string;
   project?: RecentWorkspaceProjection;
 }
 
-// Codex 26.1218.102019 (49173) 538816 SelectWorkspacePage: canonical path keys.
-const rootKey = (value: string): string => value.trim().replace(/\/+$/, "").toLowerCase();
+// Desktop 49173, 538816.er and 446058.xMyB.r. Keep native roots intact for activation.
+const displayRoot = (root: string) => /^\\\\\?\\(?:UNC\\|[A-Z]:[\\/])/i.test(root)
+  ? root.slice(4).replace(/^UNC\\/i, "\\\\")
+  : root;
+const rootKey = (value: string): string => displayRoot(value.trim()).replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+
+// 287127.fNyK.V, 182679.HWHJ.S. A partial selection leaves Select all unchecked.
+function ProjectRow({ id, checked, disabled, label, option, onChange }: {
+  id: string;
+  checked: boolean;
+  disabled: boolean;
+  label: string;
+  option?: ProjectOption;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <div role="listitem" data-testid={option ? `onboarding-project-option:${option.root}` : undefined}>
+      <div className="onboarding-project-check">
+        <input id={id} type="checkbox" checked={checked} disabled={disabled}
+          aria-labelledby={option ? `${id}-name ${id}-path` : undefined}
+          onChange={event => onChange(event.target.checked)} />
+        {checked && <CheckmarkBold size={12} aria-hidden="true" />}
+      </div>
+      <label htmlFor={id}>
+        <span id={`${id}-name`}>{label}</span>
+        {option && <small id={`${id}-path`}>{displayRoot(option.root)}</small>}
+      </label>
+    </div>
+  );
+}
 
 function uniqueProjectName(projects: readonly RecentWorkspaceProjection[], base: string): string {
   const existing = new Set(projects.map((project) => project.name.trim().toLowerCase()).filter(Boolean));
@@ -110,14 +137,13 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
       byKey.set(key, {
         root,
         label: project.name?.trim() || workspaceDisplayName(root),
-        description: root,
         project,
       });
     }
     for (const root of extraRoots) {
       const key = rootKey(root);
       if (!key || byKey.has(key)) continue;
-      byKey.set(key, { root, label: workspaceDisplayName(root), description: root });
+      byKey.set(key, { root, label: workspaceDisplayName(root) });
     }
     return [...byKey.values()].sort((left, right) => left.root.localeCompare(right.root));
   }, [projects, extraRoots]);
@@ -451,24 +477,13 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
             {options.length > 0 && (
               <div className="onboarding-project-list" role="list" aria-busy={loading}
                 aria-label={formatMessage({ id: "electron.onboarding.workspace.listLabel", defaultMessage: "Available projects" })}>
-                <div role="listitem">
-                  <label>
-                    <input type="checkbox" checked={allSelected} disabled={blocked}
-                      onChange={event => toggleAll(event.target.checked)} />
-                    <span>{formatMessage({ id: "electron.onboarding.workspace.selectAll", defaultMessage: "Select all" })}</span>
-                  </label>
-                </div>
-                {options.map(option => (
-                  <div key={option.root} role="listitem">
-                    <label data-testid={`onboarding-project-option:${option.root}`}>
-                      <input type="checkbox" checked={selectedByKey.has(rootKey(option.root))} disabled={blocked}
-                        onChange={event => toggleRoot(option.root, event.target.checked)} />
-                      <span>
-                        <span>{option.label}</span>
-                        <small>{option.description}</small>
-                      </span>
-                    </label>
-                  </div>
+                <ProjectRow id="workspace-root-select-all" checked={allSelected} disabled={loading}
+                  label={formatMessage({ id: "electron.onboarding.workspace.selectAll", defaultMessage: "Select all" })}
+                  onChange={toggleAll} />
+                {options.map((option, index) => (
+                  <ProjectRow key={option.root} id={`workspace-root-${index}`} option={option} label={option.label}
+                    checked={selectedByKey.has(rootKey(option.root))} disabled={loading}
+                    onChange={checked => toggleRoot(option.root, checked)} />
                 ))}
               </div>
             )}
