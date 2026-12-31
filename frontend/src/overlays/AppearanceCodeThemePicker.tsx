@@ -3,7 +3,7 @@ import { ContextMenu } from "../components/ContextMenu";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { useI18n } from "../i18n";
 import type { AppearanceColorValues, AppearanceVariant } from "../lib/appearance-colors";
-import { codeThemesForVariant, loadCodeThemeSeed, type CodeThemeId } from "../lib/code-themes";
+import { CODE_THEME_CATALOG, codeThemesForVariant, loadCodeThemeSeed, type CodeThemeId } from "../lib/code-themes";
 import { pushToast } from "./ToastContainer";
 import "./AppearanceCodeThemePicker.css";
 
@@ -24,10 +24,16 @@ export function CodeThemePreview({ id, label, variant, colors }: {
   const { t } = useI18n();
   const [seed, setSeed] = useState<AppearanceColorValues>();
   useEffect(() => {
-    void loadCodeThemeSeed(id, variant).then(setSeed).catch(error => {
+    let current = true;
+    setSeed(undefined);
+    void loadCodeThemeSeed(id, variant).then(next => {
+      if (current) setSeed(next);
+    }).catch(error => {
+      if (!current) return;
       console.error("Code theme preview load failed", error);
       pushToast(t("加载{theme}主题预览失败", { theme: label }), "error");
     });
+    return () => { current = false; };
   }, [id, label, variant, t]);
   const preview = seed ?? colors;
   // The trigger previews the current edited colors; the menu previews each
@@ -47,47 +53,57 @@ export function CodeThemePreview({ id, label, variant, colors }: {
 export function AppearanceCodeThemePicker({ variant, colors, value, onSelect, active = true }: AppearanceCodeThemePickerProps) {
   const { t, formatMessage } = useI18n();
   const themes = codeThemesForVariant(variant);
-  const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
+  // 49173 o90R resolves the saved label globally and filters only the menu.
+  const defaultTheme = themes.find(theme => theme.id === "codex")!;
+  const selectedTheme = CODE_THEME_CATALOG.find(theme => theme.id === value) ?? defaultTheme;
+  const [position, setPosition] = useState<{ x: number; y: number; keyboard: boolean } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const selection = useRef(0);
+  useEffect(() => () => { ++selection.current; }, [variant]);
   useEffect(() => { if (!active) setPosition(null); }, [active]);
   const variantLabel = t(variant === "light" ? "浅色" : "深色");
   const codeThemeLabel = formatMessage(
     { id: "settings.general.appearance.codeTheme", defaultMessage: "{variant} code theme" },
     { variant: variantLabel },
   );
+  const open = (keyboard: boolean) => {
+    const bounds = trigger.current!.getBoundingClientRect();
+    setPosition({ x: bounds.right - 240, y: bounds.bottom + 4, keyboard });
+  };
   const select = async (id: CodeThemeId) => {
+    const revision = ++selection.current;
     try {
       await onSelect(id);
     } catch (error) {
+      if (revision !== selection.current) return;
       console.error("Code theme selection failed", error);
       pushToast(formatMessage({ id: "settings.general.appearance.codeTheme.applyError", defaultMessage: "Could not apply theme" }), "error");
     }
   };
 
-  const themeItem = (theme: typeof themes[number]) => ({ label: theme.label,
+  // 49173 950469.e5 prevents the radio item's default dismissal for live preview.
+  const themeItem = (theme: typeof themes[number]) => ({ label: theme.label, closeOnSelect: false,
     icon: <CodeThemePreview id={theme.id} label={theme.label} variant={variant} colors={colors} />,
     iconWidth: 24,
-    checked: value === theme.id, checkType: "radio" as const, onClick: () => { void select(theme.id); } });
+    checked: selectedTheme.id === theme.id, checkType: "radio" as const, onClick: () => { void select(theme.id); } });
   return <div className="mc-select-menu settings-select appearance-code-theme-picker" data-open={Boolean(position)}>
     <button ref={trigger} type="button" className="mc-select-trigger" aria-label={codeThemeLabel}
-      aria-haspopup="menu" aria-expanded={Boolean(position)} onClick={() => {
-        const bounds = trigger.current!.getBoundingClientRect();
-        setPosition(position ? null : { x: bounds.right - 220, y: bounds.bottom + 4 });
-      }} onKeyDown={event => {
+      aria-haspopup="menu" aria-expanded={Boolean(position)}
+      onClick={event => position ? setPosition(null) : open(event.detail === 0)} onKeyDown={event => {
         if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
         event.preventDefault();
-        const bounds = trigger.current!.getBoundingClientRect();
-        setPosition({ x: bounds.right - 220, y: bounds.bottom + 4 });
+        open(true);
       }}>
       <span className="mc-select-trigger-value">
-        <CodeThemePreview id={value} label={themes.find(theme => theme.id === value)!.label} variant={variant} colors={colors} />
-        <span className="mc-select-trigger-label">{themes.find(theme => theme.id === value)!.label}</span>
+        <CodeThemePreview id={selectedTheme.id} label={selectedTheme.label} variant={variant} colors={colors} />
+        <span className="mc-select-trigger-label">{selectedTheme.label}</span>
       </span>
       <SettingsSourceIcon icon="chevronDown" size={14} />
     </button>
     {active && position && <ContextMenu position={position} anchor={trigger.current!} className="appearance-code-theme-menu" onClose={() => setPosition(null)} returnFocusTo={trigger.current!}
+      align="end" menuFlyouts compactDropdown={position.keyboard ? "keyboard" : "pointer"} focusFirst={position.keyboard}
       ariaLabel={codeThemeLabel} items={[
-        themeItem(themes.find(theme => theme.id === "codex")!),
+        themeItem(defaultTheme),
         { label: t("Codex 主题"), iconWidth: 24, icon: <span className="appearance-code-theme-preview" aria-hidden="true" style={{
           "--code-theme-preview-accent": "var(--text-muted)", "--code-theme-preview-surface": colors.surface,
           "--code-theme-preview-border": `color-mix(in srgb, ${colors.ink} 16%, ${colors.surface})`,

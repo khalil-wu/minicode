@@ -122,7 +122,7 @@ export function AppearanceColors({ advanced = false, variant: requestedVariant, 
   const titleId = useId();
   const variant = requestedVariant || resolved;
   const colors = useAppStore(state => state.appearanceColors);
-  const setColor = useAppStore(state => state.setAppearanceColor);
+  const setAppearanceColor = useAppStore(state => state.setAppearanceColor);
   const selection = useAppStore(state => state.appearanceThemes[variant]);
   const setCodeThemeId = useAppStore(state => state.setCodeThemeId);
   const importTheme = useAppStore(state => state.importAppearanceTheme);
@@ -134,6 +134,22 @@ export function AppearanceColors({ advanced = false, variant: requestedVariant, 
   const snapshot = { codeThemeId, theme: { accentSource, contrast, opaqueWindows, semanticColors, fonts, ...effective } };
   const variantLabel = t(variant === "light" ? "浅色" : "深色");
   const supportsTranslucency = useAppearanceTranslucency();
+  // 49173 950469.eH distinguishes the account picker from its custom color input.
+  const customAccentLabel = variant === "light"
+    ? formatMessage({ id: "settings.appearance.chatGptAccent.lightCustom",
+      defaultMessage: locale === "zh-CN" ? "浅色模式下的自定义强调色" : "Light custom accent color" })
+    : formatMessage({ id: "settings.appearance.chatGptAccent.darkCustom",
+      defaultMessage: locale === "zh-CN" ? "深色自定义强调色" : "Dark custom accent color" });
+  const setColor = (role: AppearanceColorRole, value: string) => {
+    try {
+      setAppearanceColor(variant, role, value);
+    } catch {
+      pushToast(role === "accent"
+        ? formatMessage({ id: "settings.appearance.chatGptAccent.updateError",
+          defaultMessage: locale === "zh-CN" ? "无法更新强调色" : "Could not update accent color" })
+        : formatMessage({ id: "settings.general.appearance.codeTheme.applyError", defaultMessage: "Could not apply theme" }), "error");
+    }
+  };
   const patchTheme = (patch: { contrast?: number; opaqueWindows?: boolean }) => {
     void patchPreferences(variant, patch).catch(error => {
       pushToast(t("主题更新失败：{v0}", { v0: String(error) }), "error");
@@ -190,11 +206,11 @@ export function AppearanceColors({ advanced = false, variant: requestedVariant, 
     {roles.map(({ role, label, description, input }) => <div className="settings-row settings-row-compact" key={role}>
       <div className="settings-row-copy"><div className="settings-row-title">{t(label)}</div><div className="settings-row-description">{t(description)}</div></div>
       <div className="settings-row-control">
-        {role === "accent" && <AppearanceAccentPicker variant={variant} accentSource={accentSource} onDefaultSelect={resetToDefaultAccent} onCustomSelect={() => setColor(variant, "accent", effective.accent)} active={active} />}
+        {role === "accent" && <AppearanceAccentPicker variant={variant} accentSource={accentSource} onDefaultSelect={resetToDefaultAccent} onCustomSelect={() => setColor("accent", effective.accent)} active={active} />}
         {(role !== "accent" || accentSource !== "chatgpt") && <ColorControl key={`${variant}:${role}`} label={role === "accent"
-          ? formatMessage({ id: "settings.general.appearance.chromeTheme.accent", defaultMessage: "{variant} accent color" }, { variant: variantLabel })
+          ? customAccentLabel
           : t(input, { variant: variantLabel })}
-          value={effective[role]} onChange={value => setColor(variant, role, value)} active={active} />}
+          value={effective[role]} onChange={value => setColor(role, value)} active={active} />}
       </div>
     </div>)}
     <AppearanceFonts variant={variant} fonts={fonts} onChange={next => patchPreferences(variant, { fonts: next })} active={active} />

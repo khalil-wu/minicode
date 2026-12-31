@@ -9,8 +9,11 @@ import { AppearanceColors } from "./AppearanceColors";
 import { LanguageProvider } from "../i18n";
 import { copyText } from "../lib/clipboard";
 import { parseThemeString } from "../lib/theme-sharing";
+import * as codeThemes from "../lib/code-themes";
+import { pushToast } from "./ToastContainer";
 
 vi.mock("../lib/clipboard", () => ({ copyText: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));
 
 let removeTokens: () => void;
 beforeEach(() => {
@@ -23,7 +26,7 @@ afterEach(() => {
   cleanup();
   applyAppearanceColors("light", emptyAppearanceColors());
   useAppStore.setState({ appearanceColors: emptyAppearanceColors() });
-  localStorage.clear(); removeTokens(); vi.clearAllMocks();
+  localStorage.clear(); removeTokens(); vi.restoreAllMocks(); vi.clearAllMocks();
 });
 
 it("applies native default colors while preserving typography, commits complete hex and restores incomplete drafts", () => {
@@ -93,13 +96,13 @@ it("uses a real accessible react-colorful popover with immediate keyboard edits 
   render(<AppearanceColors />);
   fireEvent.click(screen.getByRole("button", { name: "浅色 强调色" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "自定义" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "浅色 强调色" }), { target: { value: "#2468AC" } });
-  const trigger = screen.getByRole("button", { name: "选择浅色 强调色" });
+  fireEvent.change(screen.getByRole("textbox", { name: "浅色模式下的自定义强调色" }), { target: { value: "#2468AC" } });
+  const trigger = screen.getByRole("button", { name: "选择浅色模式下的自定义强调色" });
   fireEvent.click(trigger);
-  expect(screen.getByRole("dialog", { name: "浅色 强调色" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "浅色模式下的自定义强调色" })).toBeTruthy();
   expect(document.querySelector('input[type="color"]')).toBeNull();
   const hue = screen.getByRole("slider", { name: "Hue" });
-  const firstSlider = screen.getByRole("dialog", { name: "浅色 强调色" }).querySelector<HTMLElement>('[role="slider"]')!;
+  const firstSlider = screen.getByRole("dialog", { name: "浅色模式下的自定义强调色" }).querySelector<HTMLElement>('[role="slider"]')!;
   trigger.focus(); fireEvent.keyDown(trigger, { key: "Tab" });
   expect(document.activeElement).toBe(firstSlider);
   fireEvent.keyDown(firstSlider, { key: "Tab" });
@@ -121,7 +124,7 @@ it("allows switching between Default and Custom while keeping non-default accoun
   render(<AppearanceColors />);
   const trigger = screen.getByRole("button", { name: "浅色 强调色" });
   expect(trigger.textContent).toContain("默认");
-  expect(screen.queryByRole("textbox", { name: "浅色 强调色" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "浅色模式下的自定义强调色" })).toBeNull();
   fireEvent.click(trigger);
   const menu = screen.getByRole("menu", { name: "浅色 强调色" });
   const accountOptions = [...menu.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]')].filter(option => option.textContent !== "自定义");
@@ -132,13 +135,13 @@ it("allows switching between Default and Custom while keeping non-default accoun
   expect(screen.getByRole("menuitemradio", { name: "自定义" }).getAttribute("aria-checked")).toBe("false");
   fireEvent.click(screen.getByRole("menuitemradio", { name: "自定义" }));
   expect(trigger.textContent).toContain("自定义");
-  fireEvent.change(screen.getByRole("textbox", { name: "浅色 强调色" }), { target: { value: "#123ABC" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "浅色模式下的自定义强调色" }), { target: { value: "#123ABC" } });
   expect(initialAppearanceColors()).toMatchObject({ light: { accent: "#123abc" }, dark: null });
   expect(document.documentElement.style.getPropertyValue("--accent-primary")).toBe("#123abc");
   fireEvent.click(trigger);
   fireEvent.click(screen.getByRole("menuitemradio", { name: "默认" }));
   await vi.waitFor(() => expect(trigger.textContent).toContain("默认"));
-  expect(screen.queryByRole("textbox", { name: "浅色 强调色" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "浅色模式下的自定义强调色" })).toBeNull();
   expect(document.documentElement.style.getPropertyValue("--accent-primary")).toBe("#339cff");
 });
 
@@ -177,10 +180,48 @@ it("copies the actual default, selected and edited accent identities from the ap
   expect(copy().theme.accentSource).toBe("chatgpt");
   fireEvent.click(screen.getByRole("button", { name: "浅色 强调色" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "自定义" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "浅色 强调色" }), { target: { value: "#2468AC" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "浅色模式下的自定义强调色" }), { target: { value: "#2468AC" } });
   const edited = copy();
   expect(edited.theme.accentSource).toBe("custom");
   expect(edited.theme.accent).toBe("#2468ac");
+});
+
+it("keeps the last saved accent, CSS and restored value after a rejected edit, then retries", () => {
+  act(() => {
+    useAppStore.getState().setThemeMode("dark");
+    useAppStore.getState().setAppearanceColor("dark", "accent", "#123456");
+  });
+  render(<LanguageProvider locale="en-US"><AppearanceColors /></LanguageProvider>);
+  const input = screen.getByRole("textbox", { name: "Dark custom accent color" });
+  const write = Storage.prototype.setItem;
+  const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (key === LS.appearanceDark) throw new DOMException("Storage full", "QuotaExceededError");
+    write.call(this, key, value);
+  });
+  fireEvent.change(input, { target: { value: "#ABCDEF" } });
+  expect(pushToast).toHaveBeenCalledWith("Could not update accent color", "error");
+  expect(input).toHaveProperty("value", "#123456");
+  expect(document.documentElement.style.getPropertyValue("--accent-primary")).toBe("#123456");
+  expect(initialAppearanceColors().dark?.accent).toBe("#123456");
+  spy.mockRestore();
+  fireEvent.change(input, { target: { value: "#ABCDEF" } });
+  expect(initialAppearanceColors().dark?.accent).toBe("#abcdef");
+  expect(document.documentElement.style.getPropertyValue("--accent-primary")).toBe("#abcdef");
+});
+
+it("does not overwrite a newer manual edit when a preset finishes loading late", async () => {
+  const github = await codeThemes.loadCodeTheme("github", "light");
+  let finish!: () => void;
+  const pending = new Promise<typeof github>(resolve => { finish = () => resolve(github); });
+  vi.spyOn(codeThemes, "loadCodeTheme").mockReturnValueOnce(pending);
+  render(<AppearanceColors />);
+  const selection = useAppStore.getState().setCodeThemeId("light", "github");
+  const background = screen.getByRole("textbox", { name: "浅色背景颜色" });
+  fireEvent.change(background, { target: { value: "#FFCC11" } });
+  await act(async () => { finish(); await selection; });
+  expect(background).toHaveProperty("value", "#FFCC11");
+  expect(initialAppearanceColors().light?.surface).toBe("#ffcc11");
+  expect(useAppStore.getState().appearanceThemes.light?.codeThemeId).toBe("codex");
 });
 
 it("shows and shares native raw white ink while the default dark page renders gray prose", () => {

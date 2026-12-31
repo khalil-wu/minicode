@@ -65,7 +65,7 @@ import {
 } from "./shared-helpers";
 import { clampTextScale } from "../lib/text-scale";
 import { defaultAppearanceColors, effectiveAppearanceColors, type AppearanceVariant } from "../lib/appearance-colors";
-import { defaultThemePreferences } from "../lib/appearance-themes";
+import { defaultThemePreferences, hasAdvancedThemeChanges } from "../lib/appearance-themes";
 import { mergeThemeFonts, normalizeThemeFonts, prepareThemeFonts } from "../lib/theme-fonts";
 import { formatDiffCommentsPrompt, type DiffComment } from "../lib/diff-comments";
 import { APPEARANCE_STORAGE_KEYS, readAppearanceStorage, readAppearanceVariant, writeAppearanceVariant, type SavedAppearanceVariant } from "../lib/appearance-storage";
@@ -503,7 +503,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     try {
       localStorage.setItem(APPEARANCE_STORAGE_KEYS.mode, mode);
     } catch {
-      /* keep in-memory selection when storage is unavailable */
+      return;
     }
     applySavedAppearance(initialAppearanceState());
   },
@@ -513,7 +513,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     const theme = { codeThemeId: "codex" as const, ...defaultThemePreferences(variant), ...current.theme,
       ...(role === "accent" ? { accentSource: "custom" as const } : {}) };
     applySavedAppearance(writeAppearanceVariant(variant, { ...current, theme,
-      colors: { ...(current.colors ?? (get().resolvedTheme === variant ? effectiveAppearanceColors() : defaultAppearanceColors[variant])), [role]: value } }, { suppressWriteError: true }));
+      colors: { ...(current.colors ?? (get().resolvedTheme === variant ? effectiveAppearanceColors() : defaultAppearanceColors[variant])), [role]: value } }));
   },
   setCodeThemeId: async (variant, codeThemeId) => {
     const revision = ++themeEditRevision[variant];
@@ -589,16 +589,24 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     if (get().setWorkbenchPreferences({ fullWidthPages: false, smartPunctuation: false, ...(!desktop()?.preferences ? { composerSpellCheck: true } : {}) }) === false) {
       throw new Error("Could not reset appearance preferences");
     }
+    // 49173 950469.tO resets each variant independently. Keep a failed variant
+    // on its last persisted selection and still reset its peer.
+    const failures: unknown[] = [];
     for (const variant of ["light", "dark"] as const) {
       ++themeEditRevision[variant];
       const previous = readAppearanceVariant(variant);
-      if (!previous.theme) continue;
+      if (!previous.theme || !hasAdvancedThemeChanges(variant, previous.theme, supportsTranslucency)) continue;
       const defaults = defaultThemePreferences(variant);
-      applySavedAppearance(writeAppearanceVariant(variant, { ...previous, theme: { ...previous.theme,
-        contrast: defaults.contrast, opaqueWindows: supportsTranslucency ? defaults.opaqueWindows : previous.theme.opaqueWindows,
-        fonts: { ui: previous.theme.fonts?.ui ?? null, content: null, code: null },
-      } }, { suppressWriteError: true }));
+      try {
+        applySavedAppearance(writeAppearanceVariant(variant, { ...previous, theme: { ...previous.theme,
+          contrast: defaults.contrast, opaqueWindows: supportsTranslucency ? defaults.opaqueWindows : previous.theme.opaqueWindows,
+          fonts: { ui: previous.theme.fonts?.ui ?? null, content: null, code: null },
+        } }));
+      } catch (error) {
+        failures.push(error);
+      }
     }
+    if (failures.length) throw failures[0];
   },
   setViewMode: (m) => {
     writeLS(LS.viewMode, m);

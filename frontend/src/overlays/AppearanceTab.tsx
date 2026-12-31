@@ -8,7 +8,7 @@ import { AppearanceColors, AppearanceWindowCapabilitiesProvider, useAppearanceTr
 import { AppearanceFontCatalogProvider } from "./AppearanceFonts";
 import { Tip } from "../components/Tooltip";
 import { AppearanceModePreview } from "./AppearanceModePreview";
-import { defaultThemePreferences } from "../lib/appearance-themes";
+import { hasAdvancedThemeChanges } from "../lib/appearance-themes";
 import { pushToast } from "./ToastContainer";
 import { desktop, type DesktopPreferencesPatch, type DockIconPreviews } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
@@ -64,7 +64,7 @@ function AppearanceFontSizeInput({ value, min, max, label, onCommit }: {
 }
 
 function AppearanceSettings({ active }: { active: boolean }) {
-  const { t, formatMessage } = useI18n();
+  const { t, formatMessage, locale } = useI18n();
   const themeMode = useAppStore(state => state.themeMode), resolved = useAppStore(state => state.resolvedTheme);
   const themes = useAppStore(state => state.appearanceThemes);
   const textScale = useAppStore(state => state.textScale), codeScale = useAppStore(state => state.codeTextScale), codeBase = useAppStore(state => state.codeFontBase);
@@ -122,13 +122,10 @@ function AppearanceSettings({ active }: { active: boolean }) {
     return () => { current = false; };
   }, [api, macOS, t]);
   const [separateModes, setSeparateModes] = useState(false);
+  const modeRevision = useRef(0);
   const variants = separateModes ? ["light", "dark"] as const : [resolved];
-  const advancedThemeChanged = (["light", "dark"] as const).some(variant => {
-    const theme = themes[variant]; if (!theme) return false;
-    const defaults = defaultThemePreferences(variant);
-    return theme.contrast !== defaults.contrast || supportsTranslucency && theme.opaqueWindows !== defaults.opaqueWindows
-      || Boolean(theme.fonts?.uiFace || theme.fonts?.contentFace || theme.fonts?.codeFace || theme.fonts?.content || theme.fonts?.code);
-  });
+  const advancedThemeChanged = (["light", "dark"] as const).some(variant =>
+    hasAdvancedThemeChanges(variant, themes[variant], supportsTranslucency));
   const platformReset: DesktopPreferencesPatch = preferences ? {
     ...(macOS && dockIconPreviews && preferences.dockIconPreference !== "app-default" ? { dockIconPreference: "app-default" } : {}),
     ...(macOS && !preferences.useFontSmoothing ? { useFontSmoothing: true } : {}),
@@ -142,7 +139,8 @@ function AppearanceSettings({ active }: { active: boolean }) {
   const reset = async () => {
     setResetting(true);
     setResetError(null);
-    const localReset = async () => { useAppStore.getState().resetAdvancedAppearance(supportsTranslucency); setSeparateModes(false); };
+    setSeparateModes(false);
+    const localReset = async () => { useAppStore.getState().resetAdvancedAppearance(supportsTranslucency); };
     try {
       const [localResult, platformResult] = await Promise.allSettled([
         localReset(),
@@ -169,7 +167,15 @@ function AppearanceSettings({ active }: { active: boolean }) {
             data-active={String(themeMode === id)} role="radio" aria-checked={themeMode === id} tabIndex={themeMode === id ? 0 : -1} aria-label={t(label)}
             onClick={() => {
               const state = useAppStore.getState();
-              const apply = () => state.setThemeMode(id);
+              const revision = ++modeRevision.current;
+              const apply = () => {
+                if (revision !== modeRevision.current) return;
+                state.setThemeMode(id);
+                if (useAppStore.getState().themeMode !== id) {
+                  pushToast(formatMessage({ id: "settings.appearance.mode.saveError",
+                    defaultMessage: locale === "zh-CN" ? "未能保存颜色模式。请重试。" : "Couldn’t save color mode. Try again." }), "error");
+                }
+              };
               if (!reducedMotionFor(state.reducedMotionPreference) && typeof document.startViewTransition === "function") {
                 document.startViewTransition(apply);
               } else apply();

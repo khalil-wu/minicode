@@ -8,6 +8,7 @@ import { useAppStore } from "../stores";
 import { readAppearancePreferences } from "../stores/shared-helpers";
 import { emptyAppearanceColors } from "../lib/appearance-colors";
 import { emptyAppearanceThemes } from "../lib/appearance-themes";
+import { APPEARANCE_STORAGE_KEYS, readAppearanceVariant } from "../lib/appearance-storage";
 import type { DesktopPreferences, DesktopPreferencesPatch, DockIconPreviews, MiniCodeDesktop } from "../desktop/runtime";
 import { defaultWorkbenchPreferences } from "../lib/workbench-preferences";
 import { pushToast } from "./ToastContainer";
@@ -118,6 +119,36 @@ it("shows two host-owned macOS Dock choices and persists platform values without
   expect(screen.getByRole("switch", { name: "字体平滑" }).getAttribute("aria-checked")).toBe("false");
   expect(useAppStore.getState()).toBe(authored);
   expect(bridge.getDockIconPreviews).toHaveBeenCalledTimes(1);
+});
+
+it("resets both palettes independently, retains the failed variant and retries only its advanced changes", async () => {
+  const state = useAppStore.getState();
+  await state.patchAppearanceTheme("light", { fonts: { ui: "Visual", code: "Custom Mono" } });
+  await state.patchAppearanceTheme("dark", { fonts: { ui: "Visual", code: "Dark Mono" } });
+  const savedLight = readAppearanceVariant("light");
+  const write = Storage.prototype.setItem;
+  const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (key === APPEARANCE_STORAGE_KEYS.light) throw new Error("Read-only palette");
+    write.call(this, key, value);
+  });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  render(<AppearanceTab />);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
+  fireEvent.click(screen.getByRole("switch", { name: "分别设置浅色和深色模式" }));
+  const reset = screen.getByRole("button", { name: "重置为默认设置" });
+  await act(async () => { fireEvent.click(reset); });
+  expect(screen.getByRole("alert").textContent).toBe("部分外观设置无法重置。请重试。");
+  expect(screen.getByRole("switch", { name: "分别设置浅色和深色模式" }).getAttribute("aria-checked")).toBe("false");
+  expect(readAppearanceVariant("light")).toEqual(savedLight);
+  expect(useAppStore.getState().appearanceThemes.light).toEqual(savedLight.theme);
+  expect(readAppearanceVariant("dark").theme?.fonts).toMatchObject({ ui: "Visual", code: null });
+  expect(reset).toHaveProperty("disabled", false);
+  spy.mockRestore();
+  const retry = vi.spyOn(Storage.prototype, "setItem");
+  await act(async () => { fireEvent.click(reset); });
+  expect(retry.mock.calls.some(([key]) => key === APPEARANCE_STORAGE_KEYS.dark)).toBe(false);
+  expect(readAppearanceVariant("light").theme?.fonts).toMatchObject({ ui: "Visual", code: null });
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("waits for advanced platform reset and preserves committed values and the real error after rejection", async () => {
@@ -259,6 +290,43 @@ it.each([
     expect(transition).toHaveBeenCalledTimes(transitions ? 2 : 0);
     transition.mockRestore();
   } finally { vi.unstubAllGlobals(); }
+});
+
+it("reports a failed color mode save without changing the selected mode and allows retry", () => {
+  useAppStore.getState().setReducedMotionPreference("on");
+  const write = Storage.prototype.setItem;
+  const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (key === APPEARANCE_STORAGE_KEYS.mode) throw new Error("Read-only color mode");
+    write.call(this, key, value);
+  });
+  render(<AppearanceTab />);
+  const light = screen.getByRole("radio", { name: "浅色", exact: true });
+  fireEvent.click(light);
+  expect(pushToast).toHaveBeenCalledWith("未能保存颜色模式。请重试。", "error");
+  expect(screen.getByRole("radio", { name: "深色", exact: true }).getAttribute("aria-checked")).toBe("true");
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(localStorage.getItem(APPEARANCE_STORAGE_KEYS.mode)).toBe("dark");
+  spy.mockRestore();
+  fireEvent.click(light);
+  expect(light.getAttribute("aria-checked")).toBe("true");
+  expect(localStorage.getItem(APPEARANCE_STORAGE_KEYS.mode)).toBe("light");
+});
+
+it("ignores an earlier color mode transition that finishes after a later choice", () => {
+  useAppStore.getState().setReducedMotionPreference("off");
+  const transitions: Array<() => void> = [];
+  vi.spyOn(document, "startViewTransition").mockImplementation(((update: () => void) => {
+    transitions.push(update);
+  }) as Document["startViewTransition"]);
+  render(<AppearanceTab />);
+  const group = screen.getByRole("radiogroup", { name: "应用主题" });
+  fireEvent.click(within(group).getByRole("radio", { name: "浅色" }));
+  fireEvent.click(within(group).getByRole("radio", { name: "系统" }));
+  expect(transitions).toHaveLength(2);
+  act(() => { transitions[1](); transitions[0](); });
+  expect(localStorage.getItem(APPEARANCE_STORAGE_KEYS.mode)).toBe("system");
+  expect(useAppStore.getState().themeMode).toBe("system");
+  expect(pushToast).not.toHaveBeenCalled();
 });
 
 it("saves a theme when the browser has no View Transition API", () => {

@@ -53,3 +53,11 @@ export const defaultThemePreferences = (variant: AppearanceVariant) => ({
     ? { diffAdded: "#00a240", diffRemoved: "#ba2623", skill: "#924ff7" }
     : { diffAdded: "#40c977", diffRemoved: "#fa423e", skill: "#ad7bf9" },
 });
+
+export function hasAdvancedThemeChanges(variant: AppearanceVariant, theme: AppearanceThemeSelection | null, supportsTranslucency: boolean) {
+  if (!theme) return false;
+  const defaults = defaultThemePreferences(variant);
+  const fonts = theme.fonts;
+  return theme.contrast !== defaults.contrast || (supportsTranslucency && theme.opaqueWindows !== defaults.opaqueWindows)
+    || Boolean(fonts?.uiFace || fonts?.contentFace || fonts?.codeFace || fonts?.content || fonts?.code);
+}
