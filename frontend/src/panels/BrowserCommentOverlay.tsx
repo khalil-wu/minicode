@@ -473,7 +473,7 @@ export function BrowserCommentOverlay({
             </div>
 
             {(session.previewDataUrl || session.primaryAnchor.rect) && (
-              <div className="mc-browser-comment-preview" data-comment-preview="true">
+              <div className="mc-browser-comment-session-preview" data-comment-preview="true">
                 {session.previewDataUrl && <img src={session.previewDataUrl} alt={isEn ? "Region preview" : "区域截图预览"} />}
                 <button
                   type="button"

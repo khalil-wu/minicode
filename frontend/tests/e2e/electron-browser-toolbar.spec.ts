@@ -1703,10 +1703,25 @@ test("page comments keep picked anchors, previews and drafts through the native 
     await expect(anchors).toHaveCount(2);
     const restored = await list();
     expect(restored.sessions).toHaveLength(1);
+    expect(restored.sessions[0]).toMatchObject({
+      primaryAnchor: { selector: "#target" }, additionalAnchors: [{ selector: "output" }], text: "Remember this comment",
+    });
+    // This screenshot belongs in the editor flow, between the anchors and
+    // actions. The separate chat attachment preview is a floating dialog.
+    const preview = comments.locator("[data-comment-preview]");
+    const remove = comments.getByRole("button", { name: "移除锚点 output", exact: true });
+    const save = comments.getByRole("button", { name: "保存气泡", exact: true });
+    await expect(preview.getByRole("img", { name: "区域截图预览" })).toBeVisible();
+    await expect.poll(async () => {
+      const [anchor, image, actions] = await Promise.all([remove.boundingBox(), preview.boundingBox(), save.boundingBox()]);
+      return !!anchor && !!image && !!actions && anchor.y + anchor.height <= image.y && image.y + image.height <= actions.y;
+    }).toBe(true);
     await screenshot(page, info, "comment-complete");
-    await comments.getByRole("button", { name: "移除锚点 output" }).click();
+    await remove.click();
     await expect(anchors).toHaveCount(1);
-    await comments.getByRole("button", { name: "保存气泡" }).click();
+    await expect(anchors).toHaveText(["Point at this"]);
+    await expect.poll(list).toMatchObject({ sessions: [{ primaryAnchor: { selector: "#target" }, additionalAnchors: [] }] });
+    await save.click();
     await expect.poll(list).toEqual({ sessions: [], comments: 1 });
     await expect(comments).toContainText("Remember this comment");
     await comments.getByRole("button", { name: "删除评论气泡" }).click();
@@ -1739,6 +1754,23 @@ test("the native annotation toolbar stays over a live guest and follows only the
     const marker = () => guest.evaluate(() => document.elementFromPoint(86, 67)?.hasAttribute("data-minicode-browser-annotation-root"));
     const draft = page.locator(".workbench-primary [data-composer-input]");
     const original = "Keep this draft";
+    const note = "Do not send yet";
+    const sourceUrl = guest.url();
+    const chip = page.locator('.workbench-primary [data-annotation-attachment="true"]');
+    const remove = page.getByRole("button", { name: "从上下文中移除 Point at this", exact: true });
+    const linkedComments = () => page.evaluate(() => (window as any).__zustandStore.getState().selectedMentions
+      .filter((item: any) => item.kind === "browser_annotation")
+      .map(({ path, targetId, url, name, selector, note }: any) => ({ path, targetId, url, name, selector, note })));
+    // 49173 composer.draftAnnotations labels the pill with the comment.
+    // The target element name belongs to the linked context, not @ search.
+    const expectPending = async () => {
+      await expect(chip).toHaveCount(1);
+      await expect(chip).toHaveAccessibleName(note);
+      await expect(chip).toHaveText(note);
+      await expect(chip).toHaveAttribute("title", sourceUrl + "\n" + note);
+      await expect(remove).toHaveCount(1);
+      await expect(draft).toHaveText(original);
+    };
     await draft.fill(original);
     // The isolated service has no configured model. Supply a label for
     // availability only and never submit a prompt to a provider.
@@ -1747,7 +1779,7 @@ test("the native annotation toolbar stays over a live guest and follows only the
     await expect(picker).toBeVisible();
     expect(bars()).toHaveLength(0);
     await guest.mouse.click(75, 80);
-    await body.fill("Do not send yet");
+    await body.fill(note);
     await body.press("Enter");
     await expect(picker).toBeVisible();
     await expect.poll(marker).toBe(true);
@@ -1843,7 +1875,12 @@ test("the native annotation toolbar stays over a live guest and follows only the
     await btn("退出批注模式").click();
     await expect(trigger).toHaveAttribute("aria-pressed", "false");
     await expect.poll(() => bars().length).toBe(0);
-    await expect(page.getByRole("button", { name: "@Point at this", exact: true })).toHaveCount(1);
+    await expectPending();
+    const pending = await linkedComments();
+    expect(pending).toEqual([{
+      path: expect.stringMatching(/^browser-comment:batch:/), targetId: expect.any(String),
+      name: "Point at this", selector: "#target", url: sourceUrl, note,
+    }]);
     await trigger.click();
     await expect(picker).toBeVisible();
     await expect.poll(() => bars().length).toBe(1);
@@ -1864,7 +1901,8 @@ test("the native annotation toolbar stays over a live guest and follows only the
       await ready(true);
     }
     await expect(draft).toHaveText(original);
-    await expect(page.getByRole("button", { name: "@Point at this", exact: true })).toHaveCount(1);
+    await expectPending();
+    await expect.poll(linkedComments).toEqual(pending);
     await trigger.click();
     await expect(picker).toBeVisible();
     await expect.poll(() => bars().length).toBe(1);
@@ -1873,7 +1911,9 @@ test("the native annotation toolbar stays over a live guest and follows only the
     await expect.poll(() => bars().length).toBe(0);
     await expect(picker).toBeVisible();
     await expect.poll(marker).toBe(false);
-    await expect(page.getByRole("button", { name: "@Point at this", exact: true })).toHaveCount(0);
+    await expect(chip).toHaveCount(0);
+    await expect(remove).toHaveCount(0);
+    await expect.poll(linkedComments).toEqual([]);
     await expect(draft).toHaveText(original);
     await writeFile(info.outputPath("actions.json"), JSON.stringify({ layout, metrics, original, afterDiscard: await frame() }));
   } finally {
