@@ -1,7 +1,26 @@
-/* Sidebar customization popover, aligned with Codex 26.1218.102019
-   sidebarCustomization active/finish/done + checkbox rows and reorder handle. */
+/* 49173 8ede4fdf3d50.css Navigation-bibgtK / surface-bjllBZ.
+   The direct destinations begin a 1px gap after the New chat row. */
+.mc-sidebar-left[data-sidebar-customizing] .mc-sidebar-left-inner {
+  anchor-name: --mc-customization-width;
+}
+.mc-sidebar-left[data-sidebar-customizing] .mc-sidebar-primary-actions {
+  anchor-name: --mc-customization-first-row;
+}
+
 .mc-sidebar-customize {
+  --customize-row-height: var(--mc-sidebar-row-height, 30px);
+  --customize-height: min(
+    calc(var(--sidebar-customization-row-count) * var(--customize-row-height) + (var(--sidebar-customization-row-count) - 1) * 1px + 8px),
+    calc(50dvh / var(--codex-window-zoom, 1))
+  );
   position: fixed;
+  top: min(var(--sidebar-customization-top), calc(100% - var(--customize-height) - 4px));
+  left: var(--sidebar-customization-left);
+  width: var(--sidebar-customization-width);
+  min-width: var(--app-menu-min-width, 220px);
+  height: var(--customize-height);
+  min-height: var(--customize-row-height);
+  gap: 1px;
   z-index: var(--z-context-menu);
   display: flex;
   flex-direction: column;
@@ -12,8 +31,20 @@
   color: var(--text-primary);
   box-shadow: 0 0 0 1px var(--codex-border-default), 0 10px 15px -3px rgb(0 0 0 / 0.12), 0 4px 6px -4px rgb(0 0 0 / 0.1);
   user-select: none;
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--text-base);
+  line-height: 1.5;
+}
+
+@supports (anchor-name: --mc-customization-width) {
+  .mc-sidebar-customize {
+    top: clamp(
+      calc(anchor(--mc-customization-width top) + 4px),
+      calc(anchor(--mc-customization-first-row top) - 4px),
+      calc(100% - var(--customize-height) - 4px)
+    );
+    left: calc(anchor(--mc-customization-width left) + 5px);
+    width: calc(anchor-size(--mc-customization-width width) - 10px);
+  }
 }
 
 .mc-sidebar-customize-header {
@@ -21,7 +52,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: var(--mc-sidebar-row-height, 28px);
+  height: var(--customize-row-height);
   padding: 0 8px;
   flex-shrink: 0;
 }
@@ -60,6 +91,8 @@
   flex-direction: column;
   gap: 1px;
   min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .mc-sidebar-customize-row {
@@ -75,9 +108,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: var(--mc-sidebar-row-height, 28px);
-  padding: 0 4px 0 8px;
-  border-radius: var(--radius-md, 8px);
+  height: var(--customize-row-height);
+  padding: 0 8px;
+  border-radius: var(--radius-lg, 10px);
   color: var(--text-primary);
   cursor: pointer;
   outline: none;
@@ -124,7 +157,7 @@
   justify-content: center;
   flex: 0 0 24px;
   width: 24px;
-  height: var(--mc-sidebar-row-height, 28px);
+  height: var(--customize-row-height);
   margin-inline-end: -4px;
   padding: 0;
   border: 0;

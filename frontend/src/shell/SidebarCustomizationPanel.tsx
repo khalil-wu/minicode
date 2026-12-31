@@ -14,11 +14,19 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { CheckCircle2, Circle, GripVertical, RotateCcw } from "../lib/icons";
+import { ShortcutChecked, ShortcutUnchecked } from "../lib/codex-source-icons";
+import { createSourceIconFactory } from "../lib/source-icon";
 import { useI18n } from "../i18n";
-import { ContextMenu } from "../components/ContextMenu";
+import { DesktopContextMenu } from "./SidebarNativeMenu";
+import { useRetainFloatingSidebar } from "./floating-sidebar";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import type { SidebarDestinationId } from "./sidebar-customization";
 import "./SidebarCustomizationPanel.css";
+
+// 49173 226176.2d3c9fe3ee.js B9yt.e, used by 946952 BwGo.el.
+const DragHandle = createSourceIconFactory({
+  "drag-light-16": { viewBox: "0 0 16 16", body: '<path d="M5.3375 11.475c0.65 0 1.1875 0.5375 1.1875 1.1875 0 0.6625-0.5375 1.2-1.1875 1.2-0.6625 0-1.2-0.5375-1.2-1.2 0-0.65 0.5375-1.1875 1.2-1.1875z" fill="currentColor"/> <path d="M10.6625 11.475c0.6625 0 1.2 0.5375 1.2 1.1875 0 0.6625-0.5375 1.2-1.2 1.2-0.65 0-1.1875-0.5375-1.1875-1.2 0-0.65 0.5375-1.1875 1.1875-1.1875z" fill="currentColor"/> <path d="M5.3375 6.8125c0.65 0 1.1875 0.525 1.1875 1.1875 0 0.6625-0.5375 1.1875-1.1875 1.1875-0.6625 0-1.2-0.525-1.2-1.1875 0-0.6625 0.5375-1.1875 1.2-1.1875z" fill="currentColor"/> <path d="M10.6625 6.8125c0.6625 0 1.2 0.525 1.2 1.1875 0 0.6625-0.5375 1.1875-1.2 1.1875-0.65 0-1.1875-0.525-1.1875-1.1875 0-0.6625 0.5375-1.1875 1.1875-1.1875z" fill="currentColor"/> <path d="M5.3375 2.1375c0.65 0 1.1875 0.5375 1.1875 1.2 0 0.65-0.5375 1.1875-1.1875 1.1875-0.6625 0-1.2-0.5375-1.2-1.1875 0-0.6625 0.5375-1.2 1.2-1.2z" fill="currentColor"/> <path d="M10.6625 2.1375c0.6625 0 1.2 0.5375 1.2 1.2 0 0.65-0.5375 1.1875-1.2 1.1875-0.65 0-1.1875-0.5375-1.1875-1.1875 0-0.6625 0.5375-1.2 1.1875-1.2z" fill="currentColor"/>' },
+})(["drag-light-16"]);
 
 export interface SidebarCustomizationItem {
   id: SidebarDestinationId;
@@ -72,7 +80,7 @@ function CustomizeRow({
         }}
       >
         <span className="mc-sidebar-customize-check" aria-hidden="true">
-          {checked ? <CheckCircle2 size={16} /> : <Circle size={16} />}
+          {checked ? <ShortcutChecked size={16} /> : <ShortcutUnchecked size={16} />}
         </span>
         <span className="mc-sidebar-customize-icon" aria-hidden="true">{item.icon}</span>
         <span id={labelId} className="mc-sidebar-customize-label">{item.label}</span>
@@ -85,7 +93,7 @@ function CustomizeRow({
           aria-labelledby={handleLabelId}
           onClick={(event) => event.stopPropagation()}
         >
-          <GripVertical size={14} aria-hidden="true" />
+          <DragHandle size={16} aria-hidden="true" />
           <span id={handleLabelId} className="sr-only">
             {formatMessage({ id: "sidebarCustomization.reorder.handle", defaultMessage: "Reorder {destination}" }, { destination: item.label })}
           </span>
@@ -99,7 +107,6 @@ export function SidebarCustomizationPanel({
   items,
   pinned,
   position,
-  returnFocusTo,
   onToggle,
   onReorder,
   onReset,
@@ -108,7 +115,6 @@ export function SidebarCustomizationPanel({
   items: SidebarCustomizationItem[];
   pinned: readonly SidebarDestinationId[];
   position: SidebarCustomizationPanelPosition;
-  returnFocusTo?: HTMLElement | null;
   onToggle: (id: SidebarDestinationId, checked: boolean) => void;
   onReorder: (order: SidebarDestinationId[]) => void;
   onReset: () => void;
@@ -125,6 +131,7 @@ export function SidebarCustomizationPanel({
   draggingRef.current = dragging;
   const [resetMenu, setResetMenu] = useState<{ x: number; y: number } | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  useRetainFloatingSidebar();
 
   useEffect(() => {
     if (draggingRef.current) return;
@@ -181,6 +188,9 @@ export function SidebarCustomizationPanel({
   );
 
   useEffect(() => {
+    // The reset menu is portalled. Its own outside click dismisses that
+    // layer first, while choosing Reset keeps this dialog open.
+    if (resetMenu) return;
     const onPointerDown = (event: PointerEvent) => {
       if (draggingRef.current) return;
       if (panelRef.current && event.target instanceof Node && panelRef.current.contains(event.target)) return;
@@ -188,7 +198,7 @@ export function SidebarCustomizationPanel({
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [onClose]);
+  }, [onClose, resetMenu]);
 
   const handleDragStart = (_event: DragStartEvent) => setDragging(true);
   const handleDragEnd = (event: DragEndEvent) => {
@@ -210,11 +220,12 @@ export function SidebarCustomizationPanel({
     setOrder(itemIds);
   };
 
-  const panelStyle: CSSProperties = {
-    left: position.left,
-    top: position.top,
-    width: position.width,
-  };
+  const panelStyle = {
+    "--sidebar-customization-row-count": items.length + 1,
+    "--sidebar-customization-left": position.left + "px",
+    "--sidebar-customization-top": position.top + "px",
+    "--sidebar-customization-width": position.width + "px",
+  } as CSSProperties;
 
   return createPortal(
     <div
@@ -228,7 +239,15 @@ export function SidebarCustomizationPanel({
         setResetMenu({ x: event.clientX, y: event.clientY });
       }}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || draggingRef.current) return;
+        if (resetMenu || event.defaultPrevented || draggingRef.current || isImeComposingEvent(event)) return;
+        if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+          event.preventDefault();
+          event.stopPropagation();
+          const rect = (event.target as HTMLElement).getBoundingClientRect();
+          setResetMenu({ x: rect.left, y: rect.bottom });
+          return;
+        }
+        if (event.key !== "Escape") return;
         event.preventDefault();
         event.stopPropagation();
         onClose();
@@ -281,14 +300,14 @@ export function SidebarCustomizationPanel({
           </div>
         </SortableContext>
       </DndContext>
-      {resetMenu && (
-        <ContextMenu
+      {resetMenu && panelRef.current && (
+        <DesktopContextMenu
+          anchor={panelRef.current}
           position={resetMenu}
-          returnFocusTo={panelRef.current ?? undefined}
+          ariaLabel={formatMessage({ id: "sidebarCustomization.customizeSidebar", defaultMessage: "Customize sidebar" })}
           onClose={() => setResetMenu(null)}
           items={[{
             label: formatMessage({ id: "sidebarCustomization.reset", defaultMessage: "Reset customization" }),
-            icon: <RotateCcw size={15} aria-hidden="true" />,
             onClick: onReset,
           }]}
         />

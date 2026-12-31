@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent, ReactNode, Ref } from "react";
+import type { KeyboardEvent, MouseEvent, ReactNode, Ref } from "react";
 import { FloatingSidebarContext, useFloatingSidebar, useFloatingSidebarMotion } from "./floating-sidebar";
 import { AppearanceDisclosureDown } from "../lib/appearance-disclosure-source-icons";
 import { ActivityFilter, ActivityFilterBadge, Plugin } from "../lib/codex-source-icons";
@@ -98,7 +98,9 @@ export const SidebarLeft = ({
   const globalSearchEnabled = capabilityFeatureEnabled(runtimeCapabilities, "global_search", true);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState>(null);
   const [profileMenu, setProfileMenu] = useState<{ x: number; y: number } | null>(null);
-  const [automationsMenu, setAutomationsMenu] = useState<{ x: number; y: number; anchor: HTMLButtonElement } | null>(null);
+  const [navigationMenu, setNavigationMenu] = useState<{
+    x: number; y: number; anchor: HTMLButtonElement; label: string; scheduled: boolean; customize: boolean;
+  } | null>(null);
   const [pinnedAppMenu, setPinnedAppMenu] = useState<{ x: number; y: number; server: string; toolName: string } | null>(null);
   const [projectActionsHost, setProjectActionsHost] = useState<HTMLSpanElement | null>(null);
   const [projectNavigationVisible, setProjectNavigationVisible] = useState(false);
@@ -148,7 +150,7 @@ export const SidebarLeft = ({
     if (!isOpen || skillsMarketplaceOpen) {
       closeModeMenu();
       setProfileMenu(null);
-      setAutomationsMenu(null);
+      setNavigationMenu(null);
       setPinnedAppMenu(null);
     }
   }, [closeModeMenu, isOpen, skillsMarketplaceOpen]);
@@ -194,25 +196,64 @@ export const SidebarLeft = ({
     });
     openCodeReview();
   });
-  const showAutomationsMenu = (anchor: HTMLButtonElement, x: number, y: number) => {
+  // 49173 yCu5.R combines destination actions and Customize for direct
+  // rows. Items inside BwGo.eB (More) only offer their own extra actions.
+  const showNavigationMenu = (anchor: HTMLButtonElement, x: number, y: number, label: string, scheduled: boolean, customize: boolean) => {
     setProfileMenu(null);
     setPinnedAppMenu(null);
-    setAutomationsMenu({ x, y, anchor });
+    setNavigationMenu({ x, y, anchor, label, scheduled, customize });
+  };
+  const navigationActions = (label: string, scheduled = false) => {
+    const customize = appMode === "cowork" && !sidebarCustomizing;
+    if (!customize && !scheduled) return {};
+    return {
+      onContextMenu: (event: MouseEvent<HTMLButtonElement>) => {
+        event.preventDefault();
+        showNavigationMenu(event.currentTarget, event.clientX, event.clientY, label, scheduled, customize);
+      },
+      onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+        if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || isImeComposingEvent(event)
+          || !(event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const rect = event.currentTarget.getBoundingClientRect();
+        showNavigationMenu(event.currentTarget, rect.left, rect.bottom, label, scheduled, customize);
+      },
+    };
   };
 
   const navigationWidth = `${contentTotalWidth}px`;
   const ActivityIcon = !activityView && needsAttention ? ActivityFilterBadge : ActivityFilter;
   const scheduledLabel = formatMessage({ id: "sidebarElectron.inboxRouteNavLink" });
   const sidebarWidth = embedded ? "100%" : isOpen || floating ? navigationWidth : "0px";
+  const openSidebarCustomization = (anchor: HTMLElement | null) => {
+    customizeReturnFocus.current = anchor;
+    const sidebar = sidebarRef.current;
+    if (!sidebar) return;
+    const bounds = (sidebar.querySelector(".mc-sidebar-left-inner") ?? sidebar).getBoundingClientRect();
+    const firstRow = sidebar.querySelector(".mc-sidebar-primary-actions")?.getBoundingClientRect();
+    setCustomizePosition({
+      left: bounds.left + 5, width: Math.max(220, bounds.width - 10),
+      top: Math.max(bounds.top + 4, (firstRow?.top ?? bounds.top) - 4),
+    });
+    setSidebarCustomizing(true);
+  };
   const closeSidebarCustomization = useCallback(() => {
     setSidebarCustomizing(false);
     const target = customizeReturnFocus.current;
     customizeReturnFocus.current = null;
-    if (target?.isConnected) target.focus({ preventScroll: true });
-  }, []);
+    // Pinning the last hidden item removes More. Unpinning a direct row
+    // removes its own trigger. Keep keyboard focus in this sidebar.
+    const fallback = () => sidebarRef.current?.querySelector<HTMLButtonElement>(".mc-sidebar-more > button")
+      ?? sidebarRef.current?.querySelector<HTMLButtonElement>(".mc-sidebar-primary-actions > button");
+    (target?.isConnected ? target : fallback())?.focus({ preventScroll: true });
+  }, [sidebarRef]);
   useEffect(() => {
-    if (skillsMarketplaceOpen) setSidebarCustomizing(false);
-  }, [skillsMarketplaceOpen]);
+    if (!isOpen || skillsMarketplaceOpen || appMode !== "cowork") {
+      customizeReturnFocus.current = null;
+      setSidebarCustomizing(false);
+    }
+  }, [appMode, isOpen, skillsMarketplaceOpen]);
   const destinationLabels: Record<SidebarDestinationId, string> = {
     codeReview: formatMessage({ id: "sidebarElectron.codeReviewRouteNavLink" }),
     plugins: formatMessage({ id: "sidebarElectron.skillsAppsRouteNavLink" }),
@@ -234,6 +275,7 @@ export const SidebarLeft = ({
       active={reviewOpen}
       fadeLabel
       onClick={openCodeReviewPanel}
+      {...navigationActions(destinationLabels.codeReview)}
     /> : null,
     automations: <SidebarAction
       icon={<SidebarScheduledIcon />}
@@ -243,21 +285,18 @@ export const SidebarLeft = ({
       unread={hasUnreadAutomations}
       badge={hasUnreadAutomations ? <span className="mc-sidebar-unread-dot" aria-hidden="true" /> : undefined}
       onClick={openAutomationsPanel}
-      onContextMenu={event => {
-        event.preventDefault();
-        showAutomationsMenu(event.currentTarget, event.clientX, event.clientY);
-      }}
+      {...navigationActions(scheduledLabel, true)}
     />,
-    plugins: <SidebarAction fadeLabel icon={<SidebarPluginsIcon />} label={destinationLabels.plugins} active={skillsMarketplaceOpen} onClick={openPluginsPanel} />,
+    plugins: <SidebarAction fadeLabel icon={<SidebarPluginsIcon />} label={destinationLabels.plugins} active={skillsMarketplaceOpen} onClick={openPluginsPanel} {...navigationActions(destinationLabels.plugins)} />,
     projects: <div className="mc-sidebar-project-destination">
-      {(appMode === "code" || projectNavigationVisible) && <SidebarAction icon={<SidebarProjectsIcon />} label={destinationLabels.projects} active={projectsOpen} onClick={openProjectsPanel} />}
+      {(appMode === "code" || projectNavigationVisible) && <SidebarAction icon={<SidebarProjectsIcon />} label={destinationLabels.projects} active={projectsOpen} onClick={openProjectsPanel} {...navigationActions(destinationLabels.projects)} />}
       <span ref={setProjectActionsHost} className="mc-sidebar-project-actions" />
     </div>,
   };
   const destinationAvailable: Record<SidebarDestinationId, boolean> = {
     codeReview: reviewAvailable,
     plugins: true,
-    projects: true,
+    projects: projectNavigationVisible,
     automations: true,
   };
   const moreItems: SidebarMoreMenuItem[] = orderedUnpinnedDestinations(customization)
@@ -272,7 +311,9 @@ export const SidebarLeft = ({
         : id === "codeReview" ? openCodeReviewPanel
           : id === "plugins" ? openPluginsPanel
             : openProjectsPanel,
-      onContextMenu: id === "automations" ? showAutomationsMenu : undefined,
+      onContextMenu: id === "automations"
+        ? (anchor: HTMLButtonElement, x: number, y: number) => showNavigationMenu(anchor, x, y, scheduledLabel, true, false)
+        : undefined,
     }));
 
   return (
@@ -284,6 +325,7 @@ export const SidebarLeft = ({
       data-pip-obstacle={floating ? "app-shell-floating-left-panel" : undefined}
       className="mc-sidebar-left flex flex-col"
       data-sidebar-navigation-root={skillsMarketplaceOpen ? "catalog" : "threads"}
+      data-sidebar-customizing={sidebarCustomizing || undefined}
       data-sidebar-collapsed={isOpen ? undefined : ""}
       data-open={isOpen ? "true" : "false"}
       data-embedded={embedded ? "true" : "false"}
@@ -322,7 +364,7 @@ export const SidebarLeft = ({
           aria-controls="customize-installed-search" aria-pressed={catalogQuery !== null}
           onClick={() => setCatalogQuery(query => query === null ? "" : null)}><Search size={16} /></button>
         : globalSearchEnabled && <HeaderShortcutTip title={tr("搜索")} bindings={shortcutBindings.commandPalette}>
-          <SourceNavigationButton aria-label={tr("搜索")} aria-haspopup="dialog" onClick={() => navigate(toggleCommandPalette)}>
+          <SourceNavigationButton aria-label={tr("搜索")} aria-haspopup="dialog" onClick={() => navigate(toggleCommandPalette)} {...navigationActions(tr("搜索"))}>
             <SidebarSearchIcon />
           </SourceNavigationButton>
         </HeaderShortcutTip>}
@@ -345,7 +387,7 @@ export const SidebarLeft = ({
 
       <nav hidden={skillsMarketplaceOpen} className="mc-sidebar-nav" aria-label={tr("工作区导航")} style={{ display: skillsMarketplaceOpen ? "none" : "flex" }}>
         <div className="mc-sidebar-primary-actions">
-          <SidebarAction excludeFromNavigation active={newChatActive} icon={<SidebarNewChatIcon />} label={tr("新聊天")} onClick={startSession} />
+          <SidebarAction excludeFromNavigation active={newChatActive} icon={<SidebarNewChatIcon />} label={tr("新聊天")} onClick={startSession} {...navigationActions(tr("新聊天"))} />
         </div>
         {appMode === "code" ? (
           <>
@@ -357,37 +399,35 @@ export const SidebarLeft = ({
         ) : (
           <>
             {orderedPinnedDestinations(customization).map((id) => <Fragment key={id}>{destinationNodes[id]}</Fragment>)}
-            {isOpen && (
+            {isOpen && moreItems.length > 0 && (
               <SidebarMoreMenu
                 label={formatMessage({ id: "sidebarCustomization.moreDestinations" })}
-                contextMenuOpen={automationsMenu !== null}
+                contextMenuOpen={navigationMenu !== null}
                 items={moreItems}
-                customizeLabel={formatMessage({ id: "sidebarCustomization.contextMenu.customize" })}
-                onCustomize={() => {
-                  customizeReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-                  const rect = sidebarRef.current?.getBoundingClientRect();
-                  setCustomizePosition(rect
-                    ? { left: rect.left + 8, top: rect.top + 52, width: Math.max(200, rect.width - 16) }
-                    : { left: 16, top: 80, width: 240 });
-                  setSidebarCustomizing(true);
-                }}
+                customizeLabel={formatMessage({ id: "sidebarCustomization.customizeSidebar" })}
+                onCustomize={() => openSidebarCustomization(sidebarRef.current?.querySelector<HTMLButtonElement>(".mc-sidebar-more > button") ?? null)}
               />
             )}
           </>
         )}
-        {isOpen && automationsMenu && (
+        {isOpen && navigationMenu && (
           <DesktopContextMenu
-            anchor={automationsMenu.anchor}
-            ariaLabel={scheduledLabel}
-            position={automationsMenu}
-            onClose={() => setAutomationsMenu(null)}
+            anchor={navigationMenu.anchor}
+            ariaLabel={navigationMenu.label}
+            position={navigationMenu}
+            onClose={() => setNavigationMenu(null)}
             items={[
-              {
+              ...(navigationMenu.scheduled ? [{
                 label: formatMessage({ id: "sidebarElectron.automationsMarkAllRead" }),
                 icon: <Check size={15} />,
                 nativeIcon: scheduledMarkReadIcon,
                 onClick: () => markAllAutomationsRead(Math.max(Date.now(), latestScheduledTaskRunMs)),
-              },
+              }] : []),
+              ...(navigationMenu.scheduled && navigationMenu.customize ? [{ label: "", separator: true }] : []),
+              ...(navigationMenu.customize ? [{
+                label: formatMessage({ id: "sidebarCustomization.contextMenu.customize" }),
+                onClick: () => openSidebarCustomization(navigationMenu.anchor),
+              }] : []),
             ]}
           />
         )}
@@ -408,7 +448,7 @@ export const SidebarLeft = ({
               onContextMenu={(event) => {
                 event.preventDefault();
                 setProfileMenu(null);
-                setAutomationsMenu(null);
+                setNavigationMenu(null);
                 setPinnedAppMenu({ x: event.clientX, y: event.clientY, server: pinned.server, toolName: pinned.toolName });
               }}
             />
@@ -464,7 +504,7 @@ export const SidebarLeft = ({
       <div className="mc-sidebar-footer">
         <button ref={profileTrigger} type="button" className="mc-sidebar-profile-button" aria-label={tr("打开个人资料菜单")} aria-haspopup="menu" aria-expanded={Boolean(profileMenu)} onClick={event => {
           const bounds = event.currentTarget.getBoundingClientRect();
-          setAutomationsMenu(null);
+          setNavigationMenu(null);
           setPinnedAppMenu(null);
           setProfileMenu(profileMenu ? null : { x: bounds.left, y: bounds.top });
         }}><AccountRailAvatar size={16} /><span className="mc-sidebar-profile-label">{tr("设置")}</span></button>
@@ -507,10 +547,9 @@ export const SidebarLeft = ({
       )}
       {sidebarCustomizing && customizePosition && (
         <SidebarCustomizationPanel
-          items={customization.order.map((id) => ({ id, label: destinationLabels[id], icon: destinationIcons[id] }))}
+          items={customization.order.filter(id => destinationAvailable[id]).map(id => ({ id, label: destinationLabels[id], icon: destinationIcons[id] }))}
           pinned={customization.pinned}
           position={customizePosition}
-          returnFocusTo={customizeReturnFocus.current}
           onToggle={setSidebarDestinationPinned}
           onReorder={reorderSidebarDestinations}
           onReset={resetSidebarCustomization}
@@ -569,6 +608,7 @@ const SidebarAction = ({
   excludeFromNavigation,
   onClick,
   onContextMenu,
+  onKeyDown,
 }: {
   icon: ReactNode;
   label: string;
@@ -581,6 +621,7 @@ const SidebarAction = ({
   excludeFromNavigation?: boolean;
   onClick: () => void;
   onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void;
+  onKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void;
 }) => (
   <button
     type="button"
@@ -593,6 +634,7 @@ const SidebarAction = ({
     title={title}
     onClick={onClick}
     onContextMenu={onContextMenu}
+    onKeyDown={onKeyDown}
   >
     <span className="mc-sidebar-action-icon" aria-hidden="true">{icon}</span>
     {fadeLabel ? <span className="mc-sidebar-action-label">{label}</span> : <SidebarMarqueeText>{label}</SidebarMarqueeText>}

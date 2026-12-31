@@ -27,7 +27,7 @@ vi.hoisted(() => {
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { SidebarLeft } from "./SidebarLeft";
-import { resetSidebarCustomization } from "./sidebar-customization";
+import { getSidebarCustomization, reorderSidebarDestinations, resetSidebarCustomization } from "./sidebar-customization";
 import { closeCodeReview, getCodeReviewRoute } from "../lib/code-review-navigation";
 import { HeaderBar } from "./HeaderBar";
 import { LanguageProvider } from "../i18n";
@@ -493,6 +493,10 @@ describe("SidebarLeft session status", () => {
       fireEvent.pointerDown(search, { button: 2 });
       fireEvent.contextMenu(search);
       expect(screen.queryByRole("tooltip")).toBeNull();
+      const searchMenu = screen.getByRole("menu", { name: "搜索" });
+      expect(within(searchMenu).getAllByRole("menuitem").map(row => row.textContent)).toEqual(["自定义边栏"]);
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      fireEvent.keyDown(within(searchMenu).getByRole("menuitem", { name: "自定义边栏" }), { key: "Escape" });
       expect(screen.queryByRole("menu")).toBeNull();
       expect(useAppStore.getState().commandPaletteOpen).toBe(false);
       fireEvent.click(search);
@@ -2149,12 +2153,59 @@ describe("SidebarLeft session status", () => {
       return screen.getByRole("dialog", { name: "自定义边栏" });
     };
 
+    it.each(["新聊天", "搜索", "代码审查", "插件", "项目"])("opens Customize directly from %s without navigating or disturbing a draft", label => {
+      localStorage.setItem("minicode.sidebar.organizeMode", "list");
+      useAppStore.setState({ isConnected: true, draft: "keep this", commandPaletteOpen: false });
+      const onNavigate = vi.fn();
+      render(<SidebarLeft onNavigate={onNavigate} />);
+      const trigger = screen.getByRole("button", { name: label, exact: true });
+      fireEvent.contextMenu(trigger, { clientX: 100, clientY: 130 });
+      const menu = screen.getByRole("menu", { name: label });
+      expect(within(menu).getAllByRole("menuitem").map(row => row.textContent)).toEqual(["自定义边栏"]);
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "自定义边栏" }));
+      const panel = screen.getByRole("dialog", { name: "自定义边栏" });
+      fireEvent.keyDown(within(panel).getByRole("button", { name: "完成侧边栏自定义" }), { key: "Escape" });
+      expect(document.activeElement).toBe(trigger);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(onNavigate).not.toHaveBeenCalled();
+      expect(useAppStore.getState()).toMatchObject({ conversationId: "conv-restored", draft: "keep this", commandPaletteOpen: false });
+    });
+
+    it("limits customization to eligible destinations and preserves unavailable rows when reordering", () => {
+      render(<SidebarLeft />);
+      const panel = openCustomization();
+      expect(within(panel).queryByRole("checkbox", { name: "代码审查" })).toBeNull();
+      expect(within(panel).queryByRole("checkbox", { name: "项目" })).toBeNull();
+      act(() => reorderSidebarDestinations(["automations", "plugins"]));
+      expect(getSidebarCustomization().order).toEqual(["codeReview", "automations", "projects", "plugins"]);
+      act(() => useAppStore.setState({ isConnected: true }));
+      expect(within(panel).getByRole("checkbox", { name: "代码审查" })).toBeTruthy();
+      act(() => useAppStore.getState().setLeftSidebarWidth(0));
+      expect(screen.queryByRole("dialog", { name: "自定义边栏" })).toBeNull();
+    });
+
+    it("omits customization in Code mode while preserving the scheduled task menu", () => {
+      useAppStore.setState({ appMode: "code" });
+      render(<SidebarLeft />);
+      fireEvent.contextMenu(screen.getByRole("button", { name: "新聊天", exact: true }));
+      expect(screen.queryByRole("menu")).toBeNull();
+      fireEvent.contextMenu(screen.getByRole("button", { name: "定时任务", exact: true }));
+      const menu = screen.getByRole("menu", { name: "定时任务" });
+      expect(within(menu).getAllByRole("menuitem").map(row => row.textContent)).toEqual(["全部标记为已读"]);
+    });
+
     it("opens the customization panel from More and lists destinations as checkboxes", () => {
+      localStorage.setItem("minicode.sidebar.organizeMode", "list");
+      useAppStore.setState({ isConnected: true });
       render(<SidebarLeft />);
       const panel = openCustomization();
       expect(within(panel).getByText("自定义侧边栏")).toBeTruthy();
       const rows = within(panel).getAllByRole("checkbox");
       expect(rows.map(row => row.getAttribute("aria-checked"))).toEqual(["true", "true", "true", "false"]);
+      expect(panel.style.getPropertyValue("--sidebar-customization-row-count")).toBe("5");
+      expect(panel.querySelectorAll('[data-source-icon="drag-light-16"]')).toHaveLength(4);
+      expect(panel.querySelectorAll('[data-source-icon="shortcut-checked-16"]')).toHaveLength(3);
+      expect(panel.querySelectorAll('[data-source-icon="shortcut-unchecked-20"]')).toHaveLength(1);
       expect(within(panel).getByRole("button", { name: "调整代码审查的顺序" })).toBeTruthy();
       fireEvent.click(within(panel).getByRole("button", { name: "完成侧边栏自定义" }));
       expect(screen.queryByRole("dialog", { name: "自定义边栏" })).toBeNull();
@@ -2168,11 +2219,18 @@ describe("SidebarLeft session status", () => {
       const nav = screen.getByRole("navigation", { name: "工作区导航" });
       expect(within(nav).getByRole("button", { name: "定时任务", exact: true })).toBeTruthy();
       fireEvent.click(within(panel).getByRole("button", { name: "完成侧边栏自定义" }));
-      fireEvent.click(within(nav).getByRole("button", { name: "更多" }));
-      const menu = screen.getByRole("menu", { name: "更多" });
-      expect(within(menu).queryByRole("menuitem", { name: "定时任务" })).toBeNull();
-      expect(within(menu).getByRole("menuitem", { name: "自定义边栏" })).toBeTruthy();
+      expect(within(nav).queryByRole("button", { name: "更多" })).toBeNull();
+      expect(document.activeElement).toBe(within(nav).getByRole("button", { name: "新聊天" }));
       expect(localStorage.getItem("minicode.sidebar-customization.v1")).toContain("automations");
+      const scheduled = within(nav).getByRole("button", { name: "定时任务" });
+      fireEvent.keyDown(scheduled, { key: "F10", shiftKey: true });
+      const menu = screen.getByRole("menu", { name: "定时任务" });
+      expect(within(menu).getAllByRole("menuitem").map(row => row.textContent)).toEqual(["全部标记为已读", "自定义边栏"]);
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "自定义边栏" }));
+      const reopened = screen.getByRole("dialog", { name: "自定义边栏" });
+      fireEvent.click(within(reopened).getByRole("checkbox", { name: "定时任务" }));
+      fireEvent.click(within(reopened).getByRole("button", { name: "完成侧边栏自定义" }));
+      expect(document.activeElement).toBe(within(nav).getByRole("button", { name: "更多" }));
     });
 
     it("unpins a pinned destination into the More menu", () => {
@@ -2187,17 +2245,38 @@ describe("SidebarLeft session status", () => {
       expect(within(screen.getByRole("menu", { name: "更多" })).getByRole("menuitem", { name: "插件" })).toBeTruthy();
     });
 
+    it("orders More independently of the direct list and excludes Customize from a nested Scheduled context menu", () => {
+      useAppStore.setState({ isConnected: true });
+      localStorage.setItem("minicode.sidebar.organizeMode", "list");
+      render(<SidebarLeft />);
+      const panel = openCustomization();
+      for (const name of ["代码审查", "插件", "项目"]) fireEvent.click(within(panel).getByRole("checkbox", { name }));
+      fireEvent.click(within(panel).getByRole("button", { name: "完成侧边栏自定义" }));
+      fireEvent.click(screen.getByRole("button", { name: "更多" }));
+      const more = screen.getByRole("menu", { name: "更多" });
+      expect(within(more).getAllByRole("menuitem").map(row => row.textContent)).toEqual(["插件", "代码审查", "定时任务", "项目", "自定义边栏"]);
+      fireEvent.contextMenu(within(more).getByRole("menuitem", { name: "定时任务" }));
+      const menu = screen.getByRole("menu", { name: "定时任务" });
+      expect(within(menu).getAllByRole("menuitem").map(row => row.textContent)).toEqual(["全部标记为已读"]);
+    });
+
     it("resets customizations from the panel context menu", () => {
       render(<SidebarLeft />);
       const panel = openCustomization();
       fireEvent.click(within(panel).getByRole("checkbox", { name: "插件" }));
       fireEvent.contextMenu(panel);
-      fireEvent.click(screen.getByRole("menuitem", { name: "重置自定义设置" }));
+      const resetItem = screen.getByRole("menuitem", { name: "重置自定义设置" });
+      fireEvent.pointerDown(resetItem);
+      fireEvent.mouseDown(resetItem);
+      expect(resetItem.isConnected).toBe(true);
+      fireEvent.click(resetItem);
+      expect(panel.isConnected).toBe(true);
       expect(within(panel).getByRole("checkbox", { name: "插件" }).getAttribute("aria-checked")).toBe("true");
       expect(within(panel).getByRole("checkbox", { name: "定时任务" }).getAttribute("aria-checked")).toBe("false");
     });
 
     it("reorders destinations with the drag handle and applies the new sidebar order", async () => {
+      localStorage.setItem("minicode.sidebar.organizeMode", "list");
       useAppStore.setState({ isConnected: true });
       render(<SidebarLeft />);
       const panel = openCustomization();

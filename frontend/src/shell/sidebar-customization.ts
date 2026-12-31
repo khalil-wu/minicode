@@ -106,7 +106,10 @@ export function orderedPinnedDestinations(state: SidebarCustomizationState): Sid
 }
 
 export function orderedUnpinnedDestinations(state: SidebarCustomizationState): SidebarDestinationId[] {
-  return state.order.filter((id) => !state.pinned.includes(id));
+  // 49173 BwGo.eU sorts the Codex More menu independently of the
+  // manually reordered direct rows (skills, pull requests, tasks, projects).
+  const moreOrder: readonly SidebarDestinationId[] = ["plugins", "codeReview", "automations", "projects"];
+  return moreOrder.filter((id) => !state.pinned.includes(id));
 }
 
 export function setSidebarDestinationPinned(id: SidebarDestinationId, pinned: boolean) {
@@ -120,7 +123,12 @@ export function setSidebarDestinationPinned(id: SidebarDestinationId, pinned: bo
 }
 
 export function reorderSidebarDestinations(order: readonly SidebarDestinationId[]) {
-  commit({ order, pinned: snapshot().pinned });
+  // Reordering the visible rows must not move a temporarily unavailable
+  // destination (e.g. review while disconnected) to the end of the list.
+  const state = snapshot();
+  const visible = new Set(order);
+  let next = 0;
+  commit({ order: state.order.map(id => visible.has(id) ? order[next++] : id), pinned: state.pinned });
 }
 
 export function resetSidebarCustomization() {
