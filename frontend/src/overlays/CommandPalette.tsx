@@ -1127,6 +1127,7 @@ const CommandPaletteActions = ({
       "screenshotToCurrentChat", "screenshotToNewChat",
       "browserToggleAnnotationMode", "browserBookmarkPage",
       "composerSubmitInBackground", "composerAddPhotos", "composerAddFiles",
+      "composer.queue", "composer.steer", "copyConversationMarkdown",
       "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording", "toggleDebugModal",
       "forceReloadSkills", "openSkills", "manageTasks", "mcpSettings", "personalitySettings",
       "importExternalAgent", "openAvatarOverlay",

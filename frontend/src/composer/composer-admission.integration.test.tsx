@@ -225,6 +225,22 @@ describe("actual composer durable admission boundary", () => {
     expect(readDiffCommentState("main").comments).toEqual([]);
   });
 
+  it.each([["composer:submit-queue", "follow_up", "steer"], ["composer:submit-steer", "steer", "queue"]] as const)(
+    "F150: %s submits the composer draft as %s regardless of followUpBehavior", async (eventName, streamingBehavior, opposite) => {
+      useAppStore.setState({ draft: "explicit follow-up", isStreaming: true, followUpBehavior: opposite,
+        messages: [{ id: "running", turnId: "running-turn", role: "assistant", content: "running", artifacts: [], timestamp: 1, isStreaming: true }] });
+      render(<Composer />);
+      await act(async () => { window.dispatchEvent(new Event(eventName)); });
+      await waitFor(() => expect(wire.commands).toHaveLength(1));
+      const command = wire.commands[0];
+      expect(command).toMatchObject({ content: "explicit follow-up", streaming_behavior: streamingBehavior });
+      if (streamingBehavior === "steer") expect(command.expected_turn_id).toBe("running-turn");
+      act(() => acknowledgeClientCommand({ type: "client.command.ack", client_command_id: command.client_command_id,
+        command_type: "user_message" } as ServerEvent));
+      await act(async () => handleCommandResultEvent(receipt(command, { queued: true, admitted: false })));
+    },
+  );
+
   it("keeps an unsubmitted review off the wire and restores only the rejected composer input", async () => {
     const pending = { ...secondComment, pendingReview: true as const, localGitReviewDraft: true as const };
     useAppStore.setState({ draft: "ordinary request" });

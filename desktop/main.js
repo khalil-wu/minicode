@@ -1558,7 +1558,7 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
           },
         },
         {
-          label: label("新聊天", "New Chat"), accelerator: "Ctrl+N",
+          label: label("新建聊天", "New Chat"), accelerator: "Ctrl+N",
           click: () => send("minicode:menu:new-chat"),
         },
         {
@@ -1572,12 +1572,12 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
           click: () => send("minicode:menu:new-project"),
         },
         hidden("New Chat", "Ctrl+Shift+O", () => send("minicode:menu:new-chat")),
-        hidden(label("新建独立聊天", "New Standalone Chat"), "CommandOrControl+Alt+O", () => send("minicode:menu:quick-chat")),
-        hidden(label("重命名聊天", "Rename Chat"), "CommandOrControl+Alt+R", () => send("minicode:menu:rename-thread")),
-        hidden(label("切换聊天固定状态", "Toggle Chat Pin"), "CommandOrControl+Alt+P", () => send("minicode:menu:toggle-thread-pin")),
-        hidden(label("归档聊天", "Archive Chat"), "CommandOrControl+Shift+A", () => send("minicode:menu:archive-thread")),
-        hidden(label("复制深度链接", "Copy Deeplink"), "CommandOrControl+Alt+L", () => send("minicode:menu:copy-deeplink")),
-        hidden(label("复制工作目录", "Copy Working Directory"), "CommandOrControl+Shift+C", () => send("minicode:menu:copy-working-directory")),
+        hidden(label("新建独立聊天", "New standalone chat"), "CommandOrControl+Alt+O", () => send("minicode:menu:quick-chat")),
+        hidden(label("重命名聊天", "Rename chat"), "CommandOrControl+Alt+R", () => send("minicode:menu:rename-thread")),
+        hidden(label("置顶/取消置顶聊天", "Pin/unpin chat"), "CommandOrControl+Alt+P", () => send("minicode:menu:toggle-thread-pin")),
+        hidden(label("归档聊天", "Archive chat"), "CommandOrControl+Shift+A", () => send("minicode:menu:archive-thread")),
+        hidden(label("复制深层链接", "Copy deeplink"), "CommandOrControl+Alt+L", () => send("minicode:menu:copy-deeplink")),
+        hidden(label("复制工作目录", "Copy working directory"), "CommandOrControl+Shift+C", () => send("minicode:menu:copy-working-directory")),
         hidden(label("复制会话 ID", "Copy Session ID"), undefined, () => {
           const activeSessionId = typeof state?.activeConversationId === "string" && state.activeConversationId.trim()
             ? state.activeConversationId.trim()
@@ -1599,8 +1599,8 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
           click: () => send("minicode:menu:open-folder"),
         },
         { type: "separator" },
-        { label: label("关闭", "Close"), accelerator: "CommandOrControl+W", click: close },
-        hidden("Close", "Ctrl+F4", close),
+        { label: label("关闭标签页", "Close Tab"), accelerator: "CommandOrControl+W", click: close },
+        hidden("Close Tab", "Ctrl+F4", close),
         { type: "separator" },
         { role: "quit", label: label("退出 " + app.getName(), "Quit " + app.getName()), accelerator: "Ctrl+Q" },
       ],
@@ -1674,20 +1674,20 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
           };
         }),
         {
-          label: label("全视图", "Full View"),
+          label: label("完整视图", "Full view"),
           click: () => send("minicode:menu:toggle-full-view"),
         },
         {
-          label: label("切换布局", "Cycle Layout"),
+          label: label("循环切换工作区布局", "Cycle workspace layout"),
           click: () => send("minicode:menu:cycle-layout"),
         },
         {
           label: label("浏览器", "Browser"), enabled: editorWorkspace,
           submenu: [
-            { label: label("打开浏览器标签页", "Open Browser Tab"), accelerator: "Ctrl+T", click: () => send("minicode:menu:open-browser-tab") },
+            { label: label("新建标签页", "New tab"), accelerator: "Ctrl+T", click: () => send("minicode:menu:open-browser-tab") },
             { label: label("聚焦浏览器地址栏", "Focus Browser Address Bar"), click: () => send("minicode:menu:focus-browser-address-bar") },
             { label: label("复制浏览器网址", "Copy Browser URL"), enabled: Boolean(canReloadBrowser), click: () => browserCommand("copy-url") },
-            { label: label("重新加载页面", "Reload Browser Page"), accelerator: "Ctrl+R", enabled: Boolean(canReloadBrowser), click: () => browserCommand("reload") },
+            { label: label("重新加载浏览器页面", "Reload Browser Page"), accelerator: "Ctrl+R", enabled: Boolean(canReloadBrowser), click: () => browserCommand("reload") },
           ],
         },
         { ...hidden("Force Reload Browser Page", "Ctrl+Shift+R", () => browserCommand("hard-reload")), enabled: Boolean(canReloadBrowser) },
@@ -1755,8 +1755,8 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
             },
           }]),
         { role: "toggleDevTools", label: label("切换开发者工具", "Toggle Developer Tools") },
-        hidden("Open command menu", "Ctrl+K", () => send("minicode:menu:open-command-menu")),
-        hidden("Search Files…", "Ctrl+P", () => send("minicode:menu:search-files")),
+        hidden(label("打开命令菜单", "Open command menu"), "Ctrl+K", () => send("minicode:menu:open-command-menu")),
+        hidden(label("搜索文件…", "Search Files…"), "Ctrl+P", () => send("minicode:menu:search-files")),
       ],
     },
     ...(process.platform === "darwin" ? [{
@@ -1768,8 +1768,35 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
       label: label("帮助", "Help"),
       submenu: [
         {
-          label: label("显示键盘快捷键", "Keyboard Shortcuts"), accelerator: "Ctrl+/",
+          id: "minicode-help-documentation",
+          label: label("文档", "Documentation"),
+          click: () => { void shell.openExternal("https://developers.openai.com/codex/app"); },
+        },
+        {
+          id: "minicode-help-keyboard-shortcuts",
+          label: label("键盘快捷键", "Keyboard Shortcuts"), accelerator: "Ctrl+/",
           click: () => send("minicode:menu:open-shortcuts"),
+        },
+        {
+          id: "minicode-help-whats-new",
+          label: label("新功能", "What's New"),
+          click: () => { void shell.openExternal("https://developers.openai.com/codex/changelog"); },
+        },
+        { type: "separator" },
+        {
+          id: "minicode-help-troubleshooting",
+          label: label("故障排除", "Troubleshooting"),
+          click: () => { void shell.openExternal("https://developers.openai.com/codex/app/troubleshooting"); },
+        },
+        {
+          id: "minicode-help-system-status",
+          label: label("系统状态", "System Status"),
+          click: () => { void shell.openExternal("https://status.openai.com"); },
+        },
+        {
+          id: "minicode-help-send-feedback",
+          label: label("发送反馈", "Send Feedback"),
+          click: () => send("minicode:menu:send-feedback"),
         },
         { type: "separator" },
         {
@@ -1781,15 +1808,10 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
             }
           },
         },
-        {
-          id: "minicode-help-send-feedback",
-          label: label("发送反馈…", "Send Feedback…"),
-          click: () => send("minicode:menu:send-feedback"),
-        },
         (() => {
           const desc = typeof traceController !== "undefined" && typeof traceController?.getMenuItemDescriptor === "function"
             ? traceController.getMenuItemDescriptor(locale)
-            : { state: "idle", label: label("录制性能跟踪…", "Record Performance Trace…"), enabled: true };
+            : { state: "idle", label: label("开始性能跟踪", "Start Performance Trace"), enabled: true };
           return {
             id: "minicode-help-trace",
             label: desc.label,
@@ -1821,28 +1843,28 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
   ];
   const commands = [
     ["undoAppAction", ["撤销", "Undo"]], ["redoAppAction", ["重做", "Redo"]],
-    ["newWindow", ["新建窗口", "New Window"]], ["newConversation", ["新聊天", "New Chat"]], ["temporaryChat", ["新建临时聊天", "New Temporary Chat"]], ["newProject", ["新建项目…", "New Project…"]],
-    ["openFolder", ["打开文件夹…", "Open Folder…"]], ["closeTab", ["关闭", "Close"]], ["quit", ["退出 " + app.getName(), "Quit " + app.getName()]],
+    ["newWindow", ["新建窗口", "New Window"]], ["newConversation", ["新建聊天", "New Chat"]], ["temporaryChat", ["新建临时聊天", "New Temporary Chat"]], ["newProject", ["新建项目…", "New Project…"]],
+    ["openFolder", ["打开文件夹…", "Open Folder…"]], ["closeTab", ["关闭标签页", "Close Tab"]], ["quit", ["退出 " + app.getName(), "Quit " + app.getName()]],
     ["settings", ["设置…", "Settings…"]], ["leftSidebar", ["显示/隐藏侧边栏", "Toggle Sidebar"]], ["bottomPanel", ["显示/隐藏底部面板", "Toggle Bottom Panel"]],
     ["pinnedSummary", ["切换摘要面板固定状态", "Toggle Pinned Summary"]], ["terminal", ["打开终端", "Open Terminal"]],
     ["fileTree", ["显示/隐藏导航面板", "Toggle navigation panel"]], ["sidePanel", ["显示/隐藏“变更”面板", "Toggle Changes Panel"]],
     ["openReviewTab", ["打开审查标签页", "Open Review Tab"]], ["toggleReviewTab", ["切换审查标签页", "Toggle Review Tab"]],
     ["toggleWorkspaceTabs", ["切换工作区标签页", "Toggle Workspace Tabs"]],
     ...Array.from({ length: 9 }, (_, idx) => [`focusTab${idx + 1}`, [`聚焦标签页 ${idx + 1}`, `Focus Tab ${idx + 1}`]]),
-    ["showWorkspaceTabView", ["全视图", "Full View"]], ["stepWorkspaceLayout", ["切换布局", "Cycle Layout"]],
-    ["browserTab", ["打开浏览器标签页", "Open Browser Tab"]], ["browserAddress", ["聚焦浏览器地址栏", "Focus Browser Address Bar"]], ["browserCopyUrl", ["复制浏览器网址", "Copy Browser URL"]],
-    ["browserReload", ["重新加载页面", "Reload Browser Page"]], ["browserHardReload", ["Force Reload Browser Page"]],
+    ["showWorkspaceTabView", ["完整视图", "Full view"]], ["stepWorkspaceLayout", ["循环切换工作区布局", "Cycle workspace layout"]],
+    ["browserTab", ["新建标签页", "New tab"]], ["browserAddress", ["聚焦浏览器地址栏", "Focus Browser Address Bar"]], ["browserCopyUrl", ["复制浏览器网址", "Copy Browser URL"]],
+    ["browserReload", ["重新加载浏览器页面", "Reload Browser Page"]], ["browserHardReload", ["Force Reload Browser Page"]],
     ["browserBack", ["Browser Back"]], ["browserForward", ["Browser Forward"]], ["find", ["查找", "Find"]], ["findNext", ["Find Next"]], ["findPrevious", ["Find Previous"]],
     ["navigateBack", ["返回", "Back"]], ["navigateForward", ["前进", "Forward"]],
     ["previousConversation", ["上一个侧边栏项目", "Previous Sidebar Item"]], ["nextConversation", ["下一个侧边栏项目", "Next Sidebar Item"]],
     ["previousTab", ["上一个标签页", "Previous Tab"]], ["nextTab", ["下一个标签页", "Next Tab"]],
     ["zoomIn", ["放大", "Zoom In"]], ["zoomOut", ["缩小", "Zoom Out"]], ["zoomReset", ["实际大小", "Actual Size"]],
-    ["fullScreen", ["切换全屏", "Toggle Full Screen"]], ["commandPalette", ["Open command menu"]], ["globalSearch", ["Search Files…"]],
-    ["shortcutHelp", ["显示键盘快捷键", "Keyboard Shortcuts"]],
-    ["renameThread", ["重命名聊天", "Rename Chat"]], ["toggleThreadPin", ["切换聊天固定状态", "Toggle Chat Pin"]],
-    ["archiveThread", ["归档聊天", "Archive Chat"]], ["copyDeeplink", ["复制深度链接", "Copy Deeplink"]],
-    ["copyWorkingDirectory", ["复制工作目录", "Copy Working Directory"]], ["copySessionId", ["复制会话 ID", "Copy Session ID"]], ["openSideChat", ["侧边聊天", "Open Side Chat"]],
-    ["newProjectlessTask", ["新建独立聊天", "New Standalone Chat"]], ["copyLastCodeBlock", ["复制最后一个代码块", "Copy Last Code Block"]],
+    ["fullScreen", ["切换全屏", "Toggle Full Screen"]], ["commandPalette", ["打开命令菜单", "Open command menu"]], ["globalSearch", ["搜索文件…", "Search Files…"]],
+    ["shortcutHelp", ["键盘快捷键", "Keyboard Shortcuts"]],
+    ["renameThread", ["重命名聊天", "Rename chat"]], ["toggleThreadPin", ["置顶/取消置顶聊天", "Pin/unpin chat"]],
+    ["archiveThread", ["归档聊天", "Archive chat"]], ["copyDeeplink", ["复制深层链接", "Copy deeplink"]],
+    ["copyWorkingDirectory", ["复制工作目录", "Copy working directory"]], ["copySessionId", ["复制会话 ID", "Copy Session ID"]], ["openSideChat", ["侧边聊天", "Open Side Chat"]],
+    ["newProjectlessTask", ["新建独立聊天", "New standalone chat"]], ["copyLastCodeBlock", ["复制最后一个代码块", "Copy Last Code Block"]],
     ["deleteChat", ["删除聊天", "Delete Chat"]], ["markThreadUnread", ["标记为未读", "Mark as Unread"]],
     ["openThreadInNewWindow", ["在新窗口中打开", "Open in New Window"]],
   ];

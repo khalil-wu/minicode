@@ -191,12 +191,12 @@ test("Windows native menu follows the installed production groups without MiniCo
   const h = applicationMenuHarness();
   h.setApplicationMenuState(h.owner, { temporaryChatEnabled: true });
   assert.deepEqual(Array.from(h.menu, item => item.label), ["File", "Edit", "View", "Help"]);
-  assert.deepEqual(Array.from(titles(submenu(h, "file"))), ["New Window", "New Chat", "New Temporary Chat", "New Project…", "---", "Close", "---", "Quit MiniCode"]);
+  assert.deepEqual(Array.from(titles(submenu(h, "file"))), ["New Window", "New Chat", "New Temporary Chat", "New Project…", "---", "Close Tab", "---", "Quit MiniCode"]);
   assert.equal(submenu(h, "file").find(item => item.label === "New Temporary Chat").enabled, true);
   assert.deepEqual(Array.from(titles(submenu(h, "edit"))), ["Undo", "Redo", "---", "Cut", "Copy", "Paste", "Paste and Match Style", "Delete", "---", "Select All", "---", "Settings…"]);
-  assert.deepEqual(Array.from(titles(submenu(h, "view"))), ["Toggle Sidebar", "Toggle Pinned Summary", "Toggle navigation panel", "Toggle Changes Panel", "Full View", "Cycle Layout", "Browser", "---", "Find", "---", "Back", "Forward", "---", "Previous Sidebar Item", "Next Sidebar Item", "---", "Previous Tab", "Next Tab", "---", "Zoom In", "Zoom Out", "Actual Size", "---", "Toggle Full Screen", "Toggle Developer Tools"]);
+  assert.deepEqual(Array.from(titles(submenu(h, "view"))), ["Toggle Sidebar", "Toggle Pinned Summary", "Toggle navigation panel", "Toggle Changes Panel", "Full view", "Cycle workspace layout", "Browser", "---", "Find", "---", "Back", "Forward", "---", "Previous Sidebar Item", "Next Sidebar Item", "---", "Previous Tab", "Next Tab", "---", "Zoom In", "Zoom Out", "Actual Size", "---", "Toggle Full Screen", "Toggle Developer Tools"]);
   const browser = submenu(h, "view").find(item => item.label === "Browser");
-  assert.deepEqual(Array.from(titles(browser.submenu)), ["Open Browser Tab", "Focus Browser Address Bar", "Copy Browser URL", "Reload Browser Page"]);
+  assert.deepEqual(Array.from(titles(browser.submenu)), ["New tab", "Focus Browser Address Bar", "Copy Browser URL", "Reload Browser Page"]);
   const reload = browser.submenu.find(item => item.id === "minicode-shortcut-browserReload");
   assert.equal(reload.enabled, false);
   assert.notEqual(reload.visible, false);
@@ -337,17 +337,17 @@ test("menu clicks preserve their owner and native browser commands precede chat 
   h.setBrowser(true);
   const eventsBefore = h.events.length;
   find.click();
-  submenu(h, "file").find(item => item.label === "Close").click();
+  submenu(h, "file").find(item => item.label === "Close Tab").click();
   assert.equal(h.events.length, eventsBefore);
   assert.deepEqual(h.native.slice(-2).map(item => item.action), ["open-find", "close"]);
   assert.equal(h.native.at(-1).window, h.owner);
   assert.equal(h.native.at(-1).contents, h.focusedContents);
   assert.equal(h.native.at(-1).source, "button");
-  submenu(h, "file").find(item => item.label === "Close").click({ triggeredByAccelerator: true }, h.owner, h.focusedContents);
+  submenu(h, "file").find(item => item.label === "Close Tab").click({ triggeredByAccelerator: true }, h.owner, h.focusedContents);
   assert.equal(h.native.at(-1).source, "keyboard");
   assert.equal(h.events.length, eventsBefore);
   h.setBrowser(false);
-  submenu(h, "file").find(item => item.label === "Close").click();
+  submenu(h, "file").find(item => item.label === "Close Tab").click();
   assert.equal(h.events.at(-1).channel, "minicode:menu:close-tab");
   submenu(h, "view").find(item => item.label === "Back").click();
   assert.equal(h.events.at(-1).channel, "minicode:menu:navigate-back");
@@ -657,9 +657,14 @@ test("zoom targets the native page or the owner window, and help opens the actua
   assert.equal(h.zoomFactor, 1);
   assert.equal(h.publishedWindows.length, publicationsBeforeBrowser);
   assert.equal(h.native.at(-1).action, "zoom-in");
-  // W8DT1-09: Help menu no longer links to OpenAI Codex external URLs
+  // F152: Help menu links to the same Codex destinations (early-bootstrap-601).
   for (const item of submenu(h, "help")) if (["Documentation", "What's New", "Troubleshooting", "System Status"].includes(item.label)) item.click();
-  assert.deepEqual(h.links, []);
+  assert.deepEqual(h.links, [
+    "https://developers.openai.com/codex/app",
+    "https://developers.openai.com/codex/changelog",
+    "https://developers.openai.com/codex/app/troubleshooting",
+    "https://status.openai.com",
+  ]);
   submenu(h, "help").find(item => item.label === "About MiniCode").click();
   assert.deepEqual(structuredClone(h.about), { applicationName: "MiniCode", applicationVersion: "0.2.0", shown: true });
   assert.equal(submenu(h, "help").some(item => item.label === "Check for Updates…"), false);
@@ -1123,7 +1128,7 @@ test("W11DESK-09 & W10DW3-03: custom 380x360 About dialog with preload IPC, macO
   assert.deepEqual(macAboutOpened, ["opened"]);
 });
 
-test("W8DT1-09: aligned menu commands dispatch new-temporary-chat, full-view, cycle-layout, copy-url, remove OpenAI Help URLs, and configure macOS Dock menu", () => {
+test("W8DT1-09 & F152: aligned menu commands dispatch new-temporary-chat, full-view, cycle-layout, copy-url, expose Codex Help destinations, and configure macOS Dock menu", () => {
   const h = applicationMenuHarness("en-US", "win32");
   h.setApplicationMenuState(h.owner, { temporaryChatEnabled: true });
   const fileMenu = submenu(h, "file");
@@ -1137,11 +1142,11 @@ test("W8DT1-09: aligned menu commands dispatch new-temporary-chat, full-view, cy
   tempChat.click();
   assert.equal(h.events.at(-1).channel, "minicode:menu:new-temporary-chat");
 
-  // Edit contains pasteAndMatchStyle; View contains Full View, Cycle Layout, Copy Browser URL, Toggle Developer Tools
+  // Edit contains pasteAndMatchStyle; View contains Full view, Cycle workspace layout, Copy Browser URL, Toggle Developer Tools
   assert.ok(editMenu.find(item => item.role === "pasteAndMatchStyle"));
-  viewMenu.find(item => item.label === "Full View").click();
+  viewMenu.find(item => item.label === "Full view").click();
   assert.equal(h.events.at(-1).channel, "minicode:menu:toggle-full-view");
-  viewMenu.find(item => item.label === "Cycle Layout").click();
+  viewMenu.find(item => item.label === "Cycle workspace layout").click();
   assert.equal(h.events.at(-1).channel, "minicode:menu:cycle-layout");
   assert.ok(viewMenu.find(item => item.role === "toggleDevTools"));
 
@@ -1153,23 +1158,60 @@ test("W8DT1-09: aligned menu commands dispatch new-temporary-chat, full-view, cy
   copyUrl.click();
   assert.equal(h.native.at(-1).action, "copy-url");
 
-  // Help menu contains zero OpenAI URLs in source
-  assert.equal(helpMenu.some(item => ["Documentation", "What's New", "Troubleshooting", "System Status"].includes(item.label)), false);
+  // F152: Help menu matches Codex early-bootstrap-601 entries and destinations.
+  assert.deepEqual(Array.from(titles(helpMenu)), [
+    "Documentation", "Keyboard Shortcuts", "What's New", "---",
+    "Troubleshooting", "System Status", "Send Feedback", "---",
+    "Task Manager", "Start Performance Trace", "Restart and Record Startup Performance", "---",
+    "About MiniCode",
+  ]);
+  for (const [label, url] of [
+    ["Documentation", "https://developers.openai.com/codex/app"],
+    ["What's New", "https://developers.openai.com/codex/changelog"],
+    ["Troubleshooting", "https://developers.openai.com/codex/app/troubleshooting"],
+    ["System Status", "https://status.openai.com"],
+  ]) {
+    helpMenu.find(item => item.label === label).click();
+    assert.equal(h.links.at(-1), url);
+  }
   const mainSource = fs.readFileSync(path.join(desktopRoot, "main.js"), "utf8");
-  assert.equal(mainSource.includes("developers.openai.com"), false, "Help menu must not retain developers.openai.com links");
-  assert.equal(mainSource.includes("status.openai.com"), false, "Help menu must not retain status.openai.com links");
   assert.match(mainSource, /function syncDockMenu\(\)[\s\S]*app\.dock\.setMenu\(/);
 });
 
-test("F141/F149: Full View and Cycle Layout use the renderer layout accelerators and macOS fullscreen mirrors Codex", () => {
+test("F152: zh-CN native menu mirrors Codex command titles, Help entries and trace labels", () => {
+  const h = applicationMenuHarness("zh-CN", "darwin");
+  assert.deepEqual(Array.from(titles(submenu(h, "file"))), ["新建窗口", "新建聊天", "新建临时聊天", "新建项目…", "---", "关闭标签页", "---", "退出 MiniCode"]);
+  const view = submenu(h, "view");
+  assert.ok(view.find(item => item.label === "完整视图"));
+  assert.ok(view.find(item => item.label === "循环切换工作区布局"));
+  const browser = view.find(item => item.label === "浏览器");
+  assert.deepEqual(Array.from(titles(browser.submenu)), ["新建标签页", "聚焦浏览器地址栏", "复制浏览器网址", "重新加载浏览器页面"]);
+  assert.deepEqual(Array.from(titles(submenu(h, "help"))), [
+    "文档", "键盘快捷键", "新功能", "---",
+    "故障排除", "系统状态", "发送反馈", "---",
+    "任务管理器", "开始性能跟踪", "重启并录制启动性能", "---",
+    "关于 MiniCode",
+  ]);
+  const { traceMenuDescriptorForState } = require("../../about-window");
+  assert.deepEqual(
+    ["idle", "awaitingStart", "recording", "saving", "awaitingDetails", "uploading"].map(state => traceMenuDescriptorForState(state, "zh-CN").label),
+    ["开始性能跟踪", "等待开始跟踪…", "停止性能跟踪", "正在保存跟踪…", "正在等待跟踪详情…", "正在上传跟踪…"],
+  );
+  assert.deepEqual(
+    ["idle", "awaitingStart", "recording", "saving", "awaitingDetails", "uploading"].map(state => traceMenuDescriptorForState(state, "en-US").label),
+    ["Start Performance Trace", "Waiting to Start Trace…", "Stop Performance Trace", "Saving Trace…", "Waiting for Trace Details…", "Uploading Trace…"],
+  );
+});
+
+test("F141/F149: Full view and Cycle workspace layout use the renderer layout accelerators and macOS fullscreen mirrors Codex", () => {
   const h = applicationMenuHarness("en-US", "win32");
   h.setApplicationMenuState(h.owner, {
     accelerators: { showWorkspaceTabView: "CommandOrControl+Shift+F", stepWorkspaceLayout: "CommandOrControl+Shift+B", fullScreen: "F11" },
     acceleratorBindings: { showWorkspaceTabView: ["CommandOrControl+Shift+F"], stepWorkspaceLayout: ["CommandOrControl+Shift+B"], fullScreen: ["F11"] },
   });
   const view = submenu(h, "view");
-  const fullView = view.find(item => item.label === "Full View");
-  const cycle = view.find(item => item.label === "Cycle Layout");
+  const fullView = view.find(item => item.label === "Full view");
+  const cycle = view.find(item => item.label === "Cycle workspace layout");
   assert.equal(fullView.id, "minicode-shortcut-showWorkspaceTabView");
   assert.equal(fullView.accelerator, "CommandOrControl+Shift+F");
   assert.equal(cycle.id, "minicode-shortcut-stepWorkspaceLayout");

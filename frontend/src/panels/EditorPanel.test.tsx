@@ -3852,6 +3852,23 @@ describe("EditorPanel", () => {
     expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: source, original: "original" });
   });
 
+  it("F150: triggers definition and references from rebindable file shortcuts", async () => {
+    const source = "const answer = 42;";
+    useAppStore.setState({ editorTabs: [{ id: "shortcut-def", path: "src/def.ts", content: source, original: source, loading: false }], activeTabPath: "src/def.ts" });
+    render(<EditorPanel />);
+    const editor = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
+    fireEvent.keyDown(editor, { key: "F12", code: "F12" });
+    expect(editorMocks.trigger).toHaveBeenCalledWith("minicode.editor-action", "editor.action.revealDefinition", {});
+    fireEvent.keyDown(editor, { key: "F12", code: "F12", shiftKey: true });
+    expect(editorMocks.trigger).toHaveBeenCalledWith("minicode.editor-action", "editor.action.referenceSearch.trigger", {});
+    editorMocks.trigger.mockClear();
+    act(() => useAppStore.setState({ shortcutBindings: { ...getDefaultShortcutBindings(), "file.goToDefinition": ["F8"], "file.findReferences": [] } }));
+    fireEvent.keyDown(editor, { key: "F12", code: "F12" });
+    expect(editorMocks.trigger).not.toHaveBeenCalled();
+    fireEvent.keyDown(editor, { key: "F8", code: "F8" });
+    expect(editorMocks.trigger).toHaveBeenCalledWith("minicode.editor-action", "editor.action.revealDefinition", {});
+  });
+
   it("opens sibling folders and files from breadcrumbs, restores Escape focus, and preserves a dirty buffer and selection", async () => {
     const root = "/workspace/breadcrumb";
     const source = "dirty App buffer";

@@ -40,6 +40,7 @@ const EXTENDED_SHORTCUT_ACTION_IDS = new Set<ShortcutActionId>([
   "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording", "toggleDebugModal",
   "forceReloadSkills", "openSkills", "manageTasks", "mcpSettings", "personalitySettings",
   "importExternalAgent", "openAvatarOverlay",
+  "composer.queue", "composer.steer", "copyConversationMarkdown",
 ]);
 
 const announceViewMode = (mode: string) => {
@@ -218,6 +219,7 @@ export const useKeyboardShortcuts = () => {
           return;
         }
         if (match("openGeneralSettings")) { e.preventDefault(); openSettings("general"); return; }
+        if (match("keyboardShortcuts")) { e.preventDefault(); openSettings("shortcuts"); return; }
         if (match("toggleDebugModal")) { e.preventDefault(); executeExtendedShortcutAction("toggleDebugModal"); return; }
         if (s.settingsOpen && match("find")) { e.preventDefault(); window.dispatchEvent(new Event("find-in-thread")); return; }
         return;
@@ -378,6 +380,11 @@ export const useKeyboardShortcuts = () => {
         openSettings("general");
         return;
       }
+      if (match("keyboardShortcuts")) {
+        e.preventDefault();
+        openSettings("shortcuts");
+        return;
+      }
       if (match("commandPalette")) { e.preventDefault(); s.toggleCommandPalette(); return; }
       if (match("spotlightSearch")) { e.preventDefault(); useSpotlightStore.getState().toggleSpotlight(); return; }
       if (match("newConversation")) { e.preventDefault(); s.startConversationDraft(currentNewConversationOptions(s)); return; }
@@ -409,6 +416,13 @@ export const useKeyboardShortcuts = () => {
         window.dispatchEvent(new CustomEvent("close-tab", { detail: { source: "keyboard" } }));
         return;
       }
+      if (match("closeWindow")) {
+        e.preventDefault();
+        const windowControls = window.__MINICODE_RUNTIME__?.desktop?.windowControls;
+        if (windowControls?.close) void windowControls.close("keyboard");
+        else window.close();
+        return;
+      }
       if (match("reopenClosedTab")) {
         if (!isVisibleTerminalFocused(e.target) && s.reopenClosedEditorTab()) {
           e.preventDefault(); e.stopPropagation(); return;
@@ -432,6 +446,7 @@ export const useKeyboardShortcuts = () => {
         "composerToggleDictation", "composerStartVoiceMode", "toggleTraceRecording", "toggleDebugModal",
         "forceReloadSkills", "openSkills", "manageTasks", "mcpSettings", "personalitySettings",
         "importExternalAgent", "openAvatarOverlay",
+        "composer.queue", "composer.steer", "copyConversationMarkdown",
       ] as const) {
         if (match(extendedId)) {
           e.preventDefault();

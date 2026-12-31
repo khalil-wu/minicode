@@ -2681,6 +2681,11 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   };
   const submitInBackgroundRef = useRef(submitInBackground);
   submitInBackgroundRef.current = submitInBackground;
+  const submitWithBehaviorRef = useRef<(behavior: FollowUpBehavior) => void>(() => {});
+  submitWithBehaviorRef.current = (behavior) => {
+    if (minimal || hasPendingApproval) return;
+    void runSubmission(() => submitCurrentDraft(behavior));
+  };
 
   useEffect(() => {
     const isEn = locale === "en-US";
@@ -2703,6 +2708,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     const onSubmitBackground = () => {
       submitInBackgroundRef.current();
     };
+    const onSubmitQueue = () => submitWithBehaviorRef.current("queue");
+    const onSubmitSteer = () => submitWithBehaviorRef.current("steer");
     const onToggleDictation = () => {
       if (minimal) return;
       if (dictationController.getSnapshot().phase !== "idle") dictationController.stop();
@@ -2729,6 +2736,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     window.addEventListener("composer:toggle-audio-record", onToggleAudioRecord);
     window.addEventListener("workspace:directory-missing", onDirMissing);
     window.addEventListener("composer:submit-in-background", onSubmitBackground);
+    window.addEventListener("composer:submit-queue", onSubmitQueue);
+    window.addEventListener("composer:submit-steer", onSubmitSteer);
     window.addEventListener("composer:toggle-dictation", onToggleDictation);
     window.addEventListener("toggle-dictation", onToggleDictation);
     window.addEventListener("composer:start-voice-mode", onStartVoiceMode);
@@ -2741,6 +2750,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       window.removeEventListener("composer:toggle-audio-record", onToggleAudioRecord);
       window.removeEventListener("workspace:directory-missing", onDirMissing);
       window.removeEventListener("composer:submit-in-background", onSubmitBackground);
+      window.removeEventListener("composer:submit-queue", onSubmitQueue);
+      window.removeEventListener("composer:submit-steer", onSubmitSteer);
       window.removeEventListener("composer:toggle-dictation", onToggleDictation);
       window.removeEventListener("toggle-dictation", onToggleDictation);
       window.removeEventListener("composer:start-voice-mode", onStartVoiceMode);

@@ -560,20 +560,21 @@ function createTaskManagerWindowController({
 
 function traceMenuDescriptorForState(state, locale = "en-US") {
   const zh = isChineseLocale(locale);
+  // Codex 49173 early-bootstrap-601: electron.appMenu.trace.* menu labels.
   switch (state) {
     case "awaitingStart":
-      return { state, label: zh ? "正在启动性能跟踪…" : "Starting Performance Trace…", enabled: false };
+      return { state, label: zh ? "等待开始跟踪…" : "Waiting to Start Trace…", enabled: false };
     case "recording":
       return { state, label: zh ? "停止性能跟踪" : "Stop Performance Trace", enabled: true };
     case "saving":
-      return { state, label: zh ? "正在保存性能跟踪…" : "Saving Performance Trace…", enabled: false };
+      return { state, label: zh ? "正在保存跟踪…" : "Saving Trace…", enabled: false };
     case "awaitingDetails":
-      return { state, label: zh ? "完成性能跟踪导出…" : "Finalize Performance Trace…", enabled: true };
+      return { state, label: zh ? "正在等待跟踪详情…" : "Waiting for Trace Details…", enabled: true };
     case "uploading":
-      return { state, label: zh ? "正在导出性能跟踪…" : "Exporting Performance Trace…", enabled: false };
+      return { state, label: zh ? "正在上传跟踪…" : "Uploading Trace…", enabled: false };
     case "idle":
     default:
-      return { state: "idle", label: zh ? "录制性能跟踪…" : "Record Performance Trace…", enabled: true };
+      return { state: "idle", label: zh ? "开始性能跟踪" : "Start Performance Trace", enabled: true };
   }
 }
 

@@ -287,3 +287,33 @@ it("lets a generic document approval consume Escape before the global main inter
   expect(mocks.command).not.toHaveBeenCalled();
   expect(useAppStore.getState().isStreaming).toBe(true);
 });
+
+it("F150: approval shortcuts follow the configurable approval.approve / approval.decline bindings", async () => {
+  const previous = useAppStore.getState().shortcutBindings;
+  useAppStore.setState({ shortcutBindings: { ...previous, "approval.approve": ["Ctrl+Enter"], "approval.decline": ["Ctrl+Backspace"] } });
+  try {
+    receive();
+    render(<InlineAgentPrompt />);
+    fireEvent.keyDown(document.body, { key: "Enter", code: "Enter" });
+    expect(mocks.response).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.keyDown(document.body, { key: "Enter", code: "Enter", ctrlKey: true }); });
+    expect(mocks.response).toHaveBeenCalledExactlyOnceWith(originalResponse("A"));
+  } finally {
+    useAppStore.setState({ shortcutBindings: previous });
+  }
+});
+
+it("F150: approval.decline follows a rebound chord and ignores the old Escape default", async () => {
+  const previous = useAppStore.getState().shortcutBindings;
+  useAppStore.setState({ shortcutBindings: { ...previous, "approval.decline": ["Ctrl+Backspace"] } });
+  try {
+    receive();
+    render(<InlineAgentPrompt />);
+    fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" });
+    expect(mocks.response).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.keyDown(document.body, { key: "Backspace", code: "Backspace", ctrlKey: true }); });
+    expect(mocks.response).toHaveBeenCalledExactlyOnceWith(originalResponse("A", "reject"));
+  } finally {
+    useAppStore.setState({ shortcutBindings: previous });
+  }
+});
