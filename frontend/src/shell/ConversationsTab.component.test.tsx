@@ -465,6 +465,166 @@ describe('ConversationsTab project navigation', () => {
     history.resetQueuedMessageHistoryForTests()
   })
 
+  it('offers Review after three archives in one group and archives the rest only through its confirmation', async () => {
+    const history = await import('../composer/queued-message-undo')
+    history.resetQueuedMessageHistoryForTests()
+    const conversations = ['r1', 'r2', 'r3', 'r4'].map((id, i) => ({
+      id, title: 'Chat ' + id, updatedAt: new Date(Date.now() - i * 1000).toISOString(),
+    }))
+    const outbox = vi.mocked(sendClientCommandAwaitResult)
+    outbox.mockImplementation(async command => {
+      if (command.type === 'conversation.archive' && command.archived) {
+        useAppStore.setState(s => ({ conversations: s.conversations.map(c =>
+          c.id === command.conversation_id ? { ...c, archived: true } : c) }))
+      }
+      return { type: 'command.result', command: command.type, level: 'success', message: '', data: {} }
+    })
+    showConfirmMock.mockResolvedValue(true)
+    useAppStore.setState({ conversations, conversationId: 'r4', draft: 'Keep my draft', sidebarOrder: null, recentWorkspaces: [] })
+    render(<ConversationsTab conversationId="r4" onSetConfirmDialog={vi.fn()} />)
+    const row = (id: string) => within(screen.getByRole('region', { name: '最近' })).getByRole('button', { name: 'Chat ' + id })
+    const archive = async (id: string) => {
+      fireEvent.contextMenu(row(id), { clientX: 30, clientY: 90 })
+      fireEvent.click(screen.getByRole('menuitem', { name: '归档', exact: true }))
+      await waitFor(() => expect(useAppStore.getState().conversations.find(chat => chat.id === id)?.archived).toBe(true))
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    }
+    await archive('r1')
+    await archive('r2')
+    expect(vi.mocked(pushToast).mock.calls.some(([message]) => String(message).includes('剩余的聊天'))).toBe(false)
+    await archive('r3')
+    const offer = vi.mocked(pushToast).mock.calls.find(([message]) => message === '要归档 最近 中剩余的聊天吗？')
+    expect(offer).toEqual(['要归档 最近 中剩余的聊天吗？', 'info', 6000,
+      expect.objectContaining({ id: 'sidebar-archive-suggestion', label: '查看' })])
+    expect(screen.queryByTestId('sidebar-archive-suggestion')).toBeNull()
+    expect(useAppStore.getState().conversations.find(chat => chat.id === 'r4')?.archived).toBeFalsy()
+    const action = offer![3] as { id: string; label: string; onClick: () => void }
+    showConfirmMock.mockClear()
+    await act(async () => {
+      action.onClick()
+      await waitFor(() => expect(useAppStore.getState().conversations.find(chat => chat.id === 'r4')?.archived).toBe(true))
+    })
+    expect(showConfirmMock).toHaveBeenCalledOnce()
+    expect(showConfirmMock).toHaveBeenCalledWith(expect.objectContaining({
+      variant: 'priority-archive', title: '要将 最近 中的 1 个聊天归档吗？',
+      message: '你可以稍后在设置中恢复这些聊天', confirmLabel: '全部归档', cancelLabel: '取消',
+    }))
+    expect(outbox.mock.calls.filter(([command]) => command.type === 'conversation.archive' && command.conversation_id === 'r4')).toHaveLength(1)
+    expect(pushToast).toHaveBeenCalledWith('已归档 1 个聊天', 'success', 5000, expect.objectContaining({ label: '撤销' }))
+    expect(useAppStore.getState().draft).toBe('Keep my draft')
+    history.resetQueuedMessageHistoryForTests()
+  })
+
+  it('reloads the group directory when Review is clicked and archives chats beyond the loaded pages', async () => {
+    const directory = await import('../protocol/conversation-directory')
+    const socket = await import('../hooks/useWebSocket')
+    const history = await import('../composer/queued-message-undo')
+    history.resetQueuedMessageHistoryForTests()
+    const conversations = ['r1', 'r2', 'r3', 'r4'].map((id, i) => ({
+      id, title: 'Chat ' + id, updatedAt: new Date(Date.now() - i * 1000).toISOString(),
+    }))
+    const outbox = vi.mocked(sendClientCommandAwaitResult)
+    outbox.mockImplementation(async command => {
+      if (command.type === 'conversation.archive' && command.archived) {
+        useAppStore.setState(s => ({ conversations: s.conversations.map(c =>
+          c.id === command.conversation_id ? { ...c, archived: true } : c) }))
+      }
+      return { type: 'command.result', command: command.type, level: 'success', message: '', data: {} }
+    })
+    showConfirmMock.mockResolvedValue(true)
+    const previousDirectory = useAppStore.getState().conversationDirectory
+    useAppStore.setState({ conversations, conversationId: 'r4', draft: 'Keep my draft', sidebarOrder: null, recentWorkspaces: [] })
+    render(<ConversationsTab conversationId="r4" onSetConfirmDialog={vi.fn()} />)
+    const row = (id: string) => within(screen.getByRole('region', { name: '最近' })).getByRole('button', { name: 'Chat ' + id })
+    for (const id of ['r1', 'r2', 'r3']) {
+      fireEvent.contextMenu(row(id), { clientX: 30, clientY: 90 })
+      fireEvent.click(screen.getByRole('menuitem', { name: '归档', exact: true }))
+      await waitFor(() => expect(useAppStore.getState().conversations.find(chat => chat.id === id)?.archived).toBe(true))
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    }
+    const offer = vi.mocked(pushToast).mock.calls.find(([message]) => message === '要归档 最近 中剩余的聊天吗？')
+    const action = offer![3] as { onClick: () => void }
+    useAppStore.setState({ conversationDirectory: { nextCursor: 'tail-1', projectCursors: {} } })
+    const getWebSocket = vi.spyOn(socket, 'getWebSocket').mockReturnValue({ sessionId: 'suggestion-session' } as never)
+    const request = vi.spyOn(directory, 'fetchConversationDirectory')
+      .mockResolvedValueOnce({ data: [
+        { id: 'r5', title: 'Chat r5', updated_at: new Date().toISOString(), archived: false, pinned: false, conversation_type: 'main' },
+        { id: 'r6', title: 'Chat r6', updated_at: new Date().toISOString(), archived: true, pinned: false, conversation_type: 'main' },
+      ], next_cursor: 'tail-2', backwards_cursor: null, inventory_instance_id: 'inv', inventory_revision: 2 })
+      .mockResolvedValueOnce({ data: [], next_cursor: null, backwards_cursor: null, inventory_instance_id: 'inv', inventory_revision: 2 })
+    try {
+      showConfirmMock.mockClear()
+      await act(async () => {
+        action.onClick()
+        await waitFor(() => expect(pushToast).toHaveBeenCalledWith('已归档 2 个聊天', 'success', 5000, expect.objectContaining({ label: '撤销' })))
+      })
+      expect(request.mock.calls).toEqual([
+        [{ sidebar_scope: 'recent', cursor: 'tail-1', limit: 100 }, 'suggestion-session'],
+        [{ sidebar_scope: 'recent', cursor: 'tail-2', limit: 100 }, 'suggestion-session'],
+      ])
+      expect(showConfirmMock).toHaveBeenCalledOnce()
+      expect(showConfirmMock).toHaveBeenCalledWith(expect.objectContaining({
+        title: '要将 最近 中的 2 个聊天归档吗？', message: '你可以稍后在设置中恢复这些聊天', confirmLabel: '全部归档',
+      }))
+      expect(outbox.mock.calls.map(([command]) => command).filter(command => command.type === 'conversation.archive').slice(-2))
+        .toEqual(['r4', 'r5'].map(id => ({ type: 'conversation.archive', conversation_id: id, archived: true })))
+    } finally {
+      request.mockRestore(); getWebSocket.mockRestore()
+      useAppStore.setState({ conversationDirectory: previousDirectory })
+      history.resetQueuedMessageHistoryForTests()
+    }
+  })
+
+  it('reports archiveSuggestion.loadError and archives nothing when the group cannot be reloaded', async () => {
+    const directory = await import('../protocol/conversation-directory')
+    const socket = await import('../hooks/useWebSocket')
+    const history = await import('../composer/queued-message-undo')
+    history.resetQueuedMessageHistoryForTests()
+    const conversations = ['r1', 'r2', 'r3', 'r4'].map((id, i) => ({
+      id, title: 'Chat ' + id, updatedAt: new Date(Date.now() - i * 1000).toISOString(),
+    }))
+    const outbox = vi.mocked(sendClientCommandAwaitResult)
+    outbox.mockImplementation(async command => {
+      if (command.type === 'conversation.archive' && command.archived) {
+        useAppStore.setState(s => ({ conversations: s.conversations.map(c =>
+          c.id === command.conversation_id ? { ...c, archived: true } : c) }))
+      }
+      return { type: 'command.result', command: command.type, level: 'success', message: '', data: {} }
+    })
+    showConfirmMock.mockResolvedValue(true)
+    const previousDirectory = useAppStore.getState().conversationDirectory
+    useAppStore.setState({ conversations, conversationId: 'r4', draft: 'Keep my draft', sidebarOrder: null, recentWorkspaces: [] })
+    render(<ConversationsTab conversationId="r4" onSetConfirmDialog={vi.fn()} />)
+    const row = (id: string) => within(screen.getByRole('region', { name: '最近' })).getByRole('button', { name: 'Chat ' + id })
+    for (const id of ['r1', 'r2', 'r3']) {
+      fireEvent.contextMenu(row(id), { clientX: 30, clientY: 90 })
+      fireEvent.click(screen.getByRole('menuitem', { name: '归档', exact: true }))
+      await waitFor(() => expect(useAppStore.getState().conversations.find(chat => chat.id === id)?.archived).toBe(true))
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    }
+    const offer = vi.mocked(pushToast).mock.calls.find(([message]) => message === '要归档 最近 中剩余的聊天吗？')
+    const action = offer![3] as { onClick: () => void }
+    useAppStore.setState({ conversationDirectory: { nextCursor: 'tail-1', projectCursors: {} } })
+    const getWebSocket = vi.spyOn(socket, 'getWebSocket').mockReturnValue({ sessionId: 'suggestion-session' } as never)
+    const request = vi.spyOn(directory, 'fetchConversationDirectory').mockRejectedValue(new Error('offline'))
+    try {
+      showConfirmMock.mockClear()
+      await act(async () => {
+        action.onClick()
+        await waitFor(() => expect(pushToast).toHaveBeenCalledWith('未能加载 最近 中的所有聊天', 'error'))
+      })
+      expect(request).toHaveBeenCalledOnce()
+      expect(showConfirmMock).not.toHaveBeenCalled()
+      expect(outbox.mock.calls.filter(([command]) => command.type === 'conversation.archive'
+        && command.conversation_id === 'r4')).toHaveLength(0)
+      expect(useAppStore.getState().conversations.find(chat => chat.id === 'r4')?.archived).toBeFalsy()
+    } finally {
+      request.mockRestore(); getWebSocket.mockRestore()
+      useAppStore.setState({ conversationDirectory: previousDirectory })
+      history.resetQueuedMessageHistoryForTests()
+    }
+  })
+
   it('routes numbered chat selection through the visible pinned and sorted recents order without clearing drafts', () => {
     const original = useAppStore.getState().requestConversationSwitch
     const request = vi.fn()
