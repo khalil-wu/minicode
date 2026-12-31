@@ -119,13 +119,14 @@ describe("actual code-mode keyboard routes", () => {
     expect(useAppStore.getState().editorTabs[0].content).toBe("dirty");
   });
 
-  it("toggles the canonical diff surface without adding or removing main slots", () => {
+  it("opens the canonical diff surface with Ctrl+Shift+G without adding or removing main slots", () => {
     render(<Harness />);
     key("G", true);
     expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightStackTab: "diff" });
     expect(useAppStore.getState().panelSlots.some((slot) => slot.kind === "editor")).toBe(true);
+    // Codex openReviewTab opens the review tab; Mod+Alt+B (toggleReviewTab) owns toggling.
     key("G", true);
-    expect(useAppStore.getState().rightPanelOpen).toBe(false);
+    expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightStackTab: "diff" });
   });
 
   it("blocks a workspace mutation while a modal is loading without a dialog DOM", () => {

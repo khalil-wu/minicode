@@ -26,7 +26,7 @@ import { useAppStore } from "../stores";
 beforeEach(() => useAppStore.setState({ composerPlainTextMode: true }));
 vi.mock("../composer/RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../tests/support/literal-composer-editor")).LiteralComposerEditor }));
 
-import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
+import { DEFAULT_SHORTCUT_BINDINGS, getDefaultShortcutBindings } from "../lib/keyboard-shortcuts";
 import { ComposerTextarea } from "../composer/ComposerTextarea";
 
 vi.mock("../protocol/ws-outbox", () => ({
@@ -838,6 +838,127 @@ describe("useKeyboardShortcuts modal routing", () => {
       useAppStore.setState({ openTerminal: prevOpenTerminal });
       delete window.__MINICODE_RUNTIME__;
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("F148: opens the workspace review tab with Ctrl+Shift+G outside Code mode", () => {
+    window.__MINICODE_RUNTIME__ = undefined;
+    useAppStore.setState({
+      appMode: "cowork",
+      settingsOpen: false, shortcutsHelpOpen: false, skillsMarketplaceOpen: false, liveArtifactsOpen: false,
+      commandPaletteOpen: false, modelsOpen: false, quickOpenVisible: false, rightPanelOpen: false, rightStackTab: "tasks",
+      projectsOpen: false, agentEditorOpen: false, pullRequestsOpen: false, taskRunnerOpen: false,
+      testExplorerOpen: false, projectEditTarget: null, automationsOpen: false,
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS },
+    });
+    render(<ShortcutHarness />);
+    const event = new KeyboardEvent("keydown", { key: "G", code: "KeyG", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightStackTab: "diff" });
+  });
+
+  it("F142: toggles the debug panel with Ctrl+D and closes it with the same chord while it is open", async () => {
+    const { useStandaloneRouteStore } = await import("../lib/standalone-routes");
+    // Codex electron default: Ctrl+D (distinct from browser.bookmarkPage Cmd+D on macOS).
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    window.__MINICODE_RUNTIME__ = undefined;
+    useAppStore.setState({
+      appMode: "cowork",
+      settingsOpen: false, shortcutsHelpOpen: false, skillsMarketplaceOpen: false, liveArtifactsOpen: false,
+      commandPaletteOpen: false, modelsOpen: false, quickOpenVisible: false,
+      projectsOpen: false, agentEditorOpen: false, pullRequestsOpen: false, taskRunnerOpen: false,
+      testExplorerOpen: false, projectEditTarget: null, automationsOpen: false,
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS },
+    });
+    useStandaloneRouteStore.setState({ debugModalOpen: false });
+    const view = render(<ShortcutHarness />);
+    try {
+      const press = (target: EventTarget = window) => {
+        const event = new KeyboardEvent("keydown", { key: "d", code: "KeyD", ctrlKey: true, bubbles: true, cancelable: true });
+        target.dispatchEvent(event);
+        return event;
+      };
+      expect(press().defaultPrevented).toBe(true);
+      await waitFor(() => expect(useStandaloneRouteStore.getState().debugModalOpen).toBe(true));
+      // App renders the open DebugModal as an aria-modal dialog; the chord must still close it.
+      view.rerender(<><ShortcutHarness /><div role="dialog" aria-modal="true" data-testid="open-debug-dialog" /></>);
+      expect(press().defaultPrevented).toBe(true);
+      await waitFor(() => expect(useStandaloneRouteStore.getState().debugModalOpen).toBe(false));
+    } finally {
+      useStandaloneRouteStore.setState({ debugModalOpen: false });
+      platform.mockRestore();
+    }
+  });
+
+  it("F142: switches focus between the main chat and side chat composers with Ctrl+/ on macOS", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    window.__MINICODE_RUNTIME__ = undefined;
+    useAppStore.setState({
+      appMode: "cowork",
+      settingsOpen: false, shortcutsHelpOpen: false, skillsMarketplaceOpen: false, liveArtifactsOpen: false,
+      commandPaletteOpen: false, modelsOpen: false, quickOpenVisible: false,
+      projectsOpen: false, agentEditorOpen: false, pullRequestsOpen: false, taskRunnerOpen: false,
+      testExplorerOpen: false, projectEditTarget: null, automationsOpen: false,
+      shortcutBindings: getDefaultShortcutBindings(),
+    });
+    render(<><ShortcutHarness /><div className="side-chat-panel"><textarea aria-label="Side composer" /></div><div className="chat-pane"><textarea aria-label="Main composer" /></div></>);
+    try {
+      const main = screen.getByRole("textbox", { name: "Main composer" });
+      const side = screen.getByRole("textbox", { name: "Side composer" });
+      main.focus();
+      const press = () => {
+        const event = new KeyboardEvent("keydown", { key: "/", code: "Slash", ctrlKey: true, bubbles: true, cancelable: true });
+        (document.activeElement as HTMLElement).dispatchEvent(event);
+        return event;
+      };
+      expect(press().defaultPrevented).toBe(true);
+      await waitFor(() => expect(document.activeElement).toBe(side));
+      expect(press().defaultPrevented).toBe(true);
+      await waitFor(() => expect(document.activeElement).toBe(main));
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  it("F147: routes openModelPicker, openRecentModels, openProjectPicker and openEnvironmentPicker chords to their composer owners", async () => {
+    window.__MINICODE_RUNTIME__ = undefined;
+    useAppStore.setState({
+      appMode: "cowork",
+      conversationId: "conv-shortcut-picker", workingDirectory: "/repo", skillsMarketplaceOpen: false,
+      settingsOpen: false, shortcutsHelpOpen: false, liveArtifactsOpen: false, commandPaletteOpen: false, modelsOpen: false,
+      quickOpenVisible: false, pendingConversationSwitchId: null, projectsOpen: false, agentEditorOpen: false,
+      pullRequestsOpen: false, taskRunnerOpen: false, testExplorerOpen: false, projectEditTarget: null, automationsOpen: false,
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS },
+    });
+    const modelMenus: Array<{ view?: string } | undefined> = [];
+    const projectPickers = vi.fn();
+    const environmentPickers = vi.fn();
+    const onModel = (event: Event) => modelMenus.push((event as CustomEvent<{ view?: string } | undefined>).detail);
+    document.addEventListener("open-model-menu", onModel);
+    window.addEventListener("composer:open-project-picker", projectPickers);
+    window.addEventListener("composer:open-environment-picker", environmentPickers);
+    render(<ShortcutHarness />);
+    try {
+      const press = (init: KeyboardEventInit) => {
+        const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+        window.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+      };
+      press({ key: "m", code: "KeyM", ctrlKey: true, shiftKey: true });
+      await waitFor(() => expect(modelMenus).toHaveLength(1));
+      expect(modelMenus[0]).toBeNull();
+      press({ key: "m", code: "KeyM", altKey: true });
+      await waitFor(() => expect(modelMenus).toHaveLength(2));
+      expect(modelMenus[1]).toMatchObject({ view: "advanced" });
+      press({ key: "o", code: "KeyO", ctrlKey: true, altKey: true, shiftKey: true });
+      await waitFor(() => expect(projectPickers).toHaveBeenCalledTimes(1));
+      press({ key: "e", code: "KeyE", ctrlKey: true, altKey: true, shiftKey: true });
+      await waitFor(() => expect(environmentPickers).toHaveBeenCalledTimes(1));
+    } finally {
+      document.removeEventListener("open-model-menu", onModel);
+      window.removeEventListener("composer:open-project-picker", projectPickers);
+      window.removeEventListener("composer:open-environment-picker", environmentPickers);
     }
   });
 });

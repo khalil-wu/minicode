@@ -1439,11 +1439,12 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.click(screen.getByRole("button", { name: "键盘快捷键" }));
     expect(screen.queryByRole("button", { name: "全部重置为默认值" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "编辑 命令面板" }));
+    expect(screen.getAllByRole("button", { name: "编辑 命令面板" })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "编辑 命令面板" })[0]);
     const commandCapture = screen.getByRole("textbox", { name: "编辑 命令面板" });
     expect(commandCapture).toHaveProperty("readOnly", true);
     fireEvent.keyDown(commandCapture, { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
-    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+Shift+K"]);
+    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+Shift+K", "Mod+Shift+P"]);
 
     fireEvent.click(screen.getByRole("button", { name: "编辑 设置" }));
     fireEvent.keyDown(screen.getByRole("textbox", { name: "编辑 设置" }), { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
@@ -1452,16 +1453,18 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(within(reassignment).getByText("来源", { exact: true }).nextElementSibling?.textContent).toBe("命令面板");
     expect(within(reassignment).getByText("目标", { exact: true }).nextElementSibling?.textContent).toBe("设置");
     expect(document.activeElement).toBe(within(reassignment).getByRole("button", { name: "取消", exact: true }));
-    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+Shift+K"]);
+    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+Shift+K", "Mod+Shift+P"]);
     expect(useAppStore.getState().shortcutBindings.settings).toEqual(["Mod+Comma"]);
 
     fireEvent.click(within(reassignment).getByRole("button", { name: "取消", exact: true }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "重新分配 Ctrl+Shift+K" })).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "编辑 设置" })));
     expect(screen.queryByRole("textbox", { name: "编辑 设置" })).toBeNull();
-    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+Shift+K"]);
+    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+Shift+K", "Mod+Shift+P"]);
     expect(useAppStore.getState().shortcutBindings.settings).toEqual(["Mod+Comma"]);
-    fireEvent.click(screen.getByRole("button", { name: "删除 命令面板 快捷键" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "删除 命令面板 快捷键" })[0]);
+    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+Shift+P"]);
+    fireEvent.click(screen.getAllByRole("button", { name: "删除 命令面板 快捷键" })[0]);
     expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual([]);
     expect(screen.queryByRole("button", { name: "删除 命令面板 快捷键" })).toBeNull();
     expect(within(screen.getByText("命令面板").closest(".settings-shortcut-row") as HTMLElement).getByText("未分配")).toBeTruthy();
@@ -1469,7 +1472,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const confirmation = await screen.findByRole("dialog", { name: "重置所有键盘快捷键？" });
     expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual([]);
     fireEvent.click(within(confirmation).getByRole("button", { name: "重置全部" }));
-    await waitFor(() => expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+K"]));
+    await waitFor(() => expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+K", "Mod+Shift+P"]));
     expect(screen.queryByRole("button", { name: "全部重置为默认值" })).toBeNull();
   });
 
@@ -1514,18 +1517,18 @@ describe("SettingsCenter reasoning effort visibility", () => {
   it("ends shortcut recording when its page is hidden or settings is closed", async () => {
     render(<SettingsCenter />);
     fireEvent.click(screen.getByRole("button", { name: "键盘快捷键" }));
-    fireEvent.click(screen.getByRole("button", { name: "编辑 命令面板" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "编辑 命令面板" })[0]);
     expect(screen.getByRole("textbox", { name: "编辑 命令面板" }).getAttribute("data-shortcut-recording")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "外观" }));
     expect(document.querySelector('[data-shortcut-recording="true"]')).toBeNull();
     fireEvent.keyDown(window, { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
-    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+K"]);
+    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+K", "Mod+Shift+P"]);
     fireEvent.click(screen.getByRole("button", { name: "键盘快捷键" }));
-    fireEvent.click(screen.getByRole("button", { name: "编辑 命令面板" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "编辑 命令面板" })[0]);
     fireEvent.keyDown(screen.getByRole("main", { name: "设置" }), { key: "Escape" });
     expect(document.querySelector('[data-shortcut-recording="true"]')).toBeNull();
     fireEvent.keyDown(window, { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
-    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+K"]);
+    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+K", "Mod+Shift+P"]);
     await flushSettingsAct();
   });
 

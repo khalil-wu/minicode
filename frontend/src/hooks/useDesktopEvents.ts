@@ -348,6 +348,14 @@ export const useDesktopEvents = () => {
         if (isTopLevelModalOpen(useAppStore.getState()) || isModalTarget(document.activeElement)) return;
         toggleChangesPanel();
       },
+      "toggle-full-view": () => {
+        if (isTopLevelModalOpen(useAppStore.getState()) || isModalTarget(document.activeElement)) return;
+        executeExtendedShortcutAction("showWorkspaceTabView");
+      },
+      "cycle-layout": () => {
+        if (isTopLevelModalOpen(useAppStore.getState()) || isModalTarget(document.activeElement)) return;
+        executeExtendedShortcutAction("stepWorkspaceLayout");
+      },
       "toggle-sidebar": () => {
         const store = useAppStore.getState();
         if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;

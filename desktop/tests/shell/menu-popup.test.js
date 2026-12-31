@@ -135,7 +135,7 @@ test("preload connects native menu actions to the existing renderer event consum
     process: { env: {}, argv: [], contextIsolated: true, platform: "win32", arch: "x64" }, Event, CustomEvent,
     window: { dispatchEvent: event => received.push(event.type) }, console,
   });
-  const actions = ["new-project", "open-browser-tab", "focus-browser-address-bar", "toggle-file-tree", "toggle-bottom-panel", "toggle-pinned-summary", "toggle-side-panel", "find-in-thread", "find-next-in-thread", "find-previous-in-thread", "navigate-back", "navigate-forward", "previous-thread", "next-thread", "previous-tab", "next-tab", "close-tab", "open-shortcuts", "open-command-menu", "search-files", "search-chats"];
+  const actions = ["new-project", "open-browser-tab", "focus-browser-address-bar", "toggle-file-tree", "toggle-bottom-panel", "toggle-pinned-summary", "toggle-side-panel", "toggle-full-view", "cycle-layout", "find-in-thread", "find-next-in-thread", "find-previous-in-thread", "navigate-back", "navigate-forward", "previous-thread", "next-thread", "previous-tab", "next-tab", "close-tab", "open-shortcuts", "open-command-menu", "search-files", "search-chats"];
   for (const action of actions) handlers.get("minicode:menu:" + action)();
   assert.deepEqual(received, actions);
 });

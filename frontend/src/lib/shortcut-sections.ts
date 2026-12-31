@@ -27,7 +27,7 @@ const priorities: Partial<Record<ShortcutSection, string[]>> = {
     "renameThread", "toggleThreadPin", "removeChatFromSection", "markThreadUnread", "clearAllUnreads",
     "archiveThread", "deleteChat", "composer.openModelPicker", "composer.cycleReasoningEffort",
     "composer.increaseReasoningEffort", "composer.decreaseReasoningEffort", "composer.openRecentModels",
-    "composer.toggleFastMode", "composer.togglePlanMode", "composer.openProjectPicker",
+    "composer.toggleFastMode", "composer.togglePlanMode", "composer.openEnvironmentPicker", "composer.openProjectPicker",
   ],
   navigation: [
     "toggleSidebar", "openCommandMenu", "navigateBack", "navigateForward", "spotlightSearch", "newTab",
@@ -90,7 +90,8 @@ const commandAliases: Partial<Record<ShortcutActionId, string>> = {
   browserBack: "navigateBrowserBack", browserForward: "navigateBrowserForward",
   togglePlanMode: "composer.togglePlanMode", cycleReasoningEffort: "composer.cycleReasoningEffort",
   increaseReasoningEffort: "composer.increaseReasoningEffort", decreaseReasoningEffort: "composer.decreaseReasoningEffort",
-  openProjectPicker: "composer.openProjectPicker",
+  openModelPicker: "composer.openModelPicker", openRecentModels: "composer.openRecentModels",
+  openProjectPicker: "composer.openProjectPicker", openEnvironmentPicker: "composer.openEnvironmentPicker",
 };
 
 function positionFor(definition: typeof SHORTCUT_DEFINITIONS[number], id: string): Position {

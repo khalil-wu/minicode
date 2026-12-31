@@ -332,6 +332,24 @@ it("opens the source local location menu before the project when a new cowork ta
   expect(screen.getByRole("menu")).toBeTruthy();
 });
 
+it("opens the source local location menu from the environment picker shortcut", () => {
+  useAppStore.setState({ appMode: "cowork", conversationId: null, workingDirectory: "" });
+  const { container } = render(<ProjectScopePicker />);
+  const location = container.querySelector(".composer-scope-location") as HTMLElement;
+  expect(screen.queryByRole("menu")).toBeNull();
+  act(() => window.dispatchEvent(new CustomEvent("composer:open-environment-picker")));
+  expect(screen.getByRole("menu").closest(".work-location-popper")?.parentElement).toBe(document.body);
+  expect(screen.getByRole("menuitem", { name: "此计算机" })).toBeTruthy();
+  expect(location.getAttribute("aria-expanded")).toBe("true");
+});
+
+it("opens the execution target menu from the environment picker shortcut when a workspace is bound", () => {
+  useAppStore.setState({ appMode: "code", workingDirectory: "C:/first" });
+  render(<ProjectScopePicker />);
+  act(() => window.dispatchEvent(new CustomEvent("composer:open-environment-picker")));
+  expect(screen.getByRole("dialog", { name: "选择执行目标" })).toBeTruthy();
+});
+
 it.each([
   { locale: "zh-CN" as const, label: "位置", search: "搜索位置", local: "此计算机", match: "  此  " },
   { locale: "en-US" as const, label: "Location", search: "Search locations", local: "This computer", match: "  THIS  " },
