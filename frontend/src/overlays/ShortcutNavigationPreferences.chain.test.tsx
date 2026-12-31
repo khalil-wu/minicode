@@ -165,13 +165,13 @@ it("portals Reset into the title toolbar for numeric-only customization and with
   native.get.mockResolvedValue({ primaryNumberShortcutTarget: "sidebar", externalBrowserLinkShortcut: "primary" });
   const host = toolbarHost();
   const view = render(<ShortcutsTab toolbarHost={host} active />);
-  const reset = await within(host).findByRole("button", { name: "全部恢复默认" });
+  const reset = await within(host).findByRole("button", { name: "全部重置为默认值" });
   expect(view.container.contains(reset)).toBe(false);
   expect(reset.querySelector("svg")).toBeNull();
   view.rerender(<ShortcutsTab toolbarHost={host} active={false} />);
-  expect(within(host).queryByRole("button", { name: "全部恢复默认" })).toBeNull();
+  expect(within(host).queryByRole("button", { name: "全部重置为默认值" })).toBeNull();
   view.rerender(<ShortcutsTab toolbarHost={host} active />);
-  expect(within(host).getByRole("button", { name: "全部恢复默认" })).toBeTruthy();
+  expect(within(host).getByRole("button", { name: "全部重置为默认值" })).toBeTruthy();
   expect(native.set).not.toHaveBeenCalled();
   expect(useAppStore.getState().draft).toBe("Keep keyboard draft");
 });
@@ -203,11 +203,11 @@ it("resets numeric routing before bindings and the external modifier through the
   });
   const host = toolbarHost();
   render(<><Behavior /><ShortcutsTab toolbarHost={host} /></>);
-  fireEvent.click(await within(host).findByRole("button", { name: "全部恢复默认" }));
+  fireEvent.click(await within(host).findByRole("button", { name: "全部重置为默认值" }));
   expect(showConfirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     title: "重置所有键盘快捷键？",
-    message: "这将丢弃所有自定义快捷键并恢复默认设置。",
-    confirmLabel: "重置全部",
+    message: "这将恢复所有快捷键（包括隐藏的快捷键）的默认设置",
+    confirmLabel: "全部重置",
     danger: true,
     onConfirm: expect.any(Function),
   }));
@@ -220,7 +220,7 @@ it("resets numeric routing before bindings and the external modifier through the
   ]);
   expect(native.set.mock.calls.map(([patch]) => patch)).toEqual([{ primaryNumberShortcutTarget: "tabs" }, { externalBrowserLinkShortcut: "primary" }]);
   expect(useAppStore.getState()).toMatchObject({ primaryNumberShortcutTarget: "tabs", shortcutBindings: DEFAULT_SHORTCUT_BINDINGS, draft: "Keep keyboard draft" });
-  expect(within(host).queryByRole("button", { name: "全部恢复默认" })).toBeNull();
+  expect(within(host).queryByRole("button", { name: "全部重置为默认值" })).toBeNull();
   stop();
 });
 
@@ -523,7 +523,7 @@ it("fails closed across capture, reassignment, remove, single reset, and reset-a
       resetFailure = await options.onConfirm?.();
       return !resetFailure;
     });
-    fireEvent.click(within(host).getByRole("button", { name: "全部恢复默认" }));
+    fireEvent.click(within(host).getByRole("button", { name: "全部重置为默认值" }));
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith("无法保存快捷键更改，请检查存储空间后重试。", "error"));
     expect(resetFailure).toBe("无法保存快捷键更改，请检查存储空间后重试。");
     expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(seededCommandPalette);
@@ -538,10 +538,10 @@ it("fails closed across capture, reassignment, remove, single reset, and reset-a
       const failure = await options.onConfirm?.();
       return !failure;
     });
-    fireEvent.click(within(host).getByRole("button", { name: "全部恢复默认" }));
+    fireEvent.click(within(host).getByRole("button", { name: "全部重置为默认值" }));
     await waitFor(() => expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(DEFAULT_SHORTCUT_BINDINGS.commandPalette));
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(within(host).queryByRole("button", { name: "全部恢复默认" })).toBeNull();
+    expect(within(host).queryByRole("button", { name: "全部重置为默认值" })).toBeNull();
     expect(localStorage.getItem("unrelated.shortcut.pref")).toBe("keep-me");
     expect(useAppStore.getState().draft).toBe("Keep keyboard draft");
   } finally {
@@ -571,14 +571,14 @@ it("aborts reset-all before clearing bindings when primaryNumberShortcutTarget u
   const host = toolbarHost();
   try {
     render(<><Behavior /><ShortcutsTab toolbarHost={host} /></>);
-    fireEvent.click(await within(host).findByRole("button", { name: "全部恢复默认" }));
+    fireEvent.click(await within(host).findByRole("button", { name: "全部重置为默认值" }));
     await waitFor(() => expect(pushToast).toHaveBeenCalledTimes(1));
     expect(pushToast).toHaveBeenCalledWith("未能重置数字快捷键偏好，所有快捷键未变更。请重试。", "error");
     expect(pushToast).not.toHaveBeenCalledWith("Actual primary IPC failure", "error");
     expect(resetFailure).toBe("未能重置数字快捷键偏好，所有快捷键未变更。请重试。");
     expect(native.set).toHaveBeenCalledExactlyOnceWith({ primaryNumberShortcutTarget: "tabs" });
     expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(seeded);
-    expect(within(host).getByRole("button", { name: "全部恢复默认" })).toBeTruthy();
+    expect(within(host).getByRole("button", { name: "全部重置为默认值" })).toBeTruthy();
     expect(consoleErrorSpy).toHaveBeenCalled();
   } finally {
     consoleErrorSpy.mockRestore();
@@ -609,7 +609,7 @@ it("surfaces partial failure and preserves retry when externalBrowserLinkShortcu
   const host = toolbarHost();
   try {
     render(<><Behavior /><ShortcutsTab toolbarHost={host} /></>);
-    fireEvent.click(await within(host).findByRole("button", { name: "全部恢复默认" }));
+    fireEvent.click(await within(host).findByRole("button", { name: "全部重置为默认值" }));
     await waitFor(() => expect(pushToast).toHaveBeenCalledTimes(1));
     expect(pushToast).toHaveBeenCalledWith("部分快捷键设置未能恢复（网页链接打开快捷键未保存），请重试。", "error");
     expect(pushToast).not.toHaveBeenCalledWith("Actual external IPC failure", "error");
@@ -617,7 +617,7 @@ it("surfaces partial failure and preserves retry when externalBrowserLinkShortcu
     expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(DEFAULT_SHORTCUT_BINDINGS.commandPalette);
     expect(preferences.primaryNumberShortcutTarget).toBe("tabs");
     expect(preferences.externalBrowserLinkShortcut).toBe("alt");
-    const retryBtn = within(host).getByRole("button", { name: "全部恢复默认" });
+    const retryBtn = within(host).getByRole("button", { name: "全部重置为默认值" });
     expect(retryBtn).toBeTruthy();
 
     native.set.mockImplementation(async patch => {
@@ -627,7 +627,7 @@ it("surfaces partial failure and preserves retry when externalBrowserLinkShortcu
     });
     vi.mocked(showConfirm).mockImplementationOnce(async (options) => !(await options.onConfirm?.()));
     fireEvent.click(retryBtn);
-    await waitFor(() => expect(within(host).queryByRole("button", { name: "全部恢复默认" })).toBeNull());
+    await waitFor(() => expect(within(host).queryByRole("button", { name: "全部重置为默认值" })).toBeNull());
     expect(screen.queryByRole("alert")).toBeNull();
     expect(preferences.externalBrowserLinkShortcut).toBe("primary");
   } finally {

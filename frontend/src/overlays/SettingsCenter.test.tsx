@@ -1451,8 +1451,8 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.keyDown(screen.getByRole("textbox", { name: "编辑 设置" }), { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
     const reassignment = await screen.findByRole("dialog", { name: "重新分配 Ctrl+Shift+K" });
     expect(reassignment.querySelector("kbd")?.textContent).toBe("Ctrl+Shift+K");
-    expect(within(reassignment).getByText("来源", { exact: true }).nextElementSibling?.textContent).toBe("命令面板");
-    expect(within(reassignment).getByText("目标", { exact: true }).nextElementSibling?.textContent).toBe("设置");
+    expect(within(reassignment).getByText("原命令", { exact: true }).nextElementSibling?.textContent).toBe("命令面板");
+    expect(within(reassignment).getByText("新命令", { exact: true }).nextElementSibling?.textContent).toBe("设置");
     expect(document.activeElement).toBe(within(reassignment).getByRole("button", { name: "取消", exact: true }));
     expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+Shift+K", "Mod+Shift+P"]);
     expect(useAppStore.getState().shortcutBindings.settings).toEqual(["Mod+Comma"]);
@@ -1472,7 +1472,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.click(screen.getByRole("button", { name: "全部重置为默认值" }));
     const confirmation = await screen.findByRole("dialog", { name: "重置所有键盘快捷键？" });
     expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual([]);
-    fireEvent.click(within(confirmation).getByRole("button", { name: "重置全部" }));
+    fireEvent.click(within(confirmation).getByRole("button", { name: "全部重置" }));
     await waitFor(() => expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+K", "Mod+Shift+P"]));
     expect(screen.queryByRole("button", { name: "全部重置为默认值" })).toBeNull();
   });

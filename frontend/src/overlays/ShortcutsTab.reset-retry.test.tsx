@@ -67,10 +67,10 @@ it.each([false, true])("retries a rejected Send reset in the same dialog using c
   const toolbar = render(<header />).container;
   render(<KeyboardSettings toolbar={toolbar} />);
   await waitFor(() => expect(useAppStore.getState().sendShortcut).toBe("mod-enter"));
-  const reset = within(toolbar).getByRole("button", { name: "全部恢复默认" });
+  const reset = within(toolbar).getByRole("button", { name: "全部重置为默认值" });
   fireEvent.click(reset);
   const dialog = await screen.findByRole("dialog", { name: "重置所有键盘快捷键？" });
-  const confirm = within(dialog).getByRole("button", { name: "重置全部" });
+  const confirm = within(dialog).getByRole("button", { name: "全部重置" });
   fireEvent.click(confirm);
   const send = { sendShortcut: "enter" };
   const number = { primaryNumberShortcutTarget: "tabs" };
@@ -102,5 +102,5 @@ it.each([false, true])("retries a rejected Send reset in the same dialog using c
   expect(useAppStore.getState()).toMatchObject({ draft, ...send, ...number, shortcutKeymap: [], shortcutBindings: resolveShortcutKeymap([]) });
   expect(localStorage.getItem(LS.shortcutBindings)).toBe("[]");
   expect(localStorage.getItem(LS.sendShortcut)).toBe("enter");
-  expect(within(toolbar).queryByRole("button", { name: "全部恢复默认" })).toBeNull();
+  expect(within(toolbar).queryByRole("button", { name: "全部重置为默认值" })).toBeNull();
 });

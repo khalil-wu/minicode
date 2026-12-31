@@ -113,11 +113,11 @@ it("keeps the reset confirmation dialog open with inline error on storage failur
     render(<ShortcutsTab active toolbarHost={host} />);
 
     // Open reset dialog
-    fireEvent.click(await within(host).findByRole("button", { name: "全部恢复默认" }));
+    fireEvent.click(await within(host).findByRole("button", { name: "全部重置为默认值" }));
     const dialog = await screen.findByRole("dialog", { name: "重置所有键盘快捷键？" });
 
     // First confirm fails: same dialog stays open and shows the error inside the dialog
-    fireEvent.click(within(dialog).getByRole("button", { name: "重置全部" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "全部重置" }));
     const inlineError = await within(dialog).findByRole("alert");
     expect(inlineError.textContent).toBe("无法保存快捷键更改，请检查存储空间后重试。");
     expect(screen.getByRole("dialog", { name: "重置所有键盘快捷键？" })).toBe(dialog);
@@ -131,14 +131,14 @@ it("keeps the reset confirmation dialog open with inline error on storage failur
     expect(localStorage.getItem(LS.shortcutBindings)).toBe(seededStorage);
 
     // Reopen, fail once, then restore storage and retry directly in the SAME open dialog
-    fireEvent.click(within(host).getByRole("button", { name: "全部恢复默认" }));
+    fireEvent.click(within(host).getByRole("button", { name: "全部重置为默认值" }));
     const retryDialog = await screen.findByRole("dialog", { name: "重置所有键盘快捷键？" });
-    fireEvent.click(within(retryDialog).getByRole("button", { name: "重置全部" }));
+    fireEvent.click(within(retryDialog).getByRole("button", { name: "全部重置" }));
     await within(retryDialog).findByRole("alert");
     expect(screen.getByRole("dialog", { name: "重置所有键盘快捷键？" })).toBe(retryDialog);
 
     failEmptyReset = false;
-    fireEvent.click(within(retryDialog).getByRole("button", { name: "重置全部" }));
+    fireEvent.click(within(retryDialog).getByRole("button", { name: "全部重置" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "重置所有键盘快捷键？" })).toBeNull());
     expect(useAppStore.getState().shortcutBindings.newWindow).toEqual(DEFAULT_SHORTCUT_BINDINGS.newWindow);
     expect(localStorage.getItem(LS.shortcutBindings)).toBe("[]");
@@ -368,4 +368,19 @@ it("W10APP-12: exposes category filters, recentChats, desktop Send, voiceDictati
     act(() => useAppStore.setState({ workbenchPreferences: previousWorkbench }));
     window.__MINICODE_RUNTIME__ = prevRuntime;
   }
+});
+
+it.each([false, true])("searches active bindings, including send, in both views (readOnly=%s)", readOnly => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const { container } = render(<ShortcutsTab active readOnly={readOnly} />);
+  const search = screen.getByRole("textbox", { name: "搜索键盘快捷键" });
+  const type = (value: string) => fireEvent.change(search, { target: { value } });
+  for (const query of ["cmd+k", "⌘+K", "Ｃｍｄ＋Ｋ", "⌘K", "Command + K"]) {
+    type(query);
+    expect(container.querySelector('[data-shortcut-id="commandPalette"]'), query).toBeTruthy();
+  }
+  type("⌃K");
+  expect(container.querySelector('[data-shortcut-id="commandPalette"]')).toBeNull();
+  type("⏎");
+  expect(container.querySelector(readOnly ? ".mc-shortcuts-help-row:not([data-shortcut-id])" : ".settings-shortcut-send-row")).toBeTruthy();
 });

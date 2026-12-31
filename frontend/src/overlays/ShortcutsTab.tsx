@@ -6,6 +6,7 @@ import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ShortcutsTab.css";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy, SHORTCUT_SECTIONS, usesSourceShortcutCopy, type ShortcutSection } from "../lib/shortcut-sections";
 import { shortcutDefaultsForTarget, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { shortcutSearchMatcher } from "../lib/shortcut-search";
 import { useAppStore } from "../stores";
 import { composerSubmitDisabled, composerSubmitUsesShiftEnter, shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
 import { EXTERNAL_BROWSER_SHORTCUT_SETTING as externalSetting, settingsEntryMatcher } from "./settings-search";
@@ -308,7 +309,7 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
   const availableGroups = new Set(availableShortcuts.map(shortcut => shortcut.section));
   if (desktopEnv && preferences) availableGroups.add("browser");
   const effectiveGroupFilter = groupFilter === "all" || availableGroups.has(groupFilter) ? groupFilter : "all";
-  // fwVb passes the selected section and trimmed query to jxU8.P's scrollResetKey.
+  // 305503.svoa passes the selected section and trimmed query to jxU8.P's scrollResetKey.
   useLayoutEffect(() => {
     const panel = dialogResults.current ?? searchRef.current?.closest<HTMLElement>(".settings-center-main");
     if (panel && !searchRef.current?.closest("[hidden]")) panel.scrollTop = 0;
@@ -316,20 +317,18 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
   const sectionShortcuts = effectiveGroupFilter === "all" ? availableShortcuts
     : availableShortcuts.filter(shortcut => shortcut.section === effectiveGroupFilter);
   const sendCommand = sectionShortcuts.find(shortcut => shortcut.id === "composerSubmit");
-  const showSendPreference = sendCommand
-    && (!trimmedQuery || (byKeystrokes
-      ? !sendDisabled && sendChoices.find(choice => choice.id === sendShortcut)?.keys.some(key =>
-        !(shiftEnterSends && key === "Enter") && matchesLabel(formatShortcutForDisplay(key), query.trim()))
-      : [sendTitle, sendDescription, sendCommand.description, ...sendChoices.map(choice => choice.label)]
-        .some(matchesText)));
+  const matchesBinding = shortcutSearchMatcher(trimmedQuery, byKeystrokes);
+  const showSendPreference = sendCommand && (!trimmedQuery
+    || (!sendDisabled && sendChoices.find(choice => choice.id === sendShortcut)?.keys.some(key =>
+      !(shiftEnterSends && key === "Enter") && matchesBinding(key)))
+    || (!byKeystrokes && [sendTitle, sendDescription, sendCommand.description, ...sendChoices.map(choice => choice.label)]
+      .some(matchesText)));
   const showDictationModePreference = !readOnly && !byKeystrokes && (!trimmedQuery || [copy.dictationMode, copy.dictationModeDescription].some(matchesText));
   const showExternalPreference = showPreference(externalTitle, externalDescription, selectedExternal?.label ?? "");
   const matchesShortcutRow = (shortcut: typeof sectionShortcuts[number]) => {
     if (!trimmedQuery) return true;
-    if (byKeystrokes) return visibleBindings(shortcut.id).some(binding => matchesLabel(formatShortcutForDisplay(binding), trimmedQuery));
-    // Match fields independently. Also retain direct lookup of a displayed accelerator in settings.
-    return [shortcut.commandId, shortcut.label, shortcut.description].some(matchesText)
-      || (!readOnly && visibleBindings(shortcut.id).some(binding => formatShortcutForDisplay(binding).toLowerCase() === trimmedQuery.toLowerCase()));
+    return visibleBindings(shortcut.id).some(matchesBinding)
+      || (!byKeystrokes && [shortcut.commandId, shortcut.label, shortcut.description].some(matchesText));
   };
   const shortcuts = sectionShortcuts.filter(matchesShortcutRow);
 
@@ -500,7 +499,7 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
       const titleTemplate = tr("重新分配 {v0}", { v0: "{shortcut}" }).split("{shortcut}");
       void showConfirm({ title: tr("重新分配 {v0}", { v0: shortcutLabel }),
         titleContent: <span className="settings-shortcut-reassignment-title">{titleTemplate[0]}<kbd>{shortcutLabel}</kbd>{titleTemplate[1]}</span>,
-        initialFocus: "cancel", message: <dl className="settings-shortcut-reassignment"><dt>{tr("快捷键来源")}</dt><dd>{translateShortcutLabel(conflict.definition, tr, locale)}</dd><dt>{tr("快捷键目标")}</dt><dd>{destination}</dd></dl>,
+        initialFocus: "cancel", message: <dl className="settings-shortcut-reassignment"><dt>{formatMessage({ id: "settings.keyboardShortcuts.reassignShortcut.from" })}</dt><dd>{translateShortcutLabel(conflict.definition, tr, locale)}</dd><dt>{formatMessage({ id: "settings.keyboardShortcuts.reassignShortcut.to" })}</dt><dd>{destination}</dd></dl>,
         confirmLabel: tr("重新分配"), cancelLabel: tr("取消") }).then(confirmed => {
         if (!isCurrent()) return;
         const applied = confirmed ? applyShortcutUpdate(capture.action, makeUpdate(conflict.binding)) : false;
@@ -541,7 +540,7 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
     setRowError(null);
     let resetNumber = false;
     try {
-      // fwVb awaits the saved Send behavior before touching number routing or bindings.
+      // 305503.svoa awaits the saved Send behavior before touching number routing or bindings.
       try {
         await writeSendShortcut("enter");
       } catch (error) {
@@ -592,15 +591,15 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
   useLayoutEffect(() => { currentReset.current = performReset; });
   const reset = async () => {
     await showConfirm({
-      title: tr("重置所有键盘快捷键？"),
-      message: tr("这将丢弃所有自定义快捷键并恢复默认设置。"),
-      confirmLabel: tr("重置全部"),
+      title: formatMessage({ id: "settings.keyboardShortcuts.resetAllConfirm.title" }),
+      message: formatMessage({ id: "settings.keyboardShortcuts.resetAllConfirm.description" }),
+      confirmLabel: formatMessage({ id: "settings.keyboardShortcuts.resetAllConfirm.confirm" }),
       danger: true,
       onConfirm: () => currentReset.current(),
     });
   };
   const resetAction = <button type="button" className="settings-action-button settings-shortcut-reset" disabled={sendPending}
-    onClick={() => void reset()}>{tr("全部恢复默认")}</button>;
+    onClick={() => void reset()}>{formatMessage({ id: "settings.keyboardShortcuts.resetAll" })}</button>;
   const externalPreference = showExternalPreference && (readOnly
     ? <ShortcutSummary label={externalTitle} description={externalDescription} keys={selectedExternal ? [selectedExternal.label] : []} />
     : <div className="settings-row settings-shortcut-row settings-shortcut-external-row"
