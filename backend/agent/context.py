@@ -1437,13 +1437,20 @@ class ContextBuilder:
     def bind_tool_context(self, context: ToolExecutionContext | None) -> None:
         """Use this turn's captured execution authority for repository probes."""
         self._tool_execution_context = context
-        if context is None or not getattr(context, "turn_id", ""):
+        run = getattr(context, "run_context", None)
+        if (context is None or not getattr(context, "turn_id", "") or getattr(run, "is_subagent", False)
+                or getattr(run, "session_source", None) in {"guardian", "subagent"}
+                or context.metadata.get("internal_session_source")):
             self._persistent_turn_clock = None
         elif self._persistent_turn_clock is None or self._persistent_turn_clock.turn_id != context.turn_id:
-            turn_started_at_unix_ms = getattr(context.run_context, "turn_started_at_unix_ms", None)
-            self._persistent_turn_clock = (persistent_turn_budget.PersistentTurnClock(
-                context.turn_id, datetime.fromtimestamp(turn_started_at_unix_ms / 1000, timezone.utc))
-                if turn_started_at_unix_ms is not None else None)
+            started_ms = getattr(run, "turn_started_at_unix_ms", None)
+            if getattr(run, "clock_source", None) == "external":
+                self._persistent_turn_clock = persistent_turn_budget.PersistentTurnClock(context.turn_id, None)
+            elif started_ms is not None:
+                self._persistent_turn_clock = persistent_turn_budget.PersistentTurnClock(
+                    context.turn_id, datetime.fromtimestamp(started_ms / 1000, timezone.utc))
+            else:
+                self._persistent_turn_clock = None
         if context is not None and context.model_execution is not None:
             self.bind_guardian_model(context.model_execution)
         if context is None:
@@ -2051,6 +2058,7 @@ class ContextBuilder:
     async def start_turn(self, user_message: str, state: AgentState, *, input_role: str = "user") -> LLMMessage | None:
         """Render and store one model-visible user turn."""
         user_message = str(user_message or "")
+        await self._sample_persistent_turn_clock(before_input=True)
         if self._history_frozen_count > 0:
             await self._ensure_environment_project_instructions()
         await self._ensure_worktree_preference_context(self._workspace_root_for_state(state))
@@ -2281,8 +2289,7 @@ class ContextBuilder:
         self._sync_agents_md_world_state(prompt_parts, workspace_root)
         # The turn loop checks the clock at sampling boundaries, never for
         # previews, token estimates or repeated renders of a prepared request.
-        if (budget := self._persistent_turn_budget_config()) and budget.get("refresh_interval_seconds"):
-            await self._persistent_turn_clock.refresh(self._tool_execution_context, budget["refresh_interval_seconds"])
+        await self._sample_persistent_turn_clock()
         self._sync_world_state_deltas(active_state)
         self._sync_usage_instruction_world_state(active_state)
         self._sync_model_catalog(active_state)
@@ -2572,10 +2579,6 @@ class ContextBuilder:
         context = self._tool_execution_context
         if context is None or self._persistent_turn_clock is None:
             return None
-        run = context.run_context
-        if (context.metadata.get("internal_session_source") or getattr(run, "is_subagent", False)
-                or getattr(run, "session_source", None) in {"guardian", "subagent"}):
-            return None
         execution = context.model_execution or self._prompt_model_execution
         if execution is None or execution.thinking_level != "persistent":
             return None
@@ -2583,15 +2586,22 @@ class ContextBuilder:
         budget = (messages or {}).get("persistent_turn_budget")
         return budget if isinstance(budget, Mapping) else None
 
+    async def _sample_persistent_turn_clock(self, *, before_input: bool = False) -> None:
+        clock = self._persistent_turn_clock
+        if clock is not None and (budget := self._persistent_turn_budget_config()):
+            await clock.sample(self._tool_execution_context, budget.get("refresh_interval_seconds"),
+                before_input=before_input)
+
     def _persistent_turn_budget_state(self) -> persistent_turn_budget.PersistentTurnBudgetState | None:
         budget = self._persistent_turn_budget_config()
-        return self._persistent_turn_clock.resolve(budget) if budget else None
+        clock = self._persistent_turn_clock
+        return clock.resolve(budget) if clock is not None and budget else None
 
     def _sync_persistent_turn_budget(self) -> None:
         section = persistent_turn_budget.SECTION
         current = self._persistent_turn_budget_state()
         previous = self._usage_instruction_world_state.get(section)
-        if not current and (not previous or self._persistent_turn_clock is None):
+        if not current and (not previous or self._persistent_turn_clock is None or self._persistent_turn_budget_config()):
             return
         if self._history_frozen_count <= 0:
             self._prefix_persistent_turn_budget = current.block if current else None

@@ -1,4 +1,5 @@
 """Desktop 49173 persistent_mode::PersistentTurnBudgetState and sampling boundaries."""
+import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -108,11 +109,78 @@ async def test_unrefreshable_budget_survives_reload_without_duplicate_instructio
 async def test_inactive_or_restricted_turn_has_no_budget_or_clock_read(tmp_path, effort, source, internal, active):
     host = setup(tmp_path)
     context = _context(host, BUDGET if active else None, effort, source, internal)
+    context.run_context.clock_source = "external"
     builder = ContextBuilder(workspace_root=host.workspace)
     builder.bind_tool_context(context)
     assert not _blocks(await builder.build("Turn", AgentState(user_message="Turn", workspace_root=host.workspace)))
     assert SECTION not in builder.export_snapshot()["world_state"]
     context.run_context.time_provider.current_time.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_external_clock_round_trip_uses_one_rpc_per_sampling_boundary(tmp_path):
+    host = setup(tmp_path)
+    service = AppServerService(repository=ConversationRepository(tmp_path / "repo"), default_workspace=host.workspace)
+    rpc = _RpcHarness(service)
+    try:
+        await rpc.init()
+        context = _context(host, BUDGET)
+        context.run_context.clock_source = "external"
+        context.run_context.turn_started_at_unix_ms = 0
+        context.run_context.time_provider = service.make_app_server_time_provider(fallback_session=rpc.session)
+        builder = ContextBuilder(workspace_root=host.workspace)
+        builder.bind_tool_context(context)
+        state = AgentState(user_message="First", workspace_root=host.workspace)
+        for i, seconds in enumerate([0, 43199, 43200]):
+            offset = len(rpc.transport.all_messages)
+            pending = asyncio.create_task(builder.build("First", state) if not i else builder.build(state))
+            try:
+                read = await rpc.wait_for_notification("currentTime/read", after_index=offset, timeout=3)
+                assert read["params"] == {"threadId": context.conversation_id}
+                await rpc.transport.incoming.put(json.dumps({"jsonrpc": "2.0", "id": read["id"],
+                    "result": {"currentTimeAt": START_MS // 1000 + seconds}}))
+                messages = await asyncio.wait_for(pending, timeout=3)
+                resolved = await rpc.wait_for_notification("serverRequest/resolved", after_index=offset)
+                assert resolved["params"]["requestId"] == read["id"]
+                reads = [m for m in rpc.transport.all_messages[offset:] if m.get("method") == "currentTime/read"]
+                assert reads == [read]
+                assert _blocks(messages) == ([FIRST] if i < 2 else [FIRST, REFRESH])
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+    finally:
+        await rpc.close()
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nonfatal", [True, False])
+async def test_external_clock_error_never_uses_the_system_clock_and_a_retry_recovers(tmp_path, nonfatal):
+    host = setup(tmp_path)
+    context = _context(host, BUDGET)
+    context.run_context.clock_source = "external"
+    context.run_context.nonfatal_clock_read_errors = nonfatal
+    clock = context.run_context.time_provider.current_time
+    clock.side_effect = [RuntimeError("clock unavailable"), START, RuntimeError("clock unavailable")]
+    builder = ContextBuilder(workspace_root=host.workspace)
+    builder.bind_tool_context(context)
+    state = AgentState(user_message="First", workspace_root=host.workspace)
+    if nonfatal:
+        assert not _blocks(await builder.build("First", state))
+    else:
+        with pytest.raises(RuntimeError, match="clock unavailable"):
+            await builder.build("First", state)
+    assert clock.await_count == 1
+    assert SECTION not in builder.export_snapshot().get("world_state", {})
+    messages = await builder.build(state) if nonfatal else await builder.build("First", state)
+    assert _blocks(messages) == [FIRST]
+    if nonfatal:
+        assert _blocks(await builder.build(state)) == [FIRST]
+    else:
+        with pytest.raises(RuntimeError, match="clock unavailable"):
+            await builder.build(state)
+    assert clock.await_count == 3
 
 
 @pytest.mark.asyncio

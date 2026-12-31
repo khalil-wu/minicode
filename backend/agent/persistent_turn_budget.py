@@ -63,11 +63,21 @@ class PersistentTurnClock:
     """One turn's original clock and latest reminder anchor, shared by its sampling steps."""
 
     turn_id: str
-    started_at: datetime
+    started_at: datetime | None
     refreshed_at: datetime | None = None
+    sampled_before_input: bool = False
 
-    async def refresh(self, context, interval: int) -> None:
-        if not interval:
+    async def sample(self, context, interval: int | None, *, before_input: bool = False) -> None:
+        # The initial developer delta can be recorded before user admission.
+        # Reuse that external clock read for the following inference, including
+        # when the nonfatal clock policy suppressed an unavailable timestamp.
+        if before_input:
+            if self.started_at is not None or self.sampled_before_input:
+                return
+        elif self.sampled_before_input:
+            self.sampled_before_input = False
+            return
+        elif self.started_at is not None and not interval:
             return
         run = context.run_context
         provider = getattr(run, "time_provider", None)
@@ -87,12 +97,18 @@ class PersistentTurnClock:
         except Exception:
             if not getattr(run, "nonfatal_clock_read_errors", False):
                 raise
+            self.sampled_before_input = before_input
             logging.getLogger(__name__).warning("Failed to read the persistent turn reminder clock")
             return
-        if now - (self.refreshed_at or self.started_at) >= timedelta(seconds=interval):
+        self.sampled_before_input = before_input
+        if self.started_at is None:
+            self.started_at = now
+        elif interval and now - (self.refreshed_at or self.started_at) >= timedelta(seconds=interval):
             self.refreshed_at = now
 
-    def resolve(self, budget: Mapping[str, Any]) -> PersistentTurnBudgetState:
+    def resolve(self, budget: Mapping[str, Any]) -> PersistentTurnBudgetState | None:
+        if self.started_at is None:
+            return None
         anchor = self.refreshed_at if budget.get("refresh_interval_seconds") else None
         deadline = (anchor or self.started_at) + timedelta(seconds=budget["budget_seconds"])
         formatted, _ = format_current_time_reminder(deadline)
