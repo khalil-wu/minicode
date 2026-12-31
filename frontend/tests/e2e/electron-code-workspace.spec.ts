@@ -32,6 +32,11 @@ async function openFolder(app: ElectronApplication, page: Page, root: string) {
   try {
     const before = await page.evaluate(() => (window as any).__zustandStore.getState().conversationId);
     await page.keyboard.press("ControlOrMeta+o");
+    const trust = page.getByRole("dialog", { name: "信任此文件夹吗？" });
+    await expect(trust.getByRole("listitem")).toHaveText(root);
+    expect(await page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(before);
+    await trust.getByRole("button", { name: "信任文件夹", exact: true }).click();
+    await expect(trust).toBeHidden();
     await expect.poll(() => page.evaluate(() => {
       const state = (window as any).__zustandStore.getState();
       return { workspace: state.workingDirectory, mode: state.appMode, id: state.conversationId };
@@ -308,7 +313,7 @@ test("cancelled and failed native folder picks preserve the draft and only retry
   const before = await state();
   const wire = await page.context().newCDPSession(page);
   const requests: { path: string; id: string }[] = [];
-  const activations: { root: string; conversation: string; level: string; id: string }[] = [];
+  const activations: { root?: string; conversation?: string; error?: string; level: string; id: string }[] = [];
   await wire.send("Network.enable");
   wire.on("Network.webSocketFrameSent", ({ response }) => {
     if (response.opcode !== 1) return;
@@ -320,7 +325,7 @@ test("cancelled and failed native folder picks preserve the draft and only retry
     const event = JSON.parse(response.payloadData);
     if (event.type === "command.result" && event.command === "workspace.set") {
       activations.push({ root: event.data?.workspace_root, conversation: event.data?.conversation_id,
-        level: event.level, id: event.client_command_id ?? event.data?.client_command_id });
+        error: event.data?.error_code, level: event.level, id: event.client_command_id ?? event.data?.client_command_id });
     }
   });
   try {
@@ -351,8 +356,17 @@ test("cancelled and failed native folder picks preserve the draft and only retry
       await picker.dispose();
     }
     const { id, conversation } = await openFolder(app, page, root);
-    expect(requests).toEqual([{ path: root, id: expect.any(String) }]);
-    await expect.poll(() => activations).toEqual([{ root, conversation, level: "success", id: requests[0].id }]);
+    // The first workspace.set cannot grant itself access. Only explicit
+    // consent above allows a second command with a fresh correlation ID.
+    expect(requests).toEqual([
+      { path: root, id: expect.any(String) },
+      { path: root, id: expect.any(String) },
+    ]);
+    expect(requests[0].id).not.toBe(requests[1].id);
+    await expect.poll(() => activations).toEqual([
+      { root: "", conversation: "", error: "workspace_untrusted", level: "error", id: requests[0].id },
+      { root, conversation, level: "success", id: requests[1].id },
+    ]);
     await captureSource(app, id, info, "picker-recovered");
     await writeFile(info.outputPath("folder-retry.json"), JSON.stringify({ requests, activations }, null, 2));
   } finally {
