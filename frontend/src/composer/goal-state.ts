@@ -74,12 +74,15 @@ export async function confirmResumableThreadGoal(owner: string, tr: Translate): 
   if (!goal || !isResumableGoalStatus(goal.status)) return;
   const signature = resumableGoalSignature(goal);
   const { showConfirm } = await import("../overlays/DialogService");
+  // Codex 647747.79f6dafb28.js rU: paused goals use the paused title + Keep paused,
+  // other resumable states use the resumable title + Not now.
+  const paused = goal.status === "paused";
   const resume = await showConfirm({
-    title: tr("继续已暂停的目标？"),
-    message: tr("当前对话有一个已暂停的目标。要在发送此消息的同时继续执行该目标，还是保持目标暂停？"),
+    title: paused ? tr("继续已暂停的目标？") : tr("恢复目标？"),
+    message: tr("聊天处于空闲状态时，ChatGPT 会继续推进此目标"),
     preview: goal.text,
     confirmLabel: tr("继续目标"),
-    cancelLabel: tr("保持暂停"),
+    cancelLabel: paused ? tr("保持暂停") : tr("以后再说"),
   });
   if (!resume) {
     dismissedResumeGoals.set(owner, signature);

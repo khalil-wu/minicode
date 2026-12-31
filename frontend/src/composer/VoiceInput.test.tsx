@@ -34,7 +34,7 @@ const statusCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => new URL(
 const recordingCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => new URL(String(url)).pathname === "/api/voice/recordings");
 const transcriptionCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith("/transcribe"));
 async function readyDictationButton() {
-  const button = screen.getByRole<HTMLButtonElement>("button", { name: "开始听写" });
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "听写" });
   await waitFor(() => expect(button.disabled).toBe(false));
   return button;
 }
@@ -67,7 +67,7 @@ afterEach(async () => { await act(() => dictationController.settle()); cleanup()
 it("saves the actual audio before transcribing its ID and appending only the initiating owner's draft", async () => {
   render(<VoiceInput />);
   await startFromButton();
-  fireEvent.click(await screen.findByRole("button", { name: "结束听写并转为草稿" }));
+  fireEvent.click(await screen.findByRole("button", { name: "停止听写" }));
   await waitFor(() => expect(useAppStore.getState().draft).toBe("原有内容\n语音草稿"));
   expect(stopTrack).toHaveBeenCalled(); expect(fetch).toHaveBeenCalledTimes(4);
   const calls = vi.mocked(fetch).mock.calls;
@@ -88,7 +88,7 @@ it.each([
 ])("keeps the Codex idle Dictate control and opens dictation setup without an enabled nonempty transcription model: %j", preferences => {
   useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, ...preferences }, settingsOpen: false, settingsTab: "general" });
   render(<VoiceInput />);
-  const button = screen.getByRole<HTMLButtonElement>("button", { name: "开始听写" });
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "听写" });
   expect(button.getAttribute("data-setup-needed")).toBe("true");
   expect(button.disabled).toBe(false);
   expect(getUserMedia).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
@@ -101,7 +101,7 @@ it("keeps the entry disabled until the actual capability response arrives", asyn
   let respond!: (value: Response) => void;
   vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { respond = resolve; }));
   render(<VoiceInput />);
-  const button = screen.getByRole<HTMLButtonElement>("button", { name: "开始听写" });
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "听写" });
   expect(button.disabled).toBe(true);
   fireEvent.click(button);
   expect(fetch).toHaveBeenCalledTimes(1); expect(getUserMedia).not.toHaveBeenCalled();
@@ -117,7 +117,7 @@ it.each([
   vi.mocked(fetch).mockResolvedValueOnce(json({ ...available, ...service, can_attempt: false }));
   useAppStore.setState({ settingsOpen: false, settingsTab: "general" });
   render(<VoiceInput />);
-  const button = screen.getByRole<HTMLButtonElement>("button", { name: "开始听写" });
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "听写" });
   await waitFor(() => expect(button.getAttribute("data-setup-needed")).toBe("true"));
   expect(button.disabled).toBe(false);
   fireEvent.click(button);
@@ -130,7 +130,7 @@ it("keeps a configured service usable after a failed remote check and while a ch
   vi.mocked(fetch).mockImplementation(async url => String(url).includes("/status")
     ? json({ ...available, last_check: { ok: false, at: 1, error: "previous remote outage" } }) : nativeFetch(url));
   render(<VoiceInput />); await startFromButton();
-  await screen.findByRole("button", { name: "结束听写并转为草稿" });
+  await screen.findByRole("button", { name: "停止听写" });
   expect(getUserMedia).toHaveBeenCalledOnce(); expect(statusCalls()).toHaveLength(2);
   fireEvent.click(screen.getByRole("button", { name: "放弃录音" }));
   await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
@@ -163,11 +163,11 @@ it.each([{ speechProvider: "custom" }, { speechModel: "new-asr-model" }])(
   expect(pending[0].signal.aborted).toBe(true);
   expect(pending[1].url.searchParams.get("provider")).toBe(change.speechProvider ?? "");
   expect(pending[1].url.searchParams.get("model")).toBe(change.speechModel ?? "asr-test");
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "开始听写" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "听写" }).disabled).toBe(true);
   await act(async () => { pending[1].resolve(json({ ...available, configured: false, can_attempt: false })); });
-  await waitFor(() => expect(screen.getByRole("button", { name: "开始听写" }).getAttribute("data-setup-needed")).toBe("true"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "听写" }).getAttribute("data-setup-needed")).toBe("true"));
   await act(async () => { pending[0].resolve(json(available)); });
-  expect(screen.getByRole("button", { name: "开始听写" }).getAttribute("data-setup-needed")).toBe("true");
+  expect(screen.getByRole("button", { name: "听写" }).getAttribute("data-setup-needed")).toBe("true");
   expect(getUserMedia).not.toHaveBeenCalled();
 });
 
@@ -178,8 +178,8 @@ it.each(["dictation:service-changed", "focus"])("refreshes idle capability on %s
   render(<VoiceInput />); await readyDictationButton();
   canAttempt = false;
   act(() => window.dispatchEvent(new Event(eventName)));
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "开始听写" }).disabled).toBe(true);
-  await waitFor(() => expect(screen.getByRole("button", { name: "开始听写" }).getAttribute("data-setup-needed")).toBe("true"));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "听写" }).disabled).toBe(true);
+  await waitFor(() => expect(screen.getByRole("button", { name: "听写" }).getAttribute("data-setup-needed")).toBe("true"));
   canAttempt = true;
   act(() => window.dispatchEvent(new Event(eventName)));
   await readyDictationButton();
@@ -191,15 +191,15 @@ it("retains recording controls when a focus refresh reports unavailable capabili
   vi.mocked(fetch).mockImplementation(async url => String(url).includes("/status")
     ? json({ ...available, configured: canAttempt, can_attempt: canAttempt }) : nativeFetch(url));
   render(<VoiceInput />); await startFromButton();
-  await screen.findByRole("button", { name: "结束听写并转为草稿" });
+  await screen.findByRole("button", { name: "停止听写" });
   canAttempt = false;
   await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(statusCalls()).toHaveLength(3);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "结束听写并转为草稿" }).disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "停止听写" }).disabled).toBe(false);
   expect(screen.getByRole("meter", { name: "麦克风音量" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "放弃录音" }));
   await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
-  await waitFor(() => expect(screen.getByRole("button", { name: "开始听写" }).getAttribute("data-setup-needed")).toBe("true"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "听写" }).getAttribute("data-setup-needed")).toBe("true"));
   expect(recordingCalls()).toHaveLength(0);
   expect(transcriptionCalls()).toHaveLength(0); expect(stopTrack).toHaveBeenCalled();
 });
@@ -212,7 +212,7 @@ it("retains a failed-save retry and its original audio when capability becomes u
     return nativeFetch(url);
   });
   render(<VoiceInput />); await startFromButton();
-  fireEvent.click(await screen.findByRole("button", { name: "结束听写并转为草稿" }));
+  fireEvent.click(await screen.findByRole("button", { name: "停止听写" }));
   await screen.findByRole("button", { name: "重试保存录音" });
   canAttempt = false;
   await act(async () => { window.dispatchEvent(new Event("focus")); });
@@ -220,7 +220,7 @@ it("retains a failed-save retry and its original audio when capability becomes u
   const retry = screen.getByRole<HTMLButtonElement>("button", { name: "重试保存录音" });
   expect(retry.disabled).toBe(false); fireEvent.click(retry);
   await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
-  await waitFor(() => expect(screen.getByRole("button", { name: "开始听写" }).getAttribute("data-setup-needed")).toBe("true"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "听写" }).getAttribute("data-setup-needed")).toBe("true"));
   expect(recorders).toHaveLength(1); expect(recordingCalls()).toHaveLength(2);
   const [first, second] = recordingCalls().map(([, init]) => init!.body as FormData);
   expect((first.get("audio") as Blob).size).toBe("original-audio".length);
@@ -235,7 +235,7 @@ it.each([
   { workingDirectory: "C:/other-workspace", draft: "隐藏工作区的草稿" },
 ])("retains interrupted audio on owner navigation without sending it to a provider: %j", async patch => {
   render(<VoiceInput />); await startFromButton();
-  await screen.findByRole("button", { name: "结束听写并转为草稿" });
+  await screen.findByRole("button", { name: "停止听写" });
   act(() => useAppStore.setState(patch));
   await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
   const form = recordingCalls()[0][1]!.body as FormData;
@@ -247,7 +247,7 @@ it.each([
 it.each([{ speechProvider: "custom" }, { speechModel: "another-asr" }, { microphoneId: "another-microphone" }, { speechEnabled: false }])(
   "releases capture and retains real audio when routing preferences change: %j", async change => {
   render(<VoiceInput />); await startFromButton();
-  await screen.findByRole("button", { name: "结束听写并转为草稿" });
+  await screen.findByRole("button", { name: "停止听写" });
   act(() => useAppStore.getState().setWorkbenchPreferences(change));
   await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
   expect(stopTrack).toHaveBeenCalled(); expect(screen.queryByRole("meter")).toBeNull();
@@ -277,7 +277,7 @@ it("prioritizes Escape to cancel active dictation without interrupting a streami
   window.addEventListener("keydown", bubbleEscape);
   try {
     render(<VoiceInput />); await startFromButton();
-    await screen.findByRole("button", { name: "结束听写并转为草稿" });
+    await screen.findByRole("button", { name: "停止听写" });
     fireEvent.keyDown(document.body, { key: "Escape" });
     await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
     expect(bubbleEscape).not.toHaveBeenCalled();
@@ -299,8 +299,8 @@ it("retains the saved recording for in-place retry when transcription fails and 
     return nativeFetch(url);
   });
   render(<VoiceInput />); await startFromButton();
-  fireEvent.click(await screen.findByRole("button", { name: "结束听写并转为草稿" }));
-  const retryBtn = await screen.findByRole("button", { name: "重试转写" });
+  fireEvent.click(await screen.findByRole("button", { name: "停止听写" }));
+  const retryBtn = await screen.findByRole("button", { name: "重试听写" });
   expect(dictationController.getSnapshot().phase).toBe("transcribe-error");
   expect(screen.getByRole("button", { name: "关闭转写失败提示" })).toBeTruthy();
   expect(recordingCalls()).toHaveLength(1);
@@ -318,7 +318,7 @@ it("does not inject a late transcript into a newly selected conversation", async
   let complete!: (value: Response) => void;
   vi.mocked(fetch).mockImplementation(async url => String(url).includes("/transcribe") ? new Promise(resolve => { complete = resolve; }) : nativeFetch(url));
   render(<VoiceInput />); await startFromButton();
-  fireEvent.click(await screen.findByRole("button", { name: "结束听写并转为草稿" }));
+  fireEvent.click(await screen.findByRole("button", { name: "停止听写" }));
   await waitFor(() => expect(complete).toBeTypeOf("function"));
   act(() => useAppStore.setState({ conversationId: "new-chat", draft: "keep new draft" }));
   await act(async () => { complete(json({ text: "late transcript" })); });
@@ -333,7 +333,7 @@ it("keeps the same captured audio available for a failed-save retry", async () =
     return nativeFetch(url);
   });
   render(<VoiceInput />); await startFromButton();
-  fireEvent.click(await screen.findByRole("button", { name: "结束听写并转为草稿" }));
+  fireEvent.click(await screen.findByRole("button", { name: "停止听写" }));
   fireEvent.click(await screen.findByRole("button", { name: "重试保存录音" }));
   await waitFor(() => expect(useAppStore.getState().draft).toBe("原有内容\n语音草稿"));
   expect(recorders).toHaveLength(1);
@@ -540,7 +540,7 @@ it("DICT-03/DICT-04/W11UI-28: falls back across 3 microphone tiers, ducks media,
   fireEvent.click(soundToggle);
   expect(localStorage.getItem("minicode.dictation.soundsMuted")).toBe("false");
 
-  fireEvent.click(screen.getByRole("button", { name: "结束听写并转为草稿" }));
+  fireEvent.click(screen.getByRole("button", { name: "停止听写" }));
   await waitFor(() => expect(useAppStore.getState().draft).toBe("原有内容\nhello MiniCode"));
   expect(mediaEl.volume).toBeCloseTo(0.8, 2);
   mediaEl.remove();

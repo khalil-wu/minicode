@@ -183,5 +183,8 @@
   "markdownVideo.exitFullscreen": "Exit fullscreen",
   "markdownVideo.copyLink": "Copy link",
   "markdownMetadata.title": "Metadata",
-  "markdownMetadata.fieldCount": "{count} fields"
+  "markdownMetadata.fieldCount": "{count} fields",
+  "恢复目标？": "Resume goal?",
+  "聊天处于空闲状态时，ChatGPT 会继续推进此目标": "ChatGPT will keep working toward this goal when the chat is idle",
+  "以后再说": "Not now"
 }

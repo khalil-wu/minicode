@@ -20,6 +20,7 @@ import {
 import { getToolCallsFromMessage } from "../lib/content-blocks";
 import type {
   ComposerBrowserAccessPrompt,
+  ComposerLegacyWslBannerState,
   ComposerRemoteReconnectNotice,
   ComposerSlashCardKind,
   ComposerToolSuggestionCard,
@@ -109,6 +110,7 @@ import {
 } from "../lib/runtime-commands";
 import { buildInterruptCommand, hasInterruptFence } from "../lib/interrupt-command";
 import { dictationController } from "./dictation-controller";
+import { isImageComposerAttachment, modelSupportsImageInputs } from "./image-input-support";
 import { workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { hasBlockingComposerPrompt, hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
@@ -365,6 +367,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const permissionMode = useAppStore((s) => s.permissionMode);
   const [fullAccessWarningSuppressed, setFullAccessWarningSuppressed] = useState(() => isFullAccessWarningSuppressed());
   const emptyConversation = useAppStore((s) => s.messages.length === 0);
+  const dictationPhase = useSyncExternalStore(dictationController.subscribe, () => dictationController.getSnapshot().phase);
+  const dictationActive = dictationPhase === "recording" || dictationPhase === "transcribing";
   const isConnected = useAppStore((s) => s.isConnected);
   const slashPanelOpen = useAppStore((s) => s.slashPanelOpen);
   const mentionPanelOpen = useAppStore((s) => s.mentionPanelOpen);
@@ -404,7 +408,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const pendingApproval = useAppStore((s) => s.pendingApproval);
   const runtimeSession = useAppStore((s) => s.runtimeSession);
   const workspaceGit = useAppStore((s) => s.workspaceGit);
-  const gitChanges = useAppStore((s) => s.gitChanges);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
   const selectionQuoteOwner = selectionQuoteOwnerKey(conversationId, activeDraftId);
   const selectionQuotes = useSelectionQuoteStore(selectSelectionQuotes(selectionQuoteOwner));
@@ -446,6 +449,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const [dismissedBrowserPromptKeys, setDismissedBrowserPromptKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [dismissedToolSuggestionIds, setDismissedToolSuggestionIds] = useState<ReadonlySet<string>>(() => new Set());
   const [remoteConnections, setRemoteConnections] = useState<RemoteDesktopConnection[]>([]);
+  const [remoteConnectionsLoaded, setRemoteConnectionsLoaded] = useState(false);
   const [remoteCountdown, setRemoteCountdown] = useState(0);
   const [remoteReconnectError, setRemoteReconnectError] = useState<string | null>(null);
   const [remoteErrorModalOpen, setRemoteErrorModalOpen] = useState(false);
@@ -912,6 +916,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     isConnected,
     hasModel: activeSlashCommand === "/compact" || currentModel.trim().length > 0 || hasOfficialModelBinding,
     handoffRunning,
+    dictationActive,
   });
   // Both work modes use the code-mode chat presentation. Mode-specific tools
   // remain separate; transcript and composer geometry do not change.
@@ -1406,8 +1411,17 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
 
   const submit = () => {
     if (hasPendingApproval) return;
+    // Codex 647747 send-dictation: Enter or the send button while dictating
+    // finishes the dictation and submits once the transcript is inserted.
+    const liveDictationPhase = dictationController.getSnapshot().phase;
+    if (liveDictationPhase === "recording" || liveDictationPhase === "transcribing") {
+      dictationController.finishAndSubmit();
+      return;
+    }
     return runSubmission(() => submitCurrentDraft(useAppStore.getState().followUpBehavior));
   };
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
 
   const browserAnnotationOwner = useAppStore(browserOwnerId);
   const annotationInputsReady = useAppStore(state => state.composerDraftsReady
@@ -1628,6 +1642,19 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       return;
     }
     const sendConversationId = attachmentConversationId || currentConversationId;
+    if (
+      readyComposerAttachments.some(isImageComposerAttachment)
+      && !modelSupportsImageInputs(String(liveAtSubmit.currentModel || ""), {
+        providerCapabilities: liveAtSubmit.runtimeCapabilities?.provider_capabilities,
+        availableModelOptions: liveAtSubmit.availableModelOptions,
+      })
+    ) {
+      pushToast(formatMessage({
+        id: "composer.submit.imageInputsUnsupported",
+        defaultMessage: "Remove images or switch models to send this message",
+      }), "error");
+      return;
+    }
     const readyAttachments = readyComposerAttachments.map((a) => a.attachment as Record<string, unknown>);
     const attachmentRefs = readyComposerAttachments.map((a) => {
       const payload = a.attachment as Record<string, unknown>;
@@ -2065,6 +2092,14 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
 
   const executeSlashCommand = async (commandLine: string, prepared?: { attachments: Record<string, unknown>[]; attachmentRefs: MessageAttachmentRef[]; conversationId?: string; quotedMessage?: ComposerQuote | null; userMessageFormat?: LocalUserMessageFormat },
     busyBehavior: FollowUpBehavior = useAppStore.getState().followUpBehavior) => {
+    // Codex 647747.79f6dafb28.js: /compact is disabled while a chat is in progress.
+    if (parseRuntimeSlashInput(commandLine)?.command === "/compact" && useAppStore.getState().isStreaming) {
+      pushToast(formatMessage({
+        id: "composer.compactSlashCommand.disabledInProgressToast",
+        defaultMessage: "Compact is disabled while a chat is in progress",
+      }), "error");
+      return;
+    }
     const composerStateAtSend = composerFingerprint();
     const originalState = useAppStore.getState();
     const originalInput = originalState.draft;
@@ -2643,9 +2678,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     let active = true;
     void connApi.list().then((items) => {
       if (active && Array.isArray(items)) setRemoteConnections(items);
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => { if (active) setRemoteConnectionsLoaded(true); });
     const unsubscribe = connApi.onChanged?.((items) => {
-      if (active && Array.isArray(items)) setRemoteConnections(items);
+      if (active && Array.isArray(items)) { setRemoteConnections(items); setRemoteConnectionsLoaded(true); }
     });
     return () => {
       active = false;
@@ -2710,6 +2745,13 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     };
     const onSubmitQueue = () => submitWithBehaviorRef.current("queue");
     const onSubmitSteer = () => submitWithBehaviorRef.current("steer");
+    let dictationSubmitTimer = 0;
+    const onDictationSubmit = () => {
+      // Let the composer re-render after the dictation phase returns to idle
+      // before submitting the inserted transcript.
+      window.clearTimeout(dictationSubmitTimer);
+      dictationSubmitTimer = window.setTimeout(() => { submitRef.current(); }, 0);
+    };
     const onToggleDictation = () => {
       if (minimal) return;
       if (dictationController.getSnapshot().phase !== "idle") dictationController.stop();
@@ -2731,6 +2773,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         .catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
     };
     window.addEventListener("composer:open-slash-card", onOpenSlashCard);
+    window.addEventListener("composer:dictation-submit", onDictationSubmit);
     window.addEventListener("composer:add-photos", onAddPhotos);
     window.addEventListener("composer:open-sketch", onOpenSketch);
     window.addEventListener("composer:toggle-audio-record", onToggleAudioRecord);
@@ -2744,7 +2787,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     window.addEventListener("start-voice", onStartVoiceMode);
     window.addEventListener("composer:capture-region-screenshot", onCaptureRegion);
     return () => {
+      window.clearTimeout(dictationSubmitTimer);
       window.removeEventListener("composer:open-slash-card", onOpenSlashCard);
+      window.removeEventListener("composer:dictation-submit", onDictationSubmit);
       window.removeEventListener("composer:add-photos", onAddPhotos);
       window.removeEventListener("composer:open-sketch", onOpenSketch);
       window.removeEventListener("composer:toggle-audio-record", onToggleAudioRecord);
@@ -2772,6 +2817,12 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     if (!activeRemoteHost) return null;
     const connStatus = matchedRemoteConnection?.status;
     const disconnectedByBridge = connStatus === "disconnected" || connStatus === "error" || connStatus === "ssh_authentication_paused";
+    const connectionName = matchedRemoteConnection?.displayName || activeRemoteHost.displayName;
+    const connectionKind = matchedRemoteConnection?.kind || activeRemoteHost.kind;
+    if (connStatus === "connecting" && !remoteReconnectError) {
+      return { status: "connecting", retryInSec: 0, connectionName, kind: connectionKind,
+        connectionId: matchedRemoteConnection?.id || activeRemoteHost.id };
+    }
     if (!disconnectedByBridge && isConnected) return null;
     const isError = connStatus === "error" || connStatus === "ssh_authentication_paused" || Boolean(remoteReconnectError);
     const errorDetail = remoteReconnectError
@@ -2785,6 +2836,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       errorDetail: errorDetail || undefined,
       localHistoryMissing: Boolean(conversationId && emptyConversation),
       connectionId: matchedRemoteConnection?.id || activeRemoteHost.id,
+      connectionName,
+      kind: connectionKind,
     };
   }, [activeRemoteHost, matchedRemoteConnection, isConnected, remoteReconnectError, locale, conversationId, emptyConversation]);
 
@@ -2949,16 +3002,21 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return null;
   }, [minimal, latestSettledAssistantMessage, mcpServers, dismissedToolSuggestionIds, locale]);
 
-  const showLegacyWslBanner = Boolean(
-    !minimal && workingDirectory && LEGACY_WSL_PATH_RE.test(workingDirectory) && dismissedWslPath !== workingDirectory,
-  );
+  const legacyWslBannerState: ComposerLegacyWslBannerState | null = (() => {
+    if (minimal || !workingDirectory || !LEGACY_WSL_PATH_RE.test(workingDirectory) || dismissedWslPath === workingDirectory) return null;
+    if (!remoteConnectionsLoaded) return "checking";
+    return remoteConnections.some((connection) => connection.kind === "wsl") ? "openConnections" : "createProject";
+  })();
+  const showLegacyWslBanner = legacyWslBannerState !== null;
+  // Codex WorktreeOnboardingBannerController: shown in an empty local composer
+  // on a Git checkout that is not itself a worktree, dismissible per install.
   const showWorktreeSuggestionBanner = Boolean(
     !minimal
     && !worktreeTipDismissed
     && workspaceGit
     && !workspaceGit.isWorktree
-    && (workspaceGit.branch === "main" || workspaceGit.branch === "master")
-    && ((gitChanges?.workingTree?.length ?? 0) + (gitChanges?.staged?.length ?? 0) + (gitChanges?.untracked?.length ?? 0)) > 0,
+    && emptyConversation
+    && !isStreaming,
   );
   const toolSuggestionReady = useMemo(() => {
     if (!effectiveToolSuggestion) return false;
@@ -3237,7 +3295,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
               setSandboxDismissed(true);
               setSandboxSetupError(null);
             }}
-            showLegacyWslBanner={showLegacyWslBanner}
+            legacyWslState={legacyWslBannerState}
             onDismissWslBanner={() => setDismissedWslPath(workingDirectory)}
             browserAccessPrompt={effectiveBrowserAccessPrompt}
             onResolveBrowserAccess={(decision) => void resolveBrowserWebsiteAccess(decision)}

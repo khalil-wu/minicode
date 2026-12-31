@@ -34,7 +34,7 @@ function computeWaveformBars(waveform: Uint8Array | undefined, fallbackLevel: nu
 }
 
 export function VoiceInput() {
-  const { locale } = useI18n();
+  const { locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const pick = (zh: string, en: string) => (isEn ? en : zh);
   const enabled = useAppStore((state) => state.workbenchPreferences.speechEnabled);
@@ -95,30 +95,30 @@ export function VoiceInput() {
   const label = phase === "save-error"
     ? pick("重试保存录音", "Retry saving recording")
     : phase === "transcribe-error"
-      ? pick("重试转写", "Retry transcription")
+      ? formatMessage({ id: "composer.dictation.retry.tooltip", defaultMessage: "Retry dictation" })
       : phase === "permission-error"
         ? pick("重新检测麦克风权限", "Recheck microphone permission")
         : phase === "recording"
-          ? pick("结束听写并转为草稿", "Stop dictation and insert draft")
+          ? formatMessage({ id: "composer.dictation.cancel.aria", defaultMessage: "Stop dictation" })
           : phase === "transcribing"
-            ? pick("取消转录", "Cancel transcription")
+            ? formatMessage({ id: "composer.dictation.abortTranscription", defaultMessage: "Cancel transcription" })
             : phase === "checking"
-              ? pick("取消准备听写", "Cancel starting dictation")
+              ? formatMessage({ id: "composer.dictation.starting.aria", defaultMessage: "Starting dictation; click to cancel" })
               : realtimeActive
                 ? pick("实时语音通话期间已暂停听写", "Dictation is paused during an active voice call")
-                : pick("开始听写", "Start dictation");
+                : formatMessage({ id: "composer.dictation.tooltip", defaultMessage: "Dictate" });
 
   const statusText = phase === "save-error"
     ? pick("录音未保存", "Recording not saved")
     : phase === "transcribe-error"
-      ? pick("转写失败", "Transcription failed")
+      ? formatMessage({ id: "composer.dictation.transcribeError", defaultMessage: "Unable to transcribe audio" })
       : phase === "permission-error"
         ? pick("麦克风权限受限", "Microphone permission denied")
         : phase === "recording"
           ? `${pick("录音中", "Recording")} ${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`
           : phase === "checking"
-            ? pick("准备听写…", "Preparing dictation…")
-            : pick("正在转成文字…", "Transcribing…");
+            ? formatMessage({ id: "composer.dictation.starting.tooltip", defaultMessage: "Starting dictation…" })
+            : formatMessage({ id: "composer.dictation.transcribing", defaultMessage: "Transcribing" });
 
   const isRetryableError = phase === "save-error" || phase === "transcribe-error" || phase === "permission-error";
   const waveformBars = phase === "recording" ? computeWaveformBars(dictationController.getWaveform(), level) : [];

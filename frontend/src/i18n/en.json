@@ -3228,5 +3228,7 @@
   "将此任务移交至所选托管 Worktree（{path}）。": "Attach this task to the selected managed worktree ({path}).",
   "暂无可复用的托管 Worktree，请切回“新建 Worktree”以创建隔离工作树。": "No reusable managed worktrees are available. Switch to 'New worktree' to create an isolated checkout.",
   "复用指定已有 Worktree 目录需要后端移交命令扩展 `existing_worktree_path` 参数；请切回“新建 Worktree”以执行当前后端支持的隔离移交。": "Reusing an arbitrary existing worktree path requires backend handoff protocol support for `existing_worktree_path`. Switch to 'New worktree' to execute with the active backend.",
-  "分支名不合法。": "Invalid branch name."
+  "分支名不合法。": "Invalid branch name.",
+  "此模型不支持图像输入。请尝试其他模型": "This model does not support image inputs. Try a different model",
+  "请移除图像或切换模型后再发送此消息。": "Remove images or switch models to send this message"
 }

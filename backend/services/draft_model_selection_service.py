@@ -63,8 +63,13 @@ async def draft_model_selection(workspace_root: str, model: str = "", reasoning_
             capability = source_model_request_capabilities(item.id, item)
             catalog = {"service_tiers": deepcopy(capability.get("service_tiers") or []),
                 "default_service_tier": capability.get("default_service_tier")}
+            model_vision = (
+                "image" in item.input if item.input
+                else ("image" in config.llm.input_modalities if config.llm.input_modalities else None)
+            )
             options.append({"model": item.id, "reasoning_effort_levels": list(levels),
-                "default_reasoning_effort": default_model_thinking_level(item, levels) or "off", **catalog})
+                "default_reasoning_effort": default_model_thinking_level(item, levels) or "off",
+                "vision": model_vision, **catalog})
             if item.id == selected:
                 selected_catalog = deepcopy(catalog)
         levels = (model_thinking_levels(definition, configured_reasoning_effort=default_configured_effort)

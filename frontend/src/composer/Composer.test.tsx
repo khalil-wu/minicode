@@ -1827,8 +1827,8 @@ describe("Composer goal bar", () => {
       // 4. Real SSH reconnect banner from desktop().connections -> non-hardcoded localHistoryMissing (false since messages.length === 1), real errorDetail, Reconnect calls connect("ssh-1")
       const sshBanner = await screen.findByTestId("composer-ssh-reconnect-banner");
       expect(sshBanner.textContent).not.toContain("远程历史记录未同步至本地");
-      expect(screen.getByRole("button", { name: /错误详情|Error details/i })).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: /立即重连|Reconnect/i }));
+      expect(screen.getByRole("button", { name: /连接错误详细信息|Connection error details/i })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /重新连接|Reconnect/i }));
       expect(connectMock).toHaveBeenCalledWith("ssh-1");
     } finally {
       delete window.__MINICODE_RUNTIME__;

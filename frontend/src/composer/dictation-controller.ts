@@ -154,6 +154,7 @@ type Capture = {
   peakLevel: number;
   sampledTicks: number;
   fallbackDeviceLabel?: string;
+  submitAfterTranscription?: boolean;
 };
 
 const listeners = new Set<() => void>();
@@ -508,6 +509,8 @@ async function retrySavedTranscription(current: Capture) {
       if (succeeded || current.request.signal.aborted || current.reason !== "saved") {
         revokeAudioUrl(current);
         capture = null;
+        const submitAfterTranscription = Boolean(current.submitAfterTranscription) && succeeded
+          && current.target.kind === "composer" && ownsComposer(current.target);
         publish({
           phase: "idle",
           seconds: 0,
@@ -519,6 +522,7 @@ async function retrySavedTranscription(current: Capture) {
           warningMessage: undefined,
           showGlobalNudge: succeeded && shouldShowGlobalDictationNudge() ? true : state.showGlobalNudge,
         });
+        if (submitAfterTranscription) window.dispatchEvent(new CustomEvent("composer:dictation-submit"));
       } else {
         const audioUrl = current.audioBlob ? createAudioUrl(current, current.audioBlob) : undefined;
         publish({
@@ -627,6 +631,8 @@ async function saveAndTranscribe(current: Capture) {
       } else if (saved) {
         revokeAudioUrl(current);
         capture = null;
+        const submitAfterTranscription = Boolean(current.submitAfterTranscription) && succeeded
+          && current.target.kind === "composer" && ownsComposer(current.target);
         publish({
           phase: "idle",
           seconds: 0,
@@ -638,6 +644,7 @@ async function saveAndTranscribe(current: Capture) {
           warningMessage: undefined,
           showGlobalNudge: succeeded && shouldShowGlobalDictationNudge() ? true : state.showGlobalNudge,
         });
+        if (submitAfterTranscription) window.dispatchEvent(new CustomEvent("composer:dictation-submit"));
       } else {
         const audioUrl = createAudioUrl(current, audio);
         publish({
@@ -738,6 +745,25 @@ export const dictationController = {
     if (state.phase !== "checking" && state.phase !== "recording") return false;
     this.stop("cancelled");
     return true;
+  },
+  /**
+   * Codex submit 'send-dictation' / composer.dictation.submitInput: finish the
+   * active dictation, transcribe it, insert the transcript, then submit the
+   * composer once transcription completes.
+   */
+  finishAndSubmit(): boolean {
+    const current = capture;
+    if (!current) return false;
+    if (state.phase === "recording") {
+      current.submitAfterTranscription = true;
+      this.stop("saved");
+      return true;
+    }
+    if (state.phase === "transcribing") {
+      current.submitAfterTranscription = true;
+      return true;
+    }
+    return false;
   },
   retrySave(): Promise<void> { return capture && state.phase === "save-error" ? saveAndTranscribe(capture) : Promise.resolve(); },
   retryTranscription(): Promise<void> {

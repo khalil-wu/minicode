@@ -10,6 +10,7 @@ import { useAppStore } from "../stores";
 import { listWorkspaceTree, searchWorkspaceFiles } from "../protocol/workspace";
 import { fuzzyFilter, fuzzyScore } from "../lib/fuzzy-match";
 import { buildRuntimeSlashArgMenuItems, buildRuntimeSlashMenuItems, isRuntimeSlashSkillPicker } from "../lib/runtime-commands";
+import { resolveBuiltinSlashCommandCopy } from "../lib/slash-command-labels";
 import { mentionSearchCache, mentionTreeCache, type MentionFileItem } from "./mention-cache";
 import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
 import { useComposerPlugins } from "./useComposerPlugins";
@@ -95,33 +96,6 @@ const NO_MCP_SERVERS: McpServerStatus[] = [];
 const MAX_BROWSER_TAB_CONTEXTS = 5;
 
 const HIDDEN_VCS_OR_SYSTEM_NAMES = new Set([".git", ".hg", ".svn", ".ds_store", "node_modules", "__pycache__"]);
-
-const CODEX_CORE_SLASH_ITEMS: ReadonlyArray<{
-  name: string;
-  labelZh: string;
-  labelEn: string;
-  descZh: string;
-  descEn: string;
-  keywords: string[];
-  hasSubmenu?: boolean;
-}> = [
-  { name: "/mcp", labelZh: "MCP", labelEn: "MCP", descZh: "显示 MCP 服务器状态", descEn: "Show MCP server status", keywords: ["mcp", "connector", "连接器", "服务器"], hasSubmenu: true },
-  { name: "/init", labelZh: "初始化", labelEn: "Init", descZh: "创建包含 MiniCode 指令的 AGENTS.md 文件", descEn: "Create an AGENTS.md file with MiniCode instructions", keywords: ["init", "agents", "初始化"] },
-  { name: "/feedback", labelZh: "反馈", labelEn: "Feedback", descZh: "发送有关此聊天的反馈", descEn: "Send feedback about this chat", keywords: ["feedback", "反馈", "日志"] },
-  { name: "/local", labelZh: "在本地处理", labelEn: "Work locally", descZh: "在本地运行此聊天", descEn: "Run this chat locally", keywords: ["local", "本地", "work"] },
-  { name: "/worktree", labelZh: "工作树", labelEn: "Worktree", descZh: "在新的工作树中运行此聊天", descEn: "Run this chat in a new worktree", keywords: ["worktree", "工作树", "branch"] },
-  { name: "/project", labelZh: "在项目中使用 Work", labelEn: "Work in a project", descZh: "为新聊天选择项目", descEn: "Choose project for new chats", keywords: ["work", "project", "项目"], hasSubmenu: true },
-  { name: "/pet", labelZh: "智能伙伴", labelEn: "Companion", descZh: "唤醒或收起桌面智能伙伴", descEn: "Show or hide desktop companion", keywords: ["pet", "companion", "mini", "智能伙伴", "宠物"] },
-  { name: "/status", labelZh: "状态", labelEn: "Status", descZh: "显示聊天 ID、上下文用量和速率限制", descEn: "Show chat ID, context usage, and rate limits", keywords: ["status", "状态", "usage", "速率"] },
-  { name: "/goal", labelZh: "目标", labelEn: "Goal", descZh: "设置要持续追求的目标", descEn: "Set an ongoing goal to pursue", keywords: ["goal", "目标"] },
-  { name: "/sketch", labelZh: "绘图", labelEn: "Sketch", descZh: "绘制草图", descEn: "Draw a sketch", keywords: ["sketch", "draw", "绘图", "草图"] },
-  { name: "/chat", labelZh: "聊天", labelEn: "Chat", descZh: "不要在项目中工作", descEn: "Don't work in a project", keywords: ["chat", "聊天", "对话"] },
-  { name: "/model", labelZh: "模型", labelEn: "Model", descZh: "", descEn: "", keywords: ["model", "模型"], hasSubmenu: true },
-  { name: "/reasoning", labelZh: "推理", labelEn: "Reasoning", descZh: "", descEn: "", keywords: ["reasoning", "推理", "effort"], hasSubmenu: true },
-  { name: "/speed", labelZh: "速度", labelEn: "Speed", descZh: "切换回复速度档位", descEn: "Switch response speed", keywords: ["speed", "fast", "速度", "快速"], hasSubmenu: true },
-  { name: "/voice", labelZh: "语音", labelEn: "Voice", descZh: "开始语音聊天", descEn: "Start voice chat", keywords: ["voice", "语音", "realtime"], hasSubmenu: true },
-  { name: "/plan", labelZh: "计划模式", labelEn: "Plan mode", descZh: "开启计划模式", descEn: "Turn plan mode on", keywords: ["plan", "计划", "计划模式"] },
-];
 
 const REASONING_EFFORT_LABEL_KEYS: Record<string, string> = {
   none: "composer.mode.local.reasoning.none.label",
@@ -262,6 +236,8 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
   const appMode = useAppStore(s => s.appMode);
   const agentMode = useAppStore(s => s.agentMode);
   const effortLevel = useAppStore(s => s.effortLevel);
+  const contextUsage = useAppStore(s => open && kind === "slash" ? s.contextUsage : null);
+  const workspaceGit = useAppStore(s => open && kind === "slash" ? s.workspaceGit : null);
   const availableSkills = useAppStore((s) => s.availableSkills);
   const selectedSkills = useAppStore((s) => s.selectedSkills);
   const selectedMentions = useAppStore((s) => open && kind === "mention" ? s.selectedMentions : NO_MENTIONS);
@@ -287,20 +263,20 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
   // authoritative catalog (including custom prompts) and merge skills by id.
   const slashBaseItems: MenuItem[] = buildRuntimeSlashMenuItems(storeCommands).map((item) => {
     const command = storeCommands.find(command => (command.label?.startsWith("/") ? command.label : `/${command.command}`) === item.name);
-    const native = command?.source === "builtin" ? CODEX_CORE_SLASH_ITEMS.find(entry => entry.name === item.name) : undefined;
-    let description = native ? (isEn ? native.descEn : native.descZh) : item.description;
-    if (native?.name === "/plan") {
-      description = agentMode === "plan"
-        ? formatMessage({ id: "composer.planSlashCommand.disableDescription" })
-        : formatMessage({ id: "composer.planSlashCommand.enableDescription" });
-    } else if (native?.name === "/reasoning") {
-      const labelKey = REASONING_EFFORT_LABEL_KEYS[String(effortLevel || "").toLowerCase()];
-      if (labelKey) description = formatMessage({ id: labelKey });
-    }
+    const native = command?.source === "builtin"
+      ? resolveBuiltinSlashCommandCopy(command.name || item.name, {
+          formatMessage,
+          contextUsage,
+          agentMode,
+          effortLevel,
+          isWorktree: Boolean(workspaceGit?.isWorktree),
+          reasoningLabelKey: REASONING_EFFORT_LABEL_KEYS[String(effortLevel || "").toLowerCase()] ?? null,
+        })
+      : null;
     return {
       ...item,
-      displayName: native ? (isEn ? native.labelEn : native.labelZh) : undefined,
-      description,
+      displayName: native?.displayName,
+      description: native ? native.description : item.description,
       type: "command" as const,
       path: item.name,
       hasSubmenu: native?.hasSubmenu,
