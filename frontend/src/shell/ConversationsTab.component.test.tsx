@@ -1090,7 +1090,7 @@ describe('ConversationsTab project navigation', () => {
     render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
     fireEvent.contextMenu(screen.getByRole('button', { name: 'Represented', exact: true }))
     fireEvent.click(screen.getByRole('menuitem', { name: '移除项目' }))
-    await waitFor(() => expect(pushToast).toHaveBeenCalledWith('Error: 无法保存历史会话', 'error'))
+    await waitFor(() => expect(pushToast).toHaveBeenCalledWith('未成功移除 Represented workspace: 无法保存历史会话', 'error'))
     expect(within(screen.getByRole('region', { name: '工作区 Represented' })).getByText('Existing workspace task')).toBeTruthy()
   })
 

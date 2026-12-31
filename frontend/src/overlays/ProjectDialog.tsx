@@ -48,7 +48,7 @@ const isUntrustedError = (message: string): boolean =>
   /not trusted|untrusted|未受信任|尚未授权/i.test(message);
 
 export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentWorkspaceProjection; onClose: () => void; onSaved: () => void }) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const activeRemoteHost = runtime()?.remoteHost ?? null;
   const preferredAgentEnv = useAppStore((state) => state.workbenchPreferences.agentEnvironment);
@@ -231,10 +231,12 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
 
   const removeProject = async () => {
     if (!project || saving) return;
+    const projectLabel = project.name || workspaceDisplayName(project.path);
     const confirmed = await showConfirm({
-      title: t("移除项目"),
-      message: t("从项目列表移除“{name}”？文件和聊天记录会保留。", { name: project.name }),
-      confirmLabel: t("移除"),
+      title: formatMessage({ id: "sidebarElectron.removeProject.dialog.title", defaultMessage: "Remove {projectLabel}?" }, { projectLabel }),
+      message: formatMessage({ id: "sidebarElectron.removeProject.dialog.description.local", defaultMessage: "This only removes the project from the app. Files on your computer and existing chats won't be deleted." }),
+      confirmLabel: formatMessage({ id: "sidebarElectron.removeProject.dialog.confirm.local", defaultMessage: "Remove project" }),
+      pendingLabel: formatMessage({ id: "sidebarElectron.removeProject.removing", defaultMessage: "Removing…" }),
       danger: true,
     });
     if (!confirmed) return;
@@ -248,9 +250,10 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
       if (!commandResultSucceeded(result)) throw new Error(result.message);
       onClose();
     } catch (reason) {
-      const message = reason instanceof Error ? reason.message : String(reason);
-      setError(message);
-      pushToast(message, "error");
+      const detail = reason instanceof Error ? reason.message : String(reason);
+      setError(detail);
+      const message = formatMessage({ id: "sidebarElectron.removeProject.error", defaultMessage: "Failed to remove {projectLabel}" }, { projectLabel });
+      pushToast(detail ? `${message}: ${detail}` : message, "error");
     } finally {
       setSaving(false);
     }

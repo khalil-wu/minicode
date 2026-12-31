@@ -21,7 +21,7 @@ import { desktop, isDesktop } from "../desktop/runtime";
 import { canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "../chat/thread-read-state";
 import { markSideChatRead, useSideChatMetaStore } from "../chat/open-side-chat";
 import { workspacePathComparisonKey } from "../lib/workspace-path";
-import { canonicalWorkspacePath } from "../lib/workspace-display";
+import { canonicalWorkspacePath, workspaceDisplayName } from "../lib/workspace-display";
 import { hasNativeLocalThreadReadState, nativeLocalThreadUnread } from "../desktop/native-thread-read-state";
 
 // Codex desktop 26.1212.21740, 409195.7621894dd0.js Yc7Y._ / Yc7Y.Y and
@@ -119,11 +119,23 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
     } finally { unsubscribe?.(); }
   };
   const remove = async () => {
-    if (!await showConfirm({ title: t("移除项目"), message: t("从项目列表移除“{name}”？文件和聊天记录会保留。", { name: project.name }), confirmLabel: t("移除") })) return;
+    // ChatGPT 26.1218.102019 (49173), 509236 H6pI: sidebarElectron.removeProject.dialog.*
+    const projectLabel = project.name || workspaceDisplayName(project.path);
+    if (!await showConfirm({
+      title: formatMessage({ id: "sidebarElectron.removeProject.dialog.title", defaultMessage: "Remove {projectLabel}?" }, { projectLabel }),
+      message: formatMessage({ id: "sidebarElectron.removeProject.dialog.description.local", defaultMessage: "This only removes the project from the app. Files on your computer and existing chats won't be deleted." }),
+      confirmLabel: formatMessage({ id: "sidebarElectron.removeProject.dialog.confirm.local", defaultMessage: "Remove project" }),
+      pendingLabel: formatMessage({ id: "sidebarElectron.removeProject.removing", defaultMessage: "Removing…" }),
+      danger: true,
+    })) return;
     try {
       const result = await sendClientCommandAwaitResult({ type: "workspace.recent.remove", path }, "workspace.recent.remove");
       if (!commandResultSucceeded(result)) throw new Error(result.message);
-    } catch (reason) { pushToast(String(reason), "error"); }
+    } catch (reason) {
+      const detail = String(reason instanceof Error ? reason.message : reason).replace(/^Error:\s*/, "");
+      const message = formatMessage({ id: "sidebarElectron.removeProject.error", defaultMessage: "Failed to remove {projectLabel}" }, { projectLabel });
+      pushToast(detail ? `${message}: ${detail}` : message, "error");
+    }
   };
   const archive = async () => {
     let targetChats: ConversationMeta[];
@@ -137,7 +149,7 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
       .filter(chat => !chat.archived && chat.conversationType !== "side_chat" && !chat.attachedToThreadId)
       .map(chat => chat.id);
     if (ids.length === 0) return;
-    await archiveChatGroup({ kind: "project", label: project.name, ids }, {
+    await archiveChatGroup({ kind: "project", label: project.name || workspaceDisplayName(project.path), ids }, {
       isConnected: useAppStore.getState().isConnected,
     });
   };

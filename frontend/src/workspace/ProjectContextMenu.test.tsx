@@ -292,3 +292,17 @@ it("exposes upstream menu shortcuts (P, E, O, A), aria-label, and platform-aware
   menu();
   expect(screen.getByRole("menuitem", { name: "在文件管理器中打开", exact: true }).textContent).toContain("O");
 });
+
+it("uses the Codex removeProject.dialog copy and reports removal failures with the localized error", async () => {
+  mocks.send.mockResolvedValueOnce({ type: "command.result", command: "workspace.recent.remove", level: "error", message: "history busy" });
+  menu();
+  fireEvent.click(screen.getByRole("menuitem", { name: "移除项目", exact: true }));
+  await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: "移除 Project A？",
+    message: "这只会从应用中移除该项目。你电脑上的文件和现有聊天不会被删除。",
+    confirmLabel: "移除项目",
+    pendingLabel: "移除中…",
+    danger: true,
+  })));
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("未成功移除 Project A: history busy", "error"));
+});
