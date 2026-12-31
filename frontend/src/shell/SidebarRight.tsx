@@ -1812,6 +1812,47 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     setTabOrderByScope(previous => replaceScopedTabOrderKey(previous, scope, "newtab", "browser"));
     setActiveTab("browser");
   };
+  // Codex 219529 eLmW.H: new-tab search suggests switching to open tabs and launching panel actions.
+  const newTabSearchOpenTabs = orderedTabs
+    .filter(tab => tab.panel.id !== "newtab")
+    .map(tab => ({
+      id: tab.key,
+      title: customTabTitlesByScope[tabScopeKey]?.[tab.key] || tab.label,
+      icon: tab.panel.icon,
+    }));
+  const newTabSearchActions = newTabActions
+    .filter(action => !action.menuOnly && !openTabIds.includes(action.id as StackTab))
+    .map(action => ({ id: action.id, title: action.title, icon: action.icon }));
+  const selectNewTabSearchAction = (id: string) => {
+    if (!tabFocusOwnerVisibleRef.current || tabScopeKeyRef.current !== tabScopeKey
+      || useAppStore.getState().pendingConversationSwitchId) return;
+    chooseNewTabAction(id);
+  };
+  const switchNewTabToOpenTab = (key: string) => {
+    if (!tabFocusOwnerVisibleRef.current || tabScopeKeyRef.current !== tabScopeKey
+      || useAppStore.getState().pendingConversationSwitchId) return;
+    const frame = orderedTabs.find(tab => tab.key === key);
+    if (!frame) return;
+    const scope = tabScopeKeyRef.current;
+    setOpenTabIds(current => current.includes(frame.panel.id)
+      ? current.filter(id => id !== "newtab")
+      : current.map(id => id === "newtab" ? frame.panel.id : id));
+    setTabOrderByScope(previous => replaceScopedTabOrderKey(previous, scope, "newtab", key));
+    const isExternalNative = Boolean(frame.nativeId && (frame.panel.id === "browser" || frame.panel.id === "terminal"));
+    if (isExternalNative && frame.panel.id === "browser") {
+      browserPanelRef.current?.activate(frame.nativeId!);
+      return;
+    }
+    clearSideChatComposerFocus();
+    if (frame.panel.id === "sidechat") {
+      suppressSideChatOpenFocusRef.current = true;
+      if (frame.nativeId) useAppStore.setState({ activeSideChatId: frame.nativeId });
+    }
+    activateTab(frame.panel.id);
+    if (isExternalNative && frame.panel.id === "terminal" && frame.nativeId) {
+      useAppStore.getState().setActiveTerminalSession(frame.nativeId);
+    }
+  };
 
   const blurRightPanelFocus = () => {
     // The close control lives inside the panel. Blur it before the next render
@@ -2388,7 +2429,9 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
           {panelTab === "newtab" && (
             <Suspense fallback={<PanelSkeleton kind="preview" />}>
               <LazyNewTabPage actions={newTabActions} onSelect={chooseNewTabAction} artifacts={newTabArtifacts} onOpenArtifact={openNewTabArtifact}
-                active={ownerVisible && activeTab === "newtab"} onOpenFile={openNewTabFile} onOpenUrl={openNewTabUrl} />
+                active={ownerVisible && activeTab === "newtab"} onOpenFile={openNewTabFile} onOpenUrl={openNewTabUrl}
+                openTabs={newTabSearchOpenTabs} onSwitchTab={switchNewTabToOpenTab}
+                searchActions={newTabSearchActions} onSelectSearchAction={selectNewTabSearchAction} />
             </Suspense>
           )}
           {panelTab === "goal" && goalsEnabled && <Suspense fallback={<PanelSkeleton kind="inspector" />}><LazyGoalPanel key={conversationId || ""}

@@ -12,7 +12,7 @@ import { MoreHorizontal, ShortcutChecked, ShortcutUnchecked, Sliders } from "../
 import { GripVertical } from "../lib/icons";
 import { threadMenuIcon } from "./sidebar-components";
 import { FileTreeIcon } from "../lib/file-tree-icons";
-import { NewTabSearch, type NewTabSearchFile } from "./NewTabSearch";
+import { NewTabSearch, type NewTabSearchAction, type NewTabSearchFile, type NewTabSearchOpenTab } from "./NewTabSearch";
 import "./NewTabPage.css";
 
 /** A right panel destination offered by the Codex "新标签页" page. */
@@ -161,9 +161,12 @@ export function NewTabArtifactPreview({ artifact, compact = false }: { artifact:
   );
 }
 
-export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, active = true, onOpenFile, onOpenUrl }: {
+export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, active = true, onOpenFile, onOpenUrl,
+  openTabs = [], onSwitchTab, searchActions, onSelectSearchAction }: {
   actions: NewTabAction[]; onSelect: (id: string) => void; artifacts?: NewTabArtifact[]; onOpenArtifact?: (artifact: NewTabArtifact) => void;
   active?: boolean; onOpenFile?: (file: NewTabSearchFile) => void; onOpenUrl?: (url: string) => void;
+  openTabs?: readonly NewTabSearchOpenTab[]; onSwitchTab?: (id: string) => void;
+  searchActions?: readonly NewTabSearchAction[]; onSelectSearchAction?: (id: string) => void;
 }) {
   const { locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
@@ -275,7 +278,14 @@ export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, 
   const resetLabel = formatMessage({ id: "threadWorkspace.newTab.resetShortcuts", defaultMessage: isEn ? "Reset to default" : "恢复默认" });
   return <div className="mc-new-tab-page" data-new-tab-scroll-root>
     <div className="mc-new-tab-content">
-      {onOpenFile && onOpenUrl && <NewTabSearch active={active} onOpenFile={onOpenFile} onOpenUrl={onOpenUrl} />}
+      {onOpenFile && onOpenUrl && <NewTabSearch active={active} onOpenFile={onOpenFile} onOpenUrl={onOpenUrl}
+        openTabs={openTabs} onSwitchTab={onSwitchTab}
+        actions={searchActions ?? actions.filter(action => !action.menuOnly).map(({ id, title, icon }) => ({ id, title, icon }))}
+        onSelectAction={id => {
+          if (onSelectSearchAction) { onSelectSearchAction(id); return; }
+          const action = actions.find(candidate => candidate.id === id);
+          if (action) select(action); else onSelect(id);
+        }} />}
       <section
         className="mc-new-tab-section"
         aria-labelledby="mc-new-tab-open"

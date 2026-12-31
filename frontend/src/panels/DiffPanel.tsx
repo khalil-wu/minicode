@@ -812,31 +812,27 @@ const GitRepoInitEmptyState = ({
   workspaceRoot: string;
   onInitialized: () => void;
 }) => {
-  const { t: tr, locale } = useI18n();
-  const isEn = locale === "en-US";
+  const { formatMessage } = useI18n();
   const [initializing, setInitializing] = useState(false);
   const handleInit = async () => {
     if (!workspaceRoot || initializing) return;
     setInitializing(true);
     try {
       await runWorkspaceGitInit(workspaceRoot);
-      pushToast(isEn ? "Git repository created" : "已创建 Git 仓库", "success", 3000);
+      pushToast(formatMessage({ id: "codex.review.noDiff.gitInit.success" }), "success", 3000);
       onInitialized();
     } catch (error) {
-      pushToast(
-        error instanceof Error ? error.message : (isEn ? "Failed to initialize Git repository" : "初始化 Git 仓库失败"),
-        "error",
-        5000,
-      );
+      const message = error instanceof Error ? error.message : String(error);
+      pushToast(formatMessage({ id: "codex.review.noDiff.gitInit.error" }, { message }), "error", 5000);
     } finally {
       setInitializing(false);
     }
   };
   return (
     <div className="mc-diff-git-init-card" data-testid="diff-git-init-card">
-      <div className="mc-diff-git-init-title">{tr("当前文件夹未启用 Git")}</div>
+      <div className="mc-diff-git-init-title">{formatMessage({ id: "codex.review.noDiff.gitRepoRequired.title" })}</div>
       <div className="mc-diff-git-init-desc">
-        {isEn ? "Track, review, and undo changes in this project." : "在此项目中跟踪、审阅和撤销更改。"}
+        {formatMessage({ id: "codex.review.noDiff.gitRepoRequired.description" })}
       </div>
       {workspaceRoot && (
         <button
@@ -846,8 +842,8 @@ const GitRepoInitEmptyState = ({
           onClick={() => void handleInit()}
         >
           {initializing
-            ? (isEn ? "Creating repository…" : "正在创建仓库…")
-            : (isEn ? "Create git repository" : "创建 Git 仓库")}
+            ? formatMessage({ id: "codex.review.noDiff.gitInit.creating" })
+            : formatMessage({ id: "codex.review.noDiff.gitInit.createRepository" })}
         </button>
       )}
     </div>
@@ -922,7 +918,7 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
   const localReaderId = useId();
   const readerId = readerOwnerId ?? localReaderId;
   useEffect(() => () => { if (readerOwnerId === undefined) clearDiffReaderDrafts(readerId); }, [readerOwnerId, readerId]);
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const { palette, variant } = useDiffPalette();
   const { preferences } = useDesktopPreferences();
   const { targets } = useDesktopPreferenceTargets();
@@ -951,9 +947,8 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
   const [filesVisible, setFilesVisible] = useDiffViewPreference("filesVisible");
   const [hideWhitespace] = useDiffViewPreference("hideWhitespace");
   const [filterGeneratedFiles, setFilterGeneratedFiles] = useDiffViewPreference("filterGeneratedFiles");
-  const [showOmittedUntracked, setShowOmittedUntracked] = useState(false);
   const [fileWatchLimited, setFileWatchLimited] = useState(false);
-  useEffect(() => { setShowOmittedUntracked(false); setFileWatchLimited(false); }, [ownerKey]);
+  useEffect(() => { setFileWatchLimited(false); }, [ownerKey]);
   useEffect(() => {
     const onWatchLimited = (event: Event) => {
       const detail = (event as CustomEvent<{ limited?: boolean; workspaceRoot?: string }>).detail;
@@ -966,7 +961,7 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
   const watchLimitedActive = fileWatchLimited || isFileWatchLimitMessage(comparison?.error);
   const untrackedPathSet = useMemo(() => new Set(gitChanges.untracked ?? []), [gitChanges.untracked]);
   const untrackedCount = visibleScope === "git" ? untrackedPathSet.size : 0;
-  const omitUntrackedActive = visibleScope === "git" && !showOmittedUntracked && untrackedCount > UNTRACKED_OMIT_THRESHOLD;
+  const omitUntrackedActive = visibleScope === "git" && untrackedCount > UNTRACKED_OMIT_THRESHOLD;
   const { visibleFiles, generatedHiddenCount, omittedUntrackedCount } = useMemo(() => {
     let generatedHidden = 0;
     let omittedUntracked = 0;
@@ -1187,10 +1182,10 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
               { label: tr("上一轮"), checked: visibleScope === "history", checkType: "radio", onClick: () => chooseSource("last-turn") },
               ...(["uncommitted", "unstaged", "staged"] as const).map(source => ({ label: tr(sourceLabels[source]),
                 disabled: !gitBasedReviewEnabled,
-                tooltip: !gitBasedReviewEnabled ? tr("基于 Git 的差异已禁用。") : undefined,
+                tooltip: !gitBasedReviewEnabled ? formatMessage({ id: "codex.review.source.gitBasedReviewDisabled" }) : undefined,
                 checked: visibleScope === "git" && selection.source === source, checkType: "radio" as const, onClick: () => chooseSource(source) })),
               !gitBasedReviewEnabled
-                ? { label: locale === "zh-CN" ? "已提交" : "Commits", disabled: true, tooltip: tr("基于 Git 的差异已禁用。") }
+                ? { label: locale === "zh-CN" ? "已提交" : "Commits", disabled: true, tooltip: formatMessage({ id: "codex.review.source.gitBasedReviewDisabled" }) }
                 : { label: locale === "zh-CN" ? "已提交" : "Commits", submenuMaxHeight: 320, submenu: options?.commits.length ? options.commits.map(commit => ({
                   label: commit.subject, rightIcon: <span className="mc-diff-commit-age">{compactCommitTime(commit.committedAt, menuNow, locale)}<span>{locale === "zh-CN" ? "前" : "ago"}</span></span>, tooltip: commit.message,
                   checked: visibleScope === "git" && selection.source === "commit" && selection.commitSha === commit.sha,
@@ -1198,7 +1193,7 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
                 })) : optionsState?.key === optionsKey && optionsState.error ? [
                   { label: tr("无法加载提交"), disabled: true }, { label: tr("重试"), onClick: () => setRefresh(value => value + 1) },
                 ] : [{ label: options ? tr("分支上没有提交") : tr("正在加载提交…"), disabled: true }] },
-              { label: tr(sourceLabels.branch), disabled: !gitBasedReviewEnabled, tooltip: !gitBasedReviewEnabled ? tr("基于 Git 的差异已禁用。") : undefined,
+              { label: tr(sourceLabels.branch), disabled: !gitBasedReviewEnabled, tooltip: !gitBasedReviewEnabled ? formatMessage({ id: "codex.review.source.gitBasedReviewDisabled" }) : undefined,
                 checked: visibleScope === "git" && selection.source === "branch", checkType: "radio", onClick: () => chooseSource("branch") },
             ]} />}
           <span className="mc-diff-total-counts"><span>+{totals.plus}</span><span>-{totals.minus}</span></span>
@@ -1216,8 +1211,8 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
         </div>
         <ChangesToolbarActions width={width} mode={diffViewMode} onModeChange={setDiffViewMode} wrap={wrap} onWrapChange={setWrap}
           onCopyGitApplyCommand={visibleScope === "git" && conversationId && workspaceRoot ? () => {
-            void copyGitApplyCommand(conversationId, workspaceRoot, selection, tr("已复制 git apply 命令"))
-              .catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
+            void copyGitApplyCommand(conversationId, workspaceRoot, selection, formatMessage({ id: "codex.review.copyGitApplyCommand.toast" }))
+              .catch(() => pushToast(formatMessage({ id: "codex.review.copyGitApplyCommand.patchError" }), "error"));
           } : undefined}
           copyGitApplyDisabled={Boolean(pendingSwitch || pendingCreate || selection.source === "commit" && !selection.commitSha)}
           allExpanded={allExpanded} onToggleAll={() => expansion.setExpanded(!allExpanded)}
@@ -1232,12 +1227,12 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
             <div className="mc-diff-safety-banner" role="status" data-testid="diff-file-watch-limited-banner">
               <div className="mc-diff-safety-banner-copy">
                 <AlertTriangle size={15} aria-hidden="true" />
-                <span>{locale === "en-US" ? "File watching is limited on this system. Refresh manually to see the latest changes." : "系统文件监听句柄受限，请手动刷新查看最新更改。"}</span>
+                <span>{formatMessage({ id: "codex.review.fileWatchLimited.message" })}</span>
               </div>
               <div className="mc-diff-safety-banner-actions">
                 <button type="button" className="mc-diff-banner-btn" onClick={() => { requestGitComparison(selection); setRefresh(value => value + 1); }}>
                   <RefreshCw size={13} aria-hidden="true" />
-                  <span>{tr("刷新")}</span>
+                  <span>{formatMessage({ id: "codex.review.fileWatchLimited.refresh" })}</span>
                 </button>
               </div>
             </div>
@@ -1247,23 +1242,19 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
               <div className="mc-diff-safety-banner-copy">
                 <Info size={15} aria-hidden="true" />
                 <span>
-                  {locale === "en-US"
-                    ? `${omittedUntrackedCount || untrackedCount} untracked files omitted to keep diffs fast.`
-                    : `已自动省略 ${omittedUntrackedCount || untrackedCount} 个未跟踪文件以保持流畅。`}
+                  <strong>{formatMessage({ id: "codex.review.untrackedFilesOmitted.title" })}</strong>{" "}
+                  {formatMessage({ id: "codex.review.untrackedFilesOmitted.content" }, { count: omittedUntrackedCount || untrackedCount })}
                 </span>
               </div>
               <div className="mc-diff-safety-banner-actions">
                 <button type="button" className="mc-diff-banner-btn" onClick={() => {
-                  void copyText("git clean -fd", "git clean", locale === "en-US" ? "Copied cleanup command" : "已复制清理命令");
+                  void copyText('cd "$(git rev-parse --show-toplevel)" && git clean -d --interactive', "git clean", formatMessage({ id: "codex.review.untrackedFilesOmitted.copyCleanupCommand.toast" }));
                 }}>
                   <Copy size={13} aria-hidden="true" />
-                  <span>{locale === "en-US" ? "Copy cleanup command" : "复制清理命令"}</span>
-                </button>
-                <button type="button" className="mc-diff-banner-btn" onClick={() => setShowOmittedUntracked(true)}>
-                  {locale === "en-US" ? "Show all" : "显示全部"}
+                  <span>{formatMessage({ id: "codex.review.untrackedFilesOmitted.copyCleanupCommand" })}</span>
                 </button>
                 <button type="button" className="mc-diff-banner-btn" onClick={() => { requestGitComparison(selection); setRefresh(value => value + 1); }}>
-                  {tr("刷新")}
+                  {formatMessage({ id: "codex.review.untrackedFilesOmitted.refresh" })}
                 </button>
               </div>
             </div>
@@ -1344,7 +1335,7 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
 
 const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }: { owner: WorkspaceFileOwner; request: GitReviewRequest; workbenchOwner: string; readerOwnerId?: string }) => {
   const comparisonRoot = request.workspaceRoot;
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const { palette, variant } = useDiffPalette();
   const { preferences } = useDesktopPreferences();
   const { targets } = useDesktopPreferenceTargets();
@@ -1577,8 +1568,8 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
           error={optionsState?.key === optionsKey ? optionsState.error : undefined} onRetry={() => setRefresh(value => value + 1)}
           onSelectBranch={baseBranch => setSelection(current => ({ ...current, baseBranch }))} />}</div>
         <ChangesToolbarActions width={width} mode={viewMode} onModeChange={setViewMode} wrap={wrap} onWrapChange={setWrap}
-          onCopyGitApplyCommand={() => { void readFileWorkspaceApplyPatch(owner, selection, comparisonRoot).then(patch => copyText(gitApplyCommand(patch), "git apply", tr("已复制 git apply 命令")))
-            .catch(error => pushToast(error.message, "error")); }} copyGitApplyDisabled={loading || !comparison?.isGitRepo || comparison.status === "expected"}
+          onCopyGitApplyCommand={() => { void readFileWorkspaceApplyPatch(owner, selection, comparisonRoot).then(patch => copyText(gitApplyCommand(patch), "git apply", formatMessage({ id: "codex.review.copyGitApplyCommand.toast" })))
+            .catch(() => pushToast(formatMessage({ id: "codex.review.copyGitApplyCommand.patchError" }), "error")); }} copyGitApplyDisabled={loading || !comparison?.isGitRepo || comparison.status === "expected"}
           allExpanded={expansion.state.expanded} onToggleAll={() => expansion.setExpanded(!expansion.state.expanded)}
           onRefresh={() => setRefresh(value => value + 1)} refreshing={loading} refreshDisabled={!connected}
           filesVisible={filesVisible} onToggleFiles={() => setFilesVisible(!filesVisible)} onJumpToFile={(anchor) => setJumpAnchor((current) => (current === anchor ? null : anchor))} jumpOpen={jumpAnchor !== null} />
@@ -3071,7 +3062,7 @@ const GitChangesTab = ({
   onRetry?: () => void;
   onGitInitialized?: () => void;
 }) => {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const gitChanges = useAppStore(s => s.gitChanges);
   const workspaceRoot = useAppStore(s => s.workingDirectory);
@@ -3102,11 +3093,9 @@ const GitChangesTab = ({
     if (!workspaceRoot || pendingActionRef.current) return;
     const { showConfirm } = await import("../overlays/DialogService");
     const confirmed = await showConfirm({
-      title: isEn ? "Delete untracked file" : "删除未跟踪文件",
-      message: isEn
-        ? `Permanently delete "${filePath}"? This action cannot be undone.`
-        : `确定永久删除未跟踪文件“${filePath}”吗？此操作无法撤销。`,
-      confirmLabel: isEn ? "Delete file" : "删除文件",
+      title: formatMessage({ id: "codex.review.deleteFile.confirmationTitle" }),
+      message: formatMessage({ id: "codex.review.deleteFile.confirmationMessage" }, { path: filePath }),
+      confirmLabel: formatMessage({ id: "codex.review.deleteFile.confirm" }),
       cancelLabel: tr("取消"),
       danger: true,
     });
@@ -3115,12 +3104,12 @@ const GitChangesTab = ({
     setPendingAction("delete_untracked");
     try {
       await deleteWorkspacePath(filePath, workspaceRoot);
-      pushToast(isEn ? `Deleted ${filePath}` : `已删除 ${filePath}`, "success", 3000);
+      pushToast(formatMessage({ id: "codex.review.deleteFile.success" }, { path: filePath }), "success", 3000);
       useAppStore.getState().requestGitChanges();
       useAppStore.getState().requestGitComparison(selection);
       useAppStore.getState().invalidateGitOverview(workspaceRoot);
-    } catch (error) {
-      pushToast(error instanceof Error ? error.message : (isEn ? "Failed to delete file" : "删除文件失败"), "error", 5000);
+    } catch {
+      pushToast(formatMessage({ id: "codex.review.deleteFile.error" }, { path: filePath }), "error", 5000);
     } finally {
       pendingActionRef.current = null;
       setPendingAction(null);
