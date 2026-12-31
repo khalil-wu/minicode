@@ -1386,6 +1386,7 @@
   "settings.worktrees.tabs": "Worktrees settings",
   "settings.worktrees.upstreamRefresh.label": "Fetch before creating worktrees",
   "sharedDot.profile.linkSharing.refreshAccounts": "Refresh accounts",
+  "sidebar.contentTab.menuButton": "Tab options",
   "sidebar.contentTab.unpinButton": "Unpin tab",
   "sidebar.recents.filterArchived": "Archived",
   "sidebar.recents.sections.pinned": "Pinned",

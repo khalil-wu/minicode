@@ -1381,6 +1381,7 @@
   "settings.worktrees.tabs": "工作树设置",
   "settings.worktrees.upstreamRefresh.label": "创建工作树前获取远程更新",
   "sharedDot.profile.linkSharing.refreshAccounts": "刷新账户",
+  "sidebar.contentTab.menuButton": "选项卡选项",
   "sidebar.contentTab.unpinButton": "取消置顶标签页",
   "sidebar.recents.filterArchived": "已归档",
   "sidebar.recents.sections.pinned": "已置顶",

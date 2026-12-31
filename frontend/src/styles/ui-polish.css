@@ -1624,7 +1624,7 @@ html[data-reduced-motion="true"]::view-transition-new(*) {
 :where(
   .settings-browser-site-row, .plugin-local-row, .scheduled-task-row,
   .settings-search-result, .settings-pet-card, .mc-diff-file-item,
-  .mc-problem-row, .mc-bottom-drawer-tab, .mc-file-viewer-pinned-row,
+  .mc-problem-row, .mc-bottom-drawer-tab,
   .mc-workspace-group-header,
   .mc-new-tab-recents li, .mc-file-tree-root,
   .mc-file-tree-all-changes, .remote-file-entry, .inline-prompt-choice,

@@ -39,13 +39,22 @@ import { workspaceFileTabMenuItems } from "./WorkspaceFileTabs";
 import {
   nativeIdForTabKey,
   panelForTabKey,
+  pinnedTabKind,
   readLegacyPinnedTabKeys,
   readRightPanelScopeState,
+  readRightPanelTabsStore,
   writeLegacyPinnedTabKeys,
   writeRightPanelScopeState,
   type RightPanelPinnedTabRecord,
   type RightPanelScopeState,
 } from "./right-panel-tab-persistence";
+import {
+  notifyPinnedContentTabsChanged,
+  PINNED_CONTENT_TAB_UNPINNED_EVENT,
+  registerPinnedContentTabRevealHandler,
+  type PinnedContentTabRecord,
+  type PinnedTabRevealHandler,
+} from "./pinned-content-tabs";
 import { ContextMenu } from "../components/ContextMenu";
 import { DesktopContextMenu } from "./SidebarNativeMenu";
 import { MoveToWindowIcon } from "./DetachedWindowIcons";
@@ -319,32 +328,65 @@ function removeScopedTabOrderKeys(
 // Give lazy panels/native tabs a short window to report restored tabs before
 // telling the user a pinned content tab is unavailable.
 const PINNED_TAB_UNAVAILABLE_TOAST_DELAY_MS = 1500;
+const PINNED_TAB_REVEAL_TIMEOUT_MS = 1500;
 
 function persistedPinnedTabRecords(
   keys: string[],
   orderedTabs: ReadonlyArray<{ key: string; label: string; nativeId?: string }>,
-  fileTabs: ReadonlyArray<{ id: string; path: string; title: string }>,
+  fileTabs: ReadonlyArray<{ id: string; path: string; title: string; line?: number; column?: number }>,
   previousPins?: RightPanelPinnedTabRecord[],
+  context?: {
+    scope?: string;
+    conversationId?: string | null;
+    customTitles?: Record<string, string>;
+    browserUrls?: Record<string, string>;
+    nextOrder?: number;
+  },
 ): RightPanelPinnedTabRecord[] {
+  let nextOrder = context?.nextOrder ?? 1;
   return keys.flatMap(key => {
     const previous = previousPins?.find(pin => pin.key === key);
     const panel = panelForTabKey(key) ?? previous?.panel;
     if (!panel) return [];
     const frame = orderedTabs.find(tab => tab.key === key);
+    const customTitle = context?.customTitles?.[key];
     const record: RightPanelPinnedTabRecord = { key, panel };
     const nativeId = frame?.nativeId ?? nativeIdForTabKey(key) ?? previous?.nativeId;
     if (nativeId) record.nativeId = nativeId;
-    const title = frame?.label ?? previous?.title;
+    const title = customTitle || frame?.label || previous?.title;
     if (title) record.title = title;
+    const scope = context?.scope ?? previous?.scope;
+    if (scope) record.scope = scope;
+    record.tabKind = pinnedTabKind(panel, key);
+    const conversationId = context?.conversationId !== undefined ? context.conversationId : previous?.conversationId;
+    if (conversationId !== undefined) record.conversationId = conversationId;
     if (key.startsWith("file:")) {
       const fileId = key.slice(5);
       record.panel = key as StackTab;
       record.fileTabId = fileId;
       const fileTab = fileTabs.find(tab => tab.id === fileId);
       const path = fileTab?.path ?? previous?.path;
-      if (path) record.path = path;
-      if (fileTab?.title) record.title = fileTab.title;
+      if (path) { record.path = path; record.routePath = path; }
+      if (fileTab?.title) record.title = customTitle || fileTab.title;
+      const line = fileTab?.line ?? previous?.line;
+      const column = fileTab?.column ?? previous?.column;
+      if (line !== undefined) record.line = line;
+      if (column !== undefined) record.column = column;
+      if (line !== undefined || column !== undefined) {
+        const params = new URLSearchParams();
+        if (line !== undefined) params.set("line", String(line));
+        if (column !== undefined) params.set("column", String(column));
+        record.routeSearch = `?${params.toString()}`;
+      } else if (previous?.routeSearch) {
+        record.routeSearch = previous.routeSearch;
+      }
+    } else if (key.startsWith("browser:")) {
+      const url = context?.browserUrls?.[key] ?? previous?.routePath;
+      if (url) record.routePath = url;
+    } else {
+      record.routePath = previous?.routePath ?? key;
     }
+    record.order = previous?.order ?? nextOrder++;
     return [record];
   });
 }
@@ -1370,17 +1412,27 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       return;
     }
     const previous = readRightPanelScopeState(scope);
+    const nextPinOrder = Math.max(0, ...Object.values(readRightPanelTabsStore())
+      .flatMap(snapshot => snapshot.pins.map(pin => pin.order ?? 0))) + 1;
     const snapshot: RightPanelScopeState = {
       tabs: openTabIds,
       order: tabOrder,
       active: activeTab,
-      pins: persistedPinnedTabRecords(pinnedKeys, orderedTabs, workspaceFileTabs, previous?.pins),
+      pins: persistedPinnedTabRecords(pinnedKeys, orderedTabs, workspaceFileTabs, previous?.pins, {
+        scope,
+        conversationId: conversationId ?? null,
+        customTitles: customTabTitlesByScope[scope],
+        browserUrls: Object.fromEntries(browserTabs.map(tab => [`browser:${tab.id}`, tab.url])),
+        nextOrder: nextPinOrder,
+      }),
     };
     const signature = JSON.stringify(snapshot);
     if (persistedScopeSignaturesRef.current.get(scope) === signature) return;
     persistedScopeSignaturesRef.current.set(scope, signature);
     writeRightPanelScopeState(scope, snapshot);
-  }, [initialTab, tabScopeKey, openTabIdsPersistenceKey, tabOrderPersistenceKey, activeTab, pinnedKeysPersistenceKey, pinnedFramePersistenceKey, workspaceFileTabs]);
+    notifyPinnedContentTabsChanged();
+  }, [initialTab, tabScopeKey, openTabIdsPersistenceKey, tabOrderPersistenceKey, activeTab, pinnedKeysPersistenceKey,
+    pinnedFramePersistenceKey, workspaceFileTabs, conversationId, customTabTitlesByScope, browserTabs]);
   const unpinPinnedTabKeys = useCallback((scope: string, keys: string[]) => {
     if (!keys.length) return;
     const targets = new Set(keys);
@@ -1678,6 +1730,63 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
 
     setOpenedPanelAnchor(null);
   };
+  // Codex UpVR.q → O.p: reveal an exact pinned source tab in this scope.
+  const pinnedRevealHandlerRef = useRef<PinnedTabRevealHandler>(async () => "unavailable");
+  pinnedRevealHandlerRef.current = async (pin: PinnedContentTabRecord) => {
+    if (initialTab !== undefined || tabScopeKeyRef.current !== pin.scope) return "unavailable";
+    const key = pin.key as StackTab;
+    const panel = panelForTabKey(key) ?? pin.panel;
+    if (!panel) return "unavailable";
+    const latest = useAppStore.getState();
+    if (!latest.rightPanelOpen) latest.setRightPanelOpen(true);
+    if (key.startsWith("file:")) {
+      const fileId = pin.fileTabId ?? key.slice(5);
+      const fileTab = latest.workspaceFileTabs.find(tab => tab.id === fileId);
+      if (!fileTab || fileTab.pane !== "right") return "unavailable";
+      if (!fileTab.open) latest.reopenWorkspaceFileTab(fileId);
+    }
+    const target = (panel === key ? key : panel) as StackTab;
+    setOpenTabIds(current => current.includes(target) ? current : [...current, target]);
+    const started = Date.now();
+    for (;;) {
+      const frame = orderedTabsRef.current.find(tab => tab.key === key);
+      if (frame) {
+        const { panel: framePanel, nativeId } = frame;
+        if (nativeId && framePanel.id === "browser") browserPanelRef.current?.activate?.(nativeId);
+        if (nativeId && framePanel.id === "sidechat") useAppStore.setState({ activeSideChatId: nativeId });
+        activateTab(framePanel.id);
+        if (nativeId && framePanel.id === "terminal") useAppStore.getState().setActiveTerminalSession(nativeId);
+        return "revealed";
+      }
+      // Native panels publish their complete tab list; once another tab of the
+      // panel is visible, a missing exact tab can no longer be revealed.
+      if (panel !== key && orderedTabsRef.current.some(tab => tab.panel.id === panel)) return "unavailable";
+      if (Date.now() - started >= PINNED_TAB_REVEAL_TIMEOUT_MS) break;
+      await new Promise<void>(resolve => window.setTimeout(resolve, 25));
+    }
+    return "unavailable";
+  };
+  useEffect(() => {
+    if (initialTab !== undefined) return;
+    return registerPinnedContentTabRevealHandler(tabScopeKey, pin => pinnedRevealHandlerRef.current(pin));
+  }, [tabScopeKey, initialTab]);
+  useEffect(() => {
+    if (initialTab !== undefined) return;
+    const onUnpinned = (event: Event) => {
+      const detail = (event as CustomEvent<{ scope?: string; keys?: string[] }>).detail;
+      if (!detail?.scope || !Array.isArray(detail.keys) || detail.keys.length === 0) return;
+      const scope = detail.scope;
+      const targets = new Set(detail.keys);
+      setPinnedTabKeysByScope(current => {
+        const existing = current[scope] ?? [];
+        const nextList = existing.filter(item => !targets.has(item));
+        if (nextList.length === existing.length) return current;
+        return { ...current, [scope]: nextList };
+      });
+    };
+    window.addEventListener(PINNED_CONTENT_TAB_UNPINNED_EVENT, onUnpinned);
+    return () => window.removeEventListener(PINNED_CONTENT_TAB_UNPINNED_EVENT, onUnpinned);
+  }, [initialTab]);
   // Codex new tab page: the chosen destination replaces the new tab in place.
   const newTabActions: NewTabAction[] = [
     { id: "sidechat", title: tr("侧边聊天"), keyboardShortcut: formatShortcutForDisplay(shortcutBindings.openSideChat), icon: <NewTabSideChatIcon {...sidebarIconProps} /> },

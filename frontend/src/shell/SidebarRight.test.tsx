@@ -180,6 +180,8 @@ import { InspectorTab } from "./tabs/InspectorTab";
 import { handleArtifactEvent } from "../chat/artifact-events";
 import { handleChatStreamEvent } from "../chat/chat-stream-events";
 import { ToastContainer } from "../overlays/ToastContainer";
+import { PinnedContentTabs } from "./PinnedContentTabs";
+import { notifyPinnedContentTabsChanged } from "./pinned-content-tabs";
 
 const chatMessage = (patch: Partial<ChatMessage> & Pick<ChatMessage, "id" | "role">): ChatMessage => ({
   content: "",
@@ -4965,5 +4967,82 @@ describe("SidebarRight tab persistence", () => {
     await waitFor(() => expect(
       JSON.parse(localStorage.getItem("minicode:right-pinned-tabs:v1")!)["persist-toast"],
     ).toEqual([]));
+  });
+
+  it("persists recoverable pin routes with scope, kind, conversation, title and order", async () => {
+    useAppStore.setState({
+      conversationId: "persist-routes", workingDirectory: "C:/ws", rightStackTab: "tasks",
+      rightStackTabLocked: false, rightPanelOpen: true, appMode: "cowork", workspaceFileTabs: [],
+    });
+    render(<><SidebarRight /><PinnedContentTabs /></>);
+    const tasksTab = await screen.findByRole("tab", { name: /上下文/ });
+    fireEvent.contextMenu(tasksTab, { clientX: 100, clientY: 50 });
+    const menu = await screen.findByRole("menu", { name: "标签页操作" });
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "置顶到侧边栏" }));
+    await waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem("minicode:right-panel-tabs:v1")!)["persist-routes"];
+      expect(stored.pins).toEqual([expect.objectContaining({
+        key: "tasks", panel: "tasks", scope: "persist-routes", tabKind: "tasks",
+        routePath: "tasks", conversationId: "persist-routes", title: "上下文", order: 1,
+      })]);
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "上下文" })).toBeTruthy());
+  });
+
+  it("reveals a pinned static tab from the sidebar into the right panel", async () => {
+    useAppStore.setState({
+      conversationId: "persist-reveal", rightStackTab: "tasks", rightStackTabLocked: false,
+      rightPanelOpen: true, appMode: "cowork", workspaceFileTabs: [],
+    });
+    render(<><PinnedContentTabs /><SidebarRight /></>);
+    expect(stripKeys()).toEqual(["tasks"]);
+    // A pinned route persisted by another window/scope becomes available to the
+    // mounted sidebar; revealing it must open and activate the exact source tab.
+    localStorage.setItem("minicode:right-panel-tabs:v1", JSON.stringify({
+      "persist-reveal": {
+        tabs: ["tasks"], order: [], active: "tasks",
+        pins: [{
+          key: "diff", panel: "diff", title: "变更", routePath: "diff", tabKind: "diff",
+          scope: "persist-reveal", conversationId: "persist-reveal", order: 1,
+        }],
+      },
+    }));
+    act(() => { notifyPinnedContentTabsChanged(); });
+    await screen.findByRole("button", { name: "变更" });
+    fireEvent.click(screen.getByRole("button", { name: "变更" }));
+    await waitFor(() => expect(stripKeys()).toContain("diff"), { timeout: 3000 });
+    await waitFor(() => expect(useAppStore.getState().rightStackTab).toBe("diff"));
+    expect(document.querySelector('[data-workspace-tab-key="diff"] button[role="tab"]')?.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("shows the unavailable toast and unpins when a pinned source tab cannot be revealed", async () => {
+    browserFixtureCount = 1;
+    localStorage.setItem("minicode:right-panel-tabs:v1", JSON.stringify({
+      "persist-missing": {
+        tabs: ["tasks"], order: [], active: "tasks",
+        pins: [{
+          key: "browser:missing-page", panel: "browser", nativeId: "missing-page", title: "已丢失页面",
+          routePath: "https://example.com/gone", tabKind: "browser", scope: "persist-missing",
+          conversationId: "persist-missing", order: 1,
+        }],
+      },
+    }));
+    localStorage.setItem("minicode:right-pinned-tabs:v1", JSON.stringify({ "persist-missing": ["browser:missing-page"] }));
+    notifyPinnedContentTabsChanged();
+    useAppStore.setState({
+      conversationId: "persist-missing", rightStackTab: "tasks", rightStackTabLocked: false,
+      rightPanelOpen: true, appMode: "cowork", workspaceFileTabs: [],
+    });
+    render(<><PinnedContentTabs /><SidebarRight /><ToastContainer /></>);
+    fireEvent.click(screen.getByRole("button", { name: "已丢失页面" }));
+    await screen.findByText("此来源标签页不可用。你可以保留置顶状态，也可以取消置顶。", {}, { timeout: 3000 });
+    fireEvent.click(screen.getAllByRole("button", { name: "从侧边栏取消置顶" })[0]);
+    await waitFor(() => expect(
+      JSON.parse(localStorage.getItem("minicode:right-panel-tabs:v1")!)["persist-missing"].pins,
+    ).toEqual([]));
+    await waitFor(() => expect(
+      JSON.parse(localStorage.getItem("minicode:right-pinned-tabs:v1")!)["persist-missing"],
+    ).toEqual([]));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "已丢失页面" })).toBeNull());
   });
 });

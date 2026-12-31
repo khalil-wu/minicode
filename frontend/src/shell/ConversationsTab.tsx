@@ -37,7 +37,7 @@ import type { SelectedChatMenu } from "./ConversationMenu";
 import { useProcessDisclosure } from "../agent-loop/components/useProcessDisclosure";
 import { useThreadPullRequestStatuses } from "./ThreadPullRequestBadge";
 import { PinnedConversationList } from "./PinnedConversationList";
-import { PinnedWorkspaceFiles } from "./WorkspaceFileTabs";
+import { PinnedContentTabs, usePinnedContentTabs } from "./PinnedContentTabs";
 import { SidebarSortableList, type SidebarDragBinding } from "./SidebarSortableList";
 import { SidebarThreadDragPreview } from "./SidebarDragOverlay";
 import { SidebarThreadSelection, useSidebarThreadSelection } from "./sidebar-thread-drag";
@@ -544,7 +544,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   const directory = useAppStore(s => s.conversationDirectory);
   const [loadingDirectory, setLoadingDirectory] = useState<string | null>(null);
   const pinnedConversationIds = useAppStore((s) => s.pinnedConversationIds);
-  const hasPinnedFiles = useAppStore(s => s.workspaceFileTabs.some(tab => tab.pinned));
+  const hasPinnedContentTabs = usePinnedContentTabs().length > 0;
   const pinnedConversationSortMode = useAppStore((s) => s.pinnedConversationSortMode);
   const pinnedMenu = useRef<SidebarSortContext>(null);
   // SQLite preview rows have no sort preference until the first inventory arrives.
@@ -1217,7 +1217,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     // RSO8.mQ leaves the options on Today if no other section is visible.
     const groups = [todayGroup, yesterdayGroup, ...days.values()].filter(group => group.items.length > 0);
     const showPinned = pinnedCollapsed ? pins.length > 0 : pinnedGroup.items.length > 0;
-    if (activityOptions.pinned && (hasPinnedFiles || showPinned)) groups.unshift(pinnedGroup);
+    if (activityOptions.pinned && (hasPinnedContentTabs || showPinned)) groups.unshift(pinnedGroup);
     if (activityOptions.priority) groups.unshift(priorityGroup);
     if (!groups.length) groups.push(todayGroup);
     return {
@@ -1226,7 +1226,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       activityCount: fullPriority.length + (pinnedCollapsed ? 0 : pins.length) + recent.length,
     };
   }, [activityWeekStart, activityCandidates, activityLimit, tr, formatMessage, locale, activityOptions, retainedPriority, pendingArchives, livePriorityIds,
-    pinnedConversations, pinnedCollapsed, hasPinnedFiles]);
+    pinnedConversations, pinnedCollapsed, hasPinnedContentTabs]);
   const activityUnread = activityPriority.filter(conversation => conversation.hasUnreadTurn && canUpdateThreadReadState(conversation));
   const hasReadPriority = activityPriority.some(conversation => attentionRank(conversation) === 3);
   const archiveChats = useCallback(async (group: SelectedChats | { priority: readonly ConversationMeta[] }) => {
@@ -2249,7 +2249,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     </div>;
   };
   const renderPinnedRows = (items: TreeConversation[]) => <>
-    <PinnedWorkspaceFiles />
+    <PinnedContentTabs />
     <PinnedConversationList conversations={items} renamingId={renaming}
       renderRow={(conversation, binding) => activityView ? renderActivityTask(conversation, "pinned", binding)
         : cloneElement(renderSessionRow(conversation, "pinned"), binding)}
@@ -2657,7 +2657,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           }} onReorder={async (section, moved, before, visible) => (await sectionAction("/sections/reorder", {
             section_id: section?.id ?? null, moved_id: moved, before_id: before, visible_ids: visible,
           })) !== undefined} onMoveAcrossSections={moveItemAcrossSections} />}
-        {!activityView && recentsVisibleSections.pinned && (pinnedConversations.length > 0 || pinnedProjectGroups.length > 0 || hasPinnedFiles) && <SidebarSectionFrame heading="Pinned"
+        {!activityView && recentsVisibleSections.pinned && (pinnedConversations.length > 0 || pinnedProjectGroups.length > 0 || hasPinnedContentTabs) && <SidebarSectionFrame heading="Pinned"
           label={formatMessage({ id: "sidebarElectron.pinnedThreads" })} className="mc-sidebar-pinned"
           collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")}
           onContextMenu={event => pinnedMenu.current?.(event)}
