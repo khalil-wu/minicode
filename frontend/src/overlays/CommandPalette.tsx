@@ -51,6 +51,7 @@ import { dispatchQueuedMessageHistory, queuedMessageHistorySnapshot, subscribeQu
 import { useConversationSearch } from "../hooks/useConversationSearch";
 import {
   currentSearchHost,
+  isSearchableConversation,
   searchResultCompositeKey,
   searchResultConversation,
   type ConversationSearchResult,
@@ -566,9 +567,7 @@ const CommandPaletteActions = ({
     run: () => runRuntimeSlashCommand(command.commandLine),
   }));
 
-  const conversationCandidates = conversations.filter(
-    (c) => !c.ephemeral && !c.archived && !c.attachedToThreadId && c.conversationType !== "side_chat",
-  );
+  const conversationCandidates = conversations.filter(isSearchableConversation);
   const metadataMatches = trimmedQuery && globalSearchEnabled
     ? conversationCandidates.filter((c) =>
         `${c.title ?? ""} ${c.goal?.text ?? ""}`.toLowerCase().includes(trimmedQuery),
@@ -579,9 +578,9 @@ const CommandPaletteActions = ({
   const contentMatches = new Map<string, ConversationSearchResult>(
     bodySearch.results
       .filter((result) => {
-        if (result.conversation.ephemeral || result.conversation.archived || result.conversation.conversation_type === "side_chat") return false;
+        if (!isSearchableConversation(result.conversation)) return false;
         const resultHostId = result.host_id?.trim() || currentHostId;
-        if (resultHostId === currentHostId && conversations.some(c => c.id === result.conversation.id && (c.ephemeral || c.archived))) {
+        if (resultHostId === currentHostId && conversations.some(c => c.id === result.conversation.id && !isSearchableConversation(c))) {
           return false;
         }
         return true;

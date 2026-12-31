@@ -258,8 +258,10 @@ export function runExtendedShortcutAction(
     return true;
   }
   if (action === "searchChatsPrevious") {
-    useSpotlightStore.getState().openSpotlight?.("chats" as never);
-    if (!useSpotlightStore.getState().open) useSpotlightStore.getState().toggleSpotlight();
+    // Codex 509236 ["searchChatsPrevious", e => c(e, "previous")] dispatches
+    // chat-search-command-menu with direction=previous, which always selects
+    // the Chats scope and starts from the last chat result.
+    useSpotlightStore.getState().openSpotlight({ scope: "chats", direction: "previous" });
     return true;
   }
   if (action === "previousRecentThread" || action === "nextRecentThread") {

@@ -16,7 +16,7 @@ import { useAppStore } from "../stores";
 import { getPreviouslyFocusedElement, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useConversationSearch } from "../hooks/useConversationSearch";
-import { currentSearchHost, searchResultCompositeKey, searchResultConversation } from "../protocol/conversation-search";
+import { currentSearchHost, isSearchableConversation, searchResultCompositeKey, searchResultConversation } from "../protocol/conversation-search";
 import { navigateToHostConversation, resolveCatalogHostDisplayName } from "../desktop/thread-catalog-sync";
 import { currentFileWorkspaceOwner, searchFileWorkspace } from "../protocol/file-workspace";
 import { searchWorkspaceText, type WorkspaceSearchFile } from "../protocol/workspace-search";
@@ -33,6 +33,7 @@ import {
   rememberFileMask,
   UNIFIED_SEARCH_SCOPES,
   useSpotlightStore,
+  type SpotlightChatDirection,
   type UnifiedSearchScope,
 } from "./spotlight-store";
 import { handoffOverlayReturnFocus } from "./CommandPaletteHandoff";
@@ -45,6 +46,8 @@ interface SpotlightItem {
   subtitle?: string;
   badge?: string;
   hostId?: string;
+  /** Conversation id for chat results; lets the chat switcher skip the current chat. */
+  conversationId?: string;
   run: () => void | Promise<void>;
 }
 
@@ -81,6 +84,8 @@ export function SpotlightPage({
   );
   const initialScope = useSpotlightStore((state) => state.initialScope);
   const initialQuery = useSpotlightStore((state) => state.initialQuery);
+  const initialDirection = useSpotlightStore((state) => state.initialDirection);
+  const directionRequest = useSpotlightStore((state) => state.directionRequest);
   const returnFocusTo = useSpotlightStore((state) => state.returnFocusTo);
   const workingDirectory = useAppStore((state) => state.workingDirectory);
   const conversations = useAppStore((state) => state.conversations);
@@ -380,10 +385,14 @@ export function SpotlightPage({
   const chatItems = useMemo<SpotlightItem[]>(() => {
     const items: SpotlightItem[] = [];
     const seen = new Set<string>();
-    const temporaryIds = new Set(conversations.filter(item => item.ephemeral).map(item => item.id));
+    const localConversations = new Map(conversations.map(item => [item.id, item]));
     for (const hit of chatSearch.results) {
       const targetHostId = hit.host_id?.trim() || currentHostId;
-      if (hit.conversation.ephemeral || (targetHostId === currentHostId && temporaryIds.has(hit.conversation.id))) continue;
+      if (!isSearchableConversation(hit.conversation)) continue;
+      if (targetHostId === currentHostId) {
+        const local = localConversations.get(hit.conversation.id);
+        if (local && !isSearchableConversation(local)) continue;
+      }
       const compositeKey = searchResultCompositeKey(hit, currentHostId);
       if (seen.has(compositeKey)) continue;
       seen.add(compositeKey);
@@ -393,6 +402,7 @@ export function SpotlightPage({
       items.push({
         id: `chat:hit:${targetHostId}:${target.id}:${hit.message_id ?? ""}`,
         scope: "chats",
+        conversationId: target.id,
         title: target.title || target.id,
         subtitle: hit.snippet || target.workspaceRoot || "",
         badge: isForeignHost ? hostLabel : (hit.message_id ? (isEn ? "Match" : "内容匹配") : undefined),
@@ -413,7 +423,7 @@ export function SpotlightPage({
       });
     }
     for (const conv of conversations) {
-      if (conv.ephemeral) continue;
+      if (!isSearchableConversation(conv)) continue;
       const compositeKey = `${currentHostId}:${conv.id}`;
       if (seen.has(compositeKey)) continue;
       const label = conv.title || conv.id;
@@ -422,6 +432,7 @@ export function SpotlightPage({
       items.push({
         id: `chat:${conv.id}`,
         scope: "chats",
+        conversationId: conv.id,
         title: label,
         subtitle: conv.workspaceRoot || (isEn ? "Standalone chat" : "独立聊天"),
         hostId: currentHostId,
@@ -558,9 +569,52 @@ export function SpotlightPage({
 
   const clampedIndex = items.length > 0 ? Math.min(activeIndex, items.length - 1) : 0;
 
+  const selectDirectionTarget = useCallback((direction: SpotlightChatDirection, list: SpotlightItem[]) => {
+    if (list.length === 0) return 0;
+    if (direction === "previous") return list.length - 1;
+    const firstIsCurrent = Boolean(list[0].conversationId && list[0].conversationId === conversationId);
+    return firstIsCurrent && list.length > 1 ? 1 : 0;
+  }, [conversationId]);
+
+  // Codex chat-search-command-menu: direction=previous starts on the last chat
+  // result; direction=next skips the active chat when it is the first row.
+  const pendingDirectionRef = useRef<SpotlightChatDirection | null>(initialDirection);
+  const appliedDirectionSequenceRef = useRef<number>(directionRequest?.sequence ?? 0);
+
   useEffect(() => {
     setActiveIndex(0);
   }, [scope, query, fileMask]);
+
+  useEffect(() => {
+    const pending = pendingDirectionRef.current;
+    if (!pending || scope !== "chats" || items.length === 0) return;
+    pendingDirectionRef.current = null;
+    setActiveIndex(selectDirectionTarget(pending, items));
+  }, [items, scope, selectDirectionTarget]);
+
+  // Repeated searchChatsPrevious/next while Spotlight is already open cycles the
+  // Chats selection (Codex dispatches ArrowUp/ArrowDown on the query input), or
+  // switches back to Chats scope first and then applies the direction.
+  useEffect(() => {
+    const request = directionRequest;
+    if (!request || request.sequence === appliedDirectionSequenceRef.current) return;
+    appliedDirectionSequenceRef.current = request.sequence;
+    if (scope === "chats" && items.length > 0) {
+      pendingDirectionRef.current = null;
+      setActiveIndex((current) => {
+        const index = Math.min(current, items.length - 1);
+        return request.direction === "previous"
+          ? (index - 1 + items.length) % items.length
+          : (index + 1) % items.length;
+      });
+      return;
+    }
+    pendingDirectionRef.current = request.direction;
+    if (scope !== "chats") {
+      setScope("chats");
+      inputRef.current?.focus();
+    }
+  }, [directionRequest, scope, items.length]);
 
   const cycleScope = (direction: 1 | -1) => {
     setScope((current) => {
@@ -593,21 +647,34 @@ export function SpotlightPage({
       return;
     }
     if (event.key === "Tab") {
+      // Codex only turns Tab into scope switching from the command-menu input;
+      // focus inside the options bar keeps the native Tab order so mask,
+      // case/regex toggles, folder picker and mask history are keyboard reachable.
+      const onQueryInput = event.target === inputRef.current || document.activeElement === inputRef.current;
+      if (!onQueryInput || event.ctrlKey || event.metaKey || event.altKey) return;
       event.preventDefault();
       event.stopPropagation();
       cycleScope(event.shiftKey ? -1 : 1);
       return;
     }
     if (event.key === "F6") {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
       event.preventDefault();
       event.stopPropagation();
-      if (!optionsFocused) {
-        setOptionsFocused(true);
-        if (scope === "text" && maskInputRef.current) {
-          maskInputRef.current.focus();
-        } else {
-          const activeTab = scopeTabListRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
-          activeTab?.focus();
+      const surface = event.currentTarget;
+      const onQueryInput = event.target === inputRef.current || document.activeElement === inputRef.current;
+      if (onQueryInput) {
+        // Codex Zy28.f: F6 focuses the first enabled control in the search
+        // options bar (falling back to the close control); the next F6 returns
+        // focus to the query input.
+        const optionControl = surface.querySelector<HTMLElement>(
+          '[data-search-options] :is(input, button, select, textarea, a[href], [tabindex="0"]):not([disabled]):not([tabindex="-1"])',
+        );
+        const closeControl = surface.querySelector<HTMLElement>("[data-search-close]");
+        const target = optionControl ?? closeControl;
+        if (target) {
+          setOptionsFocused(true);
+          target.focus();
         }
       } else {
         setOptionsFocused(false);
@@ -690,6 +757,7 @@ export function SpotlightPage({
               <button
                 type="button"
                 className="mc-spotlight-icon-btn"
+                data-search-close=""
                 aria-label={fmt("codex.spotlight.clearQuery", "清除搜索", "Clear query")}
                 onClick={() => {
                   setOpenError(false);
@@ -739,6 +807,7 @@ export function SpotlightPage({
               role="toolbar"
               tabIndex={-1}
               aria-label={fmt("codex.commandMenu.searchOptions", "搜索选项", "Search options")}
+              onFocus={() => setOptionsFocused(true)}
             >
               {scope === "text" && (
                 <label className="mc-spotlight-mask-field">
@@ -789,7 +858,7 @@ export function SpotlightPage({
           )}
 
           {scope === "text" && maskHistory.length > 0 && (
-            <div className="mc-spotlight-mask-history" aria-label={isEn ? "Previous file types" : "历史文件掩码"}>
+            <div className="mc-spotlight-mask-history" aria-label={isEn ? "Previous file types" : "历史文件掩码"} onFocus={() => setOptionsFocused(true)}>
               <History size={12} aria-hidden="true" />
               <span className="mc-spotlight-mask-history-label">{isEn ? "Previous:" : "最近掩码："}</span>
               {maskHistory.map((mask) => (

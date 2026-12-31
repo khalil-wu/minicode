@@ -9,6 +9,14 @@ export type UnifiedSearchScope =
   | "browser"
   | "skills";
 
+/** Direction used by the chat switcher shortcuts (Codex chat-search-command-menu). */
+export type SpotlightChatDirection = "previous" | "next";
+
+export interface SpotlightDirectionRequest {
+  direction: SpotlightChatDirection;
+  sequence: number;
+}
+
 export const UNIFIED_SEARCH_SCOPES: readonly UnifiedSearchScope[] = [
   "all",
   "chats",
@@ -78,8 +86,16 @@ interface SpotlightState {
   open: boolean;
   initialScope: UnifiedSearchScope;
   initialQuery: string;
+  initialDirection: SpotlightChatDirection | null;
+  /** Incremented when the chat switcher shortcut fires while Spotlight is already open. */
+  directionRequest: SpotlightDirectionRequest | null;
   returnFocusTo: HTMLElement | null;
-  openSpotlight: (options?: { scope?: UnifiedSearchScope; query?: string; returnFocusTo?: HTMLElement | null }) => void;
+  openSpotlight: (options?: {
+    scope?: UnifiedSearchScope;
+    query?: string;
+    direction?: SpotlightChatDirection;
+    returnFocusTo?: HTMLElement | null;
+  }) => void;
   closeSpotlight: () => void;
   toggleSpotlight: () => void;
 }
@@ -88,20 +104,38 @@ export const useSpotlightStore = create<SpotlightState>((set) => ({
   open: false,
   initialScope: "all",
   initialQuery: "",
+  initialDirection: null,
+  directionRequest: null,
   returnFocusTo: null,
   openSpotlight: (options) =>
-    set({
-      open: true,
-      initialScope: options?.scope ?? "all",
-      initialQuery: options?.query ?? "",
-      returnFocusTo: options?.returnFocusTo ?? null,
+    set((state) => {
+      const direction = options?.direction ?? null;
+      const repeatedWhileOpen = state.open && direction !== null;
+      return {
+        open: true,
+        initialScope: options?.scope ?? "all",
+        initialQuery: options?.query ?? "",
+        initialDirection: direction,
+        directionRequest: repeatedWhileOpen
+          ? { direction, sequence: (state.directionRequest?.sequence ?? 0) + 1 }
+          : null,
+        returnFocusTo: options?.returnFocusTo ?? null,
+      };
     }),
-  closeSpotlight: () => set({ open: false, initialQuery: "", returnFocusTo: null }),
+  closeSpotlight: () => set({
+    open: false,
+    initialQuery: "",
+    initialDirection: null,
+    directionRequest: null,
+    returnFocusTo: null,
+  }),
   toggleSpotlight: () =>
     set((state) => ({
       open: !state.open,
       initialScope: state.open ? state.initialScope : "all",
       initialQuery: state.open ? "" : state.initialQuery,
+      initialDirection: null,
+      directionRequest: null,
       returnFocusTo: null,
     })),
 }));
