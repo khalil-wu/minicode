@@ -79,7 +79,7 @@ afterEach(() => {
 });
 
 describe("PluginInstallModal", () => {
-  it("renders install preview details, enforces computer-use opt-in, and applies dialog footer class", async () => {
+  it("renders install preview details, installs directly (Codex 26.1218 has no per-install computer-use consent), and applies dialog footer class", async () => {
     const onConfirmInstall = vi.fn().mockResolvedValue(null);
     const onOpenConnectors = vi.fn();
     const onClose = vi.fn();
@@ -124,17 +124,14 @@ describe("PluginInstallModal", () => {
     expect(included.textContent).toContain("acme-api");
 
     const confirm = screen.getByTestId("plugin-install-confirm") as HTMLButtonElement;
-    expect(confirm.disabled).toBe(true);
-    expect(confirm.classList.contains("plugin-primary-button")).toBe(true);
-    // Consent mode renders the stacked Cancel action (upstream t85j._ when nE is true)
-    expect(screen.getByTestId("plugin-install-cancel")).toBeTruthy();
-
-    const optIn = within(screen.getByTestId("plugin-install-computer-use-optin")).getByRole("checkbox");
-    fireEvent.click(optIn);
     expect(confirm.disabled).toBe(false);
+    expect(confirm.classList.contains("plugin-primary-button")).toBe(true);
+    // Codex 26.1218 installs directly: no per-install computer-use opt-in checkbox or stacked cancel action.
+    expect(screen.queryByTestId("plugin-install-computer-use-optin")).toBeNull();
+    expect(screen.queryByTestId("plugin-install-cancel")).toBeNull();
 
     fireEvent.click(confirm);
-    await waitFor(() => expect(onConfirmInstall).toHaveBeenCalledExactlyOnceWith({ computerUseEnabled: true }));
+    await waitFor(() => expect(onConfirmInstall).toHaveBeenCalledExactlyOnceWith());
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
 
@@ -168,8 +165,8 @@ describe("PluginInstallModal", () => {
     );
 
     expect(screen.getByTestId("plugin-install-included-items").textContent).toBeTruthy();
-    // Non-consent preview omits the stacked Cancel action (upstream Ql9w / t85j._)
     expect(screen.queryByTestId("plugin-install-cancel")).toBeNull();
+    expect(screen.queryByTestId("plugin-install-computer-use-optin")).toBeNull();
     fireEvent.click(screen.getByTestId("plugin-install-confirm"));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(screen.queryByTestId("plugin-install-connect-apps")).toBeNull();
