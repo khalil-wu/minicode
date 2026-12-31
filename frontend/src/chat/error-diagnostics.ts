@@ -76,7 +76,7 @@ export function classifyTurnError(options: {
   const explicitRetrySeconds = typeof turnError?.retryAfterMs === "number" && turnError.retryAfterMs > 0
     ? Math.max(1, Math.min(120, Math.ceil(turnError.retryAfterMs / 1000)))
     : undefined;
-  const retryAfterSeconds = isServerOverloaded ? (explicitRetrySeconds ?? extractRetryAfterSeconds(combined) ?? 5) : undefined;
+  const retryAfterSeconds = isServerOverloaded ? (explicitRetrySeconds ?? extractRetryAfterSeconds(combined)) : undefined;
 
   if (isWriterConflict) {
     return {

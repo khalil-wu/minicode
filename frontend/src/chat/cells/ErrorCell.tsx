@@ -5,7 +5,7 @@ import type { ErrorCellState } from "./cell-types";
 import { purifyToolErrorText } from "../error-messages";
 import { openPreferredWebLink } from "../../lib/open-preferred-target";
 import { useI18n } from "../../i18n";
-import { getTurnError, type StructuredTurnError } from "../turn-error-registry";
+import { clearLiveTurnFailure, getTurnError, type StructuredTurnError } from "../turn-error-registry";
 import { classifyTurnError } from "../error-diagnostics";
 import "./cells.css";
 
@@ -71,7 +71,12 @@ export function ErrorCell({
       : null,
     [hasSelfHealing, displayMessage, cell.title, cell.rawError, cell.source, resolvedTurnError],
   );
-  const initialCountdown = attribution?.isServerOverloaded && allowAutoRetry ? (attribution.retryAfterSeconds ?? 5) : 0;
+  const initialCountdown = attribution?.isServerOverloaded
+    && allowAutoRetry
+    && typeof attribution.retryAfterSeconds === "number"
+    && attribution.retryAfterSeconds > 0
+    ? attribution.retryAfterSeconds
+    : 0;
   const [countdown, setCountdown] = useState(initialCountdown);
   const [countdownPaused, setCountdownPaused] = useState(false);
   const onRetryRef = useRef(onRetry);
@@ -87,6 +92,7 @@ export function ErrorCell({
     const timer = window.setTimeout(() => {
       if (countdown <= 1) {
         setCountdown(0);
+        clearLiveTurnFailure(messageId ?? cell.id);
         onRetryRef.current?.();
       } else {
         setCountdown((value) => Math.max(0, value - 1));

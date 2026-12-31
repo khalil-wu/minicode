@@ -239,6 +239,82 @@ describe("ErrorCell", () => {
     }
   });
 
+  it("does not fabricate an auto-retry countdown for exhausted terminal HTTP 429 errors without retryAfterMs", () => {
+    vi.useFakeTimers();
+    const onRetry = vi.fn();
+    try {
+      const view = render(
+        <ErrorCell
+          cell={base({
+            id: "error-terminal-429",
+            source: "agent",
+            title: "请求失败",
+            message: "HTTP 429: Controlled provider remained rate-limited",
+          })}
+          turnError={{
+            message: "HTTP 429: Controlled provider remained rate-limited",
+            codexErrorInfo: "rate_limit",
+          }}
+          allowAutoRetry
+          onRetry={onRetry}
+        />,
+      );
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      expect(screen.getByRole("button", { name: "立即重试" })).toBeTruthy();
+      vi.advanceTimersByTime(15000);
+      expect(onRetry).not.toHaveBeenCalled();
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("auto-retries once on explicit retryAfterMs and clears live failure state", async () => {
+    const { isLiveTurnFailure, recordTurnError, clearTurnErrorsForTests } = await import("../turn-error-registry");
+    const { act } = await import("@testing-library/react");
+    vi.useFakeTimers();
+    const onRetry = vi.fn();
+    recordTurnError("a_live_retry_1", {
+      message: "HTTP 529 Server is overloaded",
+      codexErrorInfo: "server_is_overloaded",
+      retryAfterMs: 2000,
+    }, { live: true });
+    try {
+      expect(isLiveTurnFailure("a_live_retry_1")).toBe(true);
+      const view = render(
+        <ErrorCell
+          cell={base({
+            id: "error-a_live_retry_1",
+            source: "agent",
+            title: "服务过载",
+            message: "HTTP 529 Server is overloaded",
+          })}
+          messageId="a_live_retry_1"
+          allowAutoRetry
+          onRetry={onRetry}
+        />,
+      );
+      expect(screen.getByRole("progressbar")).toBeTruthy();
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(onRetry).not.toHaveBeenCalled();
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(onRetry).toHaveBeenCalledOnce();
+      expect(isLiveTurnFailure("a_live_retry_1")).toBe(false);
+      await act(async () => {
+        vi.advanceTimersByTime(10000);
+      });
+      expect(onRetry).toHaveBeenCalledOnce();
+      view.unmount();
+    } finally {
+      clearTurnErrorsForTests();
+      vi.useRealTimers();
+    }
+  });
+
   it("W7FE1-07: renders role=alert and inline links on permission card, and generic inline Retry CTA for retryable network errors", () => {
     const onRetry = vi.fn();
     const permView = render(
