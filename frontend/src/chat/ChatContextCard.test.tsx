@@ -52,6 +52,8 @@ describe("ChatContextCard", () => {
     const command: EmbeddedBrowserState = { id: "command-native", conversationId: "conv-active", type: "numbered-shortcut", title: "Command is not a browser page", url: "https://source.example/", loading: false, canGoBack: false, canGoForward: false,
       numberedShortcut: { target: "tabs", index: 1 } };
     act(() => publish(command));
+    act(() => publish({ ...command, type: "bookmark-page" }));
+    act(() => publish({ ...command, type: "toggle-annotation-mode" }));
     act(() => publish({ ...command, type: "external-link-request", requestedUrl: "https://destination.example/" }));
     expect(screen.queryByText("Command is not a browser page")).toBeNull();
   });

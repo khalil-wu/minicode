@@ -27,7 +27,7 @@ const {
   createWebMcpDisabledError,
 } = require("./browser-webmcp");
 const { canonicalJson, publicBrowserCommand } = require("./browser-command-capture");
-const { browserNumberShortcut } = require("./browser-shortcuts");
+const { browserNumberShortcut, matchesBrowserShortcut } = require("./browser-shortcuts");
 const { createCommentPreviews } = require("./browser-comment-preview");
 const commentPreviews = createCommentPreviews(BrowserWindow);
 const { createCommentAdjustments, rememberTarget } = require("./browser-annotation-adjustments");
@@ -5132,6 +5132,18 @@ function attachViewEvents(entry) {
     const bindings = state?.acceleratorBindings;
     if (entry.presented && bindings && views.get(entry.key) === entry && !entry.window.isDestroyed()
       && !entry.window.webContents.isDestroyed?.()) {
+      // 49173 early-bootstrap-601 ehs/eha. Keep the native page focused and
+      // route through its own window. Page find retains priority.
+      if (webContents.isFocused?.() && entry.view?.webContents === webContents && !entry.standaloneWindow
+        && !((input.control || input.meta) && input.key.toLowerCase() === "f")) {
+        const action = matchesBrowserShortcut(input, bindings.browserBookmarkPage, mac) ? "bookmark-page"
+          : matchesBrowserShortcut(input, bindings.browserToggleAnnotationMode, mac) ? "toggle-annotation-mode" : null;
+        if (action) {
+          event.preventDefault();
+          if (!input.isAutoRepeat) emit(entry, action);
+          return;
+        }
+      }
       const numberedShortcut = browserNumberShortcut(input, bindings, mac);
       if (numberedShortcut) {
         event.preventDefault();

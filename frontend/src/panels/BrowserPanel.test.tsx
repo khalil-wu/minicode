@@ -459,6 +459,29 @@ describe("BrowserPanel", () => {
     expect(screen.getByRole("tab", { name: "Loaded background page" }).getAttribute("aria-selected")).toBe("true");
   });
 
+  it.each(["toggle-annotation-mode", "bookmark-page"] as const)("routes %s only from the active guest to the visible browser", async type => {
+    useAppStore.setState({ rightPanelOpen: true, rightStackTab: "browser" });
+    runtimeMocks.list.mockResolvedValueOnce([page("active-native", "Active native page", "https://source.example/", true)]);
+    const name = `browser:${type}`, command = vi.fn();
+    window.addEventListener(name, command);
+    try {
+      render(<BrowserPanel />);
+      await screen.findByRole("tab", { name: "Active native page" });
+      const event = { ...page("active-native", "Active native page", "https://source.example/"), type };
+      act(() => emitNative({ ...event, id: "another-tab" }));
+      act(() => emitNative({ ...event, conversationId: "another-owner" }));
+      expect(command).not.toHaveBeenCalled();
+      act(() => emitNative(event));
+      expect(command).toHaveBeenCalledTimes(1);
+      act(() => useAppStore.setState({ pendingConversationSwitchId: "new-owner" }));
+      act(() => emitNative(event));
+      act(() => useAppStore.setState({ pendingConversationSwitchId: null, rightPanelOpen: false }));
+      act(() => emitNative(event));
+      expect(command).toHaveBeenCalledTimes(1);
+      expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+    } finally { window.removeEventListener(name, command); }
+  });
+
   it("routes native guest number shortcuts through the existing tab and chat consumers with the original owner", async () => {
     useAppStore.setState({ rightPanelOpen: true, rightStackTab: "browser", draft: "Keep source draft" });
     runtimeMocks.list.mockResolvedValueOnce([page("active-native", "Active native page", "https://source.example/", true)]);

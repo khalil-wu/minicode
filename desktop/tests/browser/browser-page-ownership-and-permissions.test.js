@@ -4235,3 +4235,44 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
     h.manager.disposeAll();
   }
 });
+
+test("guest bookmarks and annotation use the active window keymap without refocusing the shell", async () => {
+  const h = browserHarness({}, { platform: "darwin" });
+  const state = { shortcutRecording: false, acceleratorBindings: {
+    browserBookmarkPage: ["CommandOrControl+D"], browserToggleAnnotationMode: ["CommandOrControl+Shift+."],
+  } };
+  h.manager.init({ getWindowMenuState: win => { assert.equal(win, h.ownerWindow); return state; } });
+  const target = { id: "guest-page", conversation_id: "source-owner", window_instance_id: "fixture-window", url: "about:blank" };
+  await h.manager.create(target);
+  h.manager.setBounds({ ...target, x: 0, y: 0, width: 600, height: 400 });
+  h.manager.activate(target.id, target.conversation_id, target.window_instance_id);
+  const guest = h.views[0].webContents;
+  h.ownerWindow.webContents.focus = () => assert.fail("stole focus from guest");
+  let focused = true;
+  guest.isFocused = () => focused;
+  const keydown = (key, modifiers = {}) => {
+    let prevented = false;
+    guest.emit("before-input-event", { preventDefault() { prevented = true; } }, { type: "keyDown", key, ...modifiers });
+    return prevented;
+  };
+  assert.equal(keydown("d", { meta: true }), true);
+  assert.equal(keydown(">", { meta: true, shift: true, code: "Period" }), true);
+  assert.equal(keydown(">", { meta: true, shift: true, isAutoRepeat: true }), true);
+  assert.equal(keydown("d", { meta: true, isComposing: true }), false);
+  state.shortcutRecording = true;
+  assert.equal(keydown("d", { meta: true }), false);
+  state.shortcutRecording = false;
+  state.acceleratorBindings.browserBookmarkPage = [];
+  assert.equal(keydown("d", { meta: true }), false);
+  state.acceleratorBindings.browserToggleAnnotationMode = ["F7", "CommandOrControl+F"];
+  assert.equal(keydown("F7"), true);
+  assert.equal(keydown("f", { meta: true }), true);
+  focused = false;
+  assert.equal(keydown("F7"), false);
+  focused = true;
+  h.manager.setBounds({ ...target, x: 0, y: 0, width: 0, height: 0 });
+  assert.equal(keydown("F7"), false);
+  const actions = h.events.filter(e => ["bookmark-page", "toggle-annotation-mode", "find-request"].includes(e.type));
+  assert.deepEqual(actions.map(e => e.type), ["bookmark-page", "toggle-annotation-mode", "toggle-annotation-mode", "find-request"]);
+  assert.ok(actions.every(e => e.id === target.id && e.conversationId === target.conversation_id));
+});

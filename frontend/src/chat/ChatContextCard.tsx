@@ -530,6 +530,7 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
         return;
       }
       if (!event.url || event.url === "about:blank" || event.type === "new-tab-request"
+        || event.type === "bookmark-page" || event.type === "toggle-annotation-mode"
         || event.type === "numbered-shortcut" || event.type === "external-link-request") return;
       setBrowserTargets((current) => {
         const existing = current.find((target) => target.id === event.id);

@@ -1886,7 +1886,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         setSitePermissionPrompt((current) => (current?.id === event.requestId ? null : current));
         return;
       }
-      if (event.type === "numbered-shortcut" || event.type === "external-link-request") {
+      if (event.type === "numbered-shortcut" || event.type === "external-link-request"
+        || event.type === "bookmark-page" || event.type === "toggle-annotation-mode") {
         const state = useAppStore.getState();
         if (browserOwnerId(state) !== event.conversationId || state.pendingConversationSwitchId
           || event.id !== activeIdRef.current || !createdIdsRef.current.has(event.id)
@@ -1896,6 +1897,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           window.dispatchEvent(new CustomEvent(target === "tabs" ? "select-numbered-tab" : "select-numbered-chat", {
             detail: { index, conversationId: state.conversationId, surface: "sidebar" },
           }));
+        } else if (event.type === "bookmark-page" || event.type === "toggle-annotation-mode") {
+          window.dispatchEvent(new Event(`browser:${event.type}`));
         } else {
           void openExternal(event.requestedUrl!);
         }
