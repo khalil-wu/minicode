@@ -3,6 +3,7 @@
 const path = require("node:path");
 
 const LOCAL_DEEP_LINK_PROTOCOLS = new Set(["minicode:", "codex:"]);
+const ONBOARDING_STEPS = new Set(["welcome", "select-workspace", "first-run"]);
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._~-]{1,128}$/;
 const BROWSER_TAB_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const COMPUTER_USE_APP_RE = /^[a-z0-9-]{1,64}$/;
@@ -522,6 +523,13 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
   if (!target) return null;
 
   if (typeof target === "object") {
+    // open-url and relaunch both normalize before dispatchDeepLink normalizes again.
+    if (target.kind === "onboarding") {
+      if (Object.getPrototypeOf(target) !== Object.prototype || Reflect.ownKeys(target).length !== 2
+          || !Object.hasOwn(target, "kind") || !Object.hasOwn(target, "step")) return null;
+      const step = target.step;
+      return ONBOARDING_STEPS.has(step) ? { kind: "onboarding", step } : null;
+    }
     if (target.kind === "conversation") {
       const conversationId = String(target.conversationId || "").trim();
       if (!conversationId) return null;
@@ -878,9 +886,8 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
         ...(diffFilterParam.value ? { diffFilter: diffFilterParam.value } : {}),
       };
     }
-    if (host === "onboarding" || host === "welcome" || host === "select-workspace" || host === "first-run") {
+    if (host === "onboarding" || ONBOARDING_STEPS.has(host)) {
       if (hasDuplicateParams(sp) || !hasOnlyAllowedParams(sp, new Set(["step"])) || parsed.hash) return null;
-      const allowedSteps = new Set(["welcome", "select-workspace", "first-run"]);
       let step = host === "welcome" || host === "onboarding" ? "welcome" : host;
       if (host === "onboarding") {
         if (segments.length > 1) return null;
@@ -889,7 +896,7 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
         const candidate = fromSegment || fromParam;
         if (candidate) {
           const normalized = candidate === "select-project" ? "select-workspace" : candidate;
-          if (!allowedSteps.has(normalized)) return null;
+          if (!ONBOARDING_STEPS.has(normalized)) return null;
           step = normalized;
         }
       } else if (segments.length > 0 || sp.size > 0) {
