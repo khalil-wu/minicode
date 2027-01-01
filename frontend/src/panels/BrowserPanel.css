@@ -1172,10 +1172,28 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-diagnostic-actions button { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 12px; border: 1px solid var(--border-subtle); border-radius: 7px; background: var(--surface-page); color: var(--text-primary); cursor: pointer; font-size: var(--text-xs); }
 .mc-browser-diagnostic-actions .mc-browser-diagnostic-primary { background: var(--accent-primary); border-color: var(--accent-primary); color: var(--text-on-accent); }
 
-.mc-browser-zoom-banner { position: absolute; top: 12px; right: 12px; z-index: var(--z-popover); display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--border-subtle); border-radius: 999px; box-shadow: var(--shadow-medium); background: var(--surface-page); color: var(--text-primary); font-size: var(--text-xs); }
-.mc-browser-zoom-banner button { display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; color: inherit; cursor: pointer; padding: 2px 4px; border-radius: 5px; }
-.mc-browser-zoom-banner button:hover { background: var(--surface-hover); }
-.mc-browser-zoom-banner-value { font-variant-numeric: tabular-nums; min-width: 38px; text-align: center; }
+/* 49173 webview 853387.ey, 182679.lwCJ and 3889e7d1edf5.css. */
+.mc-browser-zoom-banner {
+  position: absolute; top: 12px; right: 12px; z-index: var(--z-popover);
+  display: inline-flex; align-items: center; max-width: calc(100% - 24px);
+  padding-block: 8px; padding-inline: 16px 8px;
+  border: 1px solid var(--codex-border-default); border-radius: 12px;
+  box-shadow: 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px rgb(0 0 0 / 12%);
+  background: color-mix(in srgb, var(--codex-surface-elevated-secondary) 90%, transparent);
+  backdrop-filter: blur(8px); color: var(--text-primary); font-size: var(--text-sm);
+}
+.mc-browser-zoom-banner-value { width: 40px; flex: none; text-align: center; font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+.mc-browser-zoom-banner-steps { display: flex; align-items: center; margin-inline-start: 12px; overflow: hidden; border-radius: 6px; background: color-mix(in srgb, currentColor 5%, transparent); }
+.mc-browser-zoom-banner-steps > span { width: 1px; height: 16px; background: var(--codex-border-default); opacity: .6; }
+.mc-browser-zoom-banner button { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.mc-browser-zoom-banner button:hover:not(:disabled) { background: var(--surface-hover); }
+.mc-browser-zoom-banner button:disabled { opacity: .4; cursor: default; }
+.mc-browser-zoom-banner-steps button { width: 32px; border-radius: 0; }
+.mc-browser-zoom-banner-steps button > span { display: inline-flex; align-items: center; justify-content: center; }
+.mc-browser-zoom-banner .mc-browser-zoom-banner-reset { margin-inline-start: 8px; padding-inline: 8px; border-radius: 8px; }
+/* Effective app preference (on/off/system) controls data-animating. */
+.mc-browser-zoom-banner-steps [data-animating="true"] { animation: mc-browser-zoom-press .22s var(--ease-enter-snappy, ease-out) both; will-change: transform; }
+@keyframes mc-browser-zoom-press { 0%, 100% { transform: scale(1); } 44% { transform: scale(1.1); } }
 
 /* W11DESK-07 & W10FW4-03 AI Virtual Cursor & Non-occluded Takeover Control Bar */
 .mc-browser-agent-control-bar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 12px; background: var(--surface-panel); border-bottom: 1px solid var(--accent-primary); font-size: 12px; }

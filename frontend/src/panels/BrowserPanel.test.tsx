@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
 import { useAppStore } from "../stores";
+import { applyReducedMotion, reducedMotionFor } from "../stores/shared-helpers";
 import { closeCodeReview, openCodeReview } from "../lib/code-review-navigation";
 import { handlePreviewEvent } from "../chat/preview-events";
 import type { ServerEvent } from "../protocol/events";
@@ -4174,7 +4175,65 @@ describe("BrowserPanel", () => {
     }
   });
 
-  it("shares device zoom with the menu and banner, silences toolbar changes and discards replies after leaving the page", async () => {
+  it("animates the first zoom step after dismissal and clears both icons when app or system motion changes", async ({ onTestFinished }) => {
+    const { reducedMotionPreference, reducedMotion } = useAppStore.getState();
+    const media = window.matchMedia;
+    let systemReduced = false;
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      ...media(query), matches: query === "(prefers-reduced-motion: reduce)" && systemReduced,
+    }));
+    onTestFinished(() => {
+      applyReducedMotion(reducedMotion);
+      useAppStore.setState({ reducedMotionPreference, reducedMotion });
+    });
+    const motion = (preference: "on" | "off" | "system") => act(() => {
+      const reduced = reducedMotionFor(preference);
+      applyReducedMotion(reduced);
+      useAppStore.setState({ reducedMotionPreference: preference, reducedMotion: reduced });
+    });
+    motion("system");
+    const target = page("tab-motion", "Motion page", "https://example.com/", true);
+    runtimeMocks.list.mockResolvedValueOnce([target]);
+    render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Motion page" });
+    const zoom = (zoomPercent: number, showBanner = true) =>
+      act(() => emitNative({ ...target, type: "zoom-changed", zoomPercent, showBanner }));
+    const flags = () => ["out", "in"].map(direction =>
+      screen.getByTestId(`browser-sidebar-zoom-${direction}-icon`).dataset.animating);
+    zoom(110);
+    expect(flags()).toEqual(["false", "true"]);
+    zoom(100);
+    expect(flags()).toEqual(["true", "true"]);
+    motion("on");
+    expect(flags()).toEqual(["false", "false"]);
+    zoom(125);
+    expect(flags()).toEqual(["false", "false"]);
+    motion("system");
+    expect(flags()).toEqual(["false", "false"]);
+    zoom(150, false);
+    expect(screen.queryByTestId("browser-sidebar-zoom-in-icon")).toBeNull();
+    zoom(125);
+    expect(flags()).toEqual(["true", "false"]);
+    systemReduced = true;
+    motion("system");
+    expect(flags()).toEqual(["false", "false"]);
+    zoom(100);
+    expect(flags()).toEqual(["false", "false"]);
+    motion("off");
+    zoom(110);
+    expect(flags()).toEqual(["false", "true"]);
+  });
+
+  it("shares device zoom with the menu and banner, silences toolbar changes and discards replies after leaving the page", async ({ onTestFinished }) => {
+    // setup-browser.ts simulates system reduce motion before every test.
+    // Enable animation for this overlap scenario without persisting settings.
+    const { reducedMotionPreference, reducedMotion } = useAppStore.getState();
+    onTestFinished(() => {
+      applyReducedMotion(reducedMotion);
+      useAppStore.setState({ reducedMotionPreference, reducedMotion });
+    });
+    applyReducedMotion(false);
+    useAppStore.setState({ reducedMotionPreference: "off", reducedMotion: reducedMotionFor("off") });
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
       return this.classList.contains("mc-browser-surface") ? new DOMRect(700, 150, 600, 442) : new DOMRect();
     });
@@ -4187,6 +4246,10 @@ describe("BrowserPanel", () => {
     const banner = () => document.querySelector<HTMLElement>(".mc-browser-zoom-banner");
     act(() => emitNative({ ...target, type: "zoom-changed", zoomPercent: 150 }));
     expect(within(banner()!).getByText("75%")).toBeTruthy();
+    expect(banner()!.firstElementChild?.textContent).toBe("75%");
+    expect(within(banner()!).getAllByRole("button").map(el => el.getAttribute("aria-label") ?? el.textContent))
+      .toEqual(["缩小", "放大", "重置"]);
+    expect(within(banner()!).getByRole("button", { name: "重置" }).querySelector("svg")).toBeNull();
     expect(zoom.value).toBe("75");
     act(() => emitNative({ ...target, type: "zoom-changed", zoomPercent: 200, showBanner: false }));
     expect(zoom.value).toBe("100");
@@ -4197,12 +4260,34 @@ describe("BrowserPanel", () => {
     expect((within(menu).getByRole("button", { name: "重置" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(menu, { key: "Escape" });
     act(() => emitNative({ ...target, type: "zoom-changed", zoomPercent: 250 }));
+    expect(within(banner()!).getByText("125%")).toBeTruthy();
+    expect(within(banner()!).getByTestId("browser-sidebar-zoom-in-icon").dataset.animating).toBe("true");
     const delayed = pending<{ zoomFactor: number }>();
     runtimeMocks.pageCommand.mockReturnValueOnce(delayed.promise as never);
     fireEvent.click(within(banner()!).getByRole("button", { name: "放大" }));
     expect(runtimeMocks.pageCommand).toHaveBeenLastCalledWith(expect.objectContaining({ id: "tab-scale", zoomFactor: 3 }));
-    fireEvent.click(screen.getByRole("tab", { name: "Other page" }));
+    expect(within(banner()!).getByText("150%")).toBeTruthy();
+    const increase = within(banner()!).getByTestId("browser-sidebar-zoom-in-icon");
+    expect(increase.dataset.animating).toBe("true");
+    expect(within(banner()!).getByTestId("browser-sidebar-zoom-out-icon").dataset.animating).toBe("false");
+    // React 18 selects webkitAnimationEnd when jsdom exposes WebkitAnimation
+    // without the AnimationEvent constructor. Blink uses animationend.
+    const endEvent = !("AnimationEvent" in window) && "WebkitAnimation" in increase.style
+      ? "webkitAnimationEnd" : "animationend";
+    const next = pending<{ zoomFactor: number }>();
+    runtimeMocks.pageCommand.mockReturnValueOnce(next.promise as never);
+    fireEvent.click(within(banner()!).getByRole("button", { name: "放大" }));
+    expect(runtimeMocks.pageCommand).toHaveBeenLastCalledWith(expect.objectContaining({ id: "tab-scale", zoomFactor: 3.5 }));
+    const restarted = within(banner()!).getByTestId("browser-sidebar-zoom-in-icon");
+    expect(restarted).not.toBe(increase);
+    fireEvent(increase, new Event(endEvent, { bubbles: true }));
     await act(async () => delayed.resolve({ zoomFactor: 3 }));
+    expect(within(banner()!).getByText("175%")).toBeTruthy();
+    expect(restarted.dataset.animating).toBe("true");
+    fireEvent(restarted, new Event(endEvent, { bubbles: true }));
+    expect(within(banner()!).getByTestId("browser-sidebar-zoom-in-icon").dataset.animating).toBe("false");
+    fireEvent.click(screen.getByRole("tab", { name: "Other page" }));
+    await act(async () => next.resolve({ zoomFactor: 3.5 }));
     expect(banner()).toBeNull();
   });
 

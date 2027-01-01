@@ -335,6 +335,71 @@ test("more actions find text, adjust zoom, rotate the device viewport and return
     await search.press("Shift+Enter");
     await search.press("Escape");
     await expect(search).toBeHidden();
+
+    // 49173 853387.ey and 182679.lwCJ.y use a separate browser layout.
+    // A fresh zoom after closing Find also checks that the banner tracks the
+    // resized guest surface rather than its previous offset under the bar.
+    await openMenu();
+    await zoom.getByRole("button", { name: "放大" }).click();
+    await expect(zoom).toContainText("110%");
+    await page.keyboard.press("Escape");
+    await banner.hover();
+    const percent = banner.locator(".mc-browser-zoom-banner-value");
+    const decrease = banner.getByRole("button", { name: "缩小", exact: true });
+    const increase = banner.getByRole("button", { name: "放大", exact: true });
+    const reset = banner.getByRole("button", { name: "重置", exact: true });
+    await expect(percent).toHaveText("110%");
+    await expect(reset).toBeEnabled();
+    await expect(decrease.locator("svg")).toHaveAttribute("data-source-icon", "minus-sm-light-16");
+    await expect(increase.locator("svg")).toHaveAttribute("data-source-icon", "plus-md-light-16");
+    await expect(reset.locator("svg")).toHaveCount(0);
+    const measureBanner = () => banner.evaluate(node => {
+      const box = node.getBoundingClientRect();
+      const surface = node.closest(".mc-browser-surface")!.getBoundingClientRect();
+      const value = node.querySelector(".mc-browser-zoom-banner-value")!.getBoundingClientRect();
+      const buttons = [...node.querySelectorAll("button")];
+      const [out, plus, restore] = buttons.map(el => el.getBoundingClientRect());
+      return {
+        offset: [box.top - surface.top, surface.right - box.right],
+        radius: getComputedStyle(node).borderRadius,
+        height: box.height,
+        valueWidth: value.width,
+        steps: [out.width, out.height, plus.width, plus.height],
+        gaps: [out.left - value.right, plus.left - out.right, restore.left - plus.right],
+        hits: buttons.map(el => {
+          const r = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        }),
+      };
+    });
+    const zoomLayout = await measureBanner();
+    expect(zoomLayout).toEqual({
+      offset: [12, 12], radius: "12px", height: 50, valueWidth: 40, steps: [32, 32, 32, 32],
+      gaps: [12, 1, 8], hits: [true, true, true],
+    });
+    await screenshot(page, info, "browser-zoom-banner");
+    await decrease.click();
+    await expect(percent).toHaveText("100%");
+    await expect(reset).toBeDisabled();
+    await decrease.click();
+    await expect(percent).toHaveText("90%");
+    await expect(reset).toBeEnabled();
+    expect(await measureBanner()).toEqual(zoomLayout);
+    await increase.click();
+    await expect(percent).toHaveText("100%");
+    await increase.click();
+    await expect(percent).toHaveText("110%");
+    await reset.click();
+    await expect(percent).toHaveText("100%");
+    await expect(reset).toBeDisabled();
+    // 853387.eT holds the same banner if the two-second timer expires
+    // under the pointer. Only leaving it should dismiss it at this point.
+    expect(await banner.evaluate(async node => {
+      await new Promise(resolve => window.setTimeout(resolve, 2100));
+      return node.isConnected && node.matches(":hover");
+    })).toBe(true);
+    await more.hover();
+    await expect(banner).toHaveCount(0, { timeout: 1000 });
     await openMenu();
     await menu.getByRole("menuitem",{name:"设备工具栏"}).hover();
     await page.getByRole("menuitem",{name:"显示设备工具栏"}).click();
@@ -353,7 +418,7 @@ test("more actions find text, adjust zoom, rotate the device viewport and return
     await viewport.getByRole("button",{name:"退出设备工具栏模式"}).click();
     await expect(viewport).toBeHidden();
     await expect(guest.getByRole("textbox",{name:"Draft"})).toHaveValue("still editing");
-    await writeFile(info.outputPath("panel.json"), JSON.stringify({ labels, hits:fixture.hits, findMetrics, bannerBox, findBox }));
+    await writeFile(info.outputPath("panel.json"), JSON.stringify({ labels, hits:fixture.hits, findMetrics, bannerBox, findBox, zoomLayout }));
   } finally {
     await fixture.close();
   }

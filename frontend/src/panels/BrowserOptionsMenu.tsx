@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { SourceNavigationAddProject as ZoomInIcon } from "../components/SourceNavigationButton";
 import { Tip } from "../components/Tooltip";
@@ -16,6 +16,7 @@ import { createSourceIconFactory } from "../lib/source-icon";
 import { mountDialog } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
 import type { FloatingComposerControl } from "../shell/floating-composer";
+import { useAppStore } from "../stores";
 import type { BrowserPageZoom } from "./browser-zoom";
 import {
   subscribeBookmarksBarVisibility,
@@ -40,6 +41,52 @@ const ZoomOutIcon = createSourceIconFactory({
     body: '<path d="M11.6625 8.525h-7.325c-0.3 0-0.525-0.2375-0.525-0.525 0-0.2875 0.225-0.525 0.525-0.525h7.325c0.3 0 0.525 0.2375 0.525 0.525 0 0.2875-0.225 0.525-0.525 0.525z" fill="currentColor"/>',
   },
 })(["minus-sm-light-16"]);
+
+// 49173 webview 853387.ey → 182679.lwCJ.y, browser variant. The
+// percentage stays fixed while the two adjacent step icons animate.
+export function BrowserZoomBanner({ zoom }: { zoom: BrowserPageZoom }) {
+  const { formatMessage } = useI18n();
+  const reducedMotion = useAppStore(state => state.reducedMotion);
+  const percent = zoom.banner;
+  // 853387.eT compares the first step after dismissal with the current
+  // rendered zoom. While visible, a rapid second step uses the last banner.
+  const previous = useRef(zoom.zoomPercent);
+  const [press, setPress] = useState({ in: 0, out: 0 });
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = percent ?? zoom.zoomPercent;
+    if (percent === null || reducedMotion) {
+      // A preference change can cancel CSS animation without animationend.
+      setPress(state => state.in || state.out ? { in: 0, out: 0 } : state);
+      return;
+    }
+    if (before === percent) return;
+    const direction = percent > before ? "in" : "out";
+    setPress(state => ({ ...state, [direction]: state[direction] + 1 }));
+  }, [percent, zoom.zoomPercent, reducedMotion]);
+  if (percent === null) return null;
+  const step = (direction: "in" | "out") => {
+    const increase = direction === "in";
+    const Icon = increase ? ZoomInIcon : ZoomOutIcon;
+    return <button type="button" onClick={() => zoom.stepZoom(increase ? 1 : -1)}
+      aria-label={formatMessage({ id: increase ? "browserSidebar.zoomBanner.zoomIn" : "browserSidebar.zoomBanner.zoomOut" })}>
+      <span key={press[direction]} data-testid={`browser-sidebar-zoom-${direction}-icon`} data-animating={press[direction] > 0}
+        onAnimationEnd={() => setPress(state => ({ ...state, [direction]: 0 }))}>
+        <Icon aria-hidden="false" />
+      </span>
+    </button>;
+  };
+  return <div className="mc-browser-zoom-banner" role="status" data-browser-zoom-banner="true"
+    onMouseEnter={() => zoom.hoverBanner(true)} onMouseLeave={() => zoom.hoverBanner(false)}>
+    <span className="mc-browser-zoom-banner-value">{formatMessage({ id: "thread.browser.zoomPercent" }, { zoomPercent: percent })}</span>
+    <div className="mc-browser-zoom-banner-steps">
+      {step("out")}<span aria-hidden="true" />{step("in")}
+    </div>
+    <button type="button" className="mc-browser-zoom-banner-reset" disabled={percent === 100} onClick={zoom.resetZoom}>
+      {formatMessage({ id: "browserSidebar.zoomBanner.reset" })}
+    </button>
+  </div>;
+}
 
 function ZoomControls({ zoom, disabled }: { zoom: BrowserPageZoom; disabled: boolean }) {
   const { formatMessage } = useI18n();
