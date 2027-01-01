@@ -183,9 +183,12 @@ test("COMPACT: chat composer acknowledges promptly and preserves draft, quote, a
     const page = await app.firstWindow();
     // The native draft barrier owns reload; CDP must leave its unload pending.
     page.on("dialog", dialog => { expect(dialog.type()).toBe("beforeunload"); });
-    await hide(app);
-    await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
+    await page.waitForFunction(() => {
+      const state = (window as any).__zustandStore?.getState();
+      return state?.isConnected && state.composerDraftsReady;
+    }, null, { timeout: 60_000 });
     expect(page.url()).toBe(pathToFileURL(frontendFile()).href);
+    await hide(app);
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Network.enable");
     cdp.on("Network.webSocketFrameReceived", ({ response }) => {

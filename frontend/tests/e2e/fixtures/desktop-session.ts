@@ -55,6 +55,14 @@ export const test = base.extend<{ desktop: Desktop }>({
       };
       const errors: string[] = [];
       const ready = async (app: ElectronApplication) => {
+        // The launch handle can still refer to Electron's bootstrap context.
+        // Wait for the connected application before querying the main process.
+        const page = await app.firstWindow();
+        page.on("pageerror", error => errors.push(error.message));
+        await page.waitForFunction(() => {
+          const state = (window as any).__zustandStore?.getState();
+          return state?.isConnected && state.composerDraftsReady;
+        }, null, { timeout: 45_000 });
         const isolation = await app.evaluate(({ app }) => ({
           testKeychain: app.commandLine.hasSwitch("use-mock-keychain"),
           credentials: process.env.MINICODE_CREDENTIALS_STORE, codexCredentials: process.env.CODEX_CREDENTIALS_STORE,
@@ -69,9 +77,6 @@ export const test = base.extend<{ desktop: Desktop }>({
           credentials: "ephemeral", codexCredentials: "ephemeral", pythonKeyring: "keyring.backends.null.Keyring",
         });
         if (environment.MINICODE_E2E_ISOLATION_ROOT) expect(isolation.session).toBe(path.join(profile, "session-data"));
-        const page = await app.firstWindow();
-        page.on("pageerror", error => errors.push(error.message));
-        await page.waitForFunction(() => (window as any).__zustandStore?.getState().isConnected, null, { timeout: 45_000 });
         return page;
       };
       let app = await launch();
