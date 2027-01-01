@@ -97,7 +97,11 @@ export type OfficialAgentConnection = {
   error?: string;
 };
 type Draft = { name: string; binary_path: string; arguments: string };
-type VerifyFeedback = { tone: "ok" | "warn" | "error"; text: string; requestFailed?: boolean };
+type VerifyFeedback = {
+  tone: "ok" | "warn" | "error";
+  text: string;
+  failedRequest?: { baselineOpId?: string };
+};
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 const errorToastId = (connectionId: string) => `official-agent-error:${connectionId}`;
 const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? value : []);
@@ -658,6 +662,12 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     if (active) {
       if (consumeOpenAcpDirectoryRequest()) setRegistryOpen(true);
       void refresh();
+    } else {
+      // Models stays mounted for unsaved edits. A local request error belongs
+      // to this visit only. Server diagnostics remain on each connection.
+      setFeedback({});
+      setError("");
+      setLoadFailed(false);
     }
     return () => {
       activeRef.current = false;
@@ -751,7 +761,9 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       const next = { ...prev };
       for (const connId of keys) {
         const conn = safeConnections.find(row => row.id === connId);
-        if (!conn || !conn.enabled || conn.state === "disabled") {
+        const failedRequest = prev[connId].failedRequest;
+        if (!conn || !conn.enabled || conn.state === "disabled"
+          || (failedRequest && failedRequest.baselineOpId !== conn.operation?.id)) {
           delete next[connId];
           changed = true;
         }
@@ -847,13 +859,16 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     catch (reason) {
       if (current()) {
         const message = messageOf(reason);
-        if (pendingVerifications.current.has(key)) {
+        const verification = pendingVerifications.current.get(key);
+        if (verification) {
           // The request failed before the server returned a new operation.
           // Keep one retryable alert on its account, even when collapsed.
           clearConnectionVerification(key);
           dismissToast(errorToastId(key));
           const text = tr("验证失败：{reason}", { reason: message });
-          setFeedback(prev => ({ ...prev, [key]: { tone: "error", text, requestFailed: true } }));
+          setFeedback(prev => ({
+            ...prev, [key]: { tone: "error", text, failedRequest: { baselineOpId: verification.baselineOpId } },
+          }));
         } else setError(message);
       }
     } finally {
@@ -1242,7 +1257,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       const isExpanded = expanded[connection.id] === true;
       const panelId = `${detailsId}-${encodeURIComponent(connection.id)}`;
       const connectionFeedback = feedback[connection.id];
-      const connectionError = connectionFeedback?.requestFailed ? connectionFeedback.text : connectionFailure(connection);
+      const connectionError = connectionFeedback?.failedRequest ? connectionFeedback.text : connectionFailure(connection);
       const requiresActionMessage = operation?.status === "requires_action" ? (operation.message || connection.auth.message || "") : "";
       const rawAccountIdentity = connection.auth.label && connection.auth.label !== connection.name ? connection.auth.label : "";
       const planLabel = connection.quota?.plan || connection.auth.plan;

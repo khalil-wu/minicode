@@ -186,6 +186,77 @@ it("keeps a rejected verification request on its own card exactly once, includin
   expect(screen.queryByText(/Verification unavailable/)).toBeNull();
 });
 
+it.each(["ready", "startup"])("drops a local verify error when reopening a %s account and retains its draft", async state => {
+  const reason = "CLI exited with 126";
+  const current = state === "ready"
+    ? { ...connection, state, can_run: true, auth: { status: "signed_in" } }
+    : { ...connection, state: "error", error: reason,
+      operation: { id: "latest", status: "error", type: "refresh", failure_stage: "startup", message: reason } };
+  fixture.fetch.mockResolvedValueOnce(response({ providers, connections: [connection] }))
+    .mockResolvedValueOnce(response({ detail: "Old request failed" }, 503))
+    .mockResolvedValueOnce(response({ providers, connections: [current] }));
+  const view = render(<OfficialAgentsSettings active />);
+  await expandAccount();
+  fireEvent.click(screen.getByRole("button", { name: "编辑", exact: true }));
+  fireEvent.change(screen.getByRole("textbox", { name: "账号名称" }), { target: { value: "Keep draft" } });
+  fireEvent.click(screen.getByRole("button", { name: "验证连接" }));
+  await screen.findByText("验证失败：Old request failed");
+
+  view.rerender(<OfficialAgentsSettings active={false} />);
+  view.rerender(<OfficialAgentsSettings active />);
+  await screen.findByText(state === "ready" ? "已登录" : "启动失败");
+  expect(screen.queryByText(/Old request failed/)).toBeNull();
+  expect(screen.getByRole("textbox", { name: "账号名称" })).toHaveProperty("value", "Keep draft");
+  if (state === "ready") expect(screen.queryByRole("alert")).toBeNull();
+  else expect(screen.getByRole("alert").textContent).toBe(reason);
+});
+
+it("replaces a failed verification request with a newer server operation during polling", async () => {
+  vi.useFakeTimers();
+  const pending = { ...connection, id: "sibling", name: "Other", operation: { id: "probe", type: "refresh", status: "pending" } };
+  const latest = { ...connection, state: "error", operation: {
+    id: "new-operation", type: "refresh", status: "error", message: "New server diagnostic",
+  } };
+  fixture.fetch.mockResolvedValueOnce(response({ providers, connections: [connection, pending] }))
+    .mockResolvedValueOnce(response({ detail: "Old request failed" }, 409))
+    .mockResolvedValueOnce(response({ providers, connections: [connection, pending] }))
+    .mockResolvedValueOnce(response({ providers, connections: [latest] }));
+  await act(async () => { render(<OfficialAgentsSettings active />); });
+  fireEvent.click(screen.getByRole("button", { name: "Work account", exact: true }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "验证连接" })); });
+  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  expect(screen.getByRole("alert").textContent).toBe("验证失败：Old request failed");
+  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  expect(screen.getByRole("alert").textContent).toBe("New server diagnostic");
+  expect(screen.queryByText(/Old request failed/)).toBeNull();
+});
+
+it.each(["read", "verify"])("ignores an aborted %s response after reopening with a replacement account", async kind => {
+  let finish!: (res: Response) => void;
+  const stale = new Promise<Response>(resolve => { finish = resolve; });
+  if (kind === "verify") fixture.fetch.mockResolvedValueOnce(response({ providers, connections: [connection] }));
+  const replacement = { ...connection, id: "replacement", name: "Replacement", state: "error", error: "Current failure" };
+  fixture.fetch.mockReturnValueOnce(stale)
+    .mockResolvedValueOnce(response({ providers, connections: [replacement] }));
+  const view = render(<OfficialAgentsSettings active />);
+  if (kind === "verify") {
+    await expandAccount();
+    fireEvent.click(screen.getByRole("button", { name: "验证连接" }));
+  }
+  const signal = fixture.fetch.mock.calls.at(-1)![1].signal as AbortSignal;
+  view.rerender(<OfficialAgentsSettings active={false} />);
+  expect(signal.aborted).toBe(true);
+  view.rerender(<OfficialAgentsSettings active />);
+  await screen.findByRole("region", { name: "Replacement" });
+
+  await act(async () => {
+    finish(response(kind === "verify" ? { connection } : { providers, connections: [connection] }));
+  });
+  expect(screen.queryByRole("region", { name: "Work account" })).toBeNull();
+  expect(screen.getByRole("alert").textContent).toBe("Current failure");
+  expect(screen.getByRole("button", { name: "验证连接" })).toHaveProperty("disabled", false);
+});
+
 it("uses server run eligibility for terminal agents and never presents a browser login for them", async () => {
   fixture.fetch.mockResolvedValue(response({ providers: [{ ...providers[0], login_mode: "terminal", login_command: "fixture auth login" }],
     connections: [{ ...connection, can_run: false, models: [{ id: "listed-model", name: "Listed model" }] }] }));
