@@ -223,12 +223,27 @@ html[data-theme] #root:has(> .onboarding-route-page) {
   border-radius: 16px;
 }
 
+.onboarding-controls:has(.onboarding-loading) { gap: 8px; }
+.onboarding-controls:has(.onboarding-loading) > .onboarding-actions { margin-top: 8px; }
+
 .onboarding-loading {
   padding: 24px 20px;
   gap: 8px;
   justify-content: center;
   align-items: center;
+}
+
+/* 49173 webZ.T synchronizes a 60-step spin with the document timeline. */
+.onboarding-loading .mc-loading-indicator {
+  animation-duration: 2s;
+  animation-timing-function: steps(60, end);
+  animation-play-state: var(--decorative-animation-play-state, running);
+}
+
+.onboarding-loading span,
+.onboarding-empty-hint {
   font-size: var(--onboarding-text-sm);
+  line-height: var(--onboarding-alert-line-height, 17px);
   color: var(--onboarding-description);
 }
 

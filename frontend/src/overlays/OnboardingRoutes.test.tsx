@@ -695,6 +695,75 @@ describe("OnboardingRoutes Codex SelectWorkspacePage", () => {
     expect(mocks.clearSources).not.toHaveBeenCalled();
   });
 
+  it("offers Add project while loading and auto-continues only after an empty registry settles", async () => {
+    let respond!: (result: Response) => void;
+    mocks.fetch.mockReturnValueOnce(new Promise<Response>(done => { respond = done; }));
+    mocks.pickSources.mockResolvedValueOnce(["/picked/folder"]);
+    const complete = renderOnboarding();
+    const loading = screen.getByRole("status");
+    expect(loading.textContent).toContain("正在加载项目…");
+    expect(loading.querySelector("[data-loading-indicator] svg")).toBeTruthy();
+    expect(screen.getByText("添加项目以继续。")).toBeTruthy();
+    expect(screen.getByTestId("onboarding-add-project")).toHaveProperty("disabled", false);
+    expect(screen.getByTestId("onboarding-continue")).toHaveProperty("disabled", true);
+    pickFolder();
+    const row = await screen.findByTestId("onboarding-project-option:/picked/folder");
+    expect(row.querySelector("input")).toHaveProperty("checked", true);
+    expect(row.querySelector("input")).toHaveProperty("disabled", true);
+    expect(screen.queryByText("添加项目以继续。")).toBeNull();
+    expect(mocks.trustDialog).not.toHaveBeenCalled();
+    expect(createCalls()).toHaveLength(0);
+    await act(async () => respond(Response.json({ projects: [] })));
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(mocks.confirmSources).toHaveBeenCalledExactlyOnceWith(["/picked/folder"]);
+    expect(mocks.activate).toHaveBeenCalledExactlyOnceWith("/picked/folder", "cowork");
+    expect(createCalls()).toHaveLength(1);
+  });
+
+  it.each(["picker-first", "registry-first"])("retains a folder picked during load without bypassing Continue (%s)", async order => {
+    let respond!: (result: Response) => void;
+    let pick!: (folders: string[]) => void;
+    mocks.fetch.mockReturnValueOnce(new Promise<Response>(done => { respond = done; }));
+    mocks.pickSources.mockReturnValueOnce(new Promise<string[]>(done => { pick = done; }));
+    const complete = renderOnboarding();
+    pickFolder();
+    expect(mocks.pickSources).toHaveBeenCalledExactlyOnceWith({ allowMultiple: false });
+    const registry = () => respond(Response.json({ projects: [existingProject] }));
+    const folder = () => pick(["/picked/folder"]);
+    await act(async () => (order === "picker-first" ? folder() : registry()));
+    await act(async () => (order === "picker-first" ? registry() : folder()));
+    await waitFor(() => expect(screen.queryByTestId("onboarding-loading")).toBeNull());
+    expect(screen.getByRole("checkbox", { name: "Alpha /work/a" })).toHaveProperty("checked", false);
+    expect(screen.getByTestId("onboarding-project-option:/picked/folder").querySelector("input")).toHaveProperty("checked", true);
+    expect(mocks.trustDialog).not.toHaveBeenCalled();
+    expect(mocks.activate).not.toHaveBeenCalled();
+    expect(createCalls()).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("onboarding-continue"));
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(mocks.activate).toHaveBeenCalledExactlyOnceWith("/picked/folder", "cowork");
+  });
+
+  it("resolves a late registration of a picked secondary folder to one existing project", async () => {
+    let respond!: (result: Response) => void;
+    mocks.fetch.mockReturnValueOnce(new Promise<Response>(done => { respond = done; }));
+    mocks.pickSources.mockResolvedValueOnce(["/work/secondary"]);
+    const complete = renderOnboarding();
+    pickFolder();
+    await screen.findByTestId("onboarding-project-option:/work/secondary");
+    await act(async () => respond(Response.json({ projects: [
+      { ...existingProject, source_folders: ["/work/a", "/work/secondary"] },
+    ] })));
+    await waitFor(() => expect(screen.queryByTestId("onboarding-loading")).toBeNull());
+    expect(screen.queryByTestId("onboarding-project-option:/work/secondary")).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Alpha /work/a" })).toHaveProperty("checked", true);
+    expect(mocks.activate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("onboarding-continue"));
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(mocks.activate).toHaveBeenCalledExactlyOnceWith("/work/a", "cowork");
+    expect(mocks.confirmSources).not.toHaveBeenCalled();
+    expect(createCalls()).toHaveLength(0);
+  });
+
   it("adds an existing folder and auto-continues when no projects existed", async () => {
     mocks.pickSources.mockResolvedValue(["/picked/folder"]);
     const onComplete = renderOnboarding();

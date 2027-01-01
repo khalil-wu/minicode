@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import "./OnboardingRoutes.css";
 import { CheckmarkBold, LoaderCircle } from "../lib/icons";
 import { SourceNavigationAddProject } from "../components/SourceNavigationButton";
+import { synchronizeVisibleSpin } from "../components/loading-animation";
 import { SourceFolderIcon, SourceFolderPlusIcon } from "../lib/SourceFolderIcon";
 import { useI18n } from "../i18n";
 import { clearProjectSourceFolders, isDesktop, pickDirectory, pickProjectSourceFolders, trustWorkspace } from "../desktop/runtime";
@@ -119,6 +120,10 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
   const [missingRoots, setMissingRoots] = useState(() => new Set<string>());
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const loadingIndicator = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (loading && loadingIndicator.current) return synchronizeVisibleSpin(loadingIndicator.current);
+  }, [loading]);
   const [loadNonce, setLoadNonce] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -192,6 +197,22 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
     }
     return [...byKey.values()].sort((left, right) => left.root.localeCompare(right.root));
   }, [projects, extraRoots, missingRoots]);
+
+  // A folder picked before /api/projects responds may be a secondary source
+  // of a registered project. Resolve it to the same row as a later pick.
+  useLayoutEffect(() => {
+    if (loading || !extraRoots.length) return;
+    const aliases = new Map<string, string>();
+    for (const folder of extraRoots) {
+      const key = rootKey(folder);
+      const existing = options.find(({ project }) => project
+        && [project.path, ...(project.sourceFolders ?? [])].some(path => rootKey(path) === key));
+      if (existing && rootKey(existing.root) !== key) aliases.set(key, existing.root);
+    }
+    if (!aliases.size) return;
+    setExtraRoots(roots => roots.filter(root => !aliases.has(rootKey(root))));
+    setSelected(roots => [...new Set(roots.map(root => aliases.get(rootKey(root)) ?? root))]);
+  }, [loading, extraRoots, options]);
 
   const selectedByKey = useMemo(() => new Set(selected.map(rootKey)), [selected]);
   const selectedOptions = useMemo(
@@ -341,10 +362,12 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
   // Codex codex-app: when no project roots existed and the user picks one, continue automatically.
   useEffect(() => {
     if (!autoContinueRoot || loading || pendingAction) return;
-    if (!selectedByKey.has(rootKey(autoContinueRoot))) return;
     setAutoContinueRoot(null);
-    void continueRef.current?.();
-  }, [autoContinueRoot, loading, pendingAction, selectedByKey]);
+    // n0AJ.K tests the settled list, not the empty snapshot captured when
+    // the picker opened. Existing projects require an explicit Continue.
+    if (loadError || projects.some(project => !missingRoots.has(projectExecutionRoot(project)))) return;
+    if (selectedByKey.has(rootKey(autoContinueRoot))) void continueRef.current?.();
+  }, [autoContinueRoot, loading, loadError, pendingAction, selectedByKey, projects, missingRoots]);
 
   // Codex "Start from scratch" and "Skip": skipOnboarding({ initializeGitRepository: true }).
   const handleCreateNewProject = async () => {
@@ -447,7 +470,7 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
 
   const blocked = Boolean(pendingAction) || loading;
   // n0AJ.eo disables rows and Continue during paths-exist, but not Add project.
-  const addBlocked = Boolean(pendingAction) || (loading && !projects.length);
+  const addBlocked = Boolean(pendingAction);
   // Desktop 49173, 182679 DropdownMenuTrigger / MenuContentImpl / RovingFocusGroupItem.
   // Opening focuses the menu itself. Only a subsequent key picks the first or last item.
   const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -512,8 +535,15 @@ export function OnboardingRoutes({ initialStep, onComplete }: OnboardingRoutesPr
           <div className="onboarding-controls">
             {loading && (
               <div className="onboarding-loading" role="status" data-testid="onboarding-loading">
-                <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />
-                {formatMessage({ id: "electron.onboarding.workspace.loading", defaultMessage: "Loading projects…" })}
+                <div ref={loadingIndicator} className="mc-loading-indicator animate-spin" data-loading-indicator="" aria-hidden="true">
+                  <LoaderCircle size={16} />
+                </div>
+                <span>{formatMessage({ id: "electron.onboarding.workspace.loading", defaultMessage: "Loading projects…" })}</span>
+              </div>
+            )}
+            {loading && !options.length && (
+              <div className="onboarding-empty-hint">
+                {formatMessage({ id: "electron.onboarding.workspace.empty", defaultMessage: "Add a project to continue." })}
               </div>
             )}
             {loadError && (
