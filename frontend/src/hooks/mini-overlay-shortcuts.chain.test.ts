@@ -20,7 +20,27 @@ it("exposes Codex Mini overlay shortcut copy and platform default bindings", () 
   expect(getDefaultShortcutBindings().openAvatarOverlay).toEqual([isMac ? "Alt+Space" : "Super+Alt+P"]);
 });
 
-it("routes Mini overlay commands to the Quick Chat window and respects visibility for hide/wake", async () => {
+it("uses explicit hide and wake from the main window without toggling an unfocused Mini", async () => {
+  const hide = vi.fn(async () => true);
+  const wake = vi.fn(async () => true);
+  const toggle = vi.fn(async () => ({ state: "focused", visible: true, focused: true }));
+  const getHotkeyState = vi.fn(async () => ({ visible: true }));
+  window.__MINICODE_RUNTIME__ = {
+    desktop: { quickChat: { hide, wake, toggle, getHotkeyState } },
+  } as unknown as typeof window.__MINICODE_RUNTIME__;
+  for (const action of ["hideMiniOverlay", "tuckAwayMiniOverlay", "wakeMiniOverlay"] as const) {
+    expect(runExtendedShortcutAction(action, () => [])).toBe(true);
+  }
+  await waitTick();
+  expect(hide).toHaveBeenCalledTimes(2);
+  expect(wake).toHaveBeenCalledOnce();
+  expect(toggle).not.toHaveBeenCalled();
+  expect(getHotkeyState).not.toHaveBeenCalled();
+  runExtendedShortcutAction("openAvatarOverlay", () => []);
+  expect(toggle).toHaveBeenCalledOnce();
+});
+
+it("respects visibility for hide/wake when an older preload only offers toggle", async () => {
   let visible = false;
   const toggle = vi.fn(async () => {
     visible = !visible;

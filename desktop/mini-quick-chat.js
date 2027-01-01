@@ -323,6 +323,12 @@ function createMiniQuickChat({
     publishOverlayAction("focus-quick-chat");
     return true;
   };
+  // Desktop 49173 early-bootstrap-601: wake leaves a visible Mini alone,
+  // whereas the global hotkey can transfer focus or toggle the editor.
+  const wake = async () => {
+    if (!isEnabled() || disposing) return false;
+    return isOpen() || open();
+  };
   const toggleFromHotkey = async () => {
     if (!isEnabled() || disposing) return { state: "disabled", visible: false, focused: false };
     if (!isOpen()) {
@@ -410,6 +416,7 @@ function createMiniQuickChat({
     isOpen,
     getWindow: () => window,
     open,
+    wake,
     hide,
     toggleFromHotkey,
     registerGlobalHotkeyAsync,

@@ -2138,9 +2138,11 @@ const codexAppPipe = createCodexAppPipe({
   dispatchDeepLink,
   openMiniOverlay: async () => {
     if (petManager && typeof petManager.invokeAvatarOverlay === "function") {
+      const current = petManager.getState();
+      if (current.miniOpen) return current;
       return petManager.invokeAvatarOverlay();
     }
-    return miniQuickChat?.toggle?.();
+    return miniQuickChat.wake();
   },
   sendMenuEvent: (channel, win, payload) => {
     if (!win || win.isDestroyed?.() || typeof win.webContents?.send !== "function") return false;

@@ -1753,6 +1753,8 @@ export interface MiniCodeDesktop {
   };
   quickChat?: {
     open(): Promise<boolean>;
+    wake?(): Promise<boolean>;
+    hide?(): Promise<boolean>;
     toggle?(): Promise<{ state: string; visible: boolean; focused: boolean; restoredExternalFocus?: boolean }>;
     getHotkeyState?(): Promise<QuickChatHotkeyState>;
     setHotkey?(hotkey: string | null): Promise<QuickChatHotkeyState>;

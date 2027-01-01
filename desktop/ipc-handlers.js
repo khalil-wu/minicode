@@ -633,6 +633,8 @@ function registerIpcHandlers() {
     }
   };
   ipcMain.handle("minicode:quickChat:open", withMainSender("minicode:quickChat:open", () => ctx.miniQuickChat.open()));
+  ipcMain.handle("minicode:quickChat:wake", withMainSender("minicode:quickChat:wake", () => ctx.miniQuickChat.wake()));
+  ipcMain.handle("minicode:quickChat:hide", withMainSender("minicode:quickChat:hide", () => ctx.miniQuickChat.hide()));
   ipcMain.handle("minicode:quickChat:toggle", withMainSender("minicode:quickChat:toggle", () => ctx.miniQuickChat.toggleFromHotkey()));
   ipcMain.handle("minicode:quickChat:getHotkeyState", withMainSender("minicode:quickChat:getHotkeyState", () => ctx.miniQuickChat.getHotkeyState()));
   ipcMain.handle("minicode:quickChat:setHotkey", withMainSender("minicode:quickChat:setHotkey", async (_event, hotkey) => {

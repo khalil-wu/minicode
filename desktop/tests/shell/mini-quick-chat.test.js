@@ -109,6 +109,30 @@ test("hide and user close retain the same renderer, draft slot and binding; reop
   assert.equal(f.calls.at(-3), "frontmost"); assert.equal(f.calls.at(-1), "focus");
   assert.equal(f.sent.filter(event => event.channel === "minicode:miniQuickChat:focus").length, 2);
 });
+test("explicit wake and hide preserve the main window focus and cancel a pending wake", async t => {
+  const f = fixture(t);
+  assert.equal(await f.manager.wake(), true);
+  const window = f.windows[0];
+  window.webContents.authoredDraft = "Unsent mini draft";
+  const main = f.control.focused = {};
+  const before = f.calls.length;
+  assert.equal(await f.manager.wake(), true);
+  assert.equal(f.calls.length, before);
+  assert.equal(f.manager.hide(), true);
+  assert.equal(f.manager.hide(), false);
+  assert.equal(f.control.focused, main);
+  assert.deepEqual(f.calls.slice(before), ["hide"]);
+  const pending = deferred();
+  f.control.frontmost = () => pending.promise;
+  const waking = f.manager.wake();
+  f.manager.hide();
+  pending.resolve(target);
+  assert.equal(await waking, false);
+  assert.equal(window.isVisible(), false);
+  assert.equal(await f.manager.wake(), true);
+  assert.equal(f.manager.getWindow(), window);
+  assert.equal(window.webContents.authoredDraft, "Unsent mini draft");
+});
 test("availability changes revoke readiness and navigation releases only the Mini's actual capture route", async t => {
   const f = fixture(t); await f.manager.open(); f.manager.publishRoute(route);
   const window = f.windows[0];

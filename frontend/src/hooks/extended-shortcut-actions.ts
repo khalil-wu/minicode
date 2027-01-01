@@ -608,10 +608,19 @@ export function runExtendedShortcutAction(
     const petsApi = desktop()?.pets;
     const reportError = (err: unknown) => pushToast(err instanceof Error ? err.message : String(err), "error");
     const hide = action === "hideMiniOverlay" || action === "tuckAwayMiniOverlay";
+    if (hide && quickChatApi?.hide) {
+      void quickChatApi.hide().catch(reportError);
+      return true;
+    }
+    if (action === "wakeMiniOverlay" && quickChatApi?.wake) {
+      void quickChatApi.wake().catch(reportError);
+      return true;
+    }
     if (quickChatApi && typeof quickChatApi.toggle === "function") {
       // Codex 49173 openAvatarOverlay/showMiniOverlay owns Alt+Space; MiniCode's
       // Mini overlay window is the appshot Quick Chat panel, so keep them unified.
       void (async () => {
+        // Older preloads expose only toggle and a visibility snapshot.
         if (hide || action === "wakeMiniOverlay") {
           const state = typeof quickChatApi.getHotkeyState === "function"
             ? await quickChatApi.getHotkeyState().catch(() => null) : null;

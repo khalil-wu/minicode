@@ -257,7 +257,8 @@ function createCodexAppPipe({
       }
       case "show_mini_overlay": {
         const res = await openMiniOverlay(args);
-        return { shown: true, state: res ?? null };
+        const shown = typeof res === "boolean" ? res : Boolean(res?.shown ?? res?.miniOpen ?? res?.open);
+        return { shown, state: res ?? null };
       }
       case "open_settings": {
         const target = resolveTargetWindow(args);

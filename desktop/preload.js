@@ -218,6 +218,8 @@ const runtimeConfig = {
   desktop: {
     quickChat: {
       open: () => ipcRenderer.invoke("minicode:quickChat:open"),
+      wake: () => ipcRenderer.invoke("minicode:quickChat:wake"),
+      hide: () => ipcRenderer.invoke("minicode:quickChat:hide"),
       toggle: () => ipcRenderer.invoke("minicode:quickChat:toggle"),
       getHotkeyState: () => ipcRenderer.invoke("minicode:quickChat:getHotkeyState"),
       setHotkey: hotkey => ipcRenderer.invoke("minicode:quickChat:setHotkey", hotkey),

@@ -472,6 +472,7 @@ test("W10APP-01: codex-app-pipe enforces 0o600 socket, bearer auth, NDJSON & 4B-
   const focusedWins = [];
   const relayedRequests = [];
   let miniOverlayOpened = 0;
+  let miniOverlayState = { open: true };
   let notificationResult = true;
 
   const makeWin = (id, wcId, title) => ({
@@ -507,7 +508,7 @@ test("W10APP-01: codex-app-pipe enforces 0o600 socket, bearer auth, NDJSON & 4B-
     getWindowMenuState: (w) => (w === win1 ? { workspaceRoot: "/repo/main", activeConversationId: "conv-77" } : { workspaceRoot: "/repo/sec" }),
     showDesktopNotification: (payload) => { notifications.push(payload); return notificationResult; },
     dispatchDeepLink: (target, w) => { deepLinks.push({ target, winId: w.id }); return true; },
-    openMiniOverlay: async () => { miniOverlayOpened += 1; return { open: true }; },
+    openMiniOverlay: async () => { miniOverlayOpened += 1; return miniOverlayState; },
   });
   t.after(() => pipe.dispose());
 
@@ -574,8 +575,13 @@ test("W10APP-01: codex-app-pipe enforces 0o600 socket, bearer auth, NDJSON & 4B-
   });
   assert.equal(suppressedNotification.delivered, false);
 
-  await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "show_mini_overlay" } });
+  const showMini = () => sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "show_mini_overlay" } });
+  assert.equal((await showMini()).shown, true);
   assert.equal(miniOverlayOpened, 1);
+  for (const [state, shown] of [[false, false], [true, true], [{ miniOpen: true }, true], [{ shown: false }, false]]) {
+    miniOverlayState = state;
+    assert.equal((await showMini()).shown, shown);
+  }
 
   await sendCodexAppPipeRpc({ pipePath: info.pipePath, token: info.token, method: "tools/call", params: { name: "open_settings", arguments: { tab: "shortcuts" } } });
   assert.equal(menuEvents.at(-1).channel, "minicode:menu:settings");

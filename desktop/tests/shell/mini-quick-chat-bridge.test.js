@@ -43,7 +43,8 @@ test("Mini preload authenticates its exact auxiliary main frame and exposes only
     desktopPreferences: { getPreferences: () => preferences },
     captureUnloadIntent: owner => { assert.equal(owner, window); return { id: "mini-unload", action: "reload" }; },
     resumeUnload: (owner, id) => { assert.equal(owner, window); calls.push(["resume", id]); return id === "mini-unload"; },
-    miniQuickChat: { hide: () => calls.push(["hide"]), resize: bounds => calls.push(["resize", bounds]),
+    miniQuickChat: { hide: () => { calls.push(["hide"]); return true; },
+      wake: () => { calls.push(["wake"]); return true; }, resize: bounds => calls.push(["resize", bounds]),
       publishRoute: route => calls.push(["route", route]), open: () => false },
   });
   moduleBox.exports.registerIpcHandlers();
@@ -66,9 +67,14 @@ test("Mini preload authenticates its exact auxiliary main frame and exposes only
   assert.deepEqual(Object.keys(native.preferences).sort(), ["get", "onChanged"]);
   const mainIpc = new (require("node:events").EventEmitter)();
   mainIpc.sendSync = () => ({ apiBaseUrl: "http://127.0.0.1:8000", wsBaseUrl: "ws://127.0.0.1:8000" });
+  const mainEvent = { sender: mainContents, senderFrame: mainContents.mainFrame };
+  mainIpc.invoke = async (channel, ...args) => handles.get(channel)(mainEvent, ...args);
+  let mainQuickChat;
   const deliveredEvents = [];
   vm.runInNewContext(fs.readFileSync(path.join(desktopRoot, "preload.js"), "utf8"), {
-    require: () => ({ ipcRenderer: mainIpc, contextBridge: { exposeInMainWorld() {} } }),
+    require: () => ({ ipcRenderer: mainIpc, contextBridge: { exposeInMainWorld(name, value) {
+      if (name === "__MINICODE_RUNTIME__") mainQuickChat = value.desktop.quickChat;
+    } } }),
     process: { env: {}, argv: [], contextIsolated: true, platform: process.platform, arch: process.arch },
     window: { dispatchEvent: event => deliveredEvents.push(event) }, console, Event,
   });
@@ -100,6 +106,13 @@ test("Mini preload authenticates its exact auxiliary main frame and exposes only
   await native.miniQuickChat.hide(); await native.miniQuickChat.resize({ width: 362.25, height: 148.5 });
   await native.appshots.publishRoute({ canAccept: false });
   assert.equal(calls.at(-1)[0], "release"); assert.equal(calls.at(-1)[1], contents.id);
+  for (const action of ["hide", "wake"]) {
+    const handler = handles.get("minicode:quickChat:" + action);
+    assert.equal(await mainQuickChat[action](), true);
+    assert.deepEqual(calls.at(-1), [action]);
+    assert.throws(() => handler(event), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+    assert.throws(() => handler({ ...mainEvent, senderFrame: {} }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  }
   for (const [channel, handler] of [...handles].filter(([name]) => name.startsWith("minicode:miniQuickChat:"))) {
     assert.throws(() => handler({ ...event, senderFrame: {} }), { code: "ERR_UNTRUSTED_IPC_SENDER" }, channel);
     assert.throws(() => handler({ sender: mainContents, senderFrame: mainContents.mainFrame }), { code: "ERR_UNTRUSTED_IPC_SENDER" }, channel);
