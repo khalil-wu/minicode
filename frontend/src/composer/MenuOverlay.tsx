@@ -947,8 +947,14 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
                   aria-disabled={(it.leading?.disabled || it.disabled) ? true : undefined}
                   aria-selected={variant === "add" ? undefined : i === activeIndex}
                   aria-current={variant === "add" && i === activeIndex ? true : undefined}
-                  onMouseEnter={() => { if (!it.leading?.disabled && !it.disabled) setActiveIndex(i); }}
-                  onMouseMove={() => { if (!it.leading?.disabled && !it.disabled) setActiveIndex(i); }}
+                  onMouseEnter={variant === "add" ? () => { if (!it.leading?.disabled && !it.disabled) setActiveIndex(i); } : undefined}
+                  onMouseMove={event => {
+                    // Desktop 49173, 509236 U2Gu.d → zG9p.C. A suggestion
+                    // appearing under a stationary pointer is not a selection.
+                    const { movementX, movementY } = event.nativeEvent;
+                    if (variant !== "add" && movementX === 0 && movementY === 0) return;
+                    if (!it.leading?.disabled && !it.disabled) setActiveIndex(i);
+                  }}
                   onClick={() => selectItem(it)}
                   className="composer-menu-item"
                   data-active={i === activeIndex ? "true" : "false"}

@@ -102,6 +102,36 @@ describe("MenuOverlay mentions", () => {
     expect(onSelect).toHaveBeenCalledWith("/mcp");
   });
 
+  it("keeps a typed command selected under a stationary mouse as skills arrive", () => {
+    const select = vi.fn();
+    useAppStore.setState({ slashCommands: [
+      { name: "compact", command: "compact", label: "/compact", type: "local", source: "builtin", description: "Compact context" },
+    ] });
+    render(<MenuOverlay open kind="slash" filter="/compact" onSelect={select} />);
+    const command = screen.getByRole("option", { selected: true });
+    act(() => useAppStore.setState({ availableSkills: [
+      { name: "deep-research", display_name: "Deep Research", description: "Compact findings", source_level: "builtin" },
+    ] }));
+    const skill = screen.getByRole("option", { selected: false });
+    const move = (el: HTMLElement, x: number, y: number) => {
+      const event = new MouseEvent("mousemove", { bubbles: true });
+      Object.defineProperties(event, { movementX: { value: x }, movementY: { value: y } });
+      fireEvent(el, event);
+    };
+    fireEvent.mouseEnter(skill);
+    move(skill, 0, 0);
+    expect(command.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(document, { key: "Enter" });
+    expect(select).toHaveBeenLastCalledWith("/compact");
+    move(skill, 0, 2);
+    expect(skill.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(document, { key: "ArrowUp" });
+    move(skill, 0, 0);
+    expect(command.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(skill);
+    expect(select).toHaveBeenLastCalledWith("skill-name:deep-research");
+  });
+
   it("uses the existing context ring as the builtin compact icon without a spinner, label or tooltip", () => {
     useAppStore.setState({ contextUsage: { used: 50, limit: 100 }, slashCommands: [
       { name: "compact", command: "compact", label: "/compact", type: "local", source: "builtin", description: "Compact context" },
