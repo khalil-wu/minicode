@@ -64,6 +64,32 @@ test("worktree suggestions follow a local Git draft and stay dismissed after res
   await expect(banner).toBeVisible();
   await expect(banner.getByRole("button")).toHaveCount(3);
   await expect(page.getByTestId("composer-tip")).toHaveCount(0);
+  const create = banner.getByRole("button", { name: "新建工作树" });
+  const help = banner.getByRole("button", { name: "了解更多" });
+  const dismiss = banner.getByRole("button", { name: "对工作树建议不感兴趣" });
+  // 49173 jpg7 / zoXi use the control foreground, not the chat surface.
+  await page.evaluate(() => (window as any).__zustandStore.getState().setThemeMode("dark"));
+  await expect(create).toHaveCSS("color", "rgb(45, 45, 45)");
+  await expect(create).toHaveCSS("background-color", "rgb(223, 223, 223)");
+  await expect(help).toHaveCSS("color", "rgba(255, 255, 255, 0.498)");
+  await expect(dismiss).toHaveCSS("color", "rgba(255, 255, 255, 0.498)");
+  await create.hover();
+  await page.mouse.down();
+  try {
+    await expect(create).toHaveCSS("background-color", "rgb(237, 237, 237)");
+  } finally {
+    await page.mouse.move(4, 4);
+    await page.mouse.up();
+  }
+  await expect(location).toHaveAttribute("data-location-kind", "local");
+  await help.focus();
+  await page.keyboard.press("Tab");
+  await expect(create).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dismiss).toBeFocused();
+  await page.evaluate(() => (window as any).__zustandStore.getState().setThemeMode("light"));
+  await expect(create).toHaveCSS("color", "rgb(255, 255, 255)");
+  await input.focus();
   await banner.screenshot({ path: info.outputPath("worktree-banner.png") });
 
   // Exercise the renderer and native URL handler, intercepting only the OS handoff.
@@ -74,13 +100,13 @@ test("worktree suggestions follow a local Git draft and stay dismissed after res
     return { original, calls };
   });
   try {
-    await banner.getByRole("button", { name: "了解更多" }).click();
+    await help.click();
     await expect.poll(() => probe.evaluate(state => state.calls)).toEqual(["https://developers.openai.com/codex/app/worktrees"]);
   } finally {
     await app.evaluate(({ shell }, state) => { shell.openExternal = state.original; }, probe);
     await probe.dispose();
   }
-  await banner.getByRole("button", { name: "新建工作树" }).click();
+  await create.click();
   await expect(location).toHaveAttribute("data-location-kind", "worktree");
   await expect(banner).toHaveCount(0);
   await expect(input).toBeFocused();
@@ -93,7 +119,7 @@ test("worktree suggestions follow a local Git draft and stay dismissed after res
   await expect(target.locator("[data-target-action=create-worktree]")).toHaveAttribute("aria-pressed", "true");
   await target.getByRole("button", { name: "本地工作区" }).click();
   await expect(location).toHaveAttribute("data-location-kind", "local");
-  await banner.getByRole("button", { name: "对工作树建议不感兴趣" }).click();
+  await dismiss.click();
   await expect(banner).toHaveCount(0);
   await expect(input).toHaveText(draft);
   const restarted = await desktop.restart();
