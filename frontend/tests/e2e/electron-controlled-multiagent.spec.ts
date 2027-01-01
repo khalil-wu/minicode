@@ -1716,7 +1716,8 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
     await expect(wrapToggle).toHaveAttribute("aria-checked", String(wrapped));
     await expect(blameToggle).toHaveAttribute("aria-checked", "false");
     const [response] = await Promise.all([
-      page.waitForResponse(res => new URL(res.url()).pathname === "/api/workspace/git/blame"),
+      // The CORS preflight can also return 200. Only the GET carries blame data.
+      page.waitForResponse(res => res.request().method() === "GET" && new URL(res.url()).pathname === "/api/workspace/git/blame"),
       blameToggle.click(),
     ]);
     await expect(optionsButton).toHaveAttribute("aria-expanded", "false");
@@ -1738,6 +1739,30 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
     await expect(blameToggle).toHaveAttribute("aria-checked", "false");
     await previewToggle.click();
     await expect(viewer.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+    const goToLine = viewer.getByRole("button", { name: "转到行 (Ctrl+G)", exact: true });
+    const lineInput = viewer.getByRole("textbox", { name: "行号", exact: true });
+    await goToLine.press("Control+g");
+    await expect(lineInput).toBeFocused();
+    await lineInput.fill("-2");
+    await lineInput.press("Escape");
+    await expect(lineInput).toHaveCount(0);
+    await expect(goToLine).toBeFocused();
+    await expect(viewer.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+    const jumpTarget = viewer.locator('.mc-file-viewer-line[data-jump-target="true"]');
+    for (const [input, number, text] of [["-1", "9", ""], ["-2", "8", "- 验证源码与渲染切换"]]) {
+      await goToLine.click();
+      await expect(lineInput).toHaveValue("");
+      await lineInput.fill(input);
+      await lineInput.press("Enter");
+      await expect(lineInput).toHaveCount(0);
+      await expect(jumpTarget).toHaveAttribute("data-line-number", number);
+      await expect(jumpTarget.locator("code")).toHaveText(text);
+      await expect(jumpTarget).toBeInViewport();
+      await optionsButton.click();
+      await expect(previewToggle).not.toBeChecked();
+      await previewToggle.click();
+      await expect(viewer.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+    }
     await viewer.getByRole("button", { name: "显示文件", exact: true }).click();
     await expect(page.getByRole("treeitem", { name: /controlled-workspace.md/ })).toBeVisible();
     await viewer.getByRole("button", { name: "隐藏文件", exact: true }).click();

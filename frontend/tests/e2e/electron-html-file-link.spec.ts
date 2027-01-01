@@ -529,6 +529,31 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     const htmlPreview = viewer.getByTestId("file-viewer-html-preview");
     await expect(htmlPreview).toBeVisible();
     await expect(htmlPreview.contentFrame().getByRole("heading", { name: documentMarker })).toBeVisible();
+    const goToLine = viewer.getByRole("button", { name: "转到行 (Ctrl+G)", exact: true });
+    const lineInput = viewer.getByRole("textbox", { name: "行号", exact: true });
+    await goToLine.click();
+    await lineInput.fill("2.5");
+    await lineInput.press("Enter");
+    await expect(lineInput).toHaveAttribute("aria-invalid", "true");
+    await expect(htmlPreview.contentFrame().getByRole("heading", { name: documentMarker })).toBeVisible();
+    await lineInput.press("Escape");
+    await expect(goToLine).toBeFocused();
+    await expect(lineInput).toHaveCount(0);
+    await expect(htmlPreview).toBeVisible();
+    const jumpTarget = viewer.locator('.mc-file-viewer-line[data-jump-target="true"]');
+    for (const [input, number, text] of [["-1", "14", ""], ["-2", "13", "</html>"]]) {
+      await goToLine.press("Control+g");
+      await expect(lineInput).toBeFocused();
+      await expect(lineInput).toHaveValue("");
+      await lineInput.fill(input);
+      await lineInput.press("Enter");
+      await expect(htmlPreview).toHaveCount(0);
+      await expect(jumpTarget).toHaveAttribute("data-line-number", number);
+      await expect(jumpTarget.locator("code")).toHaveText(text);
+      await expect(jumpTarget).toBeInViewport();
+      await viewer.getByRole("button", { name: "查看预览", exact: true }).click();
+      await expect(htmlPreview.contentFrame().getByRole("heading", { name: documentMarker })).toBeVisible();
+    }
     await viewer.getByRole("button", { name: "查看源代码", exact: true }).click();
     await expect(htmlPreview).toHaveCount(0);
     await expect(viewer.locator(".mc-file-viewer-code")).toContainText(documentMarker);
@@ -549,6 +574,7 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     expect(locatedTab.locationRequestId).toBeTruthy();
     const row = viewer.locator('.mc-file-viewer-line[data-file-row="5"]');
     await expect(row).toBeVisible();
+    await expect(jumpTarget).toHaveCount(0);
     await expect(row.locator(".mc-file-viewer-number")).toHaveText("6");
     await expect(row.locator("code")).toHaveText(html.split("\n")[5]);
     const finalTargets = await list();

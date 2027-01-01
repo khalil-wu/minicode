@@ -4,9 +4,11 @@ export interface FileViewerRow { text: string; kind: "context" | "add" | "del"; 
 
 /** Expand the selected file's patch against its complete current contents. */
 export function fileViewerRows(content: string, patch: string, showChanges: boolean): FileViewerRow[] {
-  const lines = content.split(/\r?\n/);
-  if (lines.at(-1) === "") lines.pop();
+  // Codex 49173 QdZY.r counts every line separator, including a final one.
+  const lines = content.split(/\r\n|[\r\n]/);
   if (!showChanges || !patch) return lines.map((text, index) => ({ text, kind: "context", oldLine: index + 1, newLine: index + 1 }));
+  // Unified patches describe physical lines. A final newline adds no Git row.
+  if (lines.at(-1) === "") lines.pop();
   let hunks;
   try {
     hunks = parsePatch(patch)[0]?.hunks ?? [];

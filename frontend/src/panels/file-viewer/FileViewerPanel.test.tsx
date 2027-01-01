@@ -539,7 +539,7 @@ it("shows current source with distinct replacement, addition and deletion gutter
   const deletion = fileBody(container).querySelector('[data-file-change-kind="deletion"]');
   expect(deletion?.parentElement?.textContent).toBe("6");
   expect(deletion?.getAttribute("data-file-change-placement")).toBe("after");
-  expect(Array.from(fileBody(container).querySelectorAll(".mc-file-viewer-line code")).map(line => line.textContent)).toEqual(["head", "new-one", "new-two", "keep", "added", "last"]);
+  expect(Array.from(fileBody(container).querySelectorAll(".mc-file-viewer-line code")).map(line => line.textContent)).toEqual(["head", "new-one", "new-two", "keep", "added", "last", " "]);
   expect(screen.queryByRole("button", { name: "文件比较基线" })).toBeNull();
   expect(screen.queryByRole("button", { name: "切换到拆分差异视图" })).toBeNull();
   expect(useAppStore.getState().draft).toBe("unsent");
@@ -611,7 +611,8 @@ it.each([false, true])("reveals an initial file location after its real shadow r
   await waitFor(() => expect(mocks.preview).toHaveBeenCalledTimes(1));
   await act(async () => complete({ path: "source.ts", file_name: "source.ts", content: source, media_type: "text/plain", kind: "text", truncated: false }));
   await findFileText("source line 60", view.container);
-  expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line")).toHaveLength(80);
+  expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line")).toHaveLength(81);
+  expect(fileBody(view.container).querySelector('[data-line-number="81"] code')?.textContent?.trim()).toBe("");
   expect(observations).toEqual([{ row: "59", connected: true, inShadow: true, block: "center" }]);
   expect(selection).toHaveBeenCalledExactlyOnceWith(fileBody(view.container).querySelector('[data-file-row="59"] code')!.firstChild, 7);
 });
@@ -702,8 +703,13 @@ it.each(["report.md", "rows.csv"])("opens %s search locations as source without 
     fireEvent.click(screen.getByRole("menuitem", { name: "启用表格预览" }));
     expect(screen.getByTestId("file-viewer-csv-preview")).toBeTruthy();
   }
+  fireEvent.click(screen.getByRole("button", { name: "转到行 (Ctrl+G)" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "行号" }), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "跳转" }));
+  expect(fileBody().querySelector('[data-jump-target="true"]')?.getAttribute("data-line-number")).toBe("1");
   act(() => { useAppStore.getState().openWorkspaceFileTab(owner, path, undefined, 2, { column: 1 }); });
   expect(await findFileText("needle,1")).toBeTruthy();
+  expect(fileBody().querySelector('[data-jump-target="true"]')).toBeNull();
 });
 
 it.each(["ctrl", "meta"])("searches complete shadow source with the %s file shortcut and reveals each match", async modifier => {
@@ -731,7 +737,7 @@ it.each(["ctrl", "meta"])("searches complete shadow source with the %s file shor
   fireEvent.keyDown(search, { key: "Escape" });
   expect(screen.queryByRole("textbox", { name: "在文件中搜索" })).toBeNull();
   expect(body.querySelectorAll("mark")).toHaveLength(0);
-  expect([...body.querySelectorAll("code")].map(code => code.textContent)).toEqual(["first", "needle one", "last needle", "fourth"]);
+  expect([...body.querySelectorAll("code")].map(code => code.textContent)).toEqual(["first", "needle one", "last needle", "fourth", " "]);
 });
 
 it("shares ordinary source styles across StrictMode hosts while retaining their documents", () => {
@@ -1414,7 +1420,7 @@ it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to L
     });
     const tsTabId = useAppStore.getState().openWorkspaceFileTab(csvOwner, "src/helper.ts");
     const tsView = render(<FileViewerPanel tabId={tsTabId} />);
-    await waitFor(() => expect(fileBody(tsView.container).querySelectorAll(".mc-file-viewer-line").length).toBe(2));
+    await waitFor(() => expect(fileBody(tsView.container).querySelectorAll(".mc-file-viewer-line").length).toBe(3));
     const tsLines = fileBody(tsView.container).querySelectorAll(".mc-file-viewer-line");
     fireEvent.contextMenu(tsLines[1]);
     fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
@@ -1506,6 +1512,27 @@ it("opens and reopens ordinary HTML tabs rendered even with rich Markdown disabl
   expect(useAppStore.getState().draft).toBe("unsent");
 });
 
+it("resolves negative line numbers in Markdown source and lets the viewer return to rich preview", async () => {
+  const owner = { scopeId: "home:/proj", conversationId: null, executionCwd: "/proj", browserRoot: "/proj" };
+  mocks.preview.mockResolvedValue({ path: "x.md", file_name: "x.md", content: "# Report\n\nLast",
+    media_type: "text/markdown", kind: "document", truncated: false });
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, "x.md", undefined, undefined, { isPreview: true });
+  render(<FileViewerPanel tabId={id} />);
+  expect(await screen.findByRole("heading", { name: "Report" })).toBeTruthy();
+  openFind(document.querySelector<HTMLElement>(".mc-file-viewer")!);
+  fireEvent.change(screen.getByRole("textbox", { name: "在文件中搜索" }), { target: { value: "Report" } });
+  for (const [input, target] of [[" -1 ", "3"], ["-2", "2"], ["-999", "1"], ["999", "3"]]) {
+    fireEvent.click(screen.getByRole("button", { name: "转到行 (Ctrl+G)" }));
+    expect(screen.queryByRole("textbox", { name: "在文件中搜索" })).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "行号" }), { target: { value: input } });
+    fireEvent.click(screen.getByRole("button", { name: "跳转" }));
+    expect(fileBody().querySelector('[data-jump-target="true"]')?.getAttribute("data-line-number")).toBe(target);
+    if (input === " -1 ") expect(localStorage.getItem("fileViewerRichPreview.1")).toBeNull();
+    toggleRichView(true);
+    expect(screen.getByRole("heading", { name: "Report" })).toBeTruthy();
+  }
+});
+
 it("keeps HTML rendered on cancelled navigation and reveals the selected source line on submit", async () => {
   const owner = { scopeId: "home:/proj", conversationId: null, executionCwd: "/proj", browserRoot: "/proj" };
   mocks.preview.mockResolvedValue({ path: "x.html", file_name: "x.html", content: "<p>top</p>\n<p>target</p>",
@@ -1517,9 +1544,21 @@ it("keeps HTML rendered on cancelled navigation and reveals the selected source 
   fireEvent.click(goToLine);
   fireEvent.click(screen.getByRole("button", { name: "跳转" }));
   expect(screen.getByTitle("HTML 预览")).toBe(frame);
-  fireEvent.keyDown(screen.getByRole("textbox", { name: "行号" }), { key: "Escape" });
+  const input = screen.getByRole("textbox", { name: "行号" });
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  for (const value of ["0", "2.5", "2abc", "9007199254740992"]) {
+    fireEvent.change(input, { target: { value } });
+    expect(input.hasAttribute("aria-invalid")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "跳转" }));
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(document.getElementById(input.getAttribute("aria-errormessage")!)?.textContent).toBe("请输入有效的整数行号");
+    expect(screen.getByTitle("HTML 预览")).toBe(frame);
+  }
+  fireEvent.keyDown(input, { key: "Escape" });
   expect(screen.getByTitle("HTML 预览")).toBe(frame);
   fireEvent.click(goToLine);
+  expect((screen.getByRole("textbox", { name: "行号" }) as HTMLInputElement).value).toBe("");
+  expect(screen.getByRole("textbox", { name: "行号" }).hasAttribute("aria-invalid")).toBe(false);
   fireEvent.change(screen.getByRole("textbox", { name: "行号" }), { target: { value: "2" } });
   fireEvent.click(screen.getByRole("button", { name: "跳转" }));
   expect(screen.queryByTitle("HTML 预览")).toBeNull();
@@ -1650,6 +1689,10 @@ it("FE8-07: supports sandboxed HTML preview, persisted rich-view preference, Git
     expect(screen.queryByRole("menu")).toBeNull();
     expect(localStorage.getItem("fileSourceGitBlame")).toBe("true");
     await waitFor(() => expect(fileBody(blameView.container).querySelectorAll('[data-file-blame="true"]')).toHaveLength(2));
+    // Keep the gutter aligned for the trailing empty row without attributing it to Git.
+    const trailingGutter = fileBody(blameView.container).querySelector('[data-line-number="3"] .mc-file-viewer-blame');
+    expect(trailingGutter?.getAttribute("aria-hidden")).toBe("true");
+    expect(trailingGutter?.textContent).toBe("");
     expect(fileBody(blameView.container).textContent).toContain("Ada · abcdef1");
     fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Git 逐行追溯", checked: true }));
@@ -1780,7 +1823,7 @@ it("AUDIT261205-FE-008: reflects real TS/JS language server status and surfaces 
   try {
     const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/app.ts");
     const view = render(<FileViewerPanel tabId={tabId} />);
-    await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(3));
+    await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(4));
     // Clicking Go to Type Definition while unavailable reports real failure and NEVER opens a guessed target
     const lines = fileBody(view.container).querySelectorAll(".mc-file-viewer-line");
     fireEvent.contextMenu(lines[1]);
@@ -1848,7 +1891,7 @@ it("AUDIT261205-FE-009: invalidates late navigation responses on close, newer qu
   try {
     const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/a.py");
     const view = render(<FileViewerPanel tabId={tabId} />);
-    await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(3));
+    await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(4));
     const lines = fileBody(view.container).querySelectorAll(".mc-file-viewer-line");
 
     // 1. Slow query A -> Close panel -> A resolves with single cross-file definition -> MUST NOT reopen panel or jump
@@ -2014,7 +2057,7 @@ it("AUDIT261205-FE-010: loads real cross-file code previews with highlights and 
   try {
     const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/main.py");
     const view = render(<FileViewerPanel tabId={tabId} />);
-    await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(2));
+    await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(3));
     const lines = fileBody(view.container).querySelectorAll(".mc-file-viewer-line");
 
     fireEvent.contextMenu(lines[1]);

@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from "react";
 import { ClipboardCopy, Code2, ExternalLink, FileDiff, GitBlameIcon, Github, Table2 } from "../../lib/icons";
 import { ChevronDown, ChevronUp, LoaderCircle, RichPreview, Search, Sliders, WordWrap, X } from "../../lib/icons";
 import { useAppStore } from "../../stores";
@@ -227,7 +227,8 @@ const FileViewerCode = memo(function FileViewerCode({ rows, syntax, query, activ
       {hasBlame && (
         <span
           className="mc-file-viewer-blame"
-          data-file-blame="true"
+          data-file-blame={blame ? "true" : undefined}
+          aria-hidden={blame ? undefined : true}
           title={blameTitle}
           style={{
             flexShrink: 0,
@@ -366,13 +367,25 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const [activeHunkIndex, setActiveHunkIndex] = useState(0);
   const [goToLineOpen, setGoToLineOpen] = useState(false);
   const [goToLineInput, setGoToLineInput] = useState("");
-  const [jump, setJump] = useState<{ request?: string; line: number }>();
-  const jumpLine = jump?.request === tab.locationRequestId ? jump?.line ?? null : null;
-  const setJumpLine = (line: number) => setJump({ request: tab.locationRequestId, line });
+  const [goToLineInvalid, setGoToLineInvalid] = useState(false);
+  const goToLineRangeId = useId();
+  const goToLineErrorId = useId();
+  const [richLocation, setRichLocation] = useState<string>();
+  const [jump, setJump] = useState<{ key: string; request?: string; line: number }>();
+  const jumpLine = jump?.key === fileKey && jump.request === tab.locationRequestId ? jump.line : null;
+  const setJumpLine = (line: number) => {
+    setRichLocation(undefined);
+    setJump({ key: fileKey, request: tab.locationRequestId, line });
+  };
   const panelRootRef = useRef<HTMLElement>(null);
   const goToLineInputRef = useRef<HTMLInputElement>(null);
   const goToLineReturnFocusRef = useRef<HTMLElement | null>(null);
   const openGoToLine = useCallback(() => {
+    if (goToLineInputRef.current) {
+      goToLineInputRef.current.focus({ preventScroll: true });
+      goToLineInputRef.current.select();
+      return;
+    }
     const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!activeEl?.closest(".mc-file-viewer-goto")) {
       goToLineReturnFocusRef.current =
@@ -380,8 +393,14 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           ? activeEl
           : panelRootRef.current;
     }
+    if (find) {
+      setFind(false);
+      setQuery("");
+    }
+    setGoToLineInput("");
+    setGoToLineInvalid(false);
     setGoToLineOpen(true);
-  }, []);
+  }, [find]);
   const closeGoToLine = useCallback((restoreFocus = true) => {
     setGoToLineOpen(false);
     if (restoreFocus) {
@@ -512,8 +531,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const mediaUrl = mediaSource?.key === refreshKey ? mediaSource.url : "";
   const [mediaLoading, setMediaLoading] = useState(false);
   const [richPreference, setRenderRichState] = useState<boolean>(() => readStoredRichPreviewPreference() ?? Boolean(tab.isPreview));
-  const [richLocation, setRichLocation] = useState<string>();
-  const renderRich = richPreference && (tab.line == null || richLocation === (tab.locationRequestId ?? tab.id));
+  const renderRich = richPreference && ((tab.line == null && jumpLine == null) || richLocation === (tab.locationRequestId ?? tab.id));
   useEffect(() => {
     setRenderCsvTable(Boolean(delimitedType) && tab.line == null);
   }, [tab.path, tab.locationRequestId, tab.line, delimitedType]);
@@ -814,10 +832,16 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     setJumpLine(changeHunks[nextIndex].startLine);
   };
   const submitGoToLine = () => {
-    const match = /^\s*(\d+)/.exec(goToLineInput);
-    if (!match) return;
-    const requested = Math.max(1, Math.min(Number(match[1]), rows.length));
+    // Codex 49173 QdZY.M accepts signed whole lines and counts negatives from EOF.
+    const input = goToLineInput.trim();
+    const line = Number(input);
+    if (!/^-?\d+$/.test(input) || !Number.isSafeInteger(line) || line === 0) {
+      setGoToLineInvalid(true);
+      return;
+    }
+    const requested = Math.max(1, Math.min(line < 0 ? rows.length + 1 + line : line, rows.length));
     if (canToggleHtml) setHtmlSourceFile(fileKey);
+    if (delimitedType) setRenderCsvTable(false);
     setJumpLine(requested);
     closeGoToLine(true);
   };
@@ -1217,14 +1241,23 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
             submitGoToLine();
           }}
         >
-          <span>{isEn ? `Go to line (1–${rows.length})` : `转到行号 (1–${rows.length})`}</span>
+          <span id={goToLineRangeId}>{isEn ? `Go to line (1–${rows.length})` : `转到行号 (1–${rows.length})`}</span>
+          {goToLineInvalid && <span id={goToLineErrorId} className="sr-only">{isEn ? "Enter a valid whole line number" : "请输入有效的整数行号"}</span>}
           <input
             ref={goToLineInputRef}
             type="text"
+            inputMode="numeric"
+            autoComplete="off"
+            aria-describedby={goToLineRangeId}
+            aria-invalid={goToLineInvalid || undefined}
+            aria-errormessage={goToLineInvalid ? goToLineErrorId : undefined}
             aria-label={isEn ? "Line number" : "行号"}
             placeholder={`1–${rows.length}`}
             value={goToLineInput}
-            onChange={(event) => setGoToLineInput(event.target.value)}
+            onChange={(event) => {
+              setGoToLineInvalid(false);
+              setGoToLineInput(event.target.value);
+            }}
           />
           <button type="submit">{isEn ? "Go" : "跳转"}</button>
           <button type="button" aria-label={isEn ? "Close go to line" : "关闭跳转行"} onClick={() => closeGoToLine(true)}>
