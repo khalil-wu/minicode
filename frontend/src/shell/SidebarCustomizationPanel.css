@@ -7,6 +7,16 @@
   anchor-name: --mc-customization-first-row;
 }
 
+/* 49173 R9U2.z default dialog overlay, a22ebfba2edf.css #0002. */
+.mc-sidebar-customize-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-context-menu);
+  background: var(--dialog-overlay);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
 .mc-sidebar-customize {
   --customize-row-height: var(--mc-sidebar-row-height, 30px);
   --customize-height: min(

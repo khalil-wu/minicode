@@ -308,6 +308,22 @@ describe("SidebarLeft session status", () => {
       expect(menu.isConnected).toBe(true);
     });
 
+    it("retains the floating sidebar from a More preview until Customize is dismissed outside", async () => {
+      const { panel, menu } = hoverMore();
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "自定义边栏" }));
+      const dialog = screen.getByRole("dialog", { name: "自定义边栏" });
+      expect(menu.isConnected).toBe(false);
+      move(480);
+      await act(async () => {});
+      expect(panel.inert).toBe(false);
+      const overlay = document.querySelector(".mc-sidebar-customize-overlay")!;
+      await act(async () => { fireEvent.pointerDown(overlay); });
+      expect(dialog.isConnected).toBe(false);
+      expect(overlay.isConnected).toBe(false);
+      expect(panel.inert).toBe(true);
+      expect(useAppStore.getState().leftSidebarWidth).toBe(0);
+    });
+
     it("hands the floating panel from More to the Scheduled context menu across the sidebar edge", async () => {
       render(<SidebarLeft />);
       move(1);
@@ -2264,6 +2280,29 @@ describe("SidebarLeft session status", () => {
       fireEvent.contextMenu(screen.getByRole("button", { name: "定时任务", exact: true }));
       const menu = screen.getByRole("menu", { name: "定时任务" });
       expect(within(menu).getAllByRole("menuitem").map(row => row.textContent)).toEqual(["全部标记为已读"]);
+    });
+
+    it("loops keyboard focus in Customize and returns it to More after an outside press", () => {
+      render(<SidebarLeft />);
+      const trigger = screen.getByRole("button", { name: "更多" });
+      fireEvent.keyDown(trigger, { key: "ArrowUp" });
+      const customize = screen.getByRole("menuitem", { name: "自定义边栏" });
+      expect(document.activeElement).toBe(customize);
+      fireEvent.click(customize);
+      const panel = screen.getByRole("dialog", { name: "自定义边栏" });
+      expect(panel.getAttribute("aria-modal")).toBe("true");
+      const done = within(panel).getByRole("button", { name: "完成侧边栏自定义" });
+      const last = within(panel).getAllByRole("button").at(-1)!;
+      expect(last).not.toBe(done);
+      expect(document.activeElement).toBe(done);
+      expect(fireEvent.keyDown(done, { key: "Tab", shiftKey: true })).toBe(false);
+      expect(document.activeElement).toBe(last);
+      expect(fireEvent.keyDown(last, { key: "Tab" })).toBe(false);
+      expect(document.activeElement).toBe(done);
+      expect(fireEvent.pointerDown(document.querySelector(".mc-sidebar-customize-overlay")!)).toBe(false);
+      expect(panel.isConnected).toBe(false);
+      expect(document.activeElement).toBe(trigger);
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
     });
 
     it("opens the customization panel from More and lists destinations as checkboxes", () => {

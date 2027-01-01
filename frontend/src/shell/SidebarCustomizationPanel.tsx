@@ -19,7 +19,7 @@ import { createSourceIconFactory } from "../lib/source-icon";
 import { useI18n } from "../i18n";
 import { DesktopContextMenu } from "./SidebarNativeMenu";
 import { useRetainFloatingSidebar } from "./floating-sidebar";
-import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import type { SidebarDestinationId } from "./sidebar-customization";
 import "./SidebarCustomizationPanel.css";
 
@@ -130,7 +130,9 @@ export function SidebarCustomizationPanel({
   const draggingRef = useRef(dragging);
   draggingRef.current = dragging;
   const [resetMenu, setResetMenu] = useState<{ x: number; y: number } | null>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
+  // 49173 BwGo.td uses R9U2.l with its default modal behavior, even when
+  // anchored to the sidebar. Keep Tab inside the panel, including in a drawer.
+  const panelRef = useFocusTrap(true);
   useRetainFloatingSidebar();
 
   useEffect(() => {
@@ -194,6 +196,8 @@ export function SidebarCustomizationPanel({
     const onPointerDown = (event: PointerEvent) => {
       if (draggingRef.current) return;
       if (panelRef.current && event.target instanceof Node && panelRef.current.contains(event.target)) return;
+      // Do not let the pointer's default focus action undo trigger restoration.
+      event.preventDefault();
       onClose();
     };
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -227,11 +231,14 @@ export function SidebarCustomizationPanel({
     "--sidebar-customization-width": position.width + "px",
   } as CSSProperties;
 
-  return createPortal(
+  return createPortal(<>
+    <div className="mc-sidebar-customize-overlay" aria-hidden="true" />
     <div
       ref={panelRef}
       className="mc-sidebar-customize"
       role="dialog"
+      aria-modal="true"
+      tabIndex={-1}
       aria-label={formatMessage({ id: "sidebarCustomization.customizeSidebar", defaultMessage: "Customize sidebar" })}
       style={panelStyle}
       onContextMenu={(event) => {
@@ -312,7 +319,8 @@ export function SidebarCustomizationPanel({
           }]}
         />
       )}
-    </div>,
+    </div>
+    </>,
     document.body,
   );
 }
