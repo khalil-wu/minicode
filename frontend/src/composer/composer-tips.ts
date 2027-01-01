@@ -2,7 +2,7 @@
  * Codex 26.1218.102019 composer tips (composerTips.* in 447241.7590e01998.js).
  * The active conversation's banner chooses one catalog entry.
  */
-export type ComposerTipAction = "prefill" | "skills" | "plugins" | "computerUse" | "automations" | "work-mode" | "new-chat";
+export type ComposerTipAction = "prefill" | "skills" | "plugins" | "computerUse" | "automations" | "work-mode" | "new-chat" | "notifications";
 
 export interface ComposerTipSpec {
   id: string;
@@ -175,6 +175,22 @@ export const COMPOSER_TIPS: readonly ComposerTipSpec[] = [
     contentDefault: "ChatGPT can work on multiple tasks at once",
     actionLabelId: "composerTips.multipleThreads.action",
     actionLabelDefault: "Start new chat",
+  },
+  {
+    id: "notifications",
+    action: "notifications",
+    contentId: "composerTips.notifications.content",
+    contentDefault: "Get notified when a task finishes or needs you.",
+    actionLabelId: "composerTips.notifications.action",
+    actionLabelDefault: "Enable notifications",
+  },
+  {
+    id: "browser-use",
+    action: "computerUse",
+    contentId: "composerTips.browserUse.content",
+    contentDefault: "Let ChatGPT navigate websites and take action in your browser.",
+    actionLabelId: "composerTips.browserUse.action",
+    actionLabelDefault: "Install extension",
   },
   {
     id: "computer-use",

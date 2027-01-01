@@ -4,7 +4,7 @@ import path from "node:path";
 import { test } from "./fixtures/desktop-session";
 import { openSidebarDestination } from "./fixtures/sidebar-destination";
 
-// Only the completed turn and the ChatGPT in-conversation offer are fixtures.
+// Simulate a completed turn and the corresponding ChatGPT in-conversation offer.
 // The conversation, ProseMirror editor, scheduler and navigation are real.
 async function startConversation(page: Page) {
   await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
@@ -32,6 +32,54 @@ async function offer(page: Page, id: string) {
   }, id);
   await expect(page.getByTestId("composer-tip")).toHaveAttribute("data-tip-id", id);
 }
+
+test("the extension offer opens Computer Use, and disabled notifications use the OS settings handoff", async ({ desktop }, info) => {
+  const { app, page } = desktop;
+  await startConversation(page);
+  const tip = page.getByTestId("composer-tip");
+  const action = page.getByTestId("composer-tip-action");
+  const input = page.getByRole("textbox", { name: "消息输入", exact: true });
+  await input.fill("未发送的内容");
+  await offer(page, "browser-use");
+  await expect(action).toHaveText("安装扩展程序");
+  await tip.screenshot({ path: info.outputPath("tip-browser.png") });
+  await action.click();
+  await expect(page.locator(".settings-center-main")).toHaveAttribute("data-settings-panel", "computerUse");
+  await expect(page.getByTestId("computer-use-desktop-default")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(tip).toHaveCount(0);
+  await expect(input).toHaveText("未发送的内容");
+
+  if (process.platform !== "darwin" && process.platform !== "win32") return;
+  // Exercise preload, IPC and main.js. Substitute only the OS permission
+  // response and the external handoff, never modifying the user's settings.
+  const probe = await app.evaluateHandle(({ Notification, shell }) => {
+    const descriptor = Object.getOwnPropertyDescriptor(Notification, "getPermissionStatus");
+    const original = shell.openExternal;
+    const calls: string[] = [];
+    Object.defineProperty(Notification, "getPermissionStatus", { configurable: true, value: async () => "denied" });
+    shell.openExternal = async value => { calls.push(value); };
+    return { descriptor, original, calls };
+  });
+  try {
+    await offer(page, "notifications");
+    await expect(action).toHaveText("启用通知");
+    await tip.screenshot({ path: info.outputPath("tip-notifications.png") });
+    expect(await probe.evaluate(state => state.calls)).toEqual([]);
+    await action.click();
+    await expect.poll(() => probe.evaluate(state => state.calls)).toEqual([process.platform === "darwin"
+      ? "x-apple.systempreferences:com.apple.Notifications-Settings.extension" : "ms-settings:notifications"]);
+    await expect(tip).toHaveCount(0);
+    await expect(input).toHaveText("未发送的内容");
+  } finally {
+    await app.evaluate(({ Notification, shell }, state) => {
+      shell.openExternal = state.original;
+      if (state.descriptor) Object.defineProperty(Notification, "getPermissionStatus", state.descriptor);
+      else Reflect.deleteProperty(Notification, "getPermissionStatus");
+    }, probe);
+    await probe.dispose();
+  }
+});
 
 test("web search keeps the unsent text and task tips go directly to a cancellable editor", async ({ desktop }, info) => {
   const { page } = desktop;

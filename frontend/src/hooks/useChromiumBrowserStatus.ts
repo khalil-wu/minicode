@@ -4,8 +4,8 @@ import { settingsRequest } from "../protocol/settings-host";
 import { useSettingsHost } from "./useSettingsHost";
 import { useAppStore } from "../stores";
 import { subscribeExtensionSettingsChanges } from "../lib/extension-settings-events";
+import { CHROMIUM_BROWSER_FAMILIES, readChromiumExtensionStatuses } from "../desktop/chromium-extensions";
 
-export const CHROMIUM_BROWSER_FAMILIES: ChromiumBrowserFamily[] = ["chrome", "edge", "brave", "opera", "vivaldi"];
 export type BrowserExtensionSetup = {
   browserFamily: ChromiumBrowserFamily; extensionIds: string[]; browserIconAssetPath: string;
   storeUrl: string | null; pluginId: string; pluginPath: string;
@@ -71,10 +71,7 @@ export function useChromiumBrowserStatus(active: boolean) {
         }, controller.signal);
         return parseSetup(file.content, plugin);
       });
-    const statuses = Promise.all(CHROMIUM_BROWSER_FAMILIES.map(async browserFamily => {
-      try { return [browserFamily, browser ? await browser.getExtensionStatus({ browserFamily }) : { installUrl: null, installedExtensionId: null, detectionError: "unknown" }] as const; }
-      catch { return [browserFamily, { installUrl: null, installedExtensionId: null, detectionError: "unknown" }] as const; }
-    }));
+    const statuses = readChromiumExtensionStatuses(browser);
     const installed = selectedHost?.kind === "local" && browser
       ? browser.getInstalledBrowserFamilies().catch(() => []) : Promise.resolve([]);
     void Promise.allSettled([setup, statuses, installed]).then(([registry, detected, installedResult]) => {

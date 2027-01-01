@@ -323,6 +323,89 @@ it("offers work mode only in Chat and keeps the project context when opening a n
   }
 });
 
+it("checks notification permission on offer and focus without prompting, dropping obsolete replies", async () => {
+  let resolveFirst!: (status: string) => void;
+  const permission = vi.fn().mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve; }))
+    .mockResolvedValueOnce("not-determined").mockResolvedValueOnce("disabled")
+    .mockResolvedValueOnce("enabled").mockResolvedValueOnce("disabled");
+  const open = vi.fn().mockRejectedValue(new Error("settings unavailable"));
+  vi.stubGlobal("__MINICODE_RUNTIME__", { desktop: {
+    getNotificationPermissionStatus: permission, openNotificationSettings: open,
+  } });
+  render(<ComposerTip wideMode={false} onPrefill={vi.fn()} />);
+  expect(permission).not.toHaveBeenCalled();
+  offer("notifications");
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  const refocus = () => act(async () => { window.dispatchEvent(new Event("focus")); });
+  await refocus();
+  await act(async () => resolveFirst("disabled"));
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  await refocus();
+  expect(screen.getByTestId("composer-tip-action").textContent).toBe("启用通知");
+  await refocus();
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  await refocus();
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("composer-tip-action"));
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  await refocus();
+  expect(permission).toHaveBeenCalledTimes(5);
+});
+
+it("waits for all browsers, respects installed extensions and refreshes after five seconds", async () => {
+  let done!: (reply: object) => void;
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const getExtensionStatus = vi.fn(async ({ browserFamily }) => {
+    if (browserFamily === "edge") throw new Error("browser unavailable");
+    if (browserFamily === "brave") return new Promise(resolve => { done = resolve; });
+    return { installedExtensionId: null };
+  });
+  vi.stubGlobal("__MINICODE_RUNTIME__", { desktop: { chromiumBrowser: { getExtensionStatus } } });
+  try {
+    render(<ComposerTip wideMode={false} onPrefill={vi.fn()} />);
+    expect(getExtensionStatus).not.toHaveBeenCalled();
+    offer("browser-use");
+    expect(getExtensionStatus.mock.calls.map(([request]) => request.browserFamily))
+      .toEqual(["chrome", "edge", "brave", "opera", "vivaldi"]);
+    await act(async () => {});
+    expect(screen.queryByTestId("composer-tip")).toBeNull();
+    await act(async () => done({ installedExtensionId: "installed" }));
+    expect(screen.queryByTestId("composer-tip")).toBeNull();
+    now += 4999;
+    fireEvent.focus(window);
+    expect(getExtensionStatus).toHaveBeenCalledTimes(5);
+    now++;
+    fireEvent.focus(window);
+    expect(getExtensionStatus).toHaveBeenCalledTimes(10);
+    await act(async () => done({ installedExtensionId: null }));
+    expect(screen.getByTestId("composer-tip-action").textContent).toBe("安装扩展程序");
+    fireEvent.click(screen.getByTestId("composer-tip-action"));
+    expect(openSettingsMock).toHaveBeenCalledWith("computerUse");
+    expect(screen.queryByTestId("composer-tip")).toBeNull();
+  } finally { clock.mockRestore(); }
+});
+
+it("never reuses a desktop query from another offer or offers unavailable system settings", async () => {
+  let done!: (reply: string) => void;
+  const permission = vi.fn().mockImplementationOnce(() => new Promise(resolve => { done = resolve; }))
+    .mockResolvedValueOnce("enabled");
+  const desktop = { getNotificationPermissionStatus: permission, openNotificationSettings: vi.fn() };
+  vi.stubGlobal("__MINICODE_RUNTIME__", { desktop });
+  render(<ComposerTip wideMode={false} onPrefill={vi.fn()} />);
+  offer("notifications");
+  offer("notifications");
+  await act(async () => done("disabled"));
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  offer("browser-use");
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  vi.stubGlobal("__MINICODE_RUNTIME__", { desktop: { ...desktop, notificationPermissionsSupported: false } });
+  offer("notifications");
+  expect(permission).toHaveBeenCalledTimes(2);
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+});
+
 it("runs the skills, plugins, automations and computer-use tip actions", async () => {
   const onPrefill = vi.fn();
   offer("skills");

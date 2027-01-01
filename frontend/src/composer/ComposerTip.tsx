@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { desktop } from "../desktop/runtime";
+import { readChromiumExtensionStatuses } from "../desktop/chromium-extensions";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import type { AppStore } from "../stores/types";
@@ -23,6 +25,41 @@ function selectTip(state: AppStore) {
   if ((tip?.action === "automations" || tip?.pluginId || tip?.skillName || tip?.id === "computer-use")
     && !state.isConnected) return null;
   return tip?.action === "prefill" && !state.composerDraftsReady ? null : tip;
+}
+
+// V4Zd / IfzY / xY9C. Never query system permissions or browser profiles
+// for an unrelated tip. Results belong to the exact placement that asked.
+function useDesktopTipEligibility(id: string | undefined, placement: InConversationBeacon | undefined) {
+  const offer = id === "browser-use" || id === "notifications" ? placement : undefined;
+  const [eligible, setEligible] = useState<InConversationBeacon>();
+  useEffect(() => {
+    setEligible(undefined);
+    const api = desktop();
+    if (!offer || !api) return;
+    if (id === "browser-use" && !api.chromiumBrowser) return;
+    if (id === "notifications" && (api.notificationPermissionsSupported === false
+      || !api.getNotificationPermissionStatus || !api.openNotificationSettings)) return;
+
+    let revision = 0;
+    let checkedAt = 0;
+    const refresh = async () => {
+      if (id === "browser-use" && checkedAt && Date.now() - checkedAt < 5000) return;
+      const request = ++revision;
+      try {
+        const show = id === "notifications"
+          ? await api.getNotificationPermissionStatus!() === "disabled"
+          : (await readChromiumExtensionStatuses(api.chromiumBrowser))
+            .every(([, status]) => status.installedExtensionId == null);
+        if (request !== revision) return;
+        checkedAt = Date.now();
+        setEligible(show ? offer : undefined);
+      } catch { /* An unavailable permission service cannot prove notifications are disabled. */ }
+    };
+    void refresh();
+    window.addEventListener("focus", refresh);
+    return () => { revision++; window.removeEventListener("focus", refresh); };
+  }, [id, offer]);
+  return !offer || offer === eligible;
 }
 
 // 49173 V4Zd checks hasAutomations === false, including other workspaces.
@@ -67,13 +104,14 @@ export function ComposerTip({
   const placement = useAppStore(state => state.inConversationBeacon);
   const tip = useAppStore(selectTip);
   const eligible = useFirstTaskEligibility(tip?.id === "scheduled-tasks" ? placement : undefined);
+  const desktopEligible = useDesktopTipEligibility(tip?.id, placement);
   const needsPlugins = Boolean(tip?.pluginId || tip?.id === "computer-use");
   const workspace = useAppStore(state => needsPlugins || tip?.skillName ? state.workingDirectory : "");
   const inventory = useComposerPlugins(needsPlugins, workspace);
   const selectSkill = (state: AppStore) => tip?.skillName ? state.availableSkills.find(skill =>
     skill.name.toLowerCase() === tip.skillName && skill.user_invocable !== false && skill.plugin_enabled !== false) : undefined;
   const skill = useAppStore(selectSkill);
-  if (!tip || !placement || !eligible || (tip.skillName && !skill)) return null;
+  if (!tip || !placement || !eligible || !desktopEligible || (tip.skillName && !skill)) return null;
   if (needsPlugins && (inventory.loading || inventory.error)) return null;
   if (tip.id === "computer-use" && inventory.plugins.some(entry => entry.enabled && entry.name === "computer-use")) return null;
   const plugin = tip.pluginId ? inventory.plugins.find(entry => entry.enabled && entry.id === tip.pluginId) : undefined;
@@ -128,6 +166,9 @@ export function ComposerTip({
         state.startConversationDraft({ ...currentNewConversationOptions(state), appMode });
         break;
       }
+      case "notifications":
+        void desktop()?.openNotificationSettings?.().catch(() => {});
+        break;
       case "computerUse":
         openSettings("computerUse");
         break;
