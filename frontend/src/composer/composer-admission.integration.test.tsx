@@ -169,11 +169,20 @@ describe("actual composer durable admission boundary", () => {
     content: [{ content_type: "text", text: "发送期间新写的评论" }] };
 
   it("handles an exact command before the first lazy slash menu has mounted", async () => {
-    useAppStore.setState({ draft: "", slashCommands: [
-      { name: "compact", command: "compact", label: "/compact", description: "压缩上下文", type: "local" },
-    ] });
+    const skill = { name: "compact", description: "Compact notes", path: root + "/skills/compact/SKILL.md" };
+    useAppStore.setState({ draft: "", slashCommands: [], availableSkills: [skill] });
     render(<Composer />);
     const input = screen.getByRole("textbox", { name: "消息输入" });
+    // A visible same-name skill must behave like its mounted menu entry.
+    fireEvent.change(input, { target: { value: "/compact" } });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    expect(useAppStore.getState().selectedSkills).toMatchObject([{ name: skill.name, path: skill.path }]);
+    expect(wire.commands).toHaveLength(0);
+    // Once registered, the command takes precedence over that same skill.
+    act(() => useAppStore.setState({ draft: "", richDraft: undefined, selectedSkills: [], slashCommands: [
+      { name: "compact", command: "compact", label: "/compact", description: "压缩上下文", type: "local" },
+    ] }));
     fireEvent.change(input, { target: { value: "/comp" } });
     expect(useAppStore.getState().slashPanelOpen).toBe(true);
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
@@ -190,6 +199,36 @@ describe("actual composer durable admission boundary", () => {
     await act(async () => handleCommandResultEvent(nativeReceipt(command, "completed")));
     expect(wire.commands).toHaveLength(1);
     expect(useAppStore.getState()).toMatchObject({ draft: "", slashPanelOpen: false });
+  });
+
+  it.each([false, true])("does not touch a paused queue before the command catalog arrives (fuzzy skill: %s)", async fuzzy => {
+    const choice = vi.spyOn(await import("../overlays/DialogService"), "showChoice").mockResolvedValue(null);
+    const { attachment } = fileDraft();
+    useAppStore.setState({
+      draft: "", currentModel: "", followUpBehavior: "steer", slashCommands: [],
+      attachments: [{ ...attachment, status: "uploading", attachment: undefined }],
+      messages: [{ id: "paused", role: "user", content: "next", timestamp: 1, queueState: "queued",
+        queueMessageId: "queued-msg", queuePosition: 1, queuePaused: true }],
+      availableSkills: [
+        { name: "compact", description: "Internal only", user_invocable: false },
+        ...(fuzzy ? [{ name: "browser", description: "Compact web results" }] : []),
+      ],
+    });
+    render(<Composer />);
+    const input = screen.getByRole("textbox", { name: "消息输入" });
+    fireEvent.change(input, { target: { value: "/compact" } });
+    await screen.findByRole("listbox");
+    expect(screen.queryAllByRole("option")).toHaveLength(fuzzy ? 1 : 0);
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(wire.commands).toHaveLength(1));
+    const command = wire.commands[0];
+    expect(command).toMatchObject({ conversation_id: "main", content: "/compact", context_refs: [] });
+    expect(command.attachments).toBeUndefined();
+    act(() => received(command));
+    await act(async () => handleCommandResultEvent(nativeReceipt(command, "completed")));
+    expect(choice).not.toHaveBeenCalled();
+    expect(useAppStore.getState()).toMatchObject({ draft: "", selectedSkills: [], attachments: [{ id: attachment.id }],
+      messages: [{ id: "paused", queueState: "queued", queuePaused: true }] });
   });
 
   it("does not substitute a fuzzy skill when skills arrive before the restored command catalog", async () => {

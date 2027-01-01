@@ -102,6 +102,23 @@ describe("MenuOverlay mentions", () => {
     expect(onSelect).toHaveBeenCalledWith("/mcp");
   });
 
+  it("keeps an exact invocable skill selectable until the owner's command is registered", () => {
+    const select = vi.fn();
+    useAppStore.setState({ slashCommands: [], availableSkills: [
+      { name: "browser", description: "Compact web results" },
+      { name: "compact", description: "Compact notes", path: "/notes/SKILL.md" },
+    ] });
+    render(<MenuOverlay open kind="slash" filter="/compact" pendingExactCommand="/compact" onSelect={select} />);
+    expect(screen.getByRole("option", { selected: true }).textContent).toContain("Compact notes");
+    fireEvent.keyDown(document, { key: "Enter" });
+    expect(select).toHaveBeenCalledWith("skill-path:%2Fnotes%2FSKILL.md");
+    act(() => useAppStore.setState({ slashCommands: [
+      { name: "compact", command: "compact", label: "/compact", type: "template", source: "project", description: "Project prompt" },
+    ] }));
+    fireEvent.keyDown(document, { key: "Enter" });
+    expect(select).toHaveBeenLastCalledWith("/compact");
+  });
+
   it("allows deliberate skill navigation before a pending exact command is registered", () => {
     const select = vi.fn();
     useAppStore.setState({ availableSkills: [{ name: "browser", description: "Compact web results" }] });

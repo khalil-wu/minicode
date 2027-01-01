@@ -702,9 +702,10 @@ export const MenuOverlay = ({ open, kind, filter, pendingExactCommand, onSelect,
   // A restored skill list can precede the command catalog. A fuzzy hit in
   // a skill description must not take Enter away from an exact command.
   const awaitingCommand = kind === "slash" && !storeCommands.length && pendingExactCommand !== undefined
-    && slashFilter.trim().toLowerCase() === pendingExactCommand
-    && !items.some(item => item.name.toLowerCase() === pendingExactCommand);
-  const initialIndex = awaitingCommand ? -1 : enabledIndices[0] ?? -1;
+    && slashFilter.trim().toLowerCase() === pendingExactCommand;
+  const initialIndex = awaitingCommand
+    ? enabledIndices.find(index => items[index].name.toLowerCase() === pendingExactCommand) ?? -1
+    : enabledIndices[0] ?? -1;
   const retainedIndex = activeSelection.key === null ? initialIndex
     : items.findIndex(item => (item.path ?? item.name) === activeSelection.key);
   // OOvA preserves a navigated item by key as asynchronous source sections change.

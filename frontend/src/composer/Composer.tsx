@@ -753,6 +753,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const [stoppingOwners, setStoppingOwners] = useState<ReadonlySet<string>>(() => new Set());
   const isStopping = isStreaming && stoppingOwners.has(conversationId || "");
   const [menuFilter, setMenuFilter] = useState("");
+  const awaitingSlashCatalog = useAppStore(s => s.slashPanelOpen && s.slashCommands.length === 0);
+  const pendingExactCommand = awaitingSlashCatalog && menuFilter.trim().toLowerCase() === "/compact" ? "/compact" : undefined;
   const [dragOverKind, setDragOverKind] = useState<ComposerDragKind | null>(null);
   const threadDropOwners = useRef(new WeakMap<DataTransfer, string>());
   const dragOver = dragOverKind !== null;
@@ -2295,7 +2297,12 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         openCodeReview();
         return;
       }
-      const selection = resolveRuntimeSlashMenuSelection(value, useAppStore.getState());
+      const { slashCommands, availableSkills, workingDirectory: root } = useAppStore.getState();
+      const selection = resolveRuntimeSlashMenuSelection(value, {
+        slashCommands, workingDirectory: root,
+        // Match the visible skill list even before the lazy menu is mounted.
+        availableSkills: availableSkills.filter(skill => skill.user_invocable !== false),
+      });
       if (selection.kind === "skill_picker") {
         setSelectedSlashCommand(null);
         setDraft("/skill ");
@@ -3370,7 +3377,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         onAlternateSubmit={submitAlternateFollowUp}
         isResponseInProgress={isStreaming}
         menuOpen={Boolean(contextSuggestion) || Boolean(reviewOwner && !reviewOwner.dismissed) || slashPanelOpen || mentionPanelOpen || skillPanelOpen || historyOpen}
-        menuEmpty={menuEmpty}
+        menuEmpty={menuEmpty && !pendingExactCommand}
         onPendingMenuKey={key => {
           if (!slashPanelOpen || historyOpen || hasPendingApproval || guardianApprovalOwner
             || (reviewOwner && !reviewOwner.dismissed) || contextSuggestion?.composing) return;
@@ -3383,10 +3390,10 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           const typed = draft.trim().toLowerCase();
           if (typed !== menuFilter.trim().toLowerCase()) return;
           const exact = buildRuntimeSlashMenuItems(state.slashCommands).find(item => item.name.toLowerCase() === typed);
-          if (exact) handleMenuSelect(exact.name);
-          // Restored history can arrive before its command catalog. Use the
-          // same manual compression path as Enter with the menu closed.
-          else if (!state.slashCommands.length && typed === "/compact") void submit();
+          if (exact) return handleMenuSelect(exact.name);
+          // The same-name skill and command follow the mounted menu's route.
+          // Normal draft submission may resume a paused queue or set a goal.
+          if (!state.slashCommands.length && typed === pendingExactCommand) handleMenuSelect(typed);
         }}
         onHistorySearch={openPromptHistory}
         onDropFiles={handleComposerFiles}
@@ -3428,7 +3435,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           open
           kind={slashPanelOpen ? "slash" : skillPanelOpen ? "skill" : "mention"}
           filter={menuFilter}
-          pendingExactCommand="/compact"
+          pendingExactCommand={pendingExactCommand}
           onSelect={handleMenuSelect}
           onCompleteQuery={(query, token) => contextInput()?.completeSuggestionQuery(query, token)}
           placement={minimal ? "below" : "above"}
