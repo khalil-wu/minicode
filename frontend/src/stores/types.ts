@@ -868,6 +868,9 @@ export interface ScheduledTaskEntry {
 export interface ScheduledTaskRunEntry {
   id: string;
   task_id: string;
+  /** Per-result inbox timestamp (ms). Older servers only return the chat cursor. */
+  read_at?: number | null;
+  inherits_chat_read_state?: boolean;
   scheduled_at: string;
   started_at?: string;
   finished_at?: string | null;

@@ -65,12 +65,7 @@ def list_scheduled_tasks(scheduler: Any, *, workspace_root: str | None = None, t
 
 
 def _attach_run_conversation_state(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Expose the persisted chat state that owns a run's archived/read status.
-
-    Run history is a view over each run's chat (Codex archive/mark-read act on
-    the chat), so the chat repository is the single source of truth instead of
-    renderer-local storage.
-    """
+    """Archived chats and legacy read cursors remain owned by the repository."""
     if not runs:
         return runs
     try:
@@ -81,6 +76,10 @@ def _attach_run_conversation_state(runs: list[dict[str, Any]]) -> list[dict[str,
         return runs
     summaries: dict[str, Any] = {}
     for run in runs:
+        if "read_at" not in run:
+            # Distinguish inherited results from an older server where the
+            # only available mutation is the thread read cursor.
+            run["inherits_chat_read_state"] = True
         conversation_id = str(run.get("conversation_id") or "").strip()
         if not conversation_id:
             continue
@@ -97,6 +96,39 @@ def _attach_run_conversation_state(runs: list[dict[str, Any]]) -> list[dict[str,
         run["conversation_read_state"] = dict(getattr(summary, "read_state", None) or {})
         run["conversation_revision"] = int(getattr(summary, "revision", 0) or 0)
     return runs
+
+
+def scheduled_unread_counts(scheduler: Any, *, workspace_root: str | None) -> dict[str, int]:
+    # Desktop 49173 early-bootstrap-53: unread counts exclude archived
+    # threads. Mark-all also clears their read flags for later unarchive.
+    rows = scheduler.unread_run_candidates(workspace_root=workspace_root)
+    counts: dict[str, int] = {}
+    for row in _attach_run_conversation_state(rows):
+        if row.get("conversation_archived") or ("read_at" not in row and not row.get("conversation_unread")):
+            continue
+        task_id = row["task_id"]
+        counts[task_id] = counts.get(task_id, 0) + 1
+    return counts
+
+
+def mark_scheduled_runs_read(scheduler: Any, data: dict[str, Any], *, workspace_root: str | None) -> int:
+    cutoff = data.get("read_at")
+    if type(cutoff) is not int or not 0 < cutoff <= 2**53 - 1:
+        raise SchedulerServiceError("read_at must be a positive millisecond timestamp")
+    task_id = _task_id_from_payload(data) if "task_id" in data else None
+    if "run_id" in data:
+        raise SchedulerServiceError("Use set_run_read_state to update an individual result")
+    return scheduler.set_runs_read(read_at=cutoff, task_id=task_id, workspace_root=workspace_root)
+
+
+def set_scheduled_run_read_state(scheduler: Any, data: dict[str, Any], *, workspace_root: str | None) -> int:
+    is_read = data.get("is_read")
+    if not isinstance(is_read, bool):
+        raise SchedulerServiceError("is_read must be a boolean")
+    return scheduler.set_runs_read(
+        task_id=_task_id_from_payload(data), run_id=_required_field(data.get("run_id"), "Run ID is required"),
+        read_at=int(datetime.now(UTC).timestamp() * 1000) if is_read else None, workspace_root=workspace_root,
+    )
 
 
 def _task_configuration(data: dict[str, Any], *, default_timezone: str = "UTC") -> dict[str, Any]:

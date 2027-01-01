@@ -1250,6 +1250,50 @@ async def handle_scheduler_history(session: "WebSocketSession", data: dict[str, 
     return True
 
 
+async def handle_scheduler_unread_counts(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    from backend.services.scheduler_service import scheduled_unread_counts
+
+    scheduler = _get_scheduler(session)
+    try:
+        scope = _scheduler_command_scope(session, data, scheduler=scheduler)
+        root = None if data.get("scheduler_scope") == "global" else scope.workspace_root
+        counts = await to_thread_cancel_safe(scheduled_unread_counts, scheduler, workspace_root=root)
+    except (ValueError, OSError) as exc:
+        await emit_command_error(session, "scheduler.unread_counts", exc)
+        return True
+    await session.send_event(AgentEvent.command_result("scheduler.unread_counts", "", level="success",
+        data=scope.apply({"counts": counts})))
+    return True
+
+
+async def _update_scheduler_inbox(session: "WebSocketSession", data: dict[str, Any], *, single: bool) -> bool:
+    from backend.services.scheduler_service import mark_scheduled_runs_read, set_scheduled_run_read_state
+
+    scheduler = _get_scheduler(session)
+    command = "scheduler.set_run_read_state" if single else "scheduler.mark_all_runs_read"
+    update = set_scheduled_run_read_state if single else mark_scheduled_runs_read
+    try:
+        # Only an explicit global, untargeted action may span projects.
+        global_all = not single and data.get("scheduler_scope") == "global" and "task_id" not in data
+        if global_all and any(key in data for key in ("task_workspace_root", "workspace_root", "execution_workspace_root", "projectless_base")):
+            raise ValueError("Task ID is required for a project-specific action")
+        scope = _scheduler_command_scope(session, data, scheduler=scheduler, require_root=not global_all)
+        changed = await to_thread_cancel_safe(update, scheduler, data, workspace_root=None if global_all else scope.workspace_root)
+    except (ValueError, OSError) as exc:
+        await emit_command_error(session, command, exc)
+        return True
+    await session.send_event(AgentEvent.command_result(command, "", level="success", data=scope.apply({"changed": changed})))
+    return True
+
+
+async def handle_scheduler_mark_all_runs_read(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    return await _update_scheduler_inbox(session, data, single=False)
+
+
+async def handle_scheduler_set_run_read_state(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    return await _update_scheduler_inbox(session, data, single=True)
+
+
 async def handle_mcp_update(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     return await _run_mcp_server_command(
         session,
@@ -1612,6 +1656,9 @@ HANDLERS: dict[str, Any] = {
     "scheduler.add": handle_scheduler_add,
     "scheduler.update": handle_scheduler_update,
     "scheduler.history": handle_scheduler_history,
+    "scheduler.unread_counts": handle_scheduler_unread_counts,
+    "scheduler.mark_all_runs_read": handle_scheduler_mark_all_runs_read,
+    "scheduler.set_run_read_state": handle_scheduler_set_run_read_state,
     "scheduler.remove": handle_scheduler_remove,
     "scheduler.toggle": handle_scheduler_toggle,
     "scheduler.run_now": handle_scheduler_run_now,

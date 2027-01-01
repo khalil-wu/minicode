@@ -310,6 +310,7 @@ export type {
   SchedulerAddCommand,
   SchedulerUpdateCommand,
   SchedulerHistoryCommand,
+  SchedulerInboxCommand,
   SchedulerRemoveCommand,
   SchedulerToggleCommand,
   SchedulerRunNowCommand,
@@ -565,6 +566,9 @@ export interface UntypedClientCommand {
     | "scheduler.add"
     | "scheduler.update"
     | "scheduler.history"
+    | "scheduler.unread_counts"
+    | "scheduler.mark_all_runs_read"
+    | "scheduler.set_run_read_state"
     | "scheduler.remove"
     | "scheduler.toggle"
     | "scheduler.run_now"
@@ -1016,6 +1020,7 @@ import type {
   SchedulerAddCommand,
   SchedulerUpdateCommand,
   SchedulerHistoryCommand,
+  SchedulerInboxCommand,
   SchedulerRemoveCommand,
   SchedulerToggleCommand,
   SchedulerRunNowCommand,
@@ -1095,6 +1100,7 @@ type ClientCommandPayload =
   | SchedulerAddCommand
   | SchedulerUpdateCommand
   | SchedulerHistoryCommand
+  | SchedulerInboxCommand
   | SchedulerRemoveCommand
   | SchedulerToggleCommand
   | SchedulerRunNowCommand
@@ -1478,6 +1484,9 @@ export const CLIENT_COMMAND_TYPES: ReadonlySet<ClientCommandType> = new Set<Clie
   "scheduler.add",
   "scheduler.update",
   "scheduler.history",
+  "scheduler.unread_counts",
+  "scheduler.mark_all_runs_read",
+  "scheduler.set_run_read_state",
   "scheduler.remove",
   "scheduler.toggle",
   "scheduler.run_now",

@@ -14,6 +14,7 @@ import re
 import time
 import uuid
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from functools import wraps
@@ -159,18 +160,31 @@ class ScheduledTaskRun:
     cleanup_reason: str = ""
     cleanup_requested_at: str | None = None
     cleanup_completed_at: str | None = None
+    # Desktop 49173 automation_runs.read_at is per result, independent of
+    # the thread's read cursor. An old store with no field inherits the chat
+    # until the user first changes the result's read state.
+    read_at: int | None = None
+    inherits_chat_read_state: bool = field(default=False, repr=False, metadata={"runtime": True})
     host_admission_generation: int = field(default=0, repr=False, compare=False, metadata={"runtime": True})
     start_receipt: asyncio.Future[dict[str, Any]] | None = field(default=None, repr=False, compare=False, metadata={"runtime": True})
     scheduler_wait_elapsed: bool = field(default=False, repr=False, compare=False, metadata={"runtime": True})
 
     def to_dict(self) -> dict[str, Any]:
-        return {name: getattr(self, name) for name, descriptor in self.__dataclass_fields__.items()
+        row = {name: getattr(self, name) for name, descriptor in self.__dataclass_fields__.items()
             if not descriptor.metadata.get("runtime")}
+        if self.inherits_chat_read_state:
+            del row["read_at"]
+        return row
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ScheduledTaskRun":
-        known = {f.name for f in cls.__dataclass_fields__.values()}
-        return cls(**{k: v for k, v in data.items() if k in known})
+        known = {f.name for f in cls.__dataclass_fields__.values() if not f.metadata.get("runtime")}
+        run = cls(**{k: v for k, v in data.items() if k in known})
+        run.inherits_chat_read_state = "read_at" not in data and run.status in _INBOX_RESULTS
+        return run
+
+
+_INBOX_RESULTS = frozenset({"completed", "partial", "failed"})
 
 
 @dataclass(frozen=True)
@@ -786,6 +800,79 @@ class TaskScheduler:
         ]
         rows.sort(key=lambda row: (str(row.get("started_at") or row.get("scheduled_at") or ""), str(row.get("id") or "")), reverse=True)
         return rows[offset:offset + limit]
+
+    def _inbox_runs(self, task_id: str | None, workspace_root: str | None) -> Iterator[ScheduledTaskRun]:
+        root = _normalize_workspace_root(workspace_root) if workspace_root is not None else None
+        for run in self._runs.values():
+            if run.status not in _INBOX_RESULTS or (task_id is not None and run.task_id != task_id):
+                continue
+            task = self._tasks.get(run.task_id)
+            if (task is None or task.deleted_at or task.kind != "cron" or task.workspace_root != run.workspace_root
+                    or (root is not None and run.workspace_root != root)):
+                continue
+            yield run
+
+    @_serialized_mutation
+    def unread_run_candidates(self, *, workspace_root: str | None = None) -> list[dict[str, Any]]:
+        # Do not page through scheduler.list. Its recent history is truncated.
+        return [run.to_dict() for run in self._inbox_runs(None, workspace_root) if run.read_at is None]
+
+    @_serialized_mutation
+    def set_runs_read(
+        self, *, read_at: int | None, workspace_root: str | None, task_id: str | None = None, run_id: str | None = None,
+    ) -> int:
+        """Persist one result or mark all results through a captured cutoff."""
+        if run_id is None and read_at is None:
+            raise ValueError("A cutoff is required to mark all scheduled results read")
+        if run_id is not None and task_id is None:
+            raise ValueError("A task ID is required to update a scheduled result")
+        if task_id is not None:
+            task = self._tasks.get(task_id)
+            if (not task or task.deleted_at or task.kind != "cron"
+                    or not self._workspace_matches(task.workspace_root, workspace_root)):
+                raise ValueError("Scheduled task not found")
+        changes: dict[str, dict[str, ScheduledTaskRun]] = {}
+        found = False
+        for run in self._inbox_runs(task_id, workspace_root):
+            if run_id is not None:
+                if run.id != run_id:
+                    continue
+                found = True
+                if not run.inherits_chat_read_state and (run.read_at is None) == (read_at is None):
+                    continue
+            else:
+                # early-bootstrap-53, setAllAutomationRunsRead: updated_at <=
+                # the click timestamp, including archived results but never
+                # work that was still running at that instant.
+                updated = _parse_last_run_at(run.finished_at or run.started_at or run.scheduled_at)
+                if run.read_at is not None or not updated or read_at is None or int(updated.timestamp() * 1000) > read_at:
+                    continue
+            changes.setdefault(run.workspace_root, {})[run.id] = replace(
+                run, read_at=read_at, inherits_chat_read_state=False,
+            )
+        if run_id is not None and not found:
+            raise ValueError("Scheduled result not found")
+
+        committed = 0
+        failure = None
+        try:
+            for root, rows in changes.items():
+                try:
+                    self._commit_workspace_mutation(
+                        root, tasks=self._tasks, runs={**self._runs, **rows},
+                        publish=lambda rows=rows: self._runs.update(rows), notify=False,
+                    )
+                    committed += len(rows)
+                except OSError as exc:
+                    failure = failure or exc
+        finally:
+            # One unavailable project must not block other projects, hide
+            # their committed updates, or report complete success.
+            if committed:
+                self._notify_changed()
+        if failure:
+            raise failure
+        return committed
 
     def active_conversation_ids(self) -> set[str]:
         """Actual pending, running or draining work, without history pagination."""

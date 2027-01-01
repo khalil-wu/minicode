@@ -45,7 +45,7 @@ COMMAND_BACKLOG_ERROR_INTERVAL_SECONDS = 2.0
 # these independently; only mutations need durable command admission.
 # git.pr_status is deliberately absent: it may launch a configured auto-fix.
 READ_ONLY_REFRESH_COMMAND_TYPES = frozenset({
-    "commands.list", "diff.git_staged", "diff.git_working_tree", "scheduler.list",
+    "commands.list", "diff.git_staged", "diff.git_working_tree", "scheduler.list", "scheduler.unread_counts",
     "env.list", "mcp.list", "session.usage.inspect", "runtime.capabilities.inspect",
     "skills.list", "skills.marketplace.list",
     "thread/memory/read", "memory/status",
@@ -266,6 +266,7 @@ COMMAND_BACKLOG_DROPPABLE_TYPES = {
     "preview.detect",
     "runtime.capabilities.inspect",
     "scheduler.list",
+    "scheduler.unread_counts",
     "session.usage.inspect",
     "skills.list",
     "skills.marketplace.list",

@@ -12,7 +12,7 @@ from backend.services.scheduler_service import (
     update_scheduled_task,
 )
 from backend.tasks import scheduler as scheduler_module
-from backend.tasks.scheduler import ScheduledTask, TaskScheduler
+from backend.tasks.scheduler import ScheduledTask, ScheduledTaskRun, TaskScheduler
 
 
 class _Scheduler:
@@ -549,6 +549,74 @@ def test_task_configuration_persists_auto_archive_for_successful_runs(tmp_path, 
             "name": "Bad archive", "prompt": "Daily check", "schedule": "0 9 * * *",
             "permission_mode": "auto", "auto_archive": "yes",
         }, workspace_root=str(root))
+
+
+def test_cross_project_read_failure_publishes_durable_subset_and_retry_only_writes_remaining_project(tmp_path, monkeypatch):
+    monkeypatch.setattr(scheduler_module, "SCHEDULE_FILE", tmp_path / "global.json")
+    scheduler = TaskScheduler()
+    roots = [tmp_path / "first", tmp_path / "second"]
+    for index, root in enumerate(roots):
+        root.mkdir()
+        task = scheduler.add_task(root.name, "Inspect", "0 9 * * *", workspace_root=str(root))
+        run = ScheduledTaskRun(id=root.name, task_id=task.id, workspace_root=str(root), status="failed",
+            scheduled_at=f"2026-01-01T00:00:0{index}+00:00")
+        scheduler._runs[run.id] = run
+    scheduler._save()
+    calls = []
+    scheduler.set_on_change(lambda: calls.append("notified"))
+    write = scheduler._write_state_file
+
+    def write_first_only(path, *args):
+        if path.is_relative_to(roots[1]):
+            raise OSError("locked second project")
+        write(path, *args)
+
+    cutoff = int(datetime.now(UTC).timestamp() * 1000)
+    with monkeypatch.context() as patch:
+        patch.setattr(scheduler, "_write_state_file", write_first_only)
+        with pytest.raises(OSError, match="locked second"):
+            scheduler.set_runs_read(read_at=cutoff, workspace_root=None)
+    assert calls == ["notified"]
+    for state in [scheduler, TaskScheduler()]:
+        assert state._runs["first"].read_at == cutoff
+        assert state._runs["second"].read_at is None
+    assert scheduler.set_runs_read(read_at=cutoff, workspace_root=None) == 1
+    assert scheduler.set_runs_read(read_at=cutoff, workspace_root=None) == 0
+    assert calls == ["notified", "notified"]
+    assert TaskScheduler()._runs["second"].read_at == cutoff
+
+
+def test_legacy_results_inherit_the_chat_cursor_until_read_without_mutating_chat(tmp_path, monkeypatch):
+    from backend.conversations.repository import ConversationRepository
+
+    monkeypatch.setattr(scheduler_module, "SCHEDULE_FILE", tmp_path / "global.json")
+    repository = ConversationRepository()
+    conversation = repository.create_conversation(workspace_root=str(tmp_path), model_selection={"model": "legacy"})
+    scheduler = TaskScheduler()
+    task = scheduler.add_task("Daily", "Inspect", "0 9 * * *", workspace_root=str(tmp_path))
+    old = ScheduledTaskRun.from_dict({"task_id": task.id, "status": "completed",
+        "conversation_id": conversation.id, "workspace_root": str(tmp_path)})
+    scheduler._runs[old.id] = old
+    scheduler._save()
+    scheduler = TaskScheduler()
+
+    def counts():
+        return scheduler_service.scheduled_unread_counts(scheduler, workspace_root=None)
+
+    assert counts() == {}
+    summary = repository.get_conversation_summary(conversation.id)
+    marked = repository.set_conversation_read_state(conversation.id, True, expected_revision=summary.read_state["revision"])
+    assert counts() == {task.id: 1}
+    row = scheduler_service.list_scheduled_tasks(scheduler).runs[0]
+    assert row["inherits_chat_read_state"] and row["conversation_unread"] and "read_at" not in row
+    repository.set_archived(conversation.id, True)
+    assert counts() == {}
+    assert scheduler.set_runs_read(read_at=int(datetime.now(UTC).timestamp() * 1000), workspace_root=None) == 1
+    repository.set_archived(conversation.id, False)
+    scheduler = TaskScheduler()
+    assert counts() == {}
+    row = scheduler_service.list_scheduled_tasks(scheduler).runs[0]
+    assert row["read_at"] and row["conversation_unread"] and row["conversation_read_state"] == marked.read_state
 
 
 def test_scheduled_runs_carry_the_persisted_chat_archive_and_read_state(tmp_path, monkeypatch) -> None:

@@ -89,6 +89,9 @@ export type CommonClientCommandType =
   | "scheduler.add"
   | "scheduler.update"
   | "scheduler.history"
+  | "scheduler.unread_counts"
+  | "scheduler.mark_all_runs_read"
+  | "scheduler.set_run_read_state"
   | "scheduler.remove"
   | "scheduler.toggle"
   | "scheduler.run_now"
@@ -852,6 +855,14 @@ export interface SchedulerHistoryCommand extends SchedulerOwnedCommand {
   offset?: number;
   limit?: number;
 }
+
+export type SchedulerInboxCommand =
+  | { type: "scheduler.unread_counts"; scheduler_scope: "global" }
+  | ({ type: "scheduler.mark_all_runs_read"; scheduler_scope: "global"; read_at: number } & (
+      { task_id?: never; task_workspace_root?: never } | { task_id: string; task_workspace_root: string }
+    ))
+  | { type: "scheduler.set_run_read_state"; scheduler_scope: "global"; task_id: string;
+      task_workspace_root: string; run_id: string; is_read: boolean };
 
 export interface SchedulerRemoveCommand extends SchedulerOwnedCommand {
   type: "scheduler.remove";

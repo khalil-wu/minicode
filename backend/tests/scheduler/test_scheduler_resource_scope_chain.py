@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from itertools import count
 from pathlib import Path
 import subprocess
@@ -145,6 +146,91 @@ async def test_worker_edits_notify_both_windows_only_after_persistence(resource_
     finally:
         case.scheduler.set_on_change(None)
         await case.scheduler.stop()
+
+
+@pytest.mark.asyncio
+async def test_scheduled_inbox_uses_all_owned_results_with_a_click_cutoff_across_restart(resource_case):
+    case = resource_case
+    root, other = str(case.root_b), str(case.root_c)
+    one = case.scheduler.add_task("One", "Check", "0 9 * * 1", workspace_root=root)
+    two = case.scheduler.add_task("Two", "Check", "0 9 * * 1", workspace_root=other)
+    shared = case.scheduler.add_task("Chat", "Update", "0 9 * * 1", workspace_root=root, conversation_id=case.reader.id)
+    at = "2026-12-31T23:59:59.123+00:00"
+    cutoff = int(datetime.fromisoformat(at).timestamp() * 1000)
+
+    def add(run_id, task=one, status="completed", **overrides):
+        run = ScheduledTaskRun(id=run_id, task_id=task.id, workspace_root=task.workspace_root, scheduled_at=at,
+            status=status, finished_at=overrides.pop("finished_at", at), **overrides)
+        case.scheduler._runs[run.id] = run
+
+    for index in range(103):
+        add(f"done-{index}")
+    add("failed", two, "failed")
+    add("later", two, "partial", finished_at="2026-12-31T23:59:59.124+00:00")
+    add("already-read", read_at=cutoff - 1)
+    add("active", status="running", finished_at=None)
+    add("cancelled", status="cancelled")
+    add("heartbeat", shared, conversation_id=case.reader.id)
+    add("unknown", SimpleNamespace(id="missing", workspace_root=root))
+    case.scheduler._save()
+    scope = {"scheduler_scope": "global"}
+    task_scope = {**scope, "task_workspace_root": root, "task_id": one.id}
+
+    async def counts():
+        receipt, messages = await case.dispatch("scheduler.unread_counts", **scope)
+        assert receipt["level"] == "success"
+        assert not any(m["type"] == "scheduler.list" for m in messages)
+        return receipt["data"]["counts"]
+
+    assert len(case.scheduler.list_runs()) == 100
+    assert await counts() == {one.id: 103, two.id: 2}
+    read, _ = await case.dispatch("scheduler.mark_all_runs_read", **task_scope, read_at=cutoff)
+    assert read["data"]["changed"] == 103
+    assert await counts() == {two.id: 2}
+    for flag in [False, True, False]:
+        changed, _ = await case.dispatch("scheduler.set_run_read_state", **task_scope, run_id="done-0", is_read=flag)
+        assert changed["data"]["changed"] == 1
+        history, _ = await case.dispatch("scheduler.history", **task_scope, offset=100, limit=20)
+        assert history["level"] == "info"
+        row = next(r for r in history["data"]["runs"] if r["id"] == "done-0")
+        assert (row["read_at"] is not None) == flag
+    assert await counts() == {one.id: 1, two.id: 2}
+    for expected in (2, 0):
+        updated, _ = await case.dispatch("scheduler.mark_all_runs_read", **scope, read_at=cutoff)
+        assert updated["data"]["changed"] == expected
+    assert await counts() == {two.id: 1}
+    cold = TaskScheduler()
+    assert cold._runs["already-read"].read_at == cutoff - 1
+    assert cold._runs["failed"].read_at == cold._runs["done-0"].read_at == cutoff
+    assert all(cold._runs[key].read_at is None for key in ["later", "active", "cancelled", "heartbeat", "unknown"])
+    assert case.session.active_conversation_id == case.reader.id
+
+
+@pytest.mark.asyncio
+async def test_inbox_rejects_malformed_or_misdirected_commands_without_broadening_scope(resource_case):
+    case = resource_case
+    root = str(case.root_b)
+    task = case.scheduler.add_task("One", "Check", "0 9 * * 1", workspace_root=root)
+    run = ScheduledTaskRun(task_id=task.id, workspace_root=root, status="completed")
+    case.scheduler._runs[run.id] = run
+    target = {"task_id": task.id, "task_workspace_root": root}
+    all_read, single = "scheduler.mark_all_runs_read", "scheduler.set_run_read_state"
+    for command, payload in [
+        (all_read, {"read_at": bad}) for bad in [None, True, -1, 0, 1.2, "123", 2**53]
+    ] + [
+        (all_read, {"task_id": task.id, "read_at": 100}),
+        (all_read, {"task_workspace_root": root, "read_at": 100}),
+        (all_read, {"task_id": "", "task_workspace_root": root, "read_at": 100}),
+        (all_read, {"run_id": run.id, "read_at": 100}),
+        (all_read, {**target, "task_workspace_root": str(case.root_c), "read_at": 100}),
+        (single, {**target, "is_read": True}),
+        (single, {**target, "run_id": run.id, "is_read": "false"}),
+        (single, {**target, "run_id": "missing", "is_read": True}),
+        (single, {**target, "task_workspace_root": str(case.root_c), "run_id": run.id, "is_read": True}),
+    ]:
+        receipt, _ = await case.dispatch(command, scheduler_scope="global", **payload)
+        assert receipt["level"] == "error", payload
+        assert case.scheduler._runs[run.id].read_at is None
 
 
 @pytest.mark.asyncio
