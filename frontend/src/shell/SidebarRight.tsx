@@ -20,7 +20,7 @@ import {
 } from "../lib/icons";
 import { createSourceIconFactory } from "../lib/source-icon";
 import { BrowserLinkIcon } from "../lib/destination-icons";
-import { lazy, memo, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useAppStore } from "../stores";
 import { hasFocusedInspectorRecord } from "../stores/inspector-slice";
@@ -30,8 +30,8 @@ import { artifactResourceUrl } from "../lib/artifact-resource";
 import { parseLocalFileUrl } from "../lib/network-target";
 import { browserOwnerId } from "../stores/browser-workbench";
 import { draftWindowOwnerId } from "../stores/draft-window-owner";
-import { RIGHT_SIDEBAR_DEFAULT_WIDTH } from "../stores/shared-helpers";
-import { codeRightPanelDefaultWidth, rightPanelDefaultWidth, rightPanelMaximumWidth, rightPanelMinimumWidth, rightPanelWidthFromRatio, usesUnifiedTabSplit } from "./right-panel-width";
+import { usesUnifiedTabSplit } from "./right-panel-width";
+import { useRightPaneResize } from "./useRightPaneResize";
 import type { RightStackTab } from "../stores/types";
 import { currentFileWorkspaceOwner, fileWorkspaceScope } from "../protocol/file-workspace";
 import { chatFileIcon } from "../lib/chat-file-icons";
@@ -118,20 +118,6 @@ import {
 } from "../lib/preview-projection";
 
 type StackTab = RightStackTab;
-
-// KxXL.Y tracks display changes even when a window moves without a resize.
-const displayScale = () => window.devicePixelRatio || 1;
-function subscribeToDisplayScale(onChange: () => void) {
-  if (typeof window.matchMedia !== "function") return () => {};
-  let query: MediaQueryList;
-  const watch = () => {
-    query = window.matchMedia(`(resolution: ${displayScale()}dppx)`);
-    query.addEventListener("change", changed, { once: true });
-  };
-  const changed = () => { watch(); onChange(); };
-  watch();
-  return () => query.removeEventListener("change", changed);
-}
 
 function tabStillOwnsFocus(button: HTMLButtonElement) {
   const doc = button.ownerDocument;
@@ -435,8 +421,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   const pendingConversationSwitchId = useAppStore((s) => s.pendingConversationSwitchId);
   const rightPanelExpanded = useAppStore((s) => s.rightPanelExpanded);
   const setRightPanelExpanded = useAppStore((s) => s.setRightPanelExpanded);
-  const rightSidebarWidth = useAppStore((s) => s.rightSidebarWidth);
-  const rightSidebarWidthRatio = useAppStore((s) => s.rightSidebarWidthRatio);
+
   const codeChatSplitShare = useAppStore((s) => {
     if (s.appMode !== "code") return null;
     const chat = s.panelSlots.find((slot) => slot.kind === "chat");
@@ -445,7 +430,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     const auxiliaryWeight = Math.max(auxiliary?.size ?? 1.4, 0.45);
     return chatWeight / (chatWeight + auxiliaryWeight);
   });
-  const setRightSidebarWidth = useAppStore((s) => s.setRightSidebarWidth);
+
   const setRightStackTab = useAppStore((s) => s.setRightStackTab);
   const toggleRightPanel = useAppStore((s) => s.toggleRightPanel);
   const sideChatOpen = useAppStore((s) => s.sideChatOpen);
@@ -592,12 +577,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     observer.observe(stage, { box: unified ? "border-box" : "content-box" });
     return () => observer.disconnect();
   }, [ownerVisible, unified]);
-  const rawResizeId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-  const resizeAnchorName = `--sidebar-right-resizer-${rawResizeId || "default"}`;
-  const [isResizing, setIsResizing] = useState(false);
-  const [resizeFocusVisible, setResizeFocusVisible] = useState(false);
-  const resizeCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => resizeCleanupRef.current?.(), []);
+
   const tabListRef = useRef<HTMLDivElement | null>(null);
   const tabFocusFrame = useRef<number | null>(null);
   const pendingTabDeletes = useRef(new Map<string, HTMLButtonElement>());
@@ -1758,18 +1738,10 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   }, [addOpenTab, diffReview, gitChangeCount]);
 
   const mainContentWidth = measuredMainContentWidth ?? viewport.width - leftSidebarWidth;
-  const pixelScale = useSyncExternalStore(subscribeToDisplayScale, displayScale);
-  const effectiveResizeMin = embedded ? 0 : rightPanelMinimumWidth(mainContentWidth, unified);
-  const effectiveResizeMax = rightPanelMaximumWidth(mainContentWidth, unified);
-  const defaultSidebarWidth = !embedded && initialTab === undefined && codeChatSplitShare !== null
-    ? codeRightPanelDefaultWidth(mainContentWidth, codeChatSplitShare)
-    : rightPanelDefaultWidth(mainContentWidth, viewport.height);
-  const boundWidth = (width: number) => Math.min(effectiveResizeMax, Math.max(effectiveResizeMin, width));
-  const requestedWidth = rightSidebarWidthRatio === null
-    ? rightSidebarWidth === RIGHT_SIDEBAR_DEFAULT_WIDTH ? defaultSidebarWidth : rightSidebarWidth
-    : rightPanelWidthFromRatio(rightSidebarWidthRatio, mainContentWidth, unified);
-  // Keep stored ratios precise. Only the shared rendered boundary snaps to a pixel.
-  const sidebarWidth = boundWidth(unified ? Math.round(requestedWidth * pixelScale) / pixelScale : requestedWidth);
+  const { sidebarWidth, pixelScale, handle: resizeHandle } = useRightPaneResize({
+    mainContentWidth, shellHeight: viewport.height, unified, embedded, visible: ownerVisible && !expanded,
+    codeChatSplitShare: initialTab === undefined ? codeChatSplitShare : null,
+  });
   const sidebarWidthStyle = expanded || embedded ? "100%" : rightPanelOpen ? `${sidebarWidth}px` : "0px";
   const activateTab = (tab: StackTab) => {
     cancelTabFocus();
@@ -2053,82 +2025,6 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     (sidebarRef.current as HTMLElement & { inert: boolean }).inert = !ownerVisible;
   }, [ownerVisible]);
 
-
-  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (embedded || event.button !== 0 || resizeCleanupRef.current) return;
-    event.preventDefault();
-    const handle = event.currentTarget;
-    const pointerId = event.pointerId;
-    const previousCursor = document.body.style.cursor;
-    const previousUserSelect = document.body.style.userSelect;
-    const previouslyDragging = document.body.classList.contains("layout-dragging");
-    const startX = event.clientX;
-    const startWidth = sidebarWidth;
-    let nextWidth = startWidth;
-    let didMove = false;
-    let frame: number | null = null;
-    const widthAt = (clientX: number) => boundWidth(startWidth + startX - clientX);
-    const onMove = (moveEvent: PointerEvent) => {
-      if (moveEvent.pointerId !== pointerId || (!didMove && moveEvent.clientX === startX)) return;
-      didMove = true;
-      nextWidth = widthAt(moveEvent.clientX);
-      if (frame === null) frame = requestAnimationFrame(() => {
-        frame = null;
-        setRightSidebarWidth(nextWidth, { mainContentWidth, persist: false });
-      });
-    };
-    const cleanup = () => {
-      if (frame !== null) cancelAnimationFrame(frame);
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      handle.removeEventListener("lostpointercapture", finishResize);
-      if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
-      document.body.style.cursor = previousCursor;
-      document.body.style.userSelect = previousUserSelect;
-      if (!previouslyDragging) document.body.classList.remove("layout-dragging");
-      setIsResizing(false);
-      resizeCleanupRef.current = null;
-    };
-    const finishResize = (event?: PointerEvent) => {
-      if (event?.pointerId != null && event.pointerId !== pointerId) return;
-      if (didMove) setRightSidebarWidth(nextWidth, { mainContentWidth });
-      cleanup();
-    };
-    const onUp = (upEvent: PointerEvent) => {
-      if (upEvent.pointerId !== pointerId) return;
-      if (upEvent.type === "pointerup") nextWidth = widthAt(upEvent.clientX);
-      finishResize();
-    };
-    resizeCleanupRef.current = cleanup;
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-    document.body.classList.add("layout-dragging");
-    setIsResizing(true);
-    handle.setPointerCapture(pointerId);
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-    handle.addEventListener("lostpointercapture", finishResize);
-  };
-
-  const resetSidebarWidth = () => {
-    if (embedded) return;
-    setRightSidebarWidth(defaultSidebarWidth, { mainContentWidth });
-  };
-  const handleResizeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const step = 10;
-    let nextWidth: number | null = null;
-    if (event.key === "ArrowLeft") nextWidth = sidebarWidth + step;
-    else if (event.key === "ArrowRight") nextWidth = sidebarWidth - step;
-    else if (event.key === "Home") nextWidth = effectiveResizeMin;
-    else if (event.key === "End") nextWidth = effectiveResizeMax;
-    if (nextWidth == null) return;
-    event.preventDefault();
-    event.stopPropagation();
-    setRightSidebarWidth(boundWidth(nextWidth), { mainContentWidth });
-  };
-
   const panelSizeStyle = {
     "--right-sidebar-width": `${sidebarWidth}px`,
     "--right-panel-pixel": `${1 / pixelScale}px`,
@@ -2331,37 +2227,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
         pointerEvents: embedded || rightPanelOpen ? "auto" : "none",
       } as React.CSSProperties}
     >
-      {!embedded && !expanded && (ownerVisible || isResizing) && (
-        <div
-          className="mc-sidebar-right-resize-handle"
-          data-resizing={isResizing || undefined}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={tr("调整右侧栏宽度")}
-          aria-valuemin={effectiveResizeMin}
-          aria-valuemax={effectiveResizeMax}
-          aria-valuenow={sidebarWidth}
-          aria-valuetext={tr("{count} 像素", { count: Math.round(sidebarWidth) })}
-          tabIndex={0}
-          title={tr("调整侧栏宽度")}
-          onPointerDown={startResize}
-          onDoubleClick={resetSidebarWidth}
-          onKeyDown={handleResizeKeyDown}
-          onFocus={(event) => setResizeFocusVisible(event.currentTarget.matches(":focus-visible"))}
-          onBlur={() => setResizeFocusVisible(false)}
-          style={{ ...resizeHandleStyle, anchorName: resizeAnchorName } as React.CSSProperties}
-        >
-          {createPortal(<div className="mc-sidebar-right-resize-boundary">
-            <div className="mc-sidebar-right-resize-overlay"
-              data-resizing={isResizing || undefined} data-focus-visible={resizeFocusVisible || undefined}
-              style={{ positionAnchor: resizeAnchorName } as React.CSSProperties}>
-              <div className="mc-sidebar-right-resize-target" aria-hidden="true" data-resizing={isResizing || undefined}>
-                <div className="mc-sidebar-right-resize-line" />
-              </div>
-            </div>
-          </div>, document.body)}
-        </div>
-      )}
+      {!expanded && resizeHandle}
       <div className="mc-sidebar-right-content">
       <div className="mc-sidebar-right-inner" style={{ width: expanded || embedded ? "100%" : `${sidebarWidth}px` }}>
       {titlebar ? createPortal(panelHeader, titlebar) : panelHeader}
@@ -2640,19 +2506,3 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     </aside>
   );
 });
-
-// ── Styles ─────────────────────────────────────────────────────
-
-const resizeHandleStyle: React.CSSProperties = {
-  position: "absolute",
-  bottom: 0,
-  // The document overlay is anchored to this centered separator.
-  left: 0,
-  width: 16,
-  transform: "translateX(-50%)",
-  pointerEvents: "none",
-  cursor: "col-resize",
-  zIndex: 40,
-  background: "transparent",
-  touchAction: "none",
-};
