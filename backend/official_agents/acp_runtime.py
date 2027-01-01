@@ -43,13 +43,51 @@ def _permission_outcome(response, options):
     return {"outcome": "selected", "optionId": matching[0]}
 
 
-async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_session):
+class NativeCompactionUnavailable(AgentProtocolError):
+    """The current native session does not expose manual compaction."""
+
+
+async def _discard_setup_updates(client, session_id, *, compact, advertised=None):
+    # ACP v1 /protocol/v1/slash-commands: availableCommands replaces the
+    # previous list. It can arrive after the session/load response. Never
+    # send an unadvertised slash command as an ordinary user prompt.
+    deadline = asyncio.get_running_loop().time() + 3
+    while not client.notifications.empty() or (compact and advertised is None):
+        if client.notifications.empty():
+            try:
+                notification = await asyncio.wait_for(
+                    client.notifications.get(), deadline - asyncio.get_running_loop().time())
+            except TimeoutError:
+                break
+        else:
+            notification = client.notifications.get_nowait()
+        if "id" in notification:
+            await client.respond(notification["id"], error={"code": -32601, "message": "Unsupported client request during session setup"})
+        elif compact and notification.get("method") == "_transport/closed":
+            raise AgentProtocolError("Official ACP agent exited during session setup")
+        elif compact and notification.get("method") == "session/update":
+            params = notification.get("params") or {}
+            update = params.get("update") or {}
+            if params.get("sessionId") == session_id and update.get("sessionUpdate") == "available_commands_update":
+                commands = update.get("availableCommands")
+                advertised = isinstance(commands, list) and any(
+                    isinstance(c, dict) and c.get("name") == "compact" for c in commands)
+    if compact and not advertised:
+        raise NativeCompactionUnavailable("This ACP session does not advertise /compact")
+
+
+async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_session, compact=False):
     async with open_official_agent(spec) as client:
+        caps = client.initialize_result.get("agentCapabilities", {})
+        if compact and (not session_id or caps.get("loadSession") is not True):
+            raise NativeCompactionUnavailable("This ACP agent cannot load the original session")
         if spec.get("provider") == "antigravity":
             await client.request("authenticate", {"methodId": "oauth-personal"})
         elif spec.get("provider") == "grok":
             await client.request("authenticate", {"methodId": "xai.api_key" if spec.get("env", {}).get("XAI_API_KEY") else "cached_token"})
-        caps = client.initialize_result.get("agentCapabilities", {})
+        if compact:
+            # Ignore advertisements that predate opening the bound session.
+            await _discard_setup_updates(client, session_id, compact=False)
         if session_id and not caps.get("loadSession"):
             history = spec.get("history", [])
             if not history:
@@ -87,6 +125,9 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
         if (not isinstance(session_id, str) or not session_id.strip()
                 or result.get("sessionId", session_id) != session_id):
             raise AgentProtocolError("Invalid or mismatched ACP session")
+        if compact:
+            # Refuse before changing any settings on an unsupported session.
+            await _discard_setup_updates(client, session_id, compact=True)
 
         # Older ACP agents return an empty acknowledgement. If they do report
         # state, verify it again after every change, including a mode change
@@ -222,12 +263,10 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
             await save_session(session_id)
         # Discard replay notifications produced by session/load: existing
         # history already belongs to MiniCode's durable conversation transcript.
-        while not client.notifications.empty():
-            notification = client.notifications.get_nowait()
-            if "id" in notification:
-                await client.respond(notification["id"], error={"code": -32601, "message": "Unsupported client request during session setup"})
+        # Recheck advertisements queued while applying model/mode changes.
+        await _discard_setup_updates(client, session_id, compact=compact, advertised=compact)
         prompt_task = asyncio.create_task(client.request("session/prompt", {
-            "sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]}, timeout=None))
+            "sessionId": session_id, "prompt": [{"type": "text", "text": "/compact" if compact else prompt}]}, timeout=None))
         read_task = None
         text, item_number, item_id = "", 0, ""
         tools = {}
@@ -346,6 +385,8 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
                 if prompt_task.done() and client.notifications.empty():
                     result = prompt_task.result()
                     await finish_text()
+                    if compact and (result.get("stopReason") != "end_turn" or result.get("sessionId", session_id) != session_id):
+                        raise AgentProtocolError("The ACP agent did not finish compaction")
                     return {"status": "cancelled" if result.get("stopReason") == "cancelled" else "completed", "usage": usage}
                 read_task = asyncio.create_task(client.notifications.get())
                 done, _ = await asyncio.wait({read_task, prompt_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -356,7 +397,8 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
                     await asyncio.gather(read_task, return_exceptions=True)
         except asyncio.CancelledError:
             with suppress(Exception):
-                await client.notify("session/cancel", {"sessionId": session_id})
+                async with asyncio.timeout(3 if compact else None):
+                    await client.notify("session/cancel", {"sessionId": session_id})
             raise
         finally:
             for task in (read_task, prompt_task):

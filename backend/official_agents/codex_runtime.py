@@ -230,13 +230,17 @@ async def _invalidate_lease(lease: Any, *, force: bool = False) -> None:
         await invalidate()
 
 
-async def run_codex(spec, *, prompt, model, session_id, emit, approve, save_session):
+def codex_thread_params(spec, model):
     full_access = spec.get("permission_mode") in {"bypass", "full_access", "bypassPermissions"}
     mode = {"approvalPolicy": "never" if full_access else "on-request",
             "sandbox": "read-only" if spec.get("permission_mode") == "plan" else "danger-full-access" if full_access else "workspace-write"}
+    return {"cwd": spec["cwd"], **mode, **({"model": model} if model else {})}
+
+
+async def run_codex(spec, *, prompt, model, session_id, emit, approve, save_session):
     async with acquire_codex_session(spec) as lease:
         client = lease.client
-        params = {"cwd": spec["cwd"], **mode, **({"model": model} if model else {})}
+        params = codex_thread_params(spec, model)
         if session_id:
             result = await client.request("thread/resume", {**params, "threadId": session_id})
         else:
