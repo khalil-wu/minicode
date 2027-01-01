@@ -36,7 +36,7 @@ import { sendClientCommand, sendClientCommandAwaitResult, sendConversationDelete
 import { openWorkspaceFolder } from "../workspace/open-workspace-folder";
 import type { ChatMessage } from "../stores/types";
 import { LEFT_SIDEBAR_MIN_WIDTH, LEFT_SIDEBAR_DEFAULT_WIDTH } from "../stores/shared-helpers";
-import { closeAutomations, getAutomationsPageState, setAutomationsUnreadCount } from "../lib/automations-navigation";
+import { closeAutomations, getAutomationsPageState, publishSchedulerChange } from "../lib/automations-navigation";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 
 function SidebarShellHeader() {
@@ -2181,10 +2181,14 @@ describe("SidebarLeft session status", () => {
     ["zh-CN", "定时任务", "全部标记为已读"],
     ["en-US", "Scheduled", "Mark all as read"],
   ] as const)("shows automations unread dot and clears it via the Mark all as read context menu in %s", async (locale, label, action) => {
-    setAutomationsUnreadCount(2);
+    useAppStore.setState({ isConnected: true, scheduledTasks: [] });
+    vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({
+      type: "command.result", command: "scheduler.unread_counts", level: "success", message: "",
+      data: { unread_runs: { remote: ["first", "second"] } },
+    });
     render(<LanguageProvider locale={locale}><SidebarLeft /></LanguageProvider>);
     const automationsBtn = screen.getByRole("button", { name: locale === "zh-CN" ? "更多" : "More" });
-    expect(automationsBtn.getAttribute("data-unread")).toBe("true");
+    await waitFor(() => expect(automationsBtn.getAttribute("data-unread")).toBe("true"));
     expect(automationsBtn.querySelector(".mc-sidebar-unread-dot")).toBeTruthy();
     fireEvent.click(automationsBtn);
     const item = screen.getByRole("menuitem", { name: label });
@@ -2197,7 +2201,30 @@ describe("SidebarLeft session status", () => {
       expect(automationsBtn.hasAttribute("data-unread")).toBe(false);
     });
     expect(document.activeElement).toBe(automationsBtn);
-    setAutomationsUnreadCount(0);
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledWith(
+      { type: "scheduler.mark_all_runs_read", scheduler_scope: "global", read_at: expect.any(Number) },
+      "scheduler.mark_all_runs_read", { silent: true },
+    );
+  });
+
+  it("refreshes scheduled activity across windows and discards an obsolete read after reconnect", async () => {
+    const inbox = (ids: string[]) => ({ type: "command.result" as const, command: "scheduler.unread_counts" as const,
+      level: "success" as const, message: "", data: { unread_runs: { elsewhere: ids } } });
+    let resolveOld!: (value: ReturnType<typeof inbox>) => void;
+    vi.mocked(sendClientCommandAwaitResult)
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
+      .mockResolvedValueOnce(inbox(["later"]))
+      .mockResolvedValueOnce(inbox([]));
+    useAppStore.setState({ isConnected: true });
+    render(<LanguageProvider locale="en-US"><SidebarLeft /></LanguageProvider>);
+    const more = screen.getByRole("button", { name: "More" });
+    act(() => useAppStore.setState({ isConnected: false }));
+    act(() => useAppStore.setState({ isConnected: true }));
+    await waitFor(() => expect(more.getAttribute("data-unread")).toBe("true"));
+    await act(async () => resolveOld(inbox([])));
+    expect(more.getAttribute("data-unread")).toBe("true");
+    act(() => publishSchedulerChange());
+    await waitFor(() => expect(more.hasAttribute("data-unread")).toBe(false));
   });
 
   it("renders pinned MCP apps in the unified sidebar and unpins via context menu", async () => {

@@ -601,7 +601,7 @@ def test_legacy_results_inherit_the_chat_cursor_until_read_without_mutating_chat
     scheduler = TaskScheduler()
 
     def counts():
-        return scheduler_service.scheduled_unread_counts(scheduler, workspace_root=None)
+        return scheduler_service.scheduled_unread_counts(scheduler, workspace_root=None)["counts"]
 
     assert counts() == {}
     summary = repository.get_conversation_summary(conversation.id)

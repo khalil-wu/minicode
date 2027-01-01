@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry } from "../stores/types";
+import type { SchedulerInboxCommand } from "../protocol/events";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { translateApp } from "../i18n";
 import { workspaceRootsEqual } from "./workspace-path";
@@ -174,38 +175,6 @@ export const reconcileThreadAutomationEditors = (
   }
 };
 
-const AUTOMATIONS_READ_AT_KEY = "minicode.automations.readAt";
-let automationsUnreadCount = 0;
-let automationsReadAt = (() => {
-  try {
-    const raw = typeof localStorage !== "undefined" ? Number(localStorage.getItem(AUTOMATIONS_READ_AT_KEY) || "0") : 0;
-    return Number.isFinite(raw) ? raw : 0;
-  } catch {
-    return 0;
-  }
-})();
-
-export const getAutomationsUnreadCount = () => automationsUnreadCount;
-export const getAutomationsReadAt = () => automationsReadAt;
-export const setAutomationsUnreadCount = (count: number) => {
-  const next = Math.max(0, Math.floor(count));
-  if (next === automationsUnreadCount) return;
-  automationsUnreadCount = next;
-  listeners.forEach(listener => listener());
-};
-export const markAllAutomationsRead = (timestamp = Date.now()) => {
-  automationsReadAt = Math.max(automationsReadAt, timestamp);
-  automationsUnreadCount = 0;
-  try {
-    localStorage.setItem(AUTOMATIONS_READ_AT_KEY, String(automationsReadAt));
-  } catch {
-    // ignore storage errors in restricted environments
-  }
-  listeners.forEach(listener => listener());
-};
-export const useAutomationsUnreadCount = () => useSyncExternalStore(subscribe, getAutomationsUnreadCount);
-export const useAutomationsReadAt = () => useSyncExternalStore(subscribe, getAutomationsReadAt);
-
 const schedulerChangeListeners = new Set<() => void>();
 export const publishSchedulerChange = () => {
   schedulerChangeListeners.forEach(listener => listener());
@@ -214,3 +183,97 @@ export const subscribeSchedulerChanges = (listener: () => void) => {
   schedulerChangeListeners.add(listener);
   return () => { schedulerChangeListeners.delete(listener); };
 };
+
+// 49173 U4R8 / Sp2U. The sidebar, More and all history pages share one
+// global inbox. Never project the current workspace's last run into it.
+type UnreadRuns = ReadonlyMap<string, ReadonlySet<string>>;
+let unreadRuns: UnreadRuns | null = null;
+let inboxVersion = 0;
+const inboxListeners = new Set<() => void>();
+const getInbox = () => unreadRuns;
+const publishInbox = (next: UnreadRuns | null) => {
+  unreadRuns = next;
+  inboxListeners.forEach(listener => listener());
+};
+async function refreshInbox() {
+  const version = ++inboxVersion;
+  try {
+    const result = await sendClientCommandAwaitResult(
+      { type: "scheduler.unread_counts", scheduler_scope: "global" }, "scheduler.unread_counts", { silent: true },
+    );
+    if (version !== inboxVersion || !commandResultSucceeded(result)) return;
+    const rows = result.data?.unread_runs;
+    if (!rows || typeof rows !== "object" || Array.isArray(rows)) return;
+    const next = new Map<string, Set<string>>();
+    for (const [taskId, ids] of Object.entries(rows)) {
+      if (Array.isArray(ids) && ids.length) next.set(taskId, new Set(ids));
+    }
+    publishInbox(next);
+  } catch {
+    // Keep the last good snapshot. A reconnect, invalidation or poll retries.
+  }
+}
+
+let stopInbox: (() => void) | undefined;
+function subscribeInbox(listener: () => void) {
+  inboxListeners.add(listener);
+  if (!stopInbox) {
+    const unsubscribe = subscribeSchedulerChanges(refreshInbox);
+    const timer = window.setInterval(refreshInbox, 60_000);
+    stopInbox = () => { unsubscribe(); window.clearInterval(timer); };
+    void refreshInbox();
+  }
+  return () => {
+    inboxListeners.delete(listener);
+    if (!inboxListeners.size) {
+      stopInbox?.();
+      stopInbox = undefined;
+      inboxVersion++;
+      unreadRuns = null;
+    }
+  };
+}
+const inactiveInbox = () => () => {};
+export const useAutomationInbox = (active: boolean) =>
+  useSyncExternalStore(active ? subscribeInbox : inactiveInbox, getInbox);
+
+type InboxWrite = Exclude<SchedulerInboxCommand, { type: "scheduler.unread_counts" }>;
+async function writeInbox(command: InboxWrite, archived = false) {
+  const before = unreadRuns;
+  const optimistic = new Map(command.task_id ? before : null);
+  if (command.type === "scheduler.set_run_read_state") {
+    const ids = new Set(before?.get(command.task_id));
+    if (command.is_read || archived) ids.delete(command.run_id);
+    else ids.add(command.run_id);
+    if (ids.size) optimistic.set(command.task_id, ids);
+    else optimistic.delete(command.task_id);
+  } else if (command.task_id) {
+    optimistic.delete(command.task_id);
+  }
+  inboxVersion++;
+  if (inboxListeners.size) publishInbox(optimistic);
+  try {
+    const result = await sendClientCommandAwaitResult(command, command.type, { silent: true });
+    if (!commandResultSucceeded(result)) throw new Error(result.message);
+    if (command.type === "scheduler.mark_all_runs_read" && command.task_id === undefined) {
+      // Compatibility receipt for earlier builds. It never decides unread state.
+      try { localStorage.setItem("minicode.automations.readAt", String(command.read_at)); } catch { /* storage restricted */ }
+    }
+    if (!result.data?.changed) publishSchedulerChange();
+  } catch (error) {
+    if (unreadRuns === optimistic) publishInbox(before);
+    publishSchedulerChange();
+    throw error;
+  }
+}
+
+type InboxTask = Pick<ScheduledTaskEntry, "id" | "workspace_root">;
+export function markAllAutomationsRead(task?: InboxTask) {
+  const command = { type: "scheduler.mark_all_runs_read", scheduler_scope: "global", read_at: Date.now() } as const;
+  return writeInbox(task ? { ...command, task_id: task.id, task_workspace_root: task.workspace_root ?? "" } : command);
+}
+
+export function setAutomationRunRead(task: InboxTask, runId: string, isRead: boolean, archived: boolean) {
+  return writeInbox({ type: "scheduler.set_run_read_state", scheduler_scope: "global", task_id: task.id,
+    task_workspace_root: task.workspace_root ?? "", run_id: runId, is_read: isRead }, archived);
+}

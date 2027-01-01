@@ -1,11 +1,11 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { SchedulerTab } from "../overlays/SchedulerTab";
 import { ScheduledTasksPage } from "../overlays/ScheduledTasksPage";
-import { closeAutomations, getAutomationsPageState, openAutomations } from "./automations-navigation";
+import { closeAutomations, getAutomationsPageState, markAllAutomationsRead, openAutomations, useAutomationInbox } from "./automations-navigation";
 
 const { send } = vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", { configurable: true,
@@ -31,6 +31,46 @@ afterEach(async () => {
   if (vi.isFakeTimers()) await vi.runAllTimersAsync();
   vi.useRealTimers();
   closeAutomations();
+});
+
+it("shares the 60s inbox poll, rolls back failed writes and retries without dropping newer results", async () => {
+  vi.useFakeTimers();
+  const key = "minicode.automations.readAt";
+  localStorage.setItem(key, "42");
+  const snapshot = (ids: string[]) => ({ level: "success", data: { unread_runs: { remote: ids } } });
+  let deny!: () => void;
+  send.mockResolvedValueOnce(snapshot(["old"]))
+    .mockImplementationOnce(() => new Promise(resolve => {
+      deny = () => resolve({ level: "error", message: "write failed" });
+    }))
+    .mockRejectedValueOnce(new Error("refresh unavailable"))
+    .mockResolvedValueOnce(snapshot(["old", "late"]))
+    .mockResolvedValueOnce({ level: "success", data: { changed: 0 } })
+    .mockResolvedValueOnce(snapshot(["late"]));
+  const first = renderHook(() => useAutomationInbox(true));
+  const second = renderHook(() => useAutomationInbox(true));
+  await act(async () => {});
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(first.result.current?.get("remote")?.has("old")).toBe(true);
+  let action!: Promise<void>;
+  act(() => { action = markAllAutomationsRead(); });
+  expect(second.result.current?.size).toBe(0);
+  await act(async () => {
+    deny();
+    await expect(action).rejects.toThrow("write failed");
+  });
+  expect(localStorage.getItem(key)).toBe("42");
+  expect(first.result.current?.get("remote")?.has("old")).toBe(true);
+  first.unmount();
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(second.result.current?.get("remote")?.size).toBe(2);
+  await act(async () => markAllAutomationsRead());
+  expect(second.result.current?.get("remote")).toEqual(new Set(["late"]));
+  expect(localStorage.getItem(key)).toBe(String(Date.now()));
+  second.unmount();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(send).toHaveBeenCalledTimes(6);
+  localStorage.removeItem(key);
 });
 
 it("opens the captured task on Scheduled, uses its directed ACK and retains unsaved fields across ordinary navigation", async () => {

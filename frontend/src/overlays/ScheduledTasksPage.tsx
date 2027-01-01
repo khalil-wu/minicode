@@ -11,7 +11,8 @@ import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult
 import { setThreadReadState } from "../chat/thread-read-state";
 import { setConversationArchived } from "../chat/archive-conversation";
 import {
-  closeAutomations, consumeAutomationDeepLinkIntent, removeThreadAutomationEditor, saveThreadAutomationEditor, subscribeSchedulerChanges, useAutomationDeepLinkIntent, useAutomationsPageState, useAutomationSettingsIntent, useThreadAutomationEditors,
+  closeAutomations, consumeAutomationDeepLinkIntent, markAllAutomationsRead, publishSchedulerChange, removeThreadAutomationEditor,
+  saveThreadAutomationEditor, setAutomationRunRead, subscribeSchedulerChanges, useAutomationDeepLinkIntent, useAutomationInbox, useAutomationsPageState, useAutomationSettingsIntent, useThreadAutomationEditors,
   type ThreadAutomationEditor, type ThreadAutomationOwner,
 } from "../lib/automations-navigation";
 import { AUTOMATION_WEEKDAYS, formatScheduledTimestamp, readAutomationSchedule, readCustomSchedule } from "../lib/automation-schedule";
@@ -1075,16 +1076,21 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
     run.conversation_id ? conversations.find(conversation => conversation.id === run.conversation_id) : undefined;
   const runs = [...new Map([...(page?.runs ?? []), ...recentRuns.filter(run => run.task_id === task.id)].map(run => [run.id, run])).values()]
     .sort((left, right) => (right.started_at || right.scheduled_at).localeCompare(left.started_at || left.scheduled_at));
-  // The run's chat is the source of truth (Codex archives/marks the chat);
-  // overrides only hold a just-confirmed acknowledgement until the next
-  // scheduler snapshot arrives, and are discarded on failure.
+  const connected = useAppStore(state => state.isConnected);
+  const hasInbox = task.kind !== "heartbeat" && runs.some(run => run.read_at !== undefined || run.inherits_chat_read_state);
+  const inbox = useAutomationInbox(active && connected && hasInbox);
+  const unreadIds = inbox?.get(task.id);
+  const canMark = (run: ScheduledTaskRunEntry) => !hasInbox || ["completed", "partial", "failed"].includes(run.status);
   const isRunArchived = (run: ScheduledTaskRunEntry): boolean => {
     if (Object.prototype.hasOwnProperty.call(archivedOverrides, run.id)) return archivedOverrides[run.id];
     if (typeof run.conversation_archived === "boolean") return run.conversation_archived;
     return Boolean(conversationForRun(run)?.archived);
   };
   const isRunUnread = (run: ScheduledTaskRunEntry): boolean => {
+    if (!canMark(run)) return false;
+    if (hasInbox && inbox && !isRunArchived(run)) return unreadIds?.has(run.id) ?? false;
     if (Object.prototype.hasOwnProperty.call(unreadOverrides, run.id)) return unreadOverrides[run.id];
+    if (hasInbox && run.read_at !== undefined) return run.read_at === null;
     if (typeof run.conversation_unread === "boolean") return run.conversation_unread;
     const conversation = conversationForRun(run);
     if (conversation?.readState) return Boolean(conversation.hasUnreadTurn || conversation.readState.firstUnread !== null);
@@ -1096,7 +1102,23 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
     const revision = run.conversation_read_state?.revision;
     return revision === undefined || revision === null ? undefined : String(revision);
   };
-  const markRunReadState = async (targetRuns: ScheduledTaskRunEntry[], unread: boolean): Promise<boolean> => {
+  const markRunReadState = async (targetRuns: ScheduledTaskRunEntry[], unread: boolean, all = false): Promise<boolean> => {
+    if (hasInbox) {
+      try {
+        if (all) {
+          await markAllAutomationsRead(task);
+        } else {
+          const run = targetRuns[0];
+          if (!run || !canMark(run) || isRunUnread(run) === unread) return true;
+          await setAutomationRunRead(task, run.id, !unread, isRunArchived(run));
+        }
+        return true;
+      } catch {
+        pushToast(formatMessage({ id: "inbox.automations.updateError", defaultMessage: "Could not update scheduled task" }), "error");
+        return false;
+      }
+    }
+    // Earlier servers and shared thread automations only expose the chat cursor.
     const succeededIds: string[] = [];
     let failureMessage = "";
     for (const run of targetRuns) {
@@ -1160,6 +1182,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
         return next;
       });
     }
+    if (hasInbox && succeededIds.length) publishSchedulerChange();
     const failedCount = targetRuns.length - succeededIds.length;
     const errorCopy = formatMessage({
       id: archived ? "inbox.automations.history.archiveError" : "inbox.automations.history.unarchiveError",
@@ -1223,7 +1246,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
   }, [displayedRuns, formatMessage, locale]);
   const invalidTimezone = formattedRuns.find(item => item.formatted.invalidTimezone)?.formatted.invalidTimezone ?? null;
   const emptyConfirmed = !loading && !error && page !== null && formattedRuns.length === 0;
-  const hasUnreadDisplayed = displayedRuns.some(item => item.unread);
+  const hasUnreadDisplayed = Boolean(hasInbox && unreadIds?.size) || displayedRuns.some(item => item.unread);
   const runTitle = (run: ScheduledTaskRunEntry) => {
     if (run.result_summary) return run.result_summary;
     const status = runStatusLabel(run, formatMessage);
@@ -1345,7 +1368,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
           {
             label: formatMessage({ id: "inbox.automations.history.markAllRead", defaultMessage: "Mark all as read" }),
             disabled: !hasUnreadDisplayed,
-            onClick: () => void markRunReadState(displayedRuns.map(item => item.run), false),
+            onClick: () => void markRunReadState(displayedRuns.map(item => item.run), false, true),
           },
           {
             label: formatMessage({ id: "inbox.automations.history.archiveAll", defaultMessage: "Archive all" }),
@@ -1392,6 +1415,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
             label: isRunUnread(runMenu.run)
               ? formatMessage({ id: "inbox.contextMenu.markRead", defaultMessage: "Mark as read" })
               : formatMessage({ id: "inbox.contextMenu.markUnread", defaultMessage: "Mark as unread" }),
+            disabled: !canMark(runMenu.run),
             onClick: () => void markRunReadState([runMenu.run], !isRunUnread(runMenu.run)),
           },
           ...(!isRunArchived(runMenu.run) && runMenu.run.conversation_id ? [{

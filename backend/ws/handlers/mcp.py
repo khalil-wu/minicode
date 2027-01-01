@@ -1257,12 +1257,12 @@ async def handle_scheduler_unread_counts(session: "WebSocketSession", data: dict
     try:
         scope = _scheduler_command_scope(session, data, scheduler=scheduler)
         root = None if data.get("scheduler_scope") == "global" else scope.workspace_root
-        counts = await to_thread_cancel_safe(scheduled_unread_counts, scheduler, workspace_root=root)
+        inbox = await to_thread_cancel_safe(scheduled_unread_counts, scheduler, workspace_root=root)
     except (ValueError, OSError) as exc:
         await emit_command_error(session, "scheduler.unread_counts", exc)
         return True
     await session.send_event(AgentEvent.command_result("scheduler.unread_counts", "", level="success",
-        data=scope.apply({"counts": counts})))
+        data=scope.apply(inbox)))
     return True
 
 

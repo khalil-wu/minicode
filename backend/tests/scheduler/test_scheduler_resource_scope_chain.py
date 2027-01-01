@@ -180,6 +180,9 @@ async def test_scheduled_inbox_uses_all_owned_results_with_a_click_cutoff_across
         receipt, messages = await case.dispatch("scheduler.unread_counts", **scope)
         assert receipt["level"] == "success"
         assert not any(m["type"] == "scheduler.list" for m in messages)
+        assert receipt["data"]["counts"] == {key: len(ids) for key, ids in receipt["data"]["unread_runs"].items()}
+        if receipt["data"]["counts"].get(one.id) == 1:
+            assert receipt["data"]["unread_runs"][one.id] == ["done-0"]
         return receipt["data"]["counts"]
 
     assert len(case.scheduler.list_runs()) == 100

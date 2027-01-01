@@ -2,12 +2,85 @@ import { expect, type Page } from "@playwright/test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "./fixtures/desktop-session";
+import { installNativeContextMenuProbe } from "./fixtures/native-context-menu";
 import { requestFolderConsent } from "./fixtures/project-consent";
 import { openSidebarDestination as navigate } from "./fixtures/sidebar-destination";
 
 test.describe.configure({ timeout: 90_000 });
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+
+test("scheduled results sync between two windows, cover unloaded pages and survive restart", async ({ desktop }, info) => {
+  const file = path.join(desktop.profile, ".minicode", "scheduled_tasks.json");
+  await mkdir(path.dirname(file), { recursive: true });
+  const task = { id: "daily", name: "项目日报", prompt: "整理本地变更", schedule: "0 9 * * 1-5",
+    kind: "cron", timezone: "Asia/Shanghai", enabled: false, workspace_root: "" };
+  const runs = Array.from({ length: 103 }, (_, index) => {
+    const at = new Date(Date.now() - (index + 1) * 3_600_000).toISOString();
+    return { id: `run-${index}`, task_id: task.id, workspace_root: "", status: "completed", conversation_id: `chat-${index}`,
+      scheduled_at: at, started_at: at, finished_at: at, result_summary: `报告 ${index}`, read_at: null };
+  });
+  await writeFile(file, JSON.stringify({ version: 4, tasks: [task], runs }));
+  const stored = async () => JSON.parse(await readFile(file, "utf8")).runs as { id: string; read_at: number | null }[];
+  const unread = async () => (await stored()).filter(row => row.read_at == null).length;
+  const dot = (p: Page) => button(p, "更多").locator(".mc-sidebar-unread-dot");
+  const page = await desktop.restart();
+  await expect(dot(page)).toBeVisible();
+  const opening = desktop.app.waitForEvent("window");
+  await page.evaluate(() => window.__MINICODE_RUNTIME__!.desktop!.windowControls.openConversation(
+    (window as any).__zustandStore.getState().conversationId,
+  ));
+  const second = await opening;
+  await expect(dot(second)).toBeVisible();
+  await navigate(page, "定时任务");
+  await button(page, task.name).click();
+  const row = page.getByTestId("scheduled-run-menu-run-1");
+  await row.click();
+  await page.getByRole("menuitem", { name: "标记为已读", exact: true }).click();
+  const readAt = async () => (await stored()).find(r => r.id === "run-1")!.read_at;
+  await expect.poll(readAt).not.toBeNull();
+  const firstRead = await readAt();
+  // The first window has not requested the second page.
+  await expect.poll(unread).toBeGreaterThan(100);
+  await expect(page.getByText("报告 102", { exact: true })).toHaveCount(0);
+
+  const native = await installNativeContextMenuProbe(desktop.app);
+  try {
+    await button(second, "更多").click();
+    const item = second.getByRole("menuitem", { name: "定时任务", exact: true });
+    await expect.poll(() => second.locator(".mc-sidebar-unread-dot").evaluateAll(nodes => nodes.map(node => {
+      const box = node.getBoundingClientRect();
+      const fill = getComputedStyle(node, "::before");
+      return [box.width, box.height, box.y, fill.width, fill.height, fill.backgroundColor];
+    }))).toEqual(Array(2).fill([20, 20, expect.any(Number), "8px", "8px", "rgb(2, 133, 255)"]));
+    expect((await dot(second).boundingBox())!.y).toBe((await item.locator(".mc-sidebar-unread-dot").boundingBox())!.y);
+    await second.screenshot({ path: info.outputPath("scheduled-more.png") });
+    await item.press("Shift+F10");
+    expect((await native.waitForMenu()).items.map(entry => entry.label)).toEqual(["全部标记为已读"]);
+    await native.choose("全部标记为已读");
+    await expect.poll(unread).toBe(0);
+    expect(await readAt()).toBe(firstRead);
+    await expect(dot(second)).toHaveCount(0);
+    await expect(page.locator(".scheduled-task-history [data-unread=true]")).toHaveCount(0);
+
+    await row.click();
+    await page.getByRole("menuitem", { name: "标记为未读", exact: true }).click();
+    await expect(dot(second)).toBeVisible();
+    await expect.poll(unread).toBe(1);
+    await page.getByTestId("scheduled-history-actions").click();
+    await page.getByRole("menuitem", { name: "全部标记为已读", exact: true }).click();
+    await expect.poll(unread).toBe(0);
+    await expect(dot(second)).toHaveCount(0);
+  } finally {
+    await native.dispose();
+  }
+  const restored = await desktop.restart();
+  await navigate(restored, "定时任务");
+  await button(restored, task.name).click();
+  await expect(restored.getByTestId("scheduled-history-actions")).toBeVisible();
+  await expect(restored.locator(".scheduled-task-history [data-unread=true]")).toHaveCount(0);
+  expect(await unread()).toBe(0);
+});
 
 test("existing folder project persists changes and removal preserves its files", async ({ desktop: { app, page, profile } }, info) => {
   const folder = path.join(profile, "example-folder");

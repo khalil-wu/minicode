@@ -17,7 +17,7 @@ import { SourceNavigationButton } from "../components/SourceNavigationButton";
 import { ContextMenu } from "../components/ContextMenu";
 import { DesktopContextMenu } from "./SidebarNativeMenu";
 import { SidebarModeMenu, useSidebarModeMenu } from "./SidebarModeMenu";
-import { closeAutomations, markAllAutomationsRead, useAutomationsPageState, useAutomationsReadAt, useAutomationsUnreadCount } from "../lib/automations-navigation";
+import { closeAutomations, markAllAutomationsRead, useAutomationInbox, useAutomationsPageState } from "../lib/automations-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { useComposerPlugins } from "../composer/useComposerPlugins";
 import { BrandIcon } from "../components/BrandIcon";
@@ -62,21 +62,12 @@ export const SidebarLeft = ({
   const skillsMarketplaceOpen = useAppStore((s) => s.skillsMarketplaceOpen);
   const projectsOpen = useAppStore((s) => s.projectsOpen);
   const { open: automationsOpen } = useAutomationsPageState();
-  const explicitAutomationUnread = useAutomationsUnreadCount();
-  const automationsReadAt = useAutomationsReadAt();
-  const latestScheduledTaskRunMs = useAppStore((state) =>
-    state.scheduledTasks.reduce((latest, task) => {
-      const lastRunMs = task.last_run_at ? Date.parse(task.last_run_at) : 0;
-      return Number.isFinite(lastRunMs) && lastRunMs > latest ? lastRunMs : latest;
-    }, 0),
-  );
-  const hasScheduledTaskUnread = latestScheduledTaskRunMs > automationsReadAt;
-  const hasUnreadAutomations = explicitAutomationUnread > 0 || hasScheduledTaskUnread;
+  const connected = useAppStore(state => state.isConnected);
+  const hasUnreadAutomations = Boolean(useAutomationInbox(connected)?.size);
   const pinnedMcpApps = useAppStore((state) => state.workbenchPreferences.pinnedMcpApps);
   const setWorkbenchPreferences = useAppStore((state) => state.setWorkbenchPreferences);
   const activeStandaloneRoute = useStandaloneRouteStore((state) => state.activeRoute);
   const { open: reviewOpen } = useCodeReviewRoute();
-  const connected = useAppStore(state => state.isConnected);
   // 49173 946952 → uOpX.T. MiniCode serves review through the connected
   // workspace's GitHub/GitLab APIs, independently of the chat provider.
   const reviewAvailable = appMode === "cowork" && connected && runtime()?.remoteHost?.kind !== "wsl";
@@ -421,7 +412,11 @@ export const SidebarLeft = ({
                 label: formatMessage({ id: "sidebarElectron.automationsMarkAllRead" }),
                 icon: <Check size={15} />,
                 nativeIcon: scheduledMarkReadIcon,
-                onClick: () => markAllAutomationsRead(Math.max(Date.now(), latestScheduledTaskRunMs)),
+                onClick: () => void markAllAutomationsRead().catch(() => {
+                  pushToast(formatMessage({
+                    id: "inbox.automations.updateError", defaultMessage: "Could not update scheduled task",
+                  }), "error");
+                }),
               }] : []),
               ...(navigationMenu.scheduled && navigationMenu.customize ? [{ label: "", separator: true }] : []),
               ...(navigationMenu.customize ? [{

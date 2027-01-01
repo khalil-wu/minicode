@@ -98,17 +98,18 @@ def _attach_run_conversation_state(runs: list[dict[str, Any]]) -> list[dict[str,
     return runs
 
 
-def scheduled_unread_counts(scheduler: Any, *, workspace_root: str | None) -> dict[str, int]:
+def scheduled_unread_counts(scheduler: Any, *, workspace_root: str | None) -> dict[str, Any]:
     # Desktop 49173 early-bootstrap-53: unread counts exclude archived
     # threads. Mark-all also clears their read flags for later unarchive.
     rows = scheduler.unread_run_candidates(workspace_root=workspace_root)
-    counts: dict[str, int] = {}
+    unread_runs: dict[str, list[str]] = {}
     for row in _attach_run_conversation_state(rows):
         if row.get("conversation_archived") or ("read_at" not in row and not row.get("conversation_unread")):
             continue
-        task_id = row["task_id"]
-        counts[task_id] = counts.get(task_id, 0) + 1
-    return counts
+        unread_runs.setdefault(row["task_id"], []).append(row["id"])
+    # 49173 readAutomationUnreadRunCounts also identifies unread items. This
+    # keeps already loaded history pages in sync without re-fetching them all.
+    return {"counts": {key: len(ids) for key, ids in unread_runs.items()}, "unread_runs": unread_runs}
 
 
 def mark_scheduled_runs_read(scheduler: Any, data: dict[str, Any], *, workspace_root: str | None) -> int:
