@@ -287,6 +287,7 @@ test("Pinned waits for the live sort preference after SQLite restores the chat",
   const selected = (label: string) => page.getByRole("menuitemradio", { name: label });
   await heading.hover();
   await expect(newPinned).toBeVisible();
+  await expect(sort).toHaveCSS("pointer-events", "auto");
   await sort.press("ArrowUp");
   await expect(selected("手动排序")).toBeFocused();
   await page.keyboard.press("Escape");
@@ -321,8 +322,13 @@ test("Pinned waits for the live sort preference after SQLite restores the chat",
     waiting = false;
     for (const send of queued) send();
   }
+  // The server can restore the navigation and move Pinned under the
+  // pointer. Hover the settled heading, then verify real mouse access.
+  await expect(newPinned).toBeAttached();
   await heading.hover();
   await expect(newPinned).toBeVisible();
+  await expect(sort).toHaveCSS("pointer-events", "auto");
+  await expect(page.getByRole("menu", { name: "更多" })).toBeHidden();
   await sort.click();
   await expect(selected("最近更新")).toHaveAttribute("aria-checked", "true");
   await expect(selected("手动排序")).toHaveAttribute("aria-checked", "false");
@@ -330,7 +336,9 @@ test("Pinned waits for the live sort preference after SQLite restores the chat",
   await expect(sort).toBeFocused();
   const restored = await desktop.restart();
   const restoredSort = restored.getByRole("button", { name: "置顶选项" });
+  await expect(restoredSort).toBeAttached();
   await restored.getByRole("heading", { name: "置顶" }).hover();
+  await expect(restoredSort).toHaveCSS("pointer-events", "auto");
   await restoredSort.click();
   await expect(restored.getByRole("menuitemradio", { name: "最近更新" })).toHaveAttribute("aria-checked", "true");
   await restored.keyboard.press("Escape");

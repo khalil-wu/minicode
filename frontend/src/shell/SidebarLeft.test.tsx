@@ -236,6 +236,22 @@ describe("SidebarLeft session status", () => {
       expect(useAppStore.getState().leftSidebarWidth).toBe(0);
     });
 
+    it("cancels More when the pointer leaves for Pinned before the preview commits", () => {
+      render(<SidebarLeft />);
+      move(1);
+      const trigger = screen.getByRole("button", { name: "更多" });
+      const mouse = (type: string) => Object.assign(new MouseEvent(type, { bubbles: true }), { pointerType: "mouse" });
+      fireEvent(trigger, mouse("pointerover"));
+      act(() => {
+        vi.advanceTimersByTime(200);
+        // The hover timer has requested a preview but React has not mounted it.
+        trigger.dispatchEvent(mouse("pointerout"));
+      });
+      act(() => vi.advanceTimersByTime(100));
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(screen.queryByRole("menu", { name: "更多" })).toBeNull();
+    });
+
     const hoverMore = () => {
       const pointer = (target: Element, type: string, clientX: number, clientY = 121) => {
         const event = new MouseEvent(type, { bubbles: true, clientX, clientY });

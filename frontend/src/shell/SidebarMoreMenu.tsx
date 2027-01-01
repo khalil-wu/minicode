@@ -149,7 +149,10 @@ export function SidebarMoreMenu({
     onPointerLeave={event => {
       if (event.pointerType !== "mouse" || event.defaultPrevented) return;
       clearHover();
-      if (!focus || !preview.current) return;
+      if (!preview.current) return;
+      // The timer can enqueue the preview just before the pointer leaves.
+      // Until it commits there is no menu or hover corridor to enter.
+      if (!focus) return close();
       const anchor = trigger.current;
       const menu = anchor?.ownerDocument.getElementById(id);
       const side = menu?.dataset.side;
