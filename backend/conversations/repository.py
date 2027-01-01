@@ -1922,6 +1922,7 @@ class ConversationRepository:
                 )
             record.updated_at = utc_now_iso()
             committed_projection = self._commit_record(record, normalized_prefix=None if rewind_projection is not None else normalized_prefix, admission=True,
+                rewind=rewind_projection is not None,
                 read_receipt_update=rewind_receipt if rewind_projection is not None else None)
             if not return_record:
                 # The projection log already deserialized its written delta.
@@ -3482,6 +3483,7 @@ class ConversationRepository:
             ) from exc
 
     def _commit_record(self, record: ConversationRecord, *, normalized_prefix: int | None = None, admission: bool = False,
+                       rewind: bool = False,
                        read_receipt_update: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """Commit meta, transcript, and snapshot behind one atomic marker.
 
@@ -3702,6 +3704,15 @@ class ConversationRepository:
         try:
             self._write_generation(record, next_generation)
             manifest_payload["metadata"] = record.to_meta_dict()
+            # A native thread still includes the discarded turns. Fence it
+            # after revision checks and before publishing a shorter history
+            # (recall, clear or thread/revert). A retry may replace the last
+            # user input without shortening the transcript. Keep the account
+            # binding so the next turn uses the existing history handoff.
+            if rewind or (previous_record is not None and len(record.transcript) < len(previous_record.transcript)):
+                from backend.official_agents.session_store import OfficialSessionStore
+
+                OfficialSessionStore(self).reset_native_session(record.id)
             with self._store_lock():
                 store_revision = self._advance_store_revision_unlocked(sync_parent=False)
                 self._safe_write_text(

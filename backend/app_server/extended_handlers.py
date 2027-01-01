@@ -4148,6 +4148,7 @@ class AppServerExtendedHandlersMixin:
         )
         if is_busy:
             raise JsonRpcError(INVALID_REQUEST, "sample source must be idle")
+        await self._ensure_api_turn_allowed(tid, _session)
 
         transcript = list(getattr(record, "transcript", []) or [])
         last_turn_row = next(
@@ -4322,6 +4323,9 @@ class AppServerExtendedHandlersMixin:
                         ),
                     },
                 }
+                # The account can change during sample setup without changing
+                # the source history fingerprint.
+                await self._ensure_api_turn_allowed(tid, _session)
                 if cancel_event.is_set() or asyncio.get_running_loop().time() >= deadline:
                     raise SampleError("sample canceled" if cancel_event.is_set() else "sample timed out")
                 result = await sample_turn(
@@ -4347,6 +4351,7 @@ class AppServerExtendedHandlersMixin:
                     deadline=deadline,
                 )
             current_rec = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            await self._ensure_api_turn_allowed(tid, _session)
             still_busy = (
                 any(k_tid == tid for (k_tid, _) in list(self._active_turns.keys()))
                 or bool(_THREAD_COORDINATOR.active_turns_for(store_id, tid))

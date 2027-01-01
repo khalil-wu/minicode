@@ -20,12 +20,14 @@ from backend.agent.runtime import AgentRuntime
 from backend.agent.state import AgentState
 from backend.agent.thread_sample import SAMPLE_TIMEOUT, SampleCapture, SampleError, SampleParams, sample_turn
 from backend.agent.turn_input import user_input_origin_from_trigger
+from backend.api.i18n import session_locale, t_api
 from backend.artifact.store import ArtifactStore
 from backend.async_cleanup import retain_cleanup_task
 from backend.atomic_io import await_task_despite_cancellation
 from backend.llm.model_metadata import source_guardian_model_metadata
 from backend.llm.model_registry import create_session_llm
 from backend.llm.model_selection import apply_model_thinking_level, config_with_model_budget
+from backend.official_agents.compaction_owner import CompactionOwnerError, official_compaction_binding
 from backend.permissions.checker import PermissionChecker
 
 
@@ -54,6 +56,24 @@ def check_source(execution, record, expected_turn_id: str) -> None:
 
 def source_history(record, thread):
     return record.content_revision, thread._model_snapshot(record.context_snapshot)
+
+
+async def _ensure_api_sample_allowed(session, repository, thread_id: str) -> None:
+    # A sample inherits the source transcript, but only has an API adapter.
+    # Account selection lives outside the transcript revision.
+    guards = conversation_query_guards()
+    if guards.has_transition(thread_id):
+        raise SampleError("sample source must be idle", invalid_request=True)
+    try:
+        binding = await official_compaction_binding(repository, thread_id)
+    except CompactionOwnerError:
+        raise SampleError(t_api("ws.provider_runtime_unavailable", locale=session_locale(session)),
+                          invalid_request=True) from None
+    if binding is not None:
+        raise SampleError(t_api("ws.llm.official_agent_forbids_api_provider", locale=session_locale(session)),
+                          invalid_request=True)
+    if guards.has_transition(thread_id):
+        raise SampleError("sample source must be idle", invalid_request=True)
 
 
 def sample_model_config(request, model_runtime, params):
@@ -87,6 +107,7 @@ async def generate_sample(session, params: SampleParams, cancel: asyncio.Event, 
     record = await asyncio.to_thread(host.conversation_repo.get_conversation, params.thread_id)
     _check_stopped()
     check_source(execution, record, params.expected_turn_id)
+    await _ensure_api_sample_allowed(session, host.conversation_repo, params.thread_id)
     revision = source_history(record, thread)
     request = host.capture_agent_run_request(params.thread_id, config=thread.model_config)
     model_runtime = host._model_runtime_for_conversation(params.thread_id)
@@ -193,6 +214,7 @@ async def generate_sample(session, params: SampleParams, cancel: asyncio.Event, 
             "input_origin": user_input_origin_from_trigger(params.turn_trigger),
             "_source_responses_metadata": {**(params.responsesapi_client_metadata or {}), "thread_source": params.thread_source,
                 **({"turn_trigger": params.turn_trigger} if params.turn_trigger is not None else {})}}
+        await _ensure_api_sample_allowed(session, host.conversation_repo, params.thread_id)
         _check_stopped()
         result = await sample_turn(QuerySubmission(user_message=params.prompt, session=agent,
             state=AgentState(user_message=params.prompt, conversation_id=sample_id, workspace_root=request.workspace_root),
@@ -201,6 +223,7 @@ async def generate_sample(session, params: SampleParams, cancel: asyncio.Event, 
                 permission_context=replace(deepcopy(request.permission), conversation_id=sample_id),
                 cancel_event=run.cancel_event, emit_event=capture.observe)), cancel=cancel, deadline=deadline)
     current = await asyncio.to_thread(host.conversation_repo.get_conversation, params.thread_id)
+    await _ensure_api_sample_allowed(session, host.conversation_repo, params.thread_id)
     if (current is None or source_history(current, thread) != revision
             or conversation_query_guards().active_claim(params.thread_id) is not None
             or retained is not None and retained[0]._history_store.revision != retained[2]):

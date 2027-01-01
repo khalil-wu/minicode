@@ -102,6 +102,62 @@ async def test_failed_official_turn_restores_the_actual_failure_after_reopen(tmp
 
 
 @pytest.mark.asyncio
+async def test_official_recall_retains_account_but_never_resumes_discarded_turns(tmp_path, monkeypatch):
+    from backend.conversations.repository import ConversationWriteConflict
+    from backend.official_agents.compaction_owner import (
+        CompactionOwnerError,
+        official_compaction_binding,
+        run_official_compaction,
+    )
+
+    async with official_session(tmp_path, monkeypatch) as (host, _, _, _, conversation_id):
+        calls = []
+        repo = host.conversation_repo
+        store = OfficialSessionStore(repo)
+
+        async def driver(spec, *, prompt, session_id, emit, save_session, **kwargs):
+            calls.append((session_id, prompt, spec["history"]))
+            await save_session(f"native-recall-{len(calls)}")
+            await emit(AgentEvent.agent_message_completed(f"Reply {len(calls)}", item_id="answer"))
+            return {"status": "completed"}
+
+        async def turn(number):
+            await host.start_agent_run(f"Input {number}", conversation_id=conversation_id,
+                metadata={"user_message_id": f"user-{number}", "assistant_message_id": f"answer-{number}"})
+            await finish_run(host, conversation_id)
+
+        monkeypatch.setattr("backend.official_agents.session_runner.run_official_turn", driver)
+        await turn(1)
+        stale = host.conversation_runtime.prepare_retry_from_message(
+            conversation=repo.get_conversation(conversation_id), retry_from_message_id="user-1")
+        await turn(2)
+        before = store.get(conversation_id)
+        assert before["native_session_id"] == "native-recall-2"
+        with pytest.raises(ConversationWriteConflict):
+            repo.commit_rewind_projection(conversation_id, **stale)
+        assert store.get(conversation_id) == before
+
+        command = UserCommand("conversation.truncate", {"client_command_id": "official-recall",
+            "conversation_id": conversation_id, "truncate_before_message_id": "user-2",
+            "retained_message_ids": ["user-1", "answer-1"]})
+        await host.command_dispatcher._dispatch_client_command(command, host.connection_generation)
+        reopened = type(repo)(repo.storage_root)
+        retained = reopened.get_conversation(conversation_id)
+        assert [item["id"] for item in retained.transcript] == ["user-1", "answer-1"]
+        binding = await official_compaction_binding(reopened, conversation_id)
+        assert binding == {**before, "native_session_id": ""}
+        with pytest.raises(CompactionOwnerError, match="official_managed"):
+            await run_official_compaction(retained, binding, focus="")
+
+        await turn(3)
+        assert [sid for sid, _, _ in calls] == ["", "native-recall-1", ""]
+        _, prompt, history = calls[-1]
+        assert [entry["content"] for entry in history] == ["Input 1", "Reply 1"]
+        assert "Input 3" in prompt and "Input 2" not in prompt and "Reply 2" not in prompt
+        assert store.get(conversation_id) == {**before, "native_session_id": "native-recall-3"}
+
+
+@pytest.mark.asyncio
 async def test_retry_dispatch_rewinds_transcript_and_uses_a_new_native_session(tmp_path, monkeypatch):
     async with official_session(tmp_path, monkeypatch) as (host, socket, _, _, conversation_id):
         calls = []
@@ -117,12 +173,24 @@ async def test_retry_dispatch_rewinds_transcript_and_uses_a_new_native_session(t
             await host.start_agent_run(f"Question {number}", conversation_id=conversation_id,
                 metadata={"user_message_id": f"input-{number}", "assistant_message_id": f"answer-{number}"})
             await finish_run(host, conversation_id)
+        # Cancellation or transport failure can happen before the native
+        # driver is registered. Its old session must already be invalid.
+        admission = host.conversation_repo.commit_turn_admission
+        at_admission = []
+
+        def capture_admission(*args, **kwargs):
+            result = admission(*args, **kwargs)
+            at_admission.append(OfficialSessionStore(host.conversation_repo).get(conversation_id)["native_session_id"])
+            return result
+
+        monkeypatch.setattr(host.conversation_repo, "commit_turn_admission", capture_admission)
         command = UserCommand("user_message", {"client_command_id": "official-retry",
             "conversation_id": conversation_id, "retry_from_message_id": "input-2",
             "content": "Revised question", "user_message_id": "retry-input", "assistant_message_id": "retry-answer"})
         await asyncio.create_task(host.command_dispatcher._dispatch_client_command(command, host.connection_generation))
         await finish_run(host, conversation_id)
 
+        assert at_admission == [""]
         assert len(calls) == 3
         assert calls[1]["session_id"] == "native-session-1"
         assert calls[2]["session_id"] == ""

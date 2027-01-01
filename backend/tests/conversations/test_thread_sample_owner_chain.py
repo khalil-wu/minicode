@@ -12,6 +12,7 @@ from backend.agent.message import UserCommand
 from backend.agent.thread_sample import SampleError, SampleParams
 from backend.config import AgentSettings, LLMSettings
 from backend.llm.base import LLMMessage, StreamEvent, StreamEventType as E, ToolCallEvent
+from backend.official_agents.session_store import OfficialSessionStore
 from backend.tests.conversations.test_conversation_window_follower import windows, Socket
 from backend.tests.conversations.test_thread_sample import Model, done
 from backend.tests.code_execution.test_code_execution import FixtureTool
@@ -97,6 +98,43 @@ async def test_changed_source_rejects_result_after_private_runtime_cleanup(windo
     finally:
         model.release.set()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["bound", "unreadable", "during-setup"])
+async def test_official_source_cannot_send_a_sample_to_the_api(windows, monkeypatch, change):
+    _, owner, follower, _, _, _, drain = windows
+    model = Model([done()])
+    _, record, _, directories = loaded_source(windows, monkeypatch, model)
+    store = OfficialSessionStore(owner.conversation_repo)
+
+    def bind():
+        store.bind(record.id, connection_id="private", provider="antigravity", label="Agent", model="gemini-4-neon")
+
+    if change == "during-setup":
+        def switch_owner(*args, **kwargs):
+            bind()
+            return model
+        monkeypatch.setattr("backend.ws.thread_sample.create_session_llm", switch_owner)
+    else:
+        bind()
+        if change == "unreadable":
+            def unavailable(*args):
+                raise ValueError("private diagnostic")
+            monkeypatch.setattr(OfficialSessionStore, "get", unavailable)
+
+    await follower.command_dispatcher._dispatch_client_command(UserCommand("thread/sample", {
+        "threadId": record.id, "expectedTurnId": "turn-one", "prompt": "sample", "requestId": 77,
+        "client_command_id": "official-sample"}), follower.connection_generation)
+    await drain()
+    result = next(payload for payload in follower.ws.sent if payload.get("command") == "thread/sample")
+    assert result["level"] == "error" and result["data"]["error_code"] == "invalid_request"
+    assert "private diagnostic" not in str(result)
+    assert model.calls == 0
+    if change == "during-setup":
+        assert model.closed.is_set() and all(not directory.exists() for directory in directories)
+    else:
+        assert not directories
 
 
 @pytest.mark.asyncio
