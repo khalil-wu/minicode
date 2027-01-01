@@ -97,7 +97,7 @@ export type OfficialAgentConnection = {
   error?: string;
 };
 type Draft = { name: string; binary_path: string; arguments: string };
-type VerifyFeedback = { tone: "ok" | "warn" | "error"; text: string };
+type VerifyFeedback = { tone: "ok" | "warn" | "error"; text: string; requestFailed?: boolean };
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 const errorToastId = (connectionId: string) => `official-agent-error:${connectionId}`;
 const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? value : []);
@@ -847,14 +847,14 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     catch (reason) {
       if (current()) {
         const message = messageOf(reason);
-        setError(message);
         if (pendingVerifications.current.has(key)) {
-          pendingVerifications.current.delete(key);
-          setVerifyingIds(prev => { const next = { ...prev }; delete next[key]; return next; });
+          // The request failed before the server returned a new operation.
+          // Keep one retryable alert on its account, even when collapsed.
+          clearConnectionVerification(key);
+          dismissToast(errorToastId(key));
           const text = tr("验证失败：{reason}", { reason: message });
-          setFeedback(prev => ({ ...prev, [key]: { tone: "error", text } }));
-          pushToast(text, "error", undefined, undefined, { id: errorToastId(key) });
-        }
+          setFeedback(prev => ({ ...prev, [key]: { tone: "error", text, requestFailed: true } }));
+        } else setError(message);
       }
     } finally {
       if (current()) { writeOperation.current = undefined; setBusy(null); }
@@ -1241,9 +1241,9 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       const operationKey = operation ? `${connection.id}:${operation.id}` : "";
       const isExpanded = expanded[connection.id] === true;
       const panelId = `${detailsId}-${encodeURIComponent(connection.id)}`;
-      const connectionError = connectionFailure(connection);
-      const requiresActionMessage = operation?.status === "requires_action" ? (operation.message || connection.auth.message || "") : "";
       const connectionFeedback = feedback[connection.id];
+      const connectionError = connectionFeedback?.requestFailed ? connectionFeedback.text : connectionFailure(connection);
+      const requiresActionMessage = operation?.status === "requires_action" ? (operation.message || connection.auth.message || "") : "";
       const rawAccountIdentity = connection.auth.label && connection.auth.label !== connection.name ? connection.auth.label : "";
       const planLabel = connection.quota?.plan || connection.auth.plan;
       const managedSizeLabel = formatManagedSize(connection.runtime.managed_size_bytes);

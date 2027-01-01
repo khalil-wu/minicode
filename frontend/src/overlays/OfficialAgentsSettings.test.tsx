@@ -161,6 +161,31 @@ it("keeps unknown server failures visible without claiming sign-in success", asy
   expect(screen.queryByText("已登录")).toBeNull();
 });
 
+it("keeps a rejected verification request on its own card exactly once, including a collapsed retry", async () => {
+  let failed = true;
+  fixture.fetch.mockImplementation(async (_url, init) => {
+    if (init?.method !== "POST") return response({ providers, connections: [connection] });
+    return failed ? response({ detail: "Verification unavailable" }, 503)
+      : response({ connection: { ...connection, state: "ready", can_run: true, auth: { status: "signed_in" },
+        operation: { id: "recovered", type: "refresh", status: "completed" } } });
+  });
+  const { container } = render(<><toastModule.ToastContainer /><OfficialAgentsSettings active /></>);
+  const row = await expandAccount();
+  const verify = () => fireEvent.click(screen.getByRole("button", { name: "验证连接", exact: true }));
+  for (const collapsed of [false, true]) {
+    if (collapsed) fireEvent.click(row);
+    await act(async () => { verify(); });
+    expect(screen.getByRole("alert").textContent).toBe("验证失败：Verification unavailable");
+    expect(screen.getAllByText(/Verification unavailable/)).toHaveLength(1);
+    expect(container.querySelector(".toast-card")).toBeNull();
+    expect(screen.getByRole("button", { name: "验证连接" })).toHaveProperty("disabled", false);
+  }
+  failed = false;
+  await act(async () => { verify(); });
+  expect(within(row).getByText("已登录")).toBeTruthy();
+  expect(screen.queryByText(/Verification unavailable/)).toBeNull();
+});
+
 it("uses server run eligibility for terminal agents and never presents a browser login for them", async () => {
   fixture.fetch.mockResolvedValue(response({ providers: [{ ...providers[0], login_mode: "terminal", login_command: "fixture auth login" }],
     connections: [{ ...connection, can_run: false, models: [{ id: "listed-model", name: "Listed model" }] }] }));
