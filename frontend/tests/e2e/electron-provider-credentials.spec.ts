@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { test } from "./fixtures/desktop-session";
@@ -59,6 +59,45 @@ async function openProviders(page: Page) {
 
 test.describe("macOS provider storage", () => {
   test.skip(process.platform !== "darwin", "Requires the desktop fixture's isolated macOS credential stores");
+  test("Codex verification uses the desktop runtime and recovers from a failing explicit CLI", async ({ desktop: { page, profile } }, info) => {
+    test.setTimeout(60_000);
+    await openProviders(page);
+    await page.getByRole("button", { name: /^添加官方智能体账号/ }).click();
+    await page.getByRole("option", { name: /^Codex\b/ }).click();
+    const account = page.getByRole("region", { name: "Codex", exact: true });
+    const verify = account.getByRole("button", { name: "验证连接", exact: true });
+    const signedOut = /已检测到本机 CLI，但尚未登录/;
+    const checkSignedOut = async () => {
+      await verify.click();
+      await expect(account.getByText(signedOut)).toBeVisible({ timeout: 12_000 });
+      await expect(page.getByText(signedOut)).toHaveCount(1);
+      await expect(account.getByRole("button", { name: "登录", exact: true })).toBeEnabled();
+      await expect(page.getByText(/退出码 126/)).toHaveCount(0);
+    };
+    const edit = async (binary: string) => {
+      await account.getByRole("button", { name: "编辑", exact: true }).click();
+      await account.getByLabel("可执行文件路径").fill(binary);
+      await account.getByRole("button", { name: "保存", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: /确认修改可执行程序配置/ });
+      await dialog.getByRole("button", { name: /确认(并)?保存/ }).click();
+      await expect(dialog).toBeHidden();
+      await expect(account.getByLabel("可执行文件路径")).toBeHidden();
+    };
+    await checkSignedOut();
+    const shim = path.join(profile, "codex-unavailable");
+    await writeFile(shim, "#!/bin/sh\nexit 126\n", { mode: 0o700 });
+    await edit(shim);
+    await verify.click();
+    await expect(account.getByText("启动失败", { exact: true })).toBeVisible({ timeout: 12_000 });
+    await expect(page.getByText(/退出码 126/)).toHaveCount(1);
+    await expect(page.getByText("登录验证失败")).toHaveCount(0);
+    await expect(verify).toBeEnabled();
+    await page.screenshot({ path: info.outputPath("codex-startup-failed.png") });
+    await edit("");
+    await checkSignedOut();
+    await page.screenshot({ path: info.outputPath("codex-runtime-restored.png") });
+  });
+
   test("saved provider credentials remain scoped during edits and disappear after an ephemeral restart", async ({ desktop }, info) => {
     test.setTimeout(100_000);
     // Record which synthetic profile authenticated, never the authorization header.

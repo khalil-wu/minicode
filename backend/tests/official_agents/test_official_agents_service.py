@@ -242,6 +242,63 @@ async def test_official_connections_do_not_share_host_model_settings_or_other_ag
 
 
 @pytest.mark.asyncio
+async def test_codex_default_account_uses_desktop_cli_before_path_and_respects_explicit_binary(tmp_path, monkeypatch):
+    service = OfficialAgentsService(state_dir=tmp_path / "state", client_factory=factory_for(NativeClient(signed_in=False)))
+    shim = tmp_path / "codex"
+    shim.touch(mode=0o700)
+    monkeypatch.setattr(service, "_resolve_command_in_path", lambda provider: str(shim))
+    monkeypatch.setenv("MINICODE_CODEX_CLI_PATH", sys.executable)
+    try:
+        created = await service.create({"provider": "codex"})
+        cid = created["connection"]["id"]
+        await service.start(cid, "refresh")
+        result = await settle(service, cid)
+        assert result["runtime"]["available"] and result["runtime"]["path"] == sys.executable
+        assert result["state"] == "signed_out"
+        spec = service.connection_launch_spec(cid)
+        assert spec["command"] == sys.executable and spec["args"] == ["app-server"]
+        assert spec["env"]["CODEX_HOME"] == str(tmp_path / "state" / "official-agents" / "codex" / cid)
+        assert "MINICODE_CODEX_CLI_PATH" not in spec["env"]
+        assert service._resolve_binary({"provider": "claude"}) == str(shim)
+        await service.update(cid, {"binary_path": str(shim)})
+        assert service.connection_launch_spec(cid)["command"] == str(shim)
+        await service.update(cid, {"binary_path": str(tmp_path / "missing")})
+        with pytest.raises(OfficialAgentError, match="找不到"):
+            service.connection_launch_spec(cid)
+        await service.update(cid, {"binary_path": ""})
+        for invalid in ("", "relative-cli", str(tmp_path), str(tmp_path / "missing")):
+            monkeypatch.setenv("MINICODE_CODEX_CLI_PATH", invalid)
+            assert service.connection_launch_spec(cid)["command"] == str(shim)
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX launcher fixture")
+async def test_codex_startup_failure_is_not_an_auth_failure_and_retries_cleanly(tmp_path, monkeypatch):
+    service = OfficialAgentsService(state_dir=tmp_path / "state")
+    cli = tmp_path / "codex"
+    cli.write_text("#!/bin/sh\necho 'private-diagnostic' >&2\nexit 126\n")
+    cli.chmod(0o700)
+    monkeypatch.setenv("MINICODE_CODEX_CLI_PATH", str(cli))
+    try:
+        cid = (await service.create({"provider": "codex"}))["connection"]["id"]
+        await service.start(cid, "login")
+        failed = await settle(service, cid)
+        assert failed["operation"]["failure_stage"] == "startup"
+        assert failed["auth"]["status"] == "unknown" and not failed["can_run"]
+        assert "退出码 126" in failed["error"]
+        assert "private-diagnostic" not in json.dumps(failed)
+        service._client_factory = factory_for(NativeClient(signed_in=False))
+        await service.start(cid, "refresh")
+        retried = await settle(service, cid)
+        assert retried["state"] == "signed_out" and not retried.get("error")
+        assert "failure_stage" not in (retried.get("operation") or {})
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_missing_binary_does_not_claim_installed_or_logged_in(tmp_path, monkeypatch):
     service, connection_id = await create_service(tmp_path, monkeypatch)
     await service.update(connection_id, {"binary_path": str(tmp_path / "absent")})

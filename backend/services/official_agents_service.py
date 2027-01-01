@@ -46,6 +46,7 @@ from backend.network.credential_broker import (
 )
 from backend.config import STATE_ROOT
 from backend.official_agents.model_catalog import AcpModelCatalog
+from backend.official_agents.transport import AgentStartupError
 from backend.runtime_env import _NON_INHERITABLE_ENV_NAMES
 from backend.secret_redaction import redact_secrets
 
@@ -95,6 +96,7 @@ _LEGACY_PROXY_ACTIVE_ENV_KEYS: tuple[str, ...] = (
 _LEGACY_WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY = "MINICODE_WINDOWS_SANDBOX_PROXY_PORTS"
 
 _BLOCKED_SECRET_ENV_NAMES = {
+    "MINICODE_CODEX_CLI_PATH",
     "PATH", "HOME", "SHELL", "USER", "BROWSER", "NODE_OPTIONS",
     "PYTHONPATH", "PYTHONSTARTUP", "CODEX_HOME", "GEMINI_HOME",
     "LLM_PROXY_URL", "MINICODE_LLM_PROXY_URL",
@@ -109,6 +111,7 @@ _BLOCKED_SECRET_ENV_PREFIXES = ("LD_", "DYLD_")
 
 _ALWAYS_STRIPPED_HOST_ENV_NAMES = frozenset(_NON_INHERITABLE_ENV_NAMES) | frozenset(
     {
+        "MINICODE_CODEX_CLI_PATH",
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
@@ -1232,6 +1235,12 @@ class OfficialAgentsService:
         if configured:
             path = Path(configured).expanduser()
             return str(path) if path.is_file() and os.access(path, os.X_OK) else None
+        if row["provider"] == "codex":
+            # Use the same native app-server as the desktop. A PATH shim may
+            # look for its installation under the isolated account's HOME.
+            cli = Path(os.environ.get("MINICODE_CODEX_CLI_PATH", ""))
+            if cli.is_absolute() and cli.is_file() and os.access(cli, os.X_OK):
+                return str(cli)
         if row["provider"] == "cursor":
             editor_node = os.environ.get("MINICODE_EDITOR_NODE")
             if editor_node and Path(editor_node).is_file() and os.access(editor_node, os.X_OK):
@@ -1685,7 +1694,9 @@ class OfficialAgentsService:
             message = _safe_message(exc)
             self._publish(connection_id, error=message, probe_succeeded=False, verify_on_use=False)
             self._catalog(connection_id).discard()
-            self._operation(connection_id, operation_id, status="error", message=message, authorization_url=None, requires_code=False, requires_consent=False)
+            self._operation(connection_id, operation_id, status="error", message=message, authorization_url=None,
+                requires_code=False, requires_consent=False,
+                **({"failure_stage": "startup"} if isinstance(exc, AgentStartupError) else {}))
         finally:
             self._operation_clients.pop(connection_id, None)
             consent = self._consent_waiters.pop(connection_id, None)

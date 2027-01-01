@@ -2205,6 +2205,9 @@ backendSidecar.init({
       return {
         ...artifactSessionHost.getBackendEnv(),
         ...codexAppPipe.getBackendEnv(),
+        // Reuse the runtime selected by the desktop. Account-specific HOME
+        // directories cannot resolve user-level PATH shims reliably.
+        MINICODE_CODEX_CLI_PATH: desktopAccessInputs?.transport?.executablePath ?? "",
         MINICODE_ARTIFACT_TEMPLATE_PICKER_SCRIPT: resolveArtifactTemplatePickerScriptPath(),
         MINICODE_ARTIFACT_TEMPLATE_PICKER_ENABLED: "1",
         ...(execPolicyStatus.available && execPolicyStatus.binaryPath ? {

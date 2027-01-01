@@ -86,6 +86,7 @@ export type OfficialAgentConnection = {
     id: string;
     type: "login" | "refresh" | "install";
     status: "pending" | "requires_action" | "completed" | "cancelled" | "error";
+    failure_stage?: "startup";
     authorization_url?: string | null;
     user_code?: string;
     message?: string;
@@ -325,6 +326,7 @@ const isValidOperation = (value: unknown): value is ConnectionOperation => (
   && typeof value.id === "string" && value.id.length > 0
   && isValidOperationType(value.type)
   && isValidOperationStatus(value.status)
+  && (value.failure_stage === undefined || value.failure_stage === "startup")
   && isValidOptionalNullableString(value.authorization_url)
   && !hasBadOptionalString(value.user_code)
   && !hasBadOptionalString(value.message)
@@ -348,6 +350,7 @@ function normalizeOperation(value: unknown): OfficialAgentConnection["operation"
     id: value.id,
     type: value.type,
     status: value.status,
+    failure_stage: value.failure_stage === "startup" ? "startup" : undefined,
     authorization_url: isValidOptionalNullableString(value.authorization_url)
       ? (value.authorization_url as string | null | undefined)
       : undefined,
@@ -529,7 +532,24 @@ const normalizeConnections = (value: unknown): OfficialAgentConnection[] => (
     .filter((row): row is OfficialAgentConnection => row !== null)
 );
 
+function startupFailed(connection: OfficialAgentConnection) {
+  return connection.operation?.status === "error" && connection.operation.failure_stage === "startup";
+}
+
+function configuredProgramUnavailable(connection: OfficialAgentConnection) {
+  return connection.state === "not_installed" && !connection.runtime.available && Boolean(connection.binary_path.trim());
+}
+
+function connectionFailure(connection: OfficialAgentConnection) {
+  if (connection.operation?.status === "error") {
+    return connection.operation.message || connection.error || (startupFailed(connection) ? "" : connection.auth.message);
+  }
+  return connection.error || (connection.auth.status === "error" ? connection.auth.message : "");
+}
+
 function summarizeVerifyResult(connection: OfficialAgentConnection, tr: Translate): VerifyFeedback {
+  if (startupFailed(connection)) return { tone: "error", text: connectionFailure(connection) || tr("启动失败") };
+  if (configuredProgramUnavailable(connection)) return { tone: "error", text: connectionFailure(connection) || tr("指定程序不可用") };
   const ready = connection.enabled && connection.can_run
     && (!connection.state || connection.state === "ready")
     && connection.auth.status !== "signed_out" && connection.auth.status !== "error";
@@ -546,13 +566,26 @@ function summarizeVerifyResult(connection: OfficialAgentConnection, tr: Translat
   if (connection.state === "signed_out" || connection.auth.status === "signed_out") {
     return { tone: "warn", text: tr("已检测到本机 CLI，但尚未登录，请先完成登录") };
   }
-  const reason = connection.operation?.status === "error"
-    ? (connection.operation.message || connection.error || connection.auth.message)
-    : (connection.error || (connection.auth.status === "error" ? connection.auth.message : ""));
+  const reason = connectionFailure(connection);
   if (reason) {
     return { tone: "error", text: tr("验证失败：{reason}", { reason }) };
   }
   return { tone: "warn", text: tr("已完成检测") };
+}
+
+function notifyVerification(connection: OfficialAgentConnection, summary: VerifyFeedback, expanded: boolean) {
+  const id = errorToastId(connection.id);
+  // Startup failures have a permanent alert even on collapsed cards. Expanded
+  // cards also show the next sign-in step beside the verifying control.
+  if (startupFailed(connection) || configuredProgramUnavailable(connection)
+    || (expanded && summary.tone === "warn" && !connectionFailure(connection))) {
+    dismissToast(id);
+  } else if (summary.tone === "error") {
+    pushToast(summary.text, "error", undefined, undefined, { id });
+  } else {
+    dismissToast(id);
+    pushToast(summary.text, summary.tone === "ok" ? "success" : "warning");
+  }
 }
 
 export function OfficialAgentsSettings({ active, currentConnectionId }: { active: boolean; currentConnectionId?: string }) {
@@ -707,12 +740,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
           if (op.status === "cancelled") continue;
           const summary = summarizeVerifyResult(conn, tr);
           setFeedback(prev => ({ ...prev, [connId]: summary }));
-          if (summary.tone === "error") {
-            pushToast(summary.text, "error", undefined, undefined, { id: errorToastId(connId) });
-          } else {
-            dismissToast(errorToastId(connId));
-            pushToast(summary.text, summary.tone === "ok" ? "success" : "warning");
-          }
+          notifyVerification(conn, summary, Boolean(expanded[connId]));
         }
       }
     }
@@ -730,7 +758,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       }
       return changed ? next : prev;
     });
-  }, [clearConnectionVerification, safeConnections, tr]);
+  }, [clearConnectionVerification, expanded, safeConnections, tr]);
 
   const openLoginUrl = useCallback(async (connectionId: string, operationId: string, url: string) => {
     const authKey = JSON.stringify([connectionId, operationId, url]);
@@ -776,6 +804,8 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         if (op.status === "completed") {
           dismissToast(errorToastId(conn.id));
           pushToast(`${maskEmailForPrivacy(conn.name)} ${tr("已登录")}`, "success", 3500);
+        } else if (startupFailed(conn) || configuredProgramUnavailable(conn)) {
+          dismissToast(errorToastId(conn.id));
         } else if (op.message) {
           pushToast(op.message, "error", 5000, undefined, { id: errorToastId(conn.id) });
         }
@@ -803,13 +833,8 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     if (op?.status === "cancelled") return;
     const summary = summarizeVerifyResult(conn, tr);
     setFeedback(prev => ({ ...prev, [conn.id]: summary }));
-    if (summary.tone === "error") {
-      pushToast(summary.text, "error", undefined, undefined, { id: errorToastId(conn.id) });
-    } else {
-      dismissToast(errorToastId(conn.id));
-      pushToast(summary.text, summary.tone === "ok" ? "success" : "warning");
-    }
-  }, [clearConnectionVerification, tr]);
+    notifyVerification(conn, summary, Boolean(expanded[conn.id]));
+  }, [clearConnectionVerification, expanded, tr]);
 
   const operate = async (key: string, run: (signal: AbortSignal, current: () => boolean) => Promise<void>): Promise<boolean> => {
     if (!activeRef.current || writeOperation.current) return false;
@@ -1199,23 +1224,24 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       const isVerifying = Boolean(verifyingIds[connection.id] || (operationPending && operation?.type === "refresh"));
       const authenticated = connection.auth.status === "signed_in";
       const state = connection.state ?? (!connection.enabled ? "disabled" : operationPending ? "checking"
+        : startupFailed(connection) ? "error"
         : !connection.runtime.available ? "unverified" : authenticated ? "ready"
         : connection.auth.status === "signed_out" ? "signed_out" : connection.auth.status === "error" ? "error" : "unverified");
       const status = tr(
         isInstalling ? "正在安装运行时…"
           : state === "disabled" ? "已停用"
           : state === "checking" ? "正在验证"
-          : state === "not_installed" ? "未安装"
+          : state === "not_installed" ? (configuredProgramUnavailable(connection) ? "指定程序不可用" : "未安装")
           : state === "ready" ? (authenticated ? "已登录" : "已就绪")
           : state === "signed_out" ? "未登录"
-          : state === "error" ? "登录验证失败"
+          : state === "error" ? (startupFailed(connection) ? "启动失败" : connection.auth.status === "error" ? "登录验证失败" : "连接失败")
           : "尚未验证",
       );
       const draft = drafts[connection.id] ?? { name: connection.name, binary_path: connection.binary_path || "", arguments: (connection.arguments ?? []).join("\n") };
       const operationKey = operation ? `${connection.id}:${operation.id}` : "";
       const isExpanded = expanded[connection.id] === true;
       const panelId = `${detailsId}-${encodeURIComponent(connection.id)}`;
-      const connectionError = operation?.status === "error" ? operation.message || connection.error || connection.auth.message : connection.error || (connection.auth.status === "error" ? connection.auth.message : "");
+      const connectionError = connectionFailure(connection);
       const requiresActionMessage = operation?.status === "requires_action" ? (operation.message || connection.auth.message || "") : "";
       const connectionFeedback = feedback[connection.id];
       const rawAccountIdentity = connection.auth.label && connection.auth.label !== connection.name ? connection.auth.label : "";
@@ -1257,9 +1283,9 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
                 {connection.runtime.version ? ` · ${connection.runtime.version}` : ""}
                 {typeof provider?.channel_label === "string" && provider.channel_label.trim().length > 0 ? ` · ${tr(provider.channel_label as TranslationKey)}` : ""}
               </div>
-              <div className="settings-row-description">
-                {connection.auth.label ? <MaskedEmail value={connection.auth.label} /> : connection.auth.message}
-              </div>
+              {connection.auth.label ? <div className="settings-row-description"><MaskedEmail value={connection.auth.label} /></div>
+                : connection.auth.message && !startupFailed(connection) && !configuredProgramUnavailable(connection) && connection.auth.message !== connectionError
+                  && connection.auth.message !== requiresActionMessage && <div className="settings-row-description">{connection.auth.message}</div>}
             </div>
             <div className="official-agent-actions">
               {state === "not_installed" && provider?.can_install_managed && (

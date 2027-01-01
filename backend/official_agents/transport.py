@@ -26,8 +26,12 @@ class ServerRequestResolved(AgentProtocolError):
     """The native request owner retired a pending host response."""
 
 
-def _startup_exit_error(returncode: int) -> AgentProtocolError:
-    return AgentProtocolError(
+class AgentStartupError(AgentProtocolError):
+    """The executable failed to start, before any account could be checked."""
+
+
+def _startup_exit_error(returncode: int) -> AgentStartupError:
+    return AgentStartupError(
         f"官方智能体程序无法启动（退出码 {returncode}），请检查可执行文件路径或环境依赖。",
         code=returncode,
         safe=True,
@@ -68,13 +72,18 @@ class JsonRpcClient:
                 launch_kwargs["creationflags"] = creationflags
         else:
             launch_kwargs["start_new_session"] = True
-        self.process = await asyncio.create_subprocess_exec(
-            self.spec["command"], *self.spec.get("args", []),
-            cwd=self.spec.get("cwd"), env=self.spec.get("env", dict(os.environ)),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, limit=8 * 1024 * 1024,
-            **launch_kwargs,
-        )
+        try:
+            self.process = await asyncio.create_subprocess_exec(
+                self.spec["command"], *self.spec.get("args", []),
+                cwd=self.spec.get("cwd"), env=self.spec.get("env", dict(os.environ)),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, limit=8 * 1024 * 1024,
+                **launch_kwargs,
+            )
+        except OSError as exc:
+            message = ("找不到官方智能体程序，请安装或指定可执行文件。" if isinstance(exc, FileNotFoundError)
+                       else "官方智能体程序无法启动，请检查可执行文件路径或环境依赖。")
+            raise AgentStartupError(message, safe=True) from None
         self._tasks = [asyncio.create_task(self._read()), asyncio.create_task(self._drain_stderr())]
 
     async def _drain_stderr(self):

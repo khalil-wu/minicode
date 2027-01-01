@@ -1775,6 +1775,74 @@ it("sanitizes malformed quota windows, reset_credits, and operation fields witho
   expect(card.textContent).not.toContain("999");
 });
 
+it("keeps one diagnostic and an enabled retry for an unusable explicit binary path", async () => {
+  const message = "找不到官方智能体程序，请安装或指定可执行文件。";
+  const invalid = { ...connection, binary_path: "/fixture/not-executable", state: "not_installed",
+    runtime: { available: false }, auth: { status: "signed_out" }, error: message,
+    operation: { id: "probe", status: "error", type: "refresh", message } };
+  fixture.fetch.mockImplementation(async (_url, init) => init?.method === "POST"
+    ? response({ connection: { ...invalid, operation: { ...invalid.operation, id: "retry" } } })
+    : response({ providers, connections: [invalid] }));
+  const { container } = render(<><toastModule.ToastContainer /><OfficialAgentsSettings active /></>);
+  await screen.findByText("指定程序不可用");
+  expect(screen.queryByText("未安装")).toBeNull();
+  const retry = () => screen.getByRole("button", { name: "验证连接" });
+  await act(async () => { fireEvent.click(retry()); });
+  await waitFor(() => expect(retry()).toHaveProperty("disabled", false));
+  expect(screen.getAllByText(message)).toHaveLength(1);
+  expect(container.querySelector(".toast-card")).toBeNull();
+  expect(screen.queryByText("登录验证失败")).toBeNull();
+});
+
+it("shows a single startup diagnostic across login and verify, then clears it on recovery", async () => {
+  vi.useFakeTimers();
+  const reason = "官方智能体程序无法启动（退出码 126），请检查可执行文件路径或环境依赖。";
+  const failure = {
+    ...connection, state: "error", error: reason, auth: { status: "signed_out", message: "Previous sign-out" },
+    operation: { id: "login", type: "login", status: "error", failure_stage: "startup", message: reason },
+  };
+  let current: Record<string, unknown> = {
+    ...connection, state: "checking", operation: { id: "login", type: "login", status: "pending" },
+  };
+  fixture.fetch.mockImplementation(async (_url, init) => response(init?.method === "POST"
+    ? { connection: current } : { providers, connections: [current] }));
+  const { container } = render(<><toastModule.ToastContainer /><OfficialAgentsSettings active /></>);
+  await act(async () => { await Promise.resolve(); });
+  current = failure;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+  const row = screen.getByRole("button", { name: "Work account", exact: true });
+  expect(within(row).getByText("启动失败").getAttribute("data-state")).toBe("error");
+  expect(screen.queryByText("登录验证失败")).toBeNull();
+  fireEvent.click(row);
+  expect(screen.queryByText("Previous sign-out")).toBeNull();
+  const verify = () => fireEvent.click(screen.getByRole("button", { name: "验证连接" }));
+  current = { ...failure, operation: { ...failure.operation, id: "retry", type: "refresh" } };
+  await act(async () => { verify(); });
+  expect(screen.getByRole("alert").textContent).toBe(reason);
+  expect(screen.getAllByText(reason)).toHaveLength(1);
+  expect(container.querySelector(".toast-card[data-type='error']")).toBeNull();
+  current = {
+    ...connection, state: "ready", can_run: true, auth: { status: "signed_in" },
+    operation: { id: "success", type: "refresh", status: "completed" },
+  };
+  await act(async () => { verify(); });
+  expect(within(row).getByText("已登录")).toBeTruthy();
+  expect(screen.queryByText(reason)).toBeNull();
+});
+
+it("distinguishes authentication and other connection errors without duplicating the detail", async () => {
+  const message = "Session rejected";
+  fixture.fetch.mockResolvedValue(response({ providers, connections: [
+    { ...connection, state: "error", auth: { status: "error", message }, error: message },
+    { ...connection, state: "error", id: "offline", name: "Offline", error: "Not reachable" },
+  ] }));
+  render(<OfficialAgentsSettings active />);
+  const row = await expandAccount();
+  expect(within(row).getByText("登录验证失败")).toBeTruthy();
+  expect(screen.getAllByText(message)).toHaveLength(1);
+  expect(within(screen.getByRole("button", { name: "Offline", exact: true })).getByText("连接失败")).toBeTruthy();
+});
+
 it("deduplicates repeated error toasts for the same connection and clears them on success", async () => {
   vi.useFakeTimers();
   let current: Record<string, unknown> = {

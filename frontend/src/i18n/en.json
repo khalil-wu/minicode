@@ -2012,6 +2012,8 @@
   "添加官方智能体账号": "Add official agent account",
   "添加账号": "Add account",
   "登录验证失败": "Sign-in verification failed",
+  "启动失败": "Failed to start",
+  "指定程序不可用": "Configured program unavailable",
   "移除官方智能体账号？": "Remove official agent account?",
   "设备代码": "Device code",
   "账号名称": "Account name",
