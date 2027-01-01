@@ -8,6 +8,11 @@ from html import escape
 
 V1_VOICES = ("juniper", "maple", "spruce", "ember", "vale", "breeze", "arbor", "sol", "cove")
 V2_VOICES = ("alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar")
+# Codex desktop 49173, app-server 0.180.0-alpha.5.1 thread/realtime/listVoices.
+V3_VOICES = V1_VOICES + (
+    "marin", "aube", "bubbie", "haetsal", "hanul", "himari", "leher", "miko",
+    "neer", "porto", "rindo", "rio", "rivage", "selva", "sonna", "tinta", "viola",
+)
 Version = Literal["v1", "v2", "v3"]
 Role = Literal["user", "assistant", "developer"]
 
@@ -104,8 +109,22 @@ NOTIFICATIONS = ("started", "itemAdded", "item/started", "item/transcript/delta"
     "transcript/delta", "transcript/done", "outputAudio/delta", "sdp", "error", "closed")
 
 
+def voice_options(version: str) -> tuple[tuple[str, ...], str | None]:
+    # V3 advertises no defaultV3 and omits audio when no voice was selected.
+    if version == "v3":
+        return V3_VOICES, None
+    if version == "v2":
+        return V2_VOICES, "marin"
+    if version == "v1":
+        return V1_VOICES, "cove"
+    raise ValueError("realtime.version must be v1, v2 or v3")
+
+
 def voices() -> dict:
-    return {"voices": {"v1": list(V1_VOICES), "v2": list(V2_VOICES), "defaultV1": "cove", "defaultV2": "marin"}}
+    v1, default_v1 = voice_options("v1")
+    v2, default_v2 = voice_options("v2")
+    return {"voices": {"v1": list(v1), "v2": list(v2), "v3": list(V3_VOICES),
+                       "defaultV1": default_v1, "defaultV2": default_v2}}
 
 
 def input_text(text: str) -> list[dict]:

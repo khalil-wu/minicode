@@ -14,11 +14,15 @@ from websockets.exceptions import ConnectionClosed
 
 from backend.llm.proxy_policy import provider_httpx_proxy_kwargs, provider_proxy_url_for_base_url
 from backend.agent.guardian.truncation import truncate_guardian_text
-from backend.realtime.protocol import Start, V1_VOICES, V2_VOICES, context_chunks, input_text, text_message
+from backend.realtime.protocol import Start, context_chunks, input_text, text_message, voice_options
 from backend.application_network import application_network_policy, application_http_client, application_websocket_connect
 
 logger = logging.getLogger(__name__)
 SIDEBAND_TRANSPORT_CLOSE_TIMEOUT_SECONDS = 5.0
+
+
+def default_model(version: str) -> str:
+    return "gpt-live-1.1-codex" if version == "v3" else "gpt-realtime-1.5"
 
 
 def websocket_url(base: str, version: str, model: str | None = None, call_id: str | None = None) -> str:
@@ -90,10 +94,12 @@ class RealtimeConfig:
             if self.session_type == "conversational":
                 transports.append("webrtc")
             transports.append("existingCall")
+        allowed, default = voice_options(self.version)
         payload = {"enabled": self.enabled, "configured": configured,
             "transports": transports if configured and self.enabled else [],
-            "version": self.version, "model": self.model or ("gpt-live-1-codex" if self.version == "v3" else "gpt-realtime-1.5"),
+            "version": self.version, "model": self.model or default_model(self.version),
             "inputSampleRate": 24000, "inputChannels": 1,
+            "voices": list(allowed), "defaultVoice": self.voice if self.voice in allowed else default,
             "transportVersions": {"websocket": ["v1", "v2", "v3"],
                 "webrtc": ["v1", "v3"] if self.session_type == "conversational" else [], "existingCall": ["v1", "v3"]}}
         audio_info: dict[str, Any] = {}
@@ -116,12 +122,14 @@ BACKGROUND_DESCRIPTION = "Send a user request to the background agent. Use this 
 
 
 def session_config(start: Start, config: RealtimeConfig, version: str, instructions: str) -> dict:
-    voice = start.voice or config.voice or ("marin" if version == "v2" else "cove")
-    allowed = V2_VOICES if version == "v2" else V1_VOICES
-    if voice not in allowed:
+    allowed, default = voice_options(version)
+    voice = start.voice or config.voice or default
+    if voice is not None and voice not in allowed:
         raise ValueError(f"voice {voice!r} is not supported by realtime {version}")
     if version == "v3":
-        value = {"instructions": instructions, "audio": {"output": {"voice": voice}}, "delegation": {"type": "client"}}
+        value = {"instructions": instructions, "delegation": {"type": "client"}}
+        if voice is not None:
+            value["audio"] = {"output": {"voice": voice}}
         if start.delegation_ack_filler is not None:
             value["delegation"]["ack_filler"] = start.delegation_ack_filler
         if start.initial_items:
@@ -195,7 +203,7 @@ class RealtimeConnection:
                 query.extend((("intent", "quicksilver"), ("architecture", "avas")))
             endpoint = urlunsplit(({"ws": "http", "wss": "https"}.get(parsed.scheme, parsed.scheme), parsed.netloc,
                 parsed.path.rstrip("/") + ("/live" if self.version == "v3" else "/realtime/calls"), urlencode(query), ""))
-            model = self.start.model or self.config.model or ("gpt-live-1-codex" if self.version == "v3" else "gpt-realtime-1.5")
+            model = self.start.model or self.config.model or default_model(self.version)
             session = {**self.session, "model": model}
             async with application_http_client(endpoint, policy=self.config.network_policy, proxy_mode=self.config.proxy_mode) as client:
                 response = await client.post(endpoint, headers=self.headers,
@@ -204,7 +212,7 @@ class RealtimeConnection:
                 self.sdp = response.text
                 call_id = urlsplit(response.headers["location"]).path.rstrip("/").rsplit("/", 1)[-1]
         self.call_id = call_id
-        model = None if call_id is not None else self.start.model or self.config.model or ("gpt-live-1-codex" if self.version == "v3" else "gpt-realtime-1.5")
+        model = None if call_id is not None else self.start.model or self.config.model or default_model(self.version)
         url = websocket_url(self.config.base_url, self.version, model, call_id)
         self.socket = await application_websocket_connect(url, connect, policy=self.config.network_policy,
             additional_headers=self.headers,

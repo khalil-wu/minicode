@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from backend.api.i18n import bind_request_locale, get_current_locale, t_api
 from backend.config import get_llm_settings_payload, load_config_layer_stack
 from backend.services.llm_adapter_factory import build_provider_adapter
+from backend.realtime.protocol import Version, voice_options
 from backend.services.dictation_history import dictation_history
 
 router = APIRouter(dependencies=[Depends(bind_request_locale)])
@@ -61,6 +62,20 @@ def _require_service(provider: str, model: str, settings_data: dict) -> dict:
     if not service["can_attempt"]:
         raise HTTPException(status_code=422, detail=service["reason"])
     return service
+
+
+@router.get("/api/settings/voices")
+def get_realtime_voices(version: Version | None = None):
+    """Project the local realtime protocol into the desktop /settings/voices selector.
+
+    Voice mode and language affect account recordings, which are not part of
+    the local protocol. Only advertise voices we can actually start.
+    """
+    realtime = load_config_layer_stack().effective_config().get("realtime") or {}
+    allowed, default = voice_options(version or realtime.get("version", "v2"))
+    configured = realtime.get("voice")
+    return {"selected": configured if configured in allowed else default,
+            "voices": [{"voice": slug, "name": slug.capitalize()} for slug in allowed]}
 
 
 @router.get("/api/voice/status")

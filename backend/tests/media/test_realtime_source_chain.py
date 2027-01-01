@@ -64,12 +64,17 @@ async def test_real_transport_keeps_version_headers_session_and_utf8_wire(versio
             await until(lambda: len(remote.messages) >= (6 if version == "v3" else 3))
             parsed = urlsplit(remote.request.path)
             assert parsed.path == ("/v1/live" if version == "v3" else "/v1/realtime")
-            assert parse_qs(parsed.query)["model"] == (["gpt-live-1-codex"] if version == "v3" else ["gpt-realtime-1.5"])
+            assert parse_qs(parsed.query)["model"] == (["gpt-live-1.1-codex"] if version == "v3" else ["gpt-realtime-1.5"])
             assert remote.request.headers["authorization"] == "Bearer isolated-key"
             assert remote.request.headers["x-session-id"] == "thread-original"
             if version in {"v1", "v3"}:
                 assert remote.request.headers["openai-alpha"] == ("quicksilver=v2" if version == "v3" else "quicksilver=v1")
             assert remote.messages[0]["type"] == "session.update"
+            session = remote.messages[0]["session"]
+            if version == "v3":
+                assert "audio" not in session
+            else:
+                assert session["audio"]["output"]["voice"] == ("marin" if version == "v2" else "cove")
             assert remote.messages[1] == {"type": "input_audio.append" if version == "v3" else "input_audio_buffer.append", "audio": "AAAA"}
             if version == "v3":
                 chunks = [value["content"][0]["text"] for value in remote.messages[2:]]

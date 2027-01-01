@@ -44,6 +44,42 @@ async def result(response):
     return json.loads("".join([part async for part in response.body_iterator]))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("version", "configured", "selected"), [
+    ("v1", None, "cove"), ("v2", None, "marin"), ("v2", "cedar", "cedar"),
+    ("v3", "coral", None), ("v3", "arbor", "arbor"), ("v3", "miko", "miko"),
+])
+async def test_voice_picker_only_advertises_choices_that_start_on_the_selected_transport(
+    monkeypatch, version, configured, selected,
+):
+    from backend.realtime.protocol import Start, voices
+    from backend.realtime.transport import RealtimeConfig, session_config
+
+    settings = {"realtime": {"version": version, "voice": configured}}
+    monkeypatch.setattr(voice, "load_config_layer_stack", lambda: SimpleNamespace(effective_config=lambda: settings))
+    config = RealtimeConfig("http://127.0.0.1:1", {}, version=version, voice=configured)
+    app = FastAPI()
+    app.include_router(voice.router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/settings/voices?voice_mode=wingman&spoken_language=zh")
+        assert response.status_code == 200
+        catalog = response.json()
+        assert catalog["selected"] == config.capabilities()["defaultVoice"] == selected
+        slugs = [entry["voice"] for entry in catalog["voices"]]
+        assert slugs == config.capabilities()["voices"] == voices()["voices"][version]
+        for entry in catalog["voices"]:
+            request = Start(threadId="test", outputModality="audio", voice=entry["voice"])
+            session = session_config(request, config, version, "")
+            assert session["audio"]["output"]["voice"] == entry["voice"]
+            assert entry["name"] and "preview_url" not in entry
+        # A workspace-specific version can differ from the global configuration.
+        other = "v3" if version == "v2" else "v2"
+        changed = (await client.get(f"/api/settings/voices?version={other}")).json()
+        assert [item["voice"] for item in changed["voices"]] == voices()["voices"][other]
+        assert slugs != [item["voice"] for item in changed["voices"]]
+        assert (await client.get("/api/settings/voices?version=invalid")).status_code == 422
+
+
 def test_voice_status_requires_actual_compatible_provider_configuration(voice_settings):
     compatible = voice.voice_service_status("custom", "asr-test")
     assert compatible["can_attempt"] is True and compatible["last_check"] is None
