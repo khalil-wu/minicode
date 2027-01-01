@@ -22,6 +22,7 @@ html[data-theme] #root:has(> .onboarding-route-page) {
   font-weight: 400;
   line-height: 24px;
   -webkit-font-smoothing: antialiased;
+  text-rendering: auto;
   user-select: none;
 }
 
@@ -138,6 +139,13 @@ html[data-theme] #root:has(> .onboarding-route-page) {
 .onboarding-content .onboarding-outline {
   border-color: var(--onboarding-line);
   color: var(--text-primary);
+}
+
+/* 49173 CcBj, focus-visible:ring-2 ring-ring ring-offset-0. */
+#root .onboarding-content button:not([role="menuitem"]):focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
 }
 
 /* Desktop 49173 CcBj. Ghost buttons keep their tertiary text color on hover. */

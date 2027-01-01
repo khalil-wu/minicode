@@ -277,6 +277,12 @@ test("local onboarding requires explicit project selection and preserves the wor
   await expect(page.getByTestId("onboarding-start-from-scratch")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(add).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("onboarding-skip")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(add).toBeFocused();
+  await expect(add).toHaveCSS("outline-offset", "0px");
+  await expect(add).toHaveCSS("box-shadow", /0px 0px 0px 2px/);
   const creation = page.waitForResponse(response =>
     new URL(response.url()).pathname === "/api/projects" && response.request().method() === "POST");
   await page.getByTestId("onboarding-skip").click();

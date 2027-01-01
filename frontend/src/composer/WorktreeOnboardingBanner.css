@@ -4,6 +4,7 @@
   margin: 0 auto 8px;
   flex: none;
   -webkit-font-smoothing: antialiased;
+  text-rendering: auto;
 }
 
 .worktree-onboarding aside {
