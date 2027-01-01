@@ -20,6 +20,7 @@ from backend.config import load_llm_settings
 from backend.config_helpers import LLMSettings
 from backend.llm.base import LLMMessage, LLMTurnContext, SideQueryOptions, StreamEventType
 from backend.llm.command_auth import CommandBearerAuth, bind_auth_recovery_listener, command_auth_config
+from backend.llm.native_compaction import native_compaction_windows
 from backend.llm.openai_adapter import OpenAIAdapter, _openai_http_stream
 from backend.network.native import SOURCE_COMMIT, SourceHttpStatusError, SourceTransportError
 from backend.tests.providers.test_gcp_provider_chain import settings_for, token_command
@@ -52,6 +53,8 @@ def recovery_endpoint(*, statuses=(401,), rejected_barrier=0, drop_after_delta=F
                     "output": [{"id": "message-fixture", "type": "message", "role": "assistant", "status": "completed",
                         "content": [{"type": "output_text", "text": "RECOVERED", "annotations": []}]}],
                     "usage": {"input_tokens": 10, "output_tokens": 3, "total_tokens": 13}}
+                if self.path == "/v1/responses/compact":
+                    response["output"] = [{"id": "cmp-one", "type": "compaction", "encrypted_content": "opaque-state"}]
                 if body.get("stream"):
                     events = [{"type": "response.output_text.delta", "item_id": "message-fixture",
                         "output_index": 0, "content_index": 0, "delta": "RECOVERED"}]
@@ -87,11 +90,11 @@ def command_adapter(tmp_path, url, *, policy=None):
     return OpenAIAdapter(load_llm_settings(settings_for(config), cwd=tmp_path), network_policy=policy)
 
 
-def assert_token_retry(requests, tmp_path):
+def assert_token_retry(requests, tmp_path, *, path="/v1/responses"):
     assert len(requests) == 2
     headers = [httpx.Headers(row[1]) for row in requests]
     assert [header["authorization"] for header in headers] == ["Bearer token-1", "Bearer token-2"]
-    assert requests[0][0] == requests[1][0] == "/v1/responses"
+    assert requests[0][0] == requests[1][0] == path
     assert requests[0][2] == requests[1][2]
     assert {key: value for key, value in headers[0].items() if key != "authorization"} == {
         key: value for key, value in headers[1].items() if key != "authorization"}
@@ -155,6 +158,74 @@ async def test_real_responses_callers_recover_without_rebuilding_or_reaccounting
             await adapter.aclose()
         assert transport.closed and not transport.requests
         assert_token_retry(requests, tmp_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_status", [200, 401])
+async def test_legacy_compact_refreshes_only_the_original_request_once(tmp_path, second_status):
+    config = command_auth_config(token_command(tmp_path, interval=0), cwd=tmp_path)
+    with recovery_endpoint(statuses=(401, second_status)) as (url, requests):
+        adapter = OpenAIAdapter(LLMSettings(provider="custom", api_key="", base_url=url, model="gpt-6-astra",
+            wire_api="responses", proxy_mode="direct", native_compaction=True, command_auth=config))
+        turn = LLMTurnContext()
+        phases = []
+        try:
+            with bind_auth_recovery_listener(lambda phase, *_args: phases.append(phase)):
+                messages = [LLMMessage(role="user", content="retain these constraints")]
+                if second_status == 401:
+                    with pytest.raises(SourceHttpStatusError) as failure:
+                        await adapter.compact_context(messages, turn_context=turn)
+                    assert failure.value.status_code == 401
+                else:
+                    result = await adapter.compact_context(messages, turn_context=turn)
+                    assert native_compaction_windows(result)[0]["output"] == [
+                        {"id": "cmp-one", "type": "compaction", "encrypted_content": "opaque-state"}]
+                    assert turn.usage.input_tokens == 10 and turn.usage.output_tokens == 3
+            assert phases == ["started", "completed"]
+            assert len(turn.side_call_records) == 1
+            assert turn.side_call_records[0]["attempts"] == 1
+            assert not adapter._http_client._transport.requests
+        finally:
+            await adapter.aclose()
+        assert_token_retry(requests, tmp_path, path="/v1/responses/compact")
+
+
+@pytest.mark.asyncio
+async def test_legacy_compact_static_key_is_not_retried(tmp_path):
+    with recovery_endpoint() as (url, requests):
+        adapter = OpenAIAdapter(LLMSettings(provider="custom", api_key="fixture-static", base_url=url,
+            model="gpt-6-astra", wire_api="responses", proxy_mode="direct", native_compaction=True))
+        try:
+            with pytest.raises(SourceHttpStatusError) as failure:
+                await adapter.compact_context([LLMMessage(role="user", content="private")])
+            assert failure.value.status_code == 401
+        finally:
+            await adapter.aclose()
+        assert len(requests) == 1 and requests[0][0] == "/v1/responses/compact"
+        assert httpx.Headers(requests[0][1])["authorization"] == "Bearer fixture-static"
+        assert not (tmp_path / "calls.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_legacy_compact_cannot_refresh_another_credential_owner(tmp_path):
+    config = command_auth_config(token_command(tmp_path, interval=0), cwd=tmp_path)
+    issuing, other = CommandBearerAuth(config), CommandBearerAuth(config)
+    with recovery_endpoint() as (url, requests):
+        async with application_http_client(url, proxy_mode="direct", auth=issuing,
+                source_options=SourceHttpOptions(codex_default_headers=False)) as client:
+            settings = LLMSettings(provider="custom", api_key="", base_url=url, model="gpt-6-astra",
+                wire_api="responses", proxy_mode="direct", native_compaction=True)
+            adapter = OpenAIAdapter(settings, http_client=client, request_auth=other)
+            try:
+                with pytest.raises(SourceHttpStatusError) as failure:
+                    await adapter.compact_context([LLMMessage(role="user", content="private")])
+                assert failure.value.status_code == 401
+            finally:
+                await adapter.aclose()
+        assert len(requests) == 1 and requests[0][0] == "/v1/responses/compact"
+        assert httpx.Headers(requests[0][1])["authorization"] == "Bearer token-1"
+        assert (tmp_path / "calls.json").read_text() == "1"
+        assert other._token is None and other._generation == 0
 
 
 @pytest.mark.asyncio

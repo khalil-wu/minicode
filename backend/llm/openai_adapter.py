@@ -3118,7 +3118,10 @@ class OpenAIAdapter(LLMAdapter):
             metadata = context.request_metadata()
             sent, request_headers = await self._prepare_http_request(payload, metadata=metadata, base_headers=headers)
             compact_url = self._append_query_params(f"{base_url}/responses/compact")
-            async with _openai_http_stream(self._http_client, "POST", compact_url, headers=request_headers, json_payload=sent) as response:
+            async with _openai_http_stream(
+                self._http_client, "POST", compact_url, headers=request_headers, json_payload=sent,
+                request_auth=self._provider_request_auth,
+            ) as response:
                 await emit_provider_lifecycle_response(metadata, response.status_code, response.headers)
                 await self._responses_http_raise_for_status(response)
                 await response.aread()
