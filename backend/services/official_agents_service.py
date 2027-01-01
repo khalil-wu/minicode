@@ -634,6 +634,8 @@ class OfficialAgentsService:
                     raise OfficialAgentError(connection.get("error") or "请先验证官方智能体连接。", 409)
                 require_current_model(connection)
                 return await self._setup_spec(cid, cwd)
+            probe_owner = self._snapshots[cid].get("catalog_owner")
+            started_at = int(time.time() * 1000)
             try:
                 # Use the setup directory and no prompt for the live probe.
                 # Keep the same one-shot credential snapshot for the real turn.
@@ -646,11 +648,25 @@ class OfficialAgentsService:
                 self._publish(cid, probe_succeeded=True, verify_on_use=False)
             except Exception as error:
                 message = _safe_message(error)
-                self._publish(cid, error=message, models=[], probe_succeeded=False, verify_on_use=False)
+                # This probe runs inline, outside _start_operation. Record its
+                # own terminal result without reusing an earlier login or retry.
+                operation = {"id": uuid.uuid4().hex, "type": "refresh", "status": "error",
+                             "started_at": started_at, "message": message}
                 if isinstance(error, AgentStartupError):
+                    try:
+                        self._check_catalog_owner(self.get_connection_config(cid), probe_owner)
+                    except OfficialAgentError:
+                        # A replacement owner must keep its saved catalog and
+                        # must not inherit this probe's models or diagnostic.
+                        if self._snapshots.get(cid, {}).get("catalog_owner") == probe_owner:
+                            self._snapshots.pop(cid, None)
+                        raise
+                    operation["failure_stage"] = "startup"
                     # A restored catalog cannot describe an unlaunchable CLI.
                     # Keep it on a cancelled probe or temporary vault denial.
                     self._catalog(cid).discard()
+                self._publish(cid, error=message, models=[], probe_succeeded=False, verify_on_use=False,
+                              operation=operation)
                 raise OfficialAgentError(message, 503) from None
             checked = self.get_connection(cid)["connection"]
             if not checked["can_run"]:

@@ -403,11 +403,20 @@ async def test_rejected_native_probe_cannot_advertise_models(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_restored_catalog_does_not_survive_a_failed_runtime_start(tmp_path, monkeypatch):
-    from backend.official_agents.transport import AgentStartupError
+@pytest.mark.parametrize("failure", ["startup", "protocol", "replaced"])
+async def test_restored_catalog_does_not_survive_a_failed_runtime_start(tmp_path, monkeypatch, failure):
+    from backend.official_agents.transport import AgentProtocolError, AgentStartupError
 
     class FailedClient(NativeClient):
         async def request(self, method, params=None, timeout=30):
+            if failure == "protocol":
+                # Only a transport startup failure has the startup stage.
+                raise AgentProtocolError("exit 126", code=126, safe=True)
+            if failure == "replaced":
+                index.write_text("new fixture index")
+                new_owner = catalog.owner(row, service._resolve_binary(row))
+                assert new_owner and new_owner != owner
+                catalog.filter_and_save({**spec, "catalog_owner": new_owner}, [{"id": "new"}], {"FIXTURE_KEY"})
             raise AgentStartupError("exit 126", code=126, safe=True)
 
     service, cid = await create_service(tmp_path, monkeypatch, provider="acp", client=FailedClient())
@@ -431,11 +440,37 @@ async def test_restored_catalog_does_not_survive_a_failed_runtime_start(tmp_path
         before = service.get_connection(cid)["connection"]
         assert before["verify_on_use"] and before["models"][0]["id"] == "old"
         binding = {"provider": "acp", "connection_id": cid, "model": "old"}
+        if failure == "replaced":
+            with pytest.raises(OfficialAgentError, match="连接状态已变更"):
+                await service.turn_launch_spec(binding, str(tmp_path))
+            stale = service.get_connection(cid)["connection"]
+            assert not stale.get("operation") and not stale.get("error") and not stale["models"]
+            assert service._defer_protected_acp(row)
+            current = service.get_connection(cid)["connection"]
+            assert current["verify_on_use"] and current["models"][0]["id"] == "new"
+            return
         with pytest.raises(OfficialAgentError, match="exit 126"):
             await service.turn_launch_spec(binding, str(tmp_path))
         failed = service.get_connection(cid)["connection"]
         assert not failed["models"] and not failed.get("verify_on_use")
-        assert index.exists() and not catalog.path.exists()
+        assert failed["state"] == "error" and not failed["can_run"]
+        op = failed["operation"]
+        assert op["type"] == "refresh" and op["status"] == "error"
+        assert op["message"] == failed["error"] == "exit 126"
+        if failure == "startup":
+            assert op["failure_stage"] == "startup"
+            assert index.exists() and not catalog.path.exists()
+        else:
+            assert "failure_stage" not in op
+            assert index.exists() and catalog.path.exists()
+
+        service._client_factory = factory_for(NativeClient())
+        pending = (await service.start(cid, "refresh"))["connection"]
+        assert pending["operation"]["id"] != op["id"]
+        assert "failure_stage" not in pending["operation"] and not pending.get("error")
+        recovered = await settle(service, cid)
+        assert recovered["can_run"] and recovered["models"][0]["id"] == "account-model"
+        assert not recovered.get("error") and "failure_stage" not in recovered["operation"]
     finally:
         await service.close()
 
