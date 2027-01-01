@@ -379,7 +379,7 @@ class BackendAuthOwner {
 // Credentials stay in this main-process owner; renderer APIs receive projections.
 class NativeStdioTransport {
   pending = new Map();
-  children = new Set();
+  children = new Map();
   child = null;
   ready = null;
   closed = false;
@@ -398,7 +398,8 @@ class NativeStdioTransport {
     if (!this.executablePath) throw new Error("Native app-server runtime is unavailable");
     const child = this.spawnProcess(this.executablePath, this.args, { cwd: this.cwd, env: this.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     this.child = child;
-    this.children.add(child);
+    let finishChild;
+    this.children.set(child, new Promise(resolve => { finishChild = resolve; }));
     this.onConnectionState("connecting");
     child.stderr.on("data", () => {});
     const lines = readline.createInterface({ input: child.stdout });
@@ -412,7 +413,7 @@ class NativeStdioTransport {
       }
       this.onConnectionState("disconnected");
       lines.close();
-      if (error != null) child.kill("SIGTERM");
+      if (error != null && child.pid != null) child.kill("SIGTERM");
     };
     lines.on("line", line => {
       if (this.child !== child) return;
@@ -426,8 +427,32 @@ class NativeStdioTransport {
         child.stdin.write(JSON.stringify({ id: message.id, error: { code: -32601, message: "Method not available in this desktop authentication connection" } }) + "\n");
       }
     });
-    child.once("error", failed);
-    child.once("exit", (code, signal) => { this.children.delete(child); this.lastExit = { code, signal }; failed(); });
+    // 49173 app-server-host.js StdioConnection.finishProcessExitIfReady:
+    // exit can precede the final JSONL response and account notifications.
+    let processExit = null;
+    let stdoutFinished = false;
+    const finishExit = () => {
+      if (!processExit || !stdoutFinished) return;
+      this.children.delete(child);
+      finishChild();
+      if (this.child !== child) return;
+      this.lastExit = processExit;
+      failed();
+    };
+    lines.once("close", () => { stdoutFinished = true; finishExit(); });
+    lines.once("error", failed);
+    child.once("error", error => {
+      // A failed spawn has no pid and never emits exit.
+      if (child.pid == null) {
+        this.children.delete(child);
+        finishChild();
+      }
+      failed(error);
+    });
+    child.once("exit", (code, signal) => {
+      processExit = { code, signal };
+      finishExit();
+    });
     child.stdin.on("error", failed);
     try {
       const response = await this.sendInternalRequest({ id: `desktop-initialize:${randomUUID()}`, method: "initialize", params: { clientInfo: this.clientInfo, capabilities: this.capabilities } }, { timeoutMs: 30000 });
@@ -438,7 +463,6 @@ class NativeStdioTransport {
       this.onConnectionState("connected");
     } catch (error) {
       failed(error);
-      child.kill("SIGTERM");
       throw error;
     }
   }
@@ -459,9 +483,8 @@ class NativeStdioTransport {
     this.closed = true;
     for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error("App server connection closed")); }
     this.pending.clear();
-    await Promise.all([...this.children].map(async child => {
-      if (child.exitCode != null || child.signalCode != null) return;
-      const exited = new Promise(resolve => child.once("exit", resolve));
+    await Promise.all([...this.children].map(async ([child, exited]) => {
+      if (child.pid == null || child.exitCode != null || child.signalCode != null) return exited;
       child.stdin.end();
       let timer;
       const timeout = setTimeout(() => { child.kill("SIGTERM"); timer = setTimeout(() => child.kill("SIGKILL"), 1000); }, 5000);

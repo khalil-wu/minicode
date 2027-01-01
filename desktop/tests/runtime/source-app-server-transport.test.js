@@ -4,6 +4,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
 const { NativeStdioTransport, AppServerAuthOwner, BackendAuthOwner } = require("../../source-app-server-auth");
 const turn = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
@@ -47,6 +49,45 @@ test("failed initialization retires and kills its child before a new owned conne
   const result = await exited;
   assert.equal(result.signal, "SIGTERM");
   assert.equal(transport.ready, null);
+});
+
+test("a missing executable has no exit event and does not hold shutdown or a new connection open", async t => {
+  const { transport, events, directory } = wireFixture(t);
+  transport.executablePath = path.join(directory, "missing-executable");
+  await assert.rejects(transport.ensureReady(), { code: "ENOENT" });
+  assert.equal(transport.children.size, 0);
+  assert.equal(transport.pending.size, 0);
+  assert.equal(transport.child, null);
+  transport.executablePath = process.execPath;
+  await transport.ensureReady();
+  await transport.dispose();
+  assert.deepEqual(events, ["connecting", "disconnected", "connecting", "connected", "disconnected"]);
+});
+
+test("exit before stdout EOF preserves a trailing response and account event, rejecting only unanswered work", async () => {
+  const events = [];
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+  });
+  const transport = new NativeStdioTransport({
+    executablePath: process.execPath, spawnProcess: () => child,
+    onNotification: message => events.push(message.method), onConnectionState: state => events.push(state),
+  });
+  const ready = transport.ensureReady();
+  const init = JSON.parse(child.stdin.read().toString());
+  child.stdout.write(JSON.stringify({ id: init.id, result: {} }) + "\n");
+  await ready;
+  const reply = transport.sendInternalRequest({ id: "final", method: "account/read" });
+  const unanswered = assert.rejects(transport.sendInternalRequest({ id: "missing", method: "getAuthStatus" }), /closed/);
+  child.emit("exit", 19, null);
+  child.stdout.end('{"id":"final","result":{"account":null}}\n{"method":"account/updated","params":{"authMode":null}}\n');
+  assert.deepEqual(await reply, { id: "final", result: { account: null } });
+  await unanswered;
+  assert.deepEqual(events, ["connecting", "connected", "account/updated", "disconnected"]);
+  assert.equal(transport.lastExit.code, 19);
+  assert.equal(transport.pending.size, 0);
+  assert.equal(transport.children.size, 0);
+  await transport.dispose();
 });
 
 test("duplicate IDs, request timeout, child death and disposal reject pending work without accepting stale responses", async t => {
