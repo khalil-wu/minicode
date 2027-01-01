@@ -1,4 +1,6 @@
 import { expect, type Page } from "@playwright/test";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { test } from "./fixtures/desktop-session";
 import { openSidebarDestination } from "./fixtures/sidebar-destination";
 
@@ -77,4 +79,69 @@ test("web search keeps the unsent text and task tips go directly to a cancellabl
   await row.click();
   await expect(input).toHaveText(draft);
   await expect(tip).toHaveCount(0);
+});
+
+test("a Sites tip resolves the installed plugin and inserts its catalog identity without sending", async ({ desktop }, info) => {
+  test.setTimeout(60_000);
+  const id = "sites@openai-curated-remote";
+  // Metadata-only package in the disposable profile. No external catalog or plugin code.
+  const plugin = path.join(desktop.profile, "extensions", "plugins", "installed", id);
+  const manifest = path.join(plugin, ".minicode-plugin");
+  await mkdir(manifest, { recursive: true });
+  await writeFile(path.join(manifest, "plugin.json"), JSON.stringify({ name: "sites", version: "1.0.0" }));
+  await writeFile(path.join(desktop.profile, "settings.json"), JSON.stringify({
+    feature_flags: { plugins: true }, plugins: { [id]: { enabled: true } },
+  }));
+  const page = await desktop.restart();
+  await startConversation(page);
+  const input = page.getByRole("textbox", { name: "消息输入", exact: true });
+  await input.fill("网站主题");
+  const inventory = page.waitForResponse(response => new URL(response.url()).pathname === "/api/plugins");
+  await offer(page, "sites");
+  const response = await inventory;
+  expect(response.ok()).toBe(true);
+  expect((await response.json()).plugins).toEqual(expect.arrayContaining([expect.objectContaining({ id, enabled: true, path: plugin })]));
+  await page.getByTestId("composer-tip-action").click();
+  await expect(input).toHaveText(/网站主题 根据这个想法创建网站：/);
+  await expect(input).toBeFocused();
+  const chip = input.locator("[data-composer-reference]");
+  await expect(chip).toHaveCount(1);
+  const reference = { kind: "plugin", configName: id, path: "plugin://" + id, pluginPath: plugin };
+  expect(JSON.parse((await chip.getAttribute("data-composer-reference"))!)).toMatchObject(reference);
+  const selected = () => page.evaluate(() => (window as any).__zustandStore.getState().selectedMentions);
+  expect(await selected()).toMatchObject([reference]);
+  await input.screenshot({ path: info.outputPath("tip-sites.png") });
+  await input.press("ControlOrMeta+z");
+  await expect(input).toHaveText("网站主题");
+  expect(await selected()).toEqual([]);
+});
+
+test("a local skill tip appends a real mention and undoes the entire insertion", async ({ desktop }, info) => {
+  test.setTimeout(60_000);
+  const directory = path.join(desktop.profile, "config", "skills", "documents");
+  await mkdir(directory, { recursive: true });
+  const file = path.join(directory, "SKILL.md");
+  await writeFile(file, "---\nname: documents\ndescription: Local document fixture\n---\n\nDocument fixture.\n");
+  const page = await desktop.restart();
+  await startConversation(page);
+  const input = page.getByRole("textbox", { name: "消息输入", exact: true });
+  const chip = input.locator("[data-composer-reference]");
+  await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().availableSkills
+    .map((s: { path: string }) => s.path))).toContain(file);
+  await input.fill("保留原文");
+  await input.press("ControlOrMeta+a");
+  await offer(page, "documents");
+  await page.getByTestId("composer-tip-action").click();
+  await expect(input).toBeFocused();
+  await expect(input).toContainText("保留原文 将这项内容整理成我可以下载和分享的文档。");
+  await expect(chip).toHaveCount(1);
+  expect(JSON.parse((await chip.getAttribute("data-composer-reference"))!)).toMatchObject({ kind: "skill", name: "documents", path: file });
+  const selected = () => page.evaluate(() => (window as any).__zustandStore.getState().selectedSkills);
+  expect(await selected()).toMatchObject([{ name: "documents", path: file }]);
+  await input.screenshot({ path: info.outputPath("tip-documents.png") });
+  await input.press("ControlOrMeta+z");
+  await expect(input).toHaveText("保留原文");
+  await expect(chip).toHaveCount(0);
+  expect(await selected()).toEqual([]);
+  await expect(page.getByTestId("composer-tip")).toHaveCount(0);
 });

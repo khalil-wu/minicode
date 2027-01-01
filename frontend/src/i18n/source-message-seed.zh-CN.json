@@ -7037,6 +7037,8 @@
   "composerTips.steering.prompt": "按以下方式调整当前方法：",
   "composerTips.morningBriefing.content": "从已连接的应用获取晨间简报。",
   "composerTips.recurringWork.content": "将重复请求转为定时任务，以节省时间。",
+  "composerTips.sites.content": "询问 ChatGPT，让它根据你的想法创建网站。",
+  "composerTips.sites.prompt": "根据这个想法创建网站：",
   "chat-window.composer.queue.moveUp": "上移",
   "chat-window.composer.queue.moveDown": "下移",
   "settings.accessibility.highContrast.label": "高对比度模式",

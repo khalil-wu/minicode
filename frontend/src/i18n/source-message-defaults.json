@@ -7072,6 +7072,8 @@
   "composerTips.steering.prompt": "Change the current approach by ",
   "composerTips.morningBriefing.content": "Get a morning briefing from your connected apps.",
   "composerTips.recurringWork.content": "Save time by turning a repeated request into a scheduled task.",
+  "composerTips.sites.content": "Ask ChatGPT to create a website from your idea.",
+  "composerTips.sites.prompt": "Create a website from this idea: ",
   "chat-window.composer.queue.moveUp": "Move up",
   "chat-window.composer.queue.moveDown": "Move down",
   "settings.accessibility.highContrast.label": "High contrast mode",

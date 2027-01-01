@@ -36,11 +36,14 @@ const offer = (id: string) => act(() => {
 
 beforeEach(() => {
   localStorage.clear();
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ plugins: [] })));
   openSettingsMock.mockReset();
   visitNavigationRootMock.mockReset().mockImplementation(root => { if (root === "automations") openAutomations(); });
   schedule.mockReset().mockResolvedValue({ type: "command.result", level: "success", data: { tasks: [] } });
   useAppStore.setState({
     conversationId: "thread",
+    workingDirectory: "/one",
+    availableSkills: [],
     composerDraftsReady: true,
     activeConversationDraftId: null,
     pendingConversationSwitchId: null,
@@ -60,6 +63,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   closeAutomations();
 });
 
@@ -228,6 +232,64 @@ it.each([
   expect(getAutomationDeepLinkIntent()).toEqual({ create: true });
 });
 
+it.each([
+  ["documents", "将这项内容整理成我可以下载和分享的文档。"],
+  ["spreadsheets", "将这项工作整理成一份包含有序数据、公式和后续步骤的电子表格。"],
+  ["presentations", "将这些笔记和研究资料整理成演示文稿。"],
+])("prefills %s with an enabled skill from the active catalog", (id, text) => {
+  const onPrefill = vi.fn();
+  const skill = { name: id.toUpperCase(), path: "/one/" + id + "/SKILL.md", description: "A local skill" };
+  offer(id);
+  render(<ComposerTip wideMode={false} onPrefill={onPrefill} />);
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  act(() => useAppStore.setState({ availableSkills: [{ ...skill, user_invocable: false }, { ...skill, plugin_enabled: false }] }));
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  act(() => useAppStore.setState({ availableSkills: [skill] }));
+  const old = screen.getByTestId("composer-tip-action");
+  act(() => {
+    useAppStore.setState({ availableSkills: [] });
+    old.click();
+  });
+  expect(onPrefill).not.toHaveBeenCalled();
+  act(() => useAppStore.setState({ availableSkills: [skill] }));
+  fireEvent.click(screen.getByTestId("composer-tip-action"));
+  expect(onPrefill).toHaveBeenCalledWith(text, expect.objectContaining({ kind: "skill", path: skill.path, name: skill.name }));
+  expect(fetch).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+});
+
+it("requires the enabled Sites plugin from this root, never a matching name or the previous scope", async () => {
+  const onPrefill = vi.fn();
+  const sites = { id: "sites@openai-curated-remote", name: "sites", path: "/one/plugins/sites", enabled: true };
+  let resolveOld!: (r: Response) => void;
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
+    .mockResolvedValueOnce(Response.json({ plugins: [{ ...sites, enabled: false }, { ...sites, id: "sites@elsewhere" }] }))
+    .mockResolvedValueOnce(Response.json({ plugins: [{ ...sites, path: "/three/sites" }] }));
+  offer("sites");
+  render(<ComposerTip wideMode={false} onPrefill={onPrefill} />);
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  await act(async () => useAppStore.setState({ workingDirectory: "/two" }));
+  await act(async () => resolveOld(Response.json({ plugins: [sites] })));
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  await act(async () => useAppStore.setState({ workingDirectory: "/three" }));
+  fireEvent.click(await screen.findByTestId("composer-tip-action"));
+  expect(onPrefill).toHaveBeenCalledWith("根据这个想法创建网站：", expect.objectContaining({
+    kind: "plugin", path: "plugin://sites@openai-curated-remote", pluginPath: "/three/sites",
+  }));
+});
+
+it("waits for plugin inventory and suppresses computer setup for an enabled plugin or a failed read", async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ plugins: [{ name: "computer-use", enabled: true }] }))
+    .mockRejectedValueOnce(new Error("offline"));
+  offer("computer-use");
+  await act(async () => { render(<ComposerTip wideMode={false} onPrefill={vi.fn()} />); });
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  await act(async () => useAppStore.setState({ workingDirectory: "/two" }));
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  await act(async () => useAppStore.setState({ workingDirectory: "/three" }));
+  expect(await screen.findByTestId("composer-tip")).toBeTruthy();
+});
+
 it("runs the skills, plugins, automations and computer-use tip actions", async () => {
   const onPrefill = vi.fn();
   offer("skills");
@@ -257,7 +319,7 @@ it("runs the skills, plugins, automations and computer-use tip actions", async (
 
   offer("computer-use");
   const computerUseView = render(<ComposerTip wideMode={false} onPrefill={onPrefill} />);
-  expect(screen.getByTestId("composer-tip").getAttribute("data-tip-id")).toBe("computer-use");
+  expect((await screen.findByTestId("composer-tip")).getAttribute("data-tip-id")).toBe("computer-use");
   fireEvent.click(screen.getByTestId("composer-tip-action"));
   expect(openSettingsMock).toHaveBeenCalledWith("computerUse");
   computerUseView.unmount();

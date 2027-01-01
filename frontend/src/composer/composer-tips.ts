@@ -11,11 +11,57 @@ export interface ComposerTipSpec {
   contentDefault: string;
   actionLabelId: string;
   actionLabelDefault: string;
+  skillName?: string;
+  pluginId?: string;
   promptId?: string;
   promptDefault?: string;
 }
 
 export const COMPOSER_TIPS: readonly ComposerTipSpec[] = [
+  {
+    id: "documents",
+    action: "prefill",
+    skillName: "documents",
+    contentId: "composerTips.documents.content",
+    contentDefault: "Turn your work into a document you can download and share.",
+    actionLabelId: "composerTips.documents.action",
+    actionLabelDefault: "Create document",
+    promptId: "composerTips.documents.prompt",
+    promptDefault: "Turn this work into a document I can download and share.",
+  },
+  {
+    id: "spreadsheets",
+    action: "prefill",
+    skillName: "spreadsheets",
+    contentId: "composerTips.spreadsheets.content",
+    contentDefault: "Create a spreadsheet to organize data, formulas, and next steps.",
+    actionLabelId: "composerTips.spreadsheets.action",
+    actionLabelDefault: "Create spreadsheet",
+    promptId: "composerTips.spreadsheets.prompt",
+    promptDefault: "Turn this work into a spreadsheet with organized data, formulas, and next steps.",
+  },
+  {
+    id: "presentations",
+    action: "prefill",
+    skillName: "presentations",
+    contentId: "composerTips.presentations.content",
+    contentDefault: "Turn your notes or research into a presentation.",
+    actionLabelId: "composerTips.presentations.action",
+    actionLabelDefault: "Create presentation",
+    promptId: "composerTips.presentations.prompt",
+    promptDefault: "Turn these notes and research into a presentation.",
+  },
+  {
+    id: "sites",
+    action: "prefill",
+    pluginId: "sites@openai-curated-remote",
+    contentId: "composerTips.sites.content",
+    contentDefault: "Ask ChatGPT to create a website from your idea.",
+    actionLabelId: "composerTips.addToMessage.action",
+    actionLabelDefault: "Add to message",
+    promptId: "composerTips.sites.prompt",
+    promptDefault: "Create a website from this idea: ",
+  },
   {
     id: "web-search",
     action: "prefill",

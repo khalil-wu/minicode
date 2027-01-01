@@ -3227,7 +3227,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           {!hasPendingApproval && <TurnPlanProgress wide={wideMode} />}
         </PersistentTurnProgress>
       ) : !minimal && <TurnPlanProgress wide={wideMode} />}
-      {allowSuggestion && conversationId && !emptyConversation && <ComposerTip wideMode={wideMode} onPrefill={text => contextInput()?.appendText(text)} />}
+      {allowSuggestion && conversationId && !emptyConversation && (
+        <ComposerTip wideMode={wideMode} onPrefill={(text, reference) => contextInput()?.appendText(text, reference)} />
+      )}
       {worktreeOnboarding && <WorktreeOnboardingBanner wideMode={wideMode} {...worktreeOnboarding} />}
       {!minimal && (hasStatusBanner || showFullAccessWarning) && (
         <Suspense fallback={null}>

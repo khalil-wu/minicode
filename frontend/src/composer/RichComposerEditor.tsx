@@ -46,7 +46,7 @@ export interface ComposerInputHandle {
   setSelectionRange(start: number, end: number): void;
 }
 export interface RichComposerInputHandle extends ComposerInputHandle {
-  appendText(text: string): void;
+  appendText(text: string, reference?: InlineComposerReference): void;
   appendPromptText(text: string): void;
   insertTextAtCursor(text: string): boolean;
   insertRestoredPastedTextAtSelection(text: string): boolean;
@@ -563,7 +563,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
     },
     // Codex 49173, 509236.6d399853fc.js appendText. A tip appends literal
     // text at the document end without replacing the current selection.
-    appendText(text) {
+    appendText(text, reference) {
       const view = viewRef.current;
       const prompt = text.trim();
       if (!view || latest.current.disabled || !prompt) return;
@@ -572,8 +572,17 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
       const atomicTail = transaction.doc.lastChild?.isAtom;
       const end = atomicTail ? transaction.doc.content.size : transaction.selection.to;
       const separate = !atomicTail && /\S$/.test(serializeComposerDocument(transaction.doc, plainTextMode.current));
-      transaction.insertText(separate ? " " + prompt : prompt, end, end);
+      // V4Zd inserts a literal prompt, a space and the selected catalog
+      // mention. Keep it as one edit, including when the draft ends in code.
+      if (reference && transaction.doc.lastChild?.type === schema.nodes.code_block) {
+        transaction.insert(transaction.doc.content.size, schema.nodes.paragraph.create(null, schema.text(prompt)));
+      } else {
+        transaction.insertText(separate ? " " + prompt : prompt, end, end);
+      }
       transaction.setSelection(TextSelection.atEnd(transaction.doc));
+      if (reference) {
+        transaction.insertText(" ").replaceSelectionWith(schema.nodes.context_mention.create({ reference })).insertText(" ");
+      }
       view.dispatch(transaction);
       view.focus();
     },

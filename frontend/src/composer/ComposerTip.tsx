@@ -8,6 +8,8 @@ import { visitNavigationRoot } from "../lib/page-navigation";
 import { requestAutomationCreation, subscribeSchedulerChanges } from "../lib/automations-navigation";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { resolveComposerTip, type InConversationBeacon } from "./composer-tips";
+import { composerPluginReference, composerSkillReference, type InlineComposerReference } from "./composer-references";
+import { useComposerPlugins } from "./useComposerPlugins";
 import "./ComposerTip.css";
 
 function selectTip(state: AppStore) {
@@ -16,7 +18,8 @@ function selectTip(state: AppStore) {
   const last = state.messages.at(-1);
   if (last?.role !== "assistant" || last.isStreaming || (last.terminalStatus && last.terminalStatus !== "completed")) return null;
   const tip = resolveComposerTip(state.inConversationBeacon, state.conversationId, last.id);
-  if (tip?.action === "automations" && !state.isConnected) return null;
+  if ((tip?.action === "automations" || tip?.pluginId || tip?.skillName || tip?.id === "computer-use")
+    && !state.isConnected) return null;
   return tip?.action === "prefill" && !state.composerDraftsReady ? null : tip;
 }
 
@@ -56,19 +59,31 @@ export function ComposerTip({
   onPrefill,
 }: {
   wideMode: boolean;
-  onPrefill: (prompt: string) => void;
+  onPrefill: (prompt: string, reference?: InlineComposerReference) => void;
 }) {
-  const { formatMessage } = useI18n();
+  const { formatMessage, locale, t } = useI18n();
   const placement = useAppStore(state => state.inConversationBeacon);
   const tip = useAppStore(selectTip);
   const eligible = useFirstTaskEligibility(tip?.id === "scheduled-tasks" ? placement : undefined);
-  if (!tip || !placement || !eligible) return null;
+  const needsPlugins = Boolean(tip?.pluginId || tip?.id === "computer-use");
+  const workspace = useAppStore(state => needsPlugins || tip?.skillName ? state.workingDirectory : "");
+  const inventory = useComposerPlugins(needsPlugins, workspace);
+  const selectSkill = (state: AppStore) => tip?.skillName ? state.availableSkills.find(skill =>
+    skill.name.toLowerCase() === tip.skillName && skill.user_invocable !== false && skill.plugin_enabled !== false) : undefined;
+  const skill = useAppStore(selectSkill);
+  if (!tip || !placement || !eligible || (tip.skillName && !skill)) return null;
+  if (needsPlugins && (inventory.loading || inventory.error)) return null;
+  if (tip.id === "computer-use" && inventory.plugins.some(entry => entry.enabled && entry.name === "computer-use")) return null;
+  const plugin = tip.pluginId ? inventory.plugins.find(entry => entry.enabled && entry.id === tip.pluginId) : undefined;
+  if (tip.pluginId && !plugin) return null;
 
   // Codex 49173 RfBd.g / RfBd.q consume the offered instance. A newer
   // placement may have the same tip id, even in the same conversation.
   const consume = () => {
     const state = useAppStore.getState();
     if (state.inConversationBeacon !== placement || selectTip(state) !== tip) return false;
+    if ((needsPlugins || skill) && state.workingDirectory !== workspace) return false;
+    if (skill && selectSkill(state) !== skill) return false;
     useAppStore.setState({ inConversationBeacon: undefined });
     return true;
   };
@@ -89,9 +104,13 @@ export function ComposerTip({
   const runAction = () => {
     if (!consume()) return;
     switch (tip.action) {
-      case "prefill":
-        onPrefill(formatMessage({ id: tip.promptId!, defaultMessage: tip.promptDefault ?? "" }));
+      case "prefill": {
+        const text = formatMessage({ id: tip.promptId!, defaultMessage: tip.promptDefault ?? "" });
+        if (skill) onPrefill(text, composerSkillReference(skill));
+        else if (plugin) onPrefill(text, composerPluginReference(plugin, { computerUse: t("电脑"), isEn: locale === "en-US" }));
+        else onPrefill(text);
         break;
+      }
       case "skills":
         openMarketplaceTab("skills");
         break;

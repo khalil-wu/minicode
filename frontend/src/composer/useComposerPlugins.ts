@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { subscribeExtensionSettingsChanges } from "../lib/extension-settings-events";
 
@@ -19,10 +19,11 @@ export interface ComposerPlugin {
 }
 
 export function useComposerPlugins(open: boolean, workspaceRoot: string) {
-  const [plugins, setPlugins] = useState<ComposerPlugin[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
+  // Prevent a previous workspace's result from being actionable even on the
+  // first render after switching roots, reopening, or invalidating the list.
+  const scope = useMemo(() => open ? { workspaceRoot, revision } : null, [open, workspaceRoot, revision]);
+  const [result, setResult] = useState<{ scope: NonNullable<typeof scope>; plugins: ComposerPlugin[]; error: string }>();
   const request = useRef<AbortController>();
   useEffect(() => {
     if (!open) return;
@@ -32,28 +33,29 @@ export function useComposerPlugins(open: boolean, workspaceRoot: string) {
     });
   }, [open]);
   useEffect(() => {
-    if (!open) return;
+    if (!scope) return;
     const controller = new AbortController();
     request.current = controller;
-    setPlugins([]);
-    setLoading(true);
-    setError("");
     void (async () => {
       try {
-        const query = new URLSearchParams({ workspace_root: workspaceRoot });
+        const query = new URLSearchParams({ workspace_root: scope.workspaceRoot });
         const response = await fetchWithTimeout(`${apiBase()}/api/plugins?${query}`, {
           headers: authHeaders(), signal: controller.signal,
         });
         if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), `HTTP ${response.status}`));
         const payload = await response.json() as { plugins: ComposerPlugin[]; plugins_enabled?: boolean };
-        if (!controller.signal.aborted) setPlugins(payload.plugins.map(plugin => ({ ...plugin, enabled: plugin.enabled && payload.plugins_enabled !== false })));
+        if (!controller.signal.aborted) setResult({
+          scope, error: "",
+          plugins: payload.plugins.map(plugin => ({ ...plugin, enabled: plugin.enabled && payload.plugins_enabled !== false })),
+        });
       } catch (failure) {
-        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted) setResult({
+          scope, plugins: [], error: failure instanceof Error ? failure.message : String(failure),
+        });
       }
     })();
     return () => controller.abort();
-  }, [open, workspaceRoot, revision]);
-  return { plugins, loading, error, refresh: () => setRevision(value => value + 1) };
+  }, [scope]);
+  const current = result?.scope === scope ? result : undefined;
+  return { plugins: current?.plugins ?? [], loading: !!scope && !current, error: current?.error ?? "", refresh: () => setRevision(value => value + 1) };
 }

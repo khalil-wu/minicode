@@ -4,6 +4,7 @@ import { createRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EditorView } from "prosemirror-view";
 import { RichComposerEditor, type ComposerInputHandle, type RichComposerInputHandle } from "./RichComposerEditor";
+import { inlineComposerReferences, richComposerSchema as schema, richDocumentState } from "./rich-composer-document";
 
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true,
   value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
@@ -16,6 +17,41 @@ beforeEach(() => {
   vi.spyOn(window, "scrollBy").mockImplementation(() => {});
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+it.each(["plain", "rich", "code"])("appends literal text and an inline plugin after a %s draft in one undo step", mode => {
+  const ref = createRef<RichComposerInputHandle>();
+  const change = vi.fn();
+  const code = mode === "code" ? richDocumentState(schema.node("doc", null,
+    schema.node("code_block", { params: "ts" }, schema.text("const keep = 1;")))) : undefined;
+  const original = code?.markdown ?? "Keep my draft";
+  const props = { value: original, document: code, disabled: false, placeholder: "Write", ariaLabel: "Prompt", enterBehavior: "enter",
+    plainTextMode: mode === "plain", initialSelection: { start: 1, end: 4 }, initialFocus: true,
+    onChange: change, onSelectionChange: vi.fn(), onFocusChange: vi.fn(), onKeyDown: vi.fn(),
+    onPaste: vi.fn(), onDrop: vi.fn(), onCompositionChange: vi.fn() };
+  const view = render(<RichComposerEditor ref={ref} {...props} />);
+  // The editor publishes the restored draft once when it mounts.
+  expect(change.mock.calls.map(([value]) => value)).toEqual([original]);
+  change.mockClear();
+  const plugin = { kind: "plugin" as const, name: "Sites", configName: "sites@local", path: "plugin://sites@local" };
+  act(() => ref.current!.appendText(" Create a site: ", plugin));
+  expect(change).toHaveBeenCalledTimes(1);
+  const [value, selection, document] = change.mock.calls[0];
+  if (code) {
+    expect(document.document.content[0]).toEqual(code.document.content[0]);
+    expect(document.document.content[1].type).toBe("paragraph");
+  } else expect(value).toContain("Keep my draft Create a site: ");
+  expect(selection).toMatchObject({ start: value.length, end: value.length });
+  expect(inlineComposerReferences(document)).toEqual([plugin]);
+  const input = screen.getByRole("textbox", { name: "Prompt" });
+  expect(input.querySelectorAll("[data-composer-reference]")).toHaveLength(1);
+  fireEvent.keyDown(input, { key: "z", ctrlKey: true });
+  expect(change.mock.calls.at(-1)![0]).toBe(original);
+  expect(input.querySelectorAll("[data-composer-reference]")).toHaveLength(0);
+  change.mockClear();
+  view.rerender(<RichComposerEditor ref={ref} {...props} disabled />);
+  act(() => ref.current!.appendText("No edit", plugin));
+  expect(change).not.toHaveBeenCalled();
+});
 
 it("mounts once, preserves selection and skips unchanged editor props while rendering real changes", () => {
   const propsUpdate = vi.spyOn(EditorView.prototype, "setProps");
