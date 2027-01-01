@@ -182,7 +182,7 @@ async function exerciseDesktop(
   const select = async (owner: string) => { await page.evaluate(owner => (window as any).__zustandStore.getState().requestConversationSwitch(owner), owner); await expect.poll(async () => { const s = await state(); return s.owner === owner && !s.pending; }).toBe(true); };
   const idle = async (owner: string) => { await expect.poll(() => wire.some(event => !event.outbound && event.type === "done" && event.conversation_id === owner), { timeout: 45_000 }).toBe(true);
     await expect.poll(async () => { const s = await state(); return s.owner === owner && !s.streaming && !s.pending; }, { timeout: 45_000 }).toBe(true);
-    await expect(page.getByRole("button", { name: "停止当前回复", exact: true })).toHaveCount(0); await expect(page.locator('[data-session-row][data-active="true"] .session-status-spinner')).toHaveCount(0); };
+    await expect(page.getByRole("button", { name: "停止", exact: true })).toHaveCount(0); await expect(page.locator('[data-session-row][data-active="true"] .session-status-spinner')).toHaveCount(0); };
   const send = async (route: string) => { const at = Date.now(); await input().fill(route); await input().press("Enter"); await expect(input()).toHaveText(""); timings.push({ name: route + ":composer-ack", ms: Date.now() - at });
     await expect.poll(() => provider.requests.some(request => request.route === route), { timeout: 30_000 }).toBe(true); };
   let attachmentPickCount = 0;
@@ -222,7 +222,7 @@ async function exerciseDesktop(
     await expect(page.locator('.composer-container[data-approval-replacement="true"] .inline-approval-bar')).toHaveCount(1);
     await expect(page.locator('.message-list-content .inline-approval-bar')).toHaveCount(0); await capture("03-approval-replaces-composer");
     const second = await create(); await input().fill("PRESERVE_SECOND_DRAFT"); await expect(page.locator(".inline-approval-bar")).toHaveCount(0); await select(approvalOwner);
-    await expect(page.locator(".inline-approval-bar")).toBeVisible(); const approveAt = Date.now(); await page.getByRole("button", { name: "允许使用工具", exact: true }).click();
+    await expect(page.locator(".inline-approval-bar")).toBeVisible(); const approveAt = Date.now(); await page.getByRole("button", { name: "允许一次", exact: true }).click();
     await expect(page.locator(".composer-input-region")).toBeVisible(); await expect(input()).toHaveText("PRESERVE_APPROVAL_DRAFT");
     timings.push({ name: "approval-to-composer", ms: Date.now() - approveAt }); expect((await state()).attachments[0]?.name).toBe("draft-attachment.txt");
     await expect(page.getByText("CORE_UI_APPROVAL_DONE", { exact: true })).toBeVisible({ timeout: 30_000 }); await idle(approvalOwner); await capture("04-approved-idle-draft-attachment");
@@ -245,12 +245,12 @@ async function exerciseDesktop(
     await capture("04a-project-model-default-restored"); checks.push("unsupported effort selects the new model default and reset restores the actual project pair without clearing draft or attachment");
     const denyOwner = await create("confirm"); await send("CORE_UI_APPROVAL_DENY"); await expect.poll(() => provider.gates.has("CORE_UI_APPROVAL_DENY:start")).toBe(true);
     await input().fill("PRESERVE_DENIED_DRAFT"); provider.release("CORE_UI_APPROVAL_DENY:start"); await expect(page.locator(".inline-approval-bar")).toBeVisible({ timeout: 30_000 });
-    await page.getByRole("button", { name: "拒绝使用工具", exact: true }).click(); await idle(denyOwner); await expect(input()).toHaveText("PRESERVE_DENIED_DRAFT");
+    await page.getByRole("button", { name: "拒绝", exact: true }).click(); await idle(denyOwner); await expect(input()).toHaveText("PRESERVE_DENIED_DRAFT");
     await expect(readFile(path.join(workspace, "approval-denied-must-not-exist.txt"))).rejects.toMatchObject({ code: "ENOENT" }); await capture("04b-denied-no-execution"); checks.push("denied real approval restores draft and never executes the requested file write");
     const background = await create(); await send("CORE_UI_BACKGROUND"); await expect.poll(() => provider.gates.has("CORE_UI_BACKGROUND:final"), { timeout: 30_000 }).toBe(true);
     await select(second); await expect(input()).toHaveText("PRESERVE_SECOND_DRAFT"); await expect(page.locator(".session-status-spinner")).not.toHaveCount(0);
     provider.release("CORE_UI_BACKGROUND:final"); await expect.poll(() => wire.some(event => !event.outbound && event.type === "done" && event.conversation_id === background)).toBe(true);
-    await expect(page.locator(".session-status-spinner")).toHaveCount(0); await expect(page.getByRole("button", { name: "停止当前回复", exact: true })).toHaveCount(0); await capture("05-background-finished-other-draft");
+    await expect(page.locator(".session-status-spinner")).toHaveCount(0); await expect(page.getByRole("button", { name: "停止", exact: true })).toHaveCount(0); await capture("05-background-finished-other-draft");
     heldOwner = background; await page.evaluate(owner => (window as any).__zustandStore.getState().requestConversationSwitch(owner), background);
     const opening = page.locator('.chat-pane[data-switching="true"] .chat-pane-switch-status');
     await expect(opening).toBeVisible();
@@ -299,7 +299,7 @@ async function exerciseDesktop(
       const read = wire.find(event => event.type === "tool_call" && event.name === "exec_command" && event.conversation_id === interrupted);
       return read && wire.some(event => event.type === "tool_result" && event.id === read.id && event.conversation_id === interrupted);
     }, { timeout: 30_000 }).toBeTruthy();
-    const stopAt = Date.now(); await page.getByRole("button", { name: "停止当前回复", exact: true }).click(); await idle(interrupted); timings.push({ name: "stop-to-idle", ms: Date.now() - stopAt });
+    const stopAt = Date.now(); await page.getByRole("button", { name: "停止", exact: true }).click(); await idle(interrupted); timings.push({ name: "stop-to-idle", ms: Date.now() - stopAt });
     expect(wire.filter(event => event.type === "tool_result" && event.conversation_id === interrupted).map(event => event.summary).join("\n")).not.toContain("CORE_UI_MUST_NOT_COMPLETE");
     await capture("11-interrupted-evidence"); const reconnectAt = Date.now(); await reload(); await select(interrupted); await idle(interrupted); timings.push({ name: "native-reload-to-idle-evidence", ms: Date.now() - reconnectAt }); await expect(page.locator('.chat-turn-process')).toHaveAttribute("data-collapsed", "false");
     expect(JSON.stringify((await state()).messages)).toContain("FIRST_BASELINE"); await capture("12-interrupted-cold-reconnect"); await select(failed); await idle(failed); expect(JSON.stringify((await state()).messages)).toContain("CORE_UI_REAL_STDERR"); checks.push("failed and interrupted turns preserve real evidence through cold reconnect without false running");

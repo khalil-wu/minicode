@@ -627,7 +627,7 @@ test("CODE PROJECTION: real code VM results and child process disclosures in the
       && item.payload.tool_call?.args?.cmd?.includes("PROJECTION_CHILD_COMMAND_STDOUT"))), { timeout: 60_000 }).toBe(true);
     await openSubagentsList(page);
     const activeChildA = (await readAgents(page)).find(agent => agent.objective === "Projection A")!;
-    await page.locator(".collaboration-delegated").getByRole("button", { name: `打开子智能体：${activeChildA.displayName || activeChildA.objective}`, exact: true }).click();
+    await page.locator(".collaboration-delegated").getByRole("button", { name: `打开子智能体 ${activeChildA.displayName || activeChildA.objective}`, exact: true }).click();
     await expect(page.locator(".subagents-detail")).toBeVisible();
     const activeChildGroup = page.locator('.subagents-detail .agent-loop-timeline-group-work[data-group-open=true]').first();
     await expect(activeChildGroup).toBeVisible();
@@ -637,7 +637,7 @@ test("CODE PROJECTION: real code VM results and child process disclosures in the
     verdicts.push({ scenario: "child running expanded sweep", passed: true, sweep: await expectRunningProcessSweep(app, activeChildGroup) });
     expect(await activeChildGroup.locator('.exec-cell-header-button[data-processing=true]').evaluate(element => getComputedStyle(element).animationName)).toBe("none");
     await capture(app, page, "00c-real-child-active-command-head-scanning-static-body");
-    await page.getByRole("button", { name: "返回子智能体列表", exact: true }).click();
+    await page.getByRole("button", { name: "返回子代理列表", exact: true }).click();
     await expect.poll(() => provider.gates.size, { timeout: 60_000 }).toBe(2);
     await expect.poll(async () => (await readAgents(page)).length, { timeout: 30_000 }).toBe(2);
     const nestedCommands = incoming.filter(event => event.type === "tool_call" && event.name === "exec_command"
@@ -805,7 +805,7 @@ test("CODE PROJECTION: real code VM results and child process disclosures in the
     await expect(childAProcess.getByRole("button", { name: "展开处理步骤", exact: true })).toHaveAttribute("aria-expanded", "false");
     await capture(app, page, "03-child-completion-preserves-manual-collapse");
     verdicts.push({ scenario: "running child can manually collapse and completion preserves that choice", passed: true, agent: workerA });
-    await page.getByRole("button", { name: "返回子智能体列表", exact: true }).click();
+    await page.getByRole("button", { name: "返回子代理列表", exact: true }).click();
     provider.release("child-b");
     await expect.poll(() => page.evaluate((marker) => (window as any).__zustandStore.getState().messages.some((message: any) => message.role === "assistant" && message.content.includes(marker)), mainFinal), { timeout: 60_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().isStreaming), { timeout: 30_000 }).toBe(false);
@@ -885,7 +885,7 @@ test("CODE PROJECTION: real code VM results and child process disclosures in the
     await expect(childBProcess).toContainText("fact-child-b.txt");
     await expect(childBProcess).toContainText("PROJECTION_FILE_CHILD-B=actual file bytes");
     await expectNoTransport(childBProcess);
-    await page.getByRole("button", { name: "返回子智能体列表", exact: true }).click();
+    await page.getByRole("button", { name: "返回子代理列表", exact: true }).click();
     await openChild(page, workerB);
     await expect(childBProcess).toHaveAttribute("data-collapsed", "false");
     await capture(app, page, "05-complete-child-explicit-reading-choice-retained");
@@ -904,7 +904,7 @@ test("CODE PROJECTION: real code VM results and child process disclosures in the
     const restoredMainProcess = page.locator(".chat-turn-process").filter({ hasNot: page.locator(".subagents-detail") }).first();
     await expect(restoredMainProcess).toHaveAttribute("data-collapsed", "true");
     await restoredMainProcess.getByRole("button", { name: "展开处理步骤", exact: true }).click();
-    await restoredMainProcess.locator(".collaboration-delegated").getByRole("button", { name: `打开子智能体：${workerB.displayName || workerB.objective}`, exact: true }).click();
+    await restoredMainProcess.locator(".collaboration-delegated").getByRole("button", { name: `打开子智能体 ${workerB.displayName || workerB.objective}`, exact: true }).click();
     const restoredProcess = page.locator(".subagents-detail").getByRole("region", { name: "Agent 处理进度", exact: true });
     await expect(page.locator(".subagents-detail")).toContainText("PROJECTION_CHILD_B_FINAL", { timeout: 30_000 });
     await expect(restoredProcess).toHaveAttribute("data-collapsed", "true");
@@ -913,7 +913,7 @@ test("CODE PROJECTION: real code VM results and child process disclosures in the
     await expect(restoredProcess).toContainText("fact-child-b.txt");
     await expectNoTransport(restoredProcess);
     await capture(app, page, "06-durable-child-replay-folding-and-real-leaf");
-    await page.getByRole("button", { name: "返回子智能体列表", exact: true }).click();
+    await page.getByRole("button", { name: "返回子代理列表", exact: true }).click();
     await openChild(page, workerA);
     const restoredAProcess = page.locator(".subagents-detail").getByRole("region", { name: "Agent 处理进度", exact: true });
     await restoredAProcess.getByRole("button", { name: "展开处理步骤", exact: true }).click();
@@ -934,7 +934,7 @@ test("CODE PROJECTION: real code VM results and child process disclosures in the
     await expect(restoredNonzeroCell.locator('.exec-cell-output-status')).toHaveText("退出码 7");
     await expectNoTransport(restoredAProcess);
     await capture(app, page, "07-durable-child-read-action-and-real-failure-details");
-    await page.getByRole("button", { name: "返回子智能体列表", exact: true }).click();
+    await page.getByRole("button", { name: "返回子代理列表", exact: true }).click();
     const restoredToolHistory = await page.evaluate(() => (window as any).__zustandStore.getState().messages.flatMap((message: any) => (message.blocks || [])
       .filter((block: any) => block.type === "tool_call").map((block: any) => block.record)));
     expect(restoredToolHistory.find((record: Fact) => record.id === parseCalls[0].id)).toMatchObject({
