@@ -1,4 +1,6 @@
 /* @vitest-environment jsdom */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ComposerTip } from "./ComposerTip";
@@ -72,6 +74,37 @@ it("checks placement, id, conversation and message ownership including persisten
   expect(resolveComposerTip(suggestion("unknown"), "thread", "answer")).toBeNull();
   expect(resolveComposerTip({ ...web, beacon: { ...web.beacon, ui_info: { type: "beacon_modal_info" } } }, "thread", "answer")).toBeNull();
   expect(resolveComposerTip({ ...web, beacon: { ...web.beacon, ui_info: { ...web.beacon.ui_info, dismiss_variant: "persistent" } } }, "thread", "new")?.id).toBe("web-search");
+});
+
+it("reveals the dismiss action on keyboard focus with the same flush ring as Web search", () => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync(resolve(__dirname, "ComposerTip.css"), "utf8");
+  document.head.appendChild(style);
+  try {
+    offer("web-search");
+    const onPrefill = vi.fn();
+    render(<div id="root"><ComposerTip wideMode={false} onPrefill={onPrefill} /></div>);
+    const search = screen.getByTestId("composer-tip-action");
+    const dismiss = screen.getByTestId("composer-tip-dismiss");
+    expect(getComputedStyle(dismiss).opacity).toBe("0");
+    fireEvent.keyDown(document, { key: "Tab" });
+    for (const button of [search, dismiss]) {
+      button.focus();
+      expect(document.activeElement).toBe(button);
+      // jsdom caches the hidden button's computed declaration across focus().
+      // Reattach the unmodified sheet to force a fresh :focus-visible match.
+      style.remove();
+      document.head.appendChild(style);
+      expect(getComputedStyle(button).outlineOffset).toMatch(/^0(px)?$/);
+    }
+    expect(getComputedStyle(dismiss).opacity).toBe("1");
+    expect(getComputedStyle(dismiss).pointerEvents).toBe("auto");
+    fireEvent.click(dismiss);
+    expect(onPrefill).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("composer-tip")).toBeNull();
+  } finally {
+    style.remove();
+  }
 });
 
 it("renders the offered Codex composer tip and hides all tips when showEducationalTips is off", () => {

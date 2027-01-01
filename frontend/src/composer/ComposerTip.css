@@ -29,7 +29,7 @@
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  height: 20px;
+  min-height: 20px;
   padding-inline: 8px;
   border-radius: 9999px;
   color: #339cff;
@@ -108,6 +108,13 @@
 .composer-tip-dismiss:hover {
   background: color-mix(in oklab, var(--text-primary) 10%, transparent);
   color: var(--text-primary);
+}
+
+/* 49173 V4Zd uses mIrB for both actions, including the keyboard-only reveal. */
+#root .composer-tip button:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
 }
 
 /* 49173 c1686baad7bb.css, Electron text-xs / text-sm. */

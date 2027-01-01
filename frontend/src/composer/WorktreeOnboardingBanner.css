@@ -8,7 +8,7 @@
 
 .worktree-onboarding aside {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   column-gap: 12px;
   width: 100%;
   padding: 16px 12px 16px 20px;
@@ -53,12 +53,15 @@
   color: var(--text-primary);
 }
 
-.worktree-onboarding-actions {
-  align-self: center;
+.worktree-onboarding-ctas {
+  display: flex;
+  gap: 8px;
   flex-shrink: 0;
+  min-width: fit-content;
   margin-inline-start: 20px;
-  justify-content: center;
 }
+
+.worktree-onboarding-actions { align-self: center; }
 
 .worktree-onboarding-actions button {
   -webkit-app-region: no-drag;
@@ -109,20 +112,34 @@
   padding: 0;
 }
 
+/* 49173 mIrB → CcBj: focus-visible:ring-2 ring-ring ring-offset-0. */
+#root .worktree-onboarding-actions button:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+
+/* zoXi stacks the entire jpg7 action group, so Dismiss stays beside New worktree. */
 @container (width < 560px) {
   .worktree-onboarding aside {
     padding: 16px;
+    align-items: flex-start;
     flex-wrap: wrap;
   }
 
-  .worktree-onboarding-actions {
+  .worktree-onboarding-ctas {
+    order: 1;
+    min-width: 0;
     width: 100%;
+    flex-wrap: wrap;
+    justify-content: center;
     margin: 8px 0 0;
   }
 }
 
 @container (width <= 400px) {
   .worktree-onboarding-body { align-items: flex-start; }
+  .worktree-onboarding-actions { width: 100%; align-self: stretch; justify-content: center; }
   .worktree-onboarding-actions button:not(.worktree-onboarding-dismiss) { flex: 1; }
 }
 

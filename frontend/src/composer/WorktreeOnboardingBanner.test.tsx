@@ -1,4 +1,6 @@
 /* @vitest-environment jsdom */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { useRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -61,6 +63,41 @@ it("keeps blank, ordinary, disabled, non-Git, mismatched and already isolated dr
   act(() => { useAppStore.setState({ workspaceGit: { ...git, isGitRepo: false } }); });
   expect(screen.queryByTestId(banner)).toBeNull();
   expect(host.request).not.toHaveBeenCalled();
+});
+
+it("stacks one action group on narrow composers and preserves focus order across its three controls", async () => {
+  const style = document.createElement("style");
+  const css = readFileSync(resolve(__dirname, "WorktreeOnboardingBanner.css"), "utf8");
+  style.textContent = css;
+  document.head.appendChild(style);
+  try {
+    setPrompt("another task");
+    render(<div id="root"><Home /></div>);
+    const el = await screen.findByTestId(banner);
+    const ctas = el.querySelector<HTMLElement>(".worktree-onboarding-ctas")!;
+    const actions = ctas.querySelector<HTMLElement>(".worktree-onboarding-actions")!;
+    expect(ctas.parentElement).toBe(el);
+    expect(ctas.childElementCount).toBe(1);
+    const buttons = [...actions.querySelectorAll("button")];
+    expect(buttons.map(button => button.getAttribute("aria-label") ?? button.textContent))
+      .toEqual(["了解更多", "新建工作树", "对工作树建议不感兴趣"]);
+    fireEvent.keyDown(document, { key: "Tab" });
+    for (const button of buttons) {
+      button.focus();
+      expect(document.activeElement).toBe(button);
+      expect(getComputedStyle(button).outlineOffset).toMatch(/^0(px)?$/);
+    }
+    expect(host.open).not.toHaveBeenCalled();
+    expect(useAppStore.getState().draft).toBe("another task");
+    // jsdom has no layout engine. Check the two source container breakpoints separately.
+    const [wide, stacked, narrow] = css.split(/@container \(width (?:< 560|<= 400)px\)/);
+    expect(wide).toMatch(/\.worktree-onboarding aside \{[^}]*align-items: center/);
+    expect(stacked).toMatch(/\.worktree-onboarding-ctas \{[^}]*width: 100%[^}]*flex-wrap: wrap/);
+    expect(narrow).toMatch(/\.worktree-onboarding-actions \{[^}]*width: 100%/);
+    expect(narrow).toContain("button:not(.worktree-onboarding-dismiss) { flex: 1; }");
+  } finally {
+    style.remove();
+  }
 });
 
 it("uses the local managed list, opens source help, switches mode and restores focus with the draft intact", async () => {
