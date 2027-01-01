@@ -344,6 +344,46 @@ def test_proxy_mode_is_projected_for_every_builtin_provider(monkeypatch, tmp_pat
     assert payload["custom"]["proxy_mode"] == "direct"
 
 
+@pytest.mark.parametrize("settings", [
+    {"llm": {"openai": {"base_url": "https://other.example/v1"}}},
+    {"openai_base_url": "https://gateway.example/other/v1"},
+])
+def test_openai_model_defaults_do_not_cross_explicit_gateway_boundaries(monkeypatch, settings):
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("OPENAI_MODEL", "claude-sonnet-4-6")
+    monkeypatch.setenv("OPENAI_SMALL_FAST_MODEL", "gateway-fast")
+    monkeypatch.setenv("OPENAI_AVAILABLE_MODELS", "gateway-extra")
+    monkeypatch.delenv("MINICODE_SMALL_FAST_MODEL", raising=False)
+
+    section = config.get_openai_settings(settings, resolve_credentials=False)
+    assert section["model"] == ""
+    assert section["small_fast_model"] == ""
+    assert section["available_models"] == []
+
+    saved = config.get_openai_settings(
+        {"llm": {"openai": {"base_url": "https://other.example/v1", "model": "saved"}}},
+        resolve_credentials=False,
+    )
+    assert saved["model"] == "saved"
+    assert saved["available_models"] == ["saved"]
+
+
+@pytest.mark.parametrize("gateway", ["", "https://gateway.example/v1/"])
+def test_openai_compatible_gateway_keeps_its_configured_model_ids(monkeypatch, gateway):
+    monkeypatch.setenv("OPENAI_BASE_URL", gateway)
+    monkeypatch.setenv("OPENAI_MODEL", "claude-sonnet-4-6")
+    monkeypatch.setenv("OPENAI_SMALL_FAST_MODEL", "gateway-fast")
+    monkeypatch.setenv("OPENAI_AVAILABLE_MODELS", "gateway-extra")
+
+    section = config.get_openai_settings(
+        {"llm": {"openai": {"base_url": "https://gateway.example"}}},
+        resolve_credentials=False,
+    )
+    assert section["model"] == "claude-sonnet-4-6"
+    assert section["small_fast_model"] == "gateway-fast"
+    assert section["available_models"] == ["claude-sonnet-4-6", "gateway-extra"]
+
+
 def test_custom_provider_transport_can_be_configured_entirely_from_custom_env(monkeypatch):
     monkeypatch.setattr(config_helpers, "_vault_api_key", lambda _name: "")
     monkeypatch.setenv("CUSTOM_API_KEY", "custom-runtime-key")

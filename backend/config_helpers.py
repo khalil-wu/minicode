@@ -2007,16 +2007,24 @@ def get_openai_settings(settings_data: dict[str, Any] | None = None, *, resolve_
     raw = llm_data.get("openai", {})
     provider_data = raw if isinstance(raw, dict) else {}
 
+    env_base_url = os.getenv("OPENAI_BASE_URL")
     base_url = str(
         provider_data.get("base_url")
         or top_openai_base_url
-        or os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+        or (env_base_url if env_base_url is not None else "https://api.openai.com/v1")
     ).strip()
     api_key = _provider_api_key_for_base_url("openai", base_url) if resolve_credentials else ""
-    model = str(provider_data.get("model") or os.getenv("OPENAI_MODEL", "")).strip()
+    # A compatible gateway can expose arbitrary model IDs. Only inherit its
+    # catalog when the saved endpoint matches or the environment names no endpoint.
+    use_env_models = (
+        not env_base_url
+        or not env_base_url.strip()
+        or _provider_key_scope(env_base_url) == _provider_key_scope(base_url)
+    )
+    model = str(provider_data.get("model") or (os.getenv("OPENAI_MODEL", "") if use_env_models else "")).strip()
     small_fast_model = str(
         provider_data.get("small_fast_model")
-        or os.getenv("OPENAI_SMALL_FAST_MODEL", "")
+        or (os.getenv("OPENAI_SMALL_FAST_MODEL", "") if use_env_models else "")
         or os.getenv("MINICODE_SMALL_FAST_MODEL", "")
     ).strip()
     reasoning_effort = str(
@@ -2049,7 +2057,7 @@ def get_openai_settings(settings_data: dict[str, Any] | None = None, *, resolve_
     )
 
     available_models = _coerce_model_list(provider_data.get("available_models"))
-    if not available_models:
+    if not available_models and use_env_models:
         available_models = _coerce_model_list(os.getenv("OPENAI_AVAILABLE_MODELS", ""))
     if model and model not in available_models:
         available_models.insert(0, model)
