@@ -8,7 +8,7 @@ import {
 } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { LeftSidebarResizeHandle, useLeftSidebarResize } from "../shell/useLeftSidebarResize";
-import { XmarkCircleFill } from "../lib/codex-source-icons";
+import { ActivityFilter, XmarkCircleFill } from "../lib/codex-source-icons";
 import { desktop, isDesktop, runtime, type DesktopPetState } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
@@ -1089,7 +1089,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
               <span className="settings-center-tab-icon" aria-hidden="true"><SettingsSourceIcon icon="settingsBack" /></span>
               <span className="settings-center-tab-label">{formatMessage({ id: "settings.nav.back" })}</span>
             </button>
-            <div className="settings-search">
+            <div className="settings-search" data-sidebar-header-search="">
               <Search size={16} aria-hidden="true" />
               <input ref={settingsSearchRef} id="settings-search" role="searchbox" autoComplete="off" value={settingsQuery}
                 aria-controls={matchingOptions.length ? searchResultsId : undefined}
@@ -1103,15 +1103,18 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
             </div>
             {showGlobalHostSelector && (
               <div className="settings-global-host-selector" data-testid="settings-global-host-selector">
+                <ActivityFilter size={16} aria-hidden="true" />
                 <SelectMenu
                   className="settings-select settings-global-host-select"
                   ariaLabel={tr("选择设置主机")}
                   value={settingsHostId}
-                  align="start"
+                  align="end"
+                  title={tr("选择设置主机")}
+                  itemRole="menuitem"
                   menuWidth={228}
                   sideOffset={6}
                   menuTitle={formatMessage({ id: "settings.hostDropdown.title" })}
-                  optionListMaxHeight={180}
+                  optionListMaxHeight={160}
                   onOpen={() => { void loadSettingsHosts(); }}
                   onValueChange={selectSettingsHost}
                   renderOptionIcon={value => {

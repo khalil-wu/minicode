@@ -532,6 +532,41 @@ describe("SettingsCenter reasoning effort visibility", () => {
     }
   });
 
+  it("keeps the host filter next to search, restores focus on Escape and switches hosts from its menu", async () => {
+    const previousHost = useSettingsHostStore.getState();
+    const local = { id: "local", displayName: "Local", kind: "local" as const };
+    const remote = { id: "ssh-prod", displayName: "Prod Box", kind: "ssh" as const };
+    const hosts = [local, remote];
+    settingsNativeOverride.api = { listHosts: async () => hosts, request: async () => defaultAgentConfigSnapshot };
+    useSettingsHostStore.setState({ selectedHostId: local.id, hosts });
+    try {
+      render(<SettingsCenter />);
+      const filter = screen.getByTestId("settings-global-host-selector");
+      const header = filter.parentElement!;
+      const search = within(header).getByRole("searchbox");
+      expect(search.parentElement?.previousElementSibling).toBe(within(header).getByRole("link"));
+      expect(filter.previousElementSibling).toBe(search.parentElement);
+      expect(filter.querySelector('[data-source-icon="filter-light-16"]')).toBeTruthy();
+      const button = within(filter).getByRole("button");
+      fireEvent.click(button);
+      const host = await screen.findByRole("menuitem", { name: "Prod Box" });
+      fireEvent.keyDown(host, { key: "Escape" });
+      await waitFor(() => expect(document.activeElement).toBe(button));
+      expect(host.isConnected).toBe(false);
+      expect(useSettingsHostStore.getState().selectedHostId).toBe(local.id);
+
+      fireEvent.click(button);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Prod Box" }));
+      await waitFor(() => expect(useSettingsHostStore.getState().selectedHostId).toBe(remote.id));
+      expect(within(header).getByRole("searchbox")).toBe(search);
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      cleanup();
+      settingsNativeOverride.api = null;
+      useSettingsHostStore.setState(previousHost);
+    }
+  });
+
   it("keeps the standalone models shortcut available after leaving remote settings", async () => {
     const previousHost = useSettingsHostStore.getState();
     const remote = { id: "ssh-prod", displayName: "Prod Box", kind: "ssh" as const };

@@ -172,13 +172,22 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 }
 
 .settings-workspace .settings-navigation-header > .settings-search {
+  min-width: 0;
   margin-bottom: 0;
   font-size: var(--text-sm);
   line-height: 18px;
 }
-/* The native header gap follows Back. A separate host picker already has its own padding. */
+/* 49173 EzPn.j + header-LjJHnp put the search and host filter in one row.
+   The header gap is in addition to the Back link's own mb-2. */
 :root[data-minicode-window-type="electron"] .settings-navigation-header > .settings-back-button + .settings-search { margin-top: 8px; }
-:root[data-minicode-window-type="electron"] .settings-navigation-header > .settings-search:last-child { margin-bottom: 8px; }
+:root[data-minicode-window-type="electron"] .settings-navigation-header > .settings-search { margin-bottom: 8px; }
+.settings-navigation-header:has(> .settings-global-host-selector) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px;
+  column-gap: 8px;
+  align-items: center;
+}
+.settings-navigation-header > .settings-back-button { grid-column: 1 / -1; }
 
 .settings-search input {
   min-width: 0;
@@ -1788,12 +1797,32 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   }
 }
 
+/* 133961.20573d6ada.js, triggerVariant="filter" uses zeOu.M6. */
 .settings-global-host-selector {
-  padding: 10px 0 8px;
+  position: relative;
+  color: var(--text-secondary);
 }
 
-.settings-global-host-select {
-  width: 100%;
+.settings-global-host-selector > svg {
+  position: absolute;
+  z-index: 1;
+  inset: 4px;
+  pointer-events: none;
+}
+
+.settings-global-host-selector .settings-global-host-select .mc-select-trigger {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+}
+
+.settings-global-host-selector .mc-select-trigger > * { display: none; }
+.settings-global-host-selector .settings-global-host-select:is(:hover, [data-open="true"]) .mc-select-trigger {
+  background: var(--settings-nav-hover);
 }
 
 .settings-host-scope-banner {
