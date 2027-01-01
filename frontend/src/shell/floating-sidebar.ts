@@ -149,23 +149,34 @@ export function useFloatingSidebar(enabled: boolean, width: number, resizing: bo
 // controls, leaving their screen position unchanged throughout the spring.
 export function useFloatingSidebarMotion(sidebar: RefObject<HTMLElement>, open: boolean, enabled: boolean, reduced: boolean) {
   const [present, setPresent] = useState(false);
+  const progress = useRef(0);
   const floating = enabled && (open || (present && !reduced));
   useLayoutEffect(() => {
     const node = sidebar.current;
     if (!floating || !node || reduced) {
+      progress.current = floating && open ? 1 : 0;
       setPresent(false);
       return;
     }
     if (open) setPresent(true);
     const header = node.querySelector<HTMLElement>(".mc-floating-sidebar-titlebar");
-    const spring = { type: "spring", duration: .5, bounce: .1 } as const;
-    const panel = animate(node, { x: open ? [-8, 0] : [0, -8], opacity: open ? [0, 1] : [1, 0] }, {
-      ...spring, onComplete: () => { if (!open) setPresent(false); },
+    // RSO8.nm animates a separate floating layer. Here the same aside stays
+    // mounted when pinned, so cancelling a DOM animation can replay its -8px
+    // starting transform on the pinned panel. Own both offsets in one spring.
+    const render = (value: number) => {
+      progress.current = value;
+      const offset = (1 - value) * 8;
+      node.style.transform = offset ? `translateX(${-offset}px)` : "none";
+      node.style.opacity = String(value);
+      if (header) header.style.transform = offset ? `translateX(${offset}px)` : "none";
+    };
+    render(progress.current);
+    const panel = animate(progress.current, open ? 1 : 0, {
+      type: "spring", duration: .5, bounce: .1, onUpdate: render,
+      onComplete: () => { if (!open) setPresent(false); },
     });
-    const controls = header && animate(header, { x: open ? [8, 0] : [0, 8] }, spring);
     return () => {
-      panel.cancel();
-      controls?.cancel();
+      panel.stop();
       node.style.removeProperty("transform");
       node.style.opacity = node.dataset.open === "true" ? "1" : "0";
       header?.style.removeProperty("transform");

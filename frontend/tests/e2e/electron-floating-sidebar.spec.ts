@@ -19,6 +19,52 @@ const settle = (page: Page) => page.evaluate(async () => {
   await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 });
 
+test("pinning during hover entry keeps equal insets for navigation, history and settings", async ({ desktop: { app, page } }, info) => {
+  const owner = await app.browserWindow(page);
+  const sidebar = page.locator(".mc-sidebar-left");
+  const menu = page.locator("header.mc-header [data-app-shell-sidebar-trigger]");
+  const geometry = () => sidebar.evaluate(node => {
+    const rect = (selector: string) => node.querySelector(selector)!.getBoundingClientRect();
+    const stage = document.querySelector(".workbench-stage")!.getBoundingClientRect();
+    const rows = [".mc-sidebar-heading", ".mc-sidebar-primary-actions", ".mc-sidebar-mode-content", ".mc-sidebar-profile-button"];
+    return {
+      transform: getComputedStyle(node).transform,
+      offsets: rows.map(selector => {
+        const { left, right } = rect(selector);
+        return [Math.round(left), Math.round(stage.left - right)];
+      }),
+    };
+  });
+  try {
+    await owner.evaluate(win => win.setContentSize(964, 740));
+    await page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")));
+    for (const zoom of [0.9, 1, 1.1]) {
+      await owner.evaluate((win, value) => win.webContents.setZoomFactor(value), zoom);
+      await page.mouse.move(520, 240);
+      await settle(page);
+      const expected = { transform: "none", offsets: [[8, 8], [8, 8], [8, 8], [8, 8]] };
+      expect(await geometry()).toEqual(expected);
+      await page.keyboard.press("ControlOrMeta+Shift+s");
+      await expect(sidebar).toHaveCSS("width", "0px");
+      await page.mouse.move(3, 210);
+      await page.waitForFunction(() => {
+        const panel = document.querySelector("[data-app-shell-floating-left-panel]");
+        if (!panel) return false;
+        const { opacity } = getComputedStyle(panel);
+        return Number(opacity) > 0 && Number(opacity) < 1 && panel.getBoundingClientRect().left < 0;
+      });
+      await page.keyboard.press("ControlOrMeta+Shift+s");
+      await expect(menu).toHaveAttribute("aria-expanded", "true");
+      await expect(sidebar).toHaveCSS("opacity", "1");
+      await settle(page);
+      expect(await geometry()).toEqual(expected);
+      if (zoom === 0.9) await page.screenshot({ path: info.outputPath("pinned-mid-animation.png") });
+    }
+  } finally {
+    await owner.dispose();
+  }
+});
+
 test("floating sidebar follows fullscreen state, focus, drag limits and nested help", async ({ desktop: { app, page } }, info) => {
   test.setTimeout(90_000);
   const owner = await app.browserWindow(page);
