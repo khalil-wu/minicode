@@ -57,6 +57,25 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("actual realtime owner and media admission", () => {
+  it("only sends a saved preference with a compatible voice catalog", async () => {
+    const key = "minicode.realtime.voice";
+    const controller = new RealtimeController();
+    localStorage.setItem(key, "miko");
+    try {
+      await controller.start({ ...capability, version: "v2", voices: ["alloy", "marin"] });
+      expect(fixtures.awaitResult.mock.calls[0][0]).toMatchObject({ type: "thread/realtime/start", version: "v2" });
+      expect(fixtures.awaitResult.mock.calls[0][0]).not.toHaveProperty("voice");
+      await controller.stop();
+      expect(localStorage.getItem(key)).toBe("miko");
+      await controller.start({ ...capability, version: "v3", voices: ["miko", "marin"] });
+      expect(fixtures.awaitResult).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: "thread/realtime/start", voice: "miko" }), "thread/realtime/start");
+    } finally {
+      await controller.stop();
+      localStorage.removeItem(key);
+    }
+  });
+
   it("activates only after both host receipts and keeps live frames on A while B is selected", async () => {
     const controller = new RealtimeController();
     let accept!: (value: unknown) => void;

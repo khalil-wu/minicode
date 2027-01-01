@@ -380,7 +380,9 @@ export class RealtimeController {
       const result = await sendClientCommandAwaitResult({ type: "thread/realtime/start", threadId: conversationId,
         conversation_id: conversationId, outputModality: "audio", version: capability.version,
         transport: { type: "websocket" }, flushTranscriptTailOnSessionEnd: true,
-        ...(resolvedVoice ? { voice: resolvedVoice } : {}),
+        // A previous workspace can have a different realtime version. Keep
+        // the preference intact but never send an incompatible override.
+        ...(resolvedVoice && (!capability.voices || capability.voices.includes(resolvedVoice)) ? { voice: resolvedVoice } : {}),
         ...(this.nativeClaim ? { desktopVoice: this.nativeClaim } : {}),
         ...(options.context ? { initialItems: [{ role: "developer" as const,
           text: `The user transferred this voice conversation from another MiniCode task. Continue naturally using this handoff context: ${options.context}` }] } : {}) }, "thread/realtime/start");

@@ -40,6 +40,7 @@ test("the voice tip, footer and app shortcut share onboarding and never dictate 
   await page.evaluate(() => {
     const store = (window as any).__zustandStore;
     localStorage.removeItem("minicode.realtime.onboardingCompleted");
+    localStorage.setItem("minicode.realtime.voice", "miko");
     (window as any).microphoneCalls = 0;
     navigator.mediaDevices.getUserMedia = async () => {
       (window as any).microphoneCalls++;
@@ -60,6 +61,8 @@ test("the voice tip, footer and app shortcut share onboarding and never dictate 
   await page.getByTestId("composer-tip").screenshot({ path: info.outputPath("tip-voice.png") });
   await page.getByTestId("composer-tip-action").click();
   await expect(dialog).toBeVisible();
+  await expect(page.getByTestId("realtime-voice-option-marin")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("realtime-voice-option-miko")).toHaveCount(0);
   await dialog.getByRole("button", { name: "取消" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByTestId("composer-tip")).toHaveCount(0);
@@ -77,6 +80,28 @@ test("the voice tip, footer and app shortcut share onboarding and never dictate 
   await expect(input).toHaveText("");
   expect(await page.evaluate(() => [(window as any).microphoneCalls,
     localStorage.getItem("minicode.realtime.onboardingCompleted")])).toEqual([0, null]);
+
+  // Switching the workspace version should reload the host catalog without
+  // losing an existing preference that's only supported by the new version.
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.locator('button[data-settings-panel="voice"]').click();
+  const choose = page.getByTestId("voice-realtime-voice-choose");
+  await expect(choose).toHaveText("Marin");
+  await page.evaluate(() => {
+    const store = (window as any).__zustandStore;
+    const { runtimeCapabilities } = store.getState();
+    store.setState({ runtimeCapabilities: { ...runtimeCapabilities,
+      realtime: { ...runtimeCapabilities.realtime, version: "v3" } } });
+  });
+  await expect(choose).toHaveText("Miko");
+  await choose.click();
+  await expect(page.getByTestId("voice-realtime-voice-option-miko")).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator('[data-testid^="voice-realtime-voice-option-"]')).toHaveCount(26);
+  await page.getByTestId("voice-realtime-voice-dialog").screenshot({ path: info.outputPath("voice-v3.png") });
+  await page.getByTestId("voice-realtime-dialog-cancel").click();
+  await expect(page.getByTestId("voice-realtime-voice-dialog")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(input).toBeVisible();
 });
 
 test("the extension offer opens Computer Use, and disabled notifications use the OS settings handoff", async ({ desktop }, info) => {

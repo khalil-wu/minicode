@@ -8,6 +8,8 @@ export interface RealtimeCapability {
   transports: Array<"websocket" | "webrtc" | "existingCall">;
   version: RealtimeVersion;
   model: string;
+  voices?: string[];
+  defaultVoice?: string | null;
   inputSampleRate: number;
   inputChannels: number;
   transportVersions?: Record<"websocket" | "webrtc" | "existingCall", RealtimeVersion[]>;

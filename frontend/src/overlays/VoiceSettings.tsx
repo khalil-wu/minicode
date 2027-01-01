@@ -19,7 +19,7 @@ import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
 import { RemoteHostMismatchCard } from "./settings-shared";
-import { fetchRealtimeVoiceCatalog, REALTIME_VOICES, readStoredRealtimeVoice, storeRealtimeVoice, type SelectedRealtimeVoiceCatalog } from "../composer/RealtimeVoiceOnboardingModal";
+import { availableVoice, fetchRealtimeVoiceCatalog, runtimeVoiceItems, readStoredRealtimeVoice, storeRealtimeVoice, type SelectedRealtimeVoiceCatalog } from "../composer/RealtimeVoiceOnboardingModal";
 import { RealtimeVoicePickerDialog } from "./RealtimeVoicePickerDialog";
 import { VOICE_SETTING_IDS } from "./settings-search";
 import "./VoiceSettings.css";
@@ -112,8 +112,11 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     if (!effectiveActive || !voiceAvailable) return undefined;
     const controller = new AbortController();
     setVoiceCatalogStatus("loading");
+    setVoiceDialogOpen(false);
+    setVoiceCatalog(null);
     void fetchRealtimeVoiceCatalog({
       voiceMode: "wingman",
+      version: realtime?.version,
       spokenLanguage: settings.speechLanguage,
       signal: controller.signal,
       throwOnError: true,
@@ -121,18 +124,17 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       if (controller.signal.aborted) return;
       setVoiceCatalog(catalog);
       setVoiceCatalogStatus("ready");
-      if (catalog?.effectiveVoiceSlug) {
-        setSelectedVoice((current) => current || readStoredRealtimeVoice() || catalog.effectiveVoiceSlug);
-      }
+      setSelectedVoice(readStoredRealtimeVoice());
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
       if (error && typeof error === "object" && "name" in error && (error as { name?: unknown }).name === "AbortError") return;
       setVoiceCatalogStatus("error");
     });
     return () => { controller.abort(); };
-  }, [effectiveActive, voiceAvailable, settings.speechLanguage, voiceCatalogRevision]);
-  const realtimeVoiceItems = voiceCatalog?.voices?.length ? voiceCatalog.voices : REALTIME_VOICES;
-  const effectiveSelectedVoice = selectedVoice || voiceCatalog?.effectiveVoiceSlug || realtimeVoiceItems[0]?.slug || "";
+  }, [effectiveActive, voiceAvailable, settings.speechLanguage, voiceCatalogRevision, realtime?.version]);
+  const realtimeVoiceItems = useMemo(() => voiceCatalog?.voices?.length
+    ? voiceCatalog.voices : runtimeVoiceItems(realtime), [voiceCatalog, realtime]);
+  const effectiveSelectedVoice = availableVoice(realtimeVoiceItems, selectedVoice, realtime?.defaultVoice, voiceCatalog?.effectiveVoiceSlug);
   const selectedVoiceItem = realtimeVoiceItems.find((item) => item.slug === effectiveSelectedVoice || item.id === effectiveSelectedVoice) ?? realtimeVoiceItems[0];
   const saveSelectedVoice = async (voice: string) => {
     storeRealtimeVoice(voice);

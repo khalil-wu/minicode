@@ -3,6 +3,7 @@ import { AudioLines, Check, LoaderCircle, Mic, Settings, ShieldCheck, Square, Vo
 import { useI18n } from "../i18n";
 import { desktop } from "../desktop/runtime";
 import { apiBase, authHeaders, fetchWithTimeout, runtimeToken } from "../protocol/api";
+import type { RealtimeCapability } from "../protocol/realtime-types";
 import { useAppStore } from "../stores";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
@@ -33,7 +34,7 @@ export interface RawRealtimeVoiceCatalogEntry {
 }
 
 export interface RawRealtimeVoiceCatalogResponse {
-  selected?: string;
+  selected?: string | null;
   voices?: RawRealtimeVoiceCatalogEntry[];
 }
 
@@ -62,7 +63,7 @@ const ACCOUNT_TO_REALTIME_VOICE_ALIASES: Record<string, string> = {
   orbit: "spruce",
 };
 
-function normalizeRealtimeVoiceSlug(raw: string | undefined): string {
+function normalizeRealtimeVoiceSlug(raw: string | null | undefined): string {
   const clean = String(raw || "").trim().toLowerCase();
   if (!clean) return "";
   return ACCOUNT_TO_REALTIME_VOICE_ALIASES[clean] ?? clean;
@@ -131,7 +132,24 @@ export function selectRealtimeVoiceCatalog(
   };
 }
 
+export function runtimeVoiceItems(capability?: RealtimeCapability): readonly RealtimeVoiceCatalogItem[] {
+  if (!capability?.voices?.length) return REALTIME_VOICES;
+  return capability.voices.map(slug => {
+    const name = slug.charAt(0).toUpperCase() + slug.slice(1);
+    return { id: slug, slug, label: name, name };
+  });
+}
+
+export function availableVoice(items: readonly RealtimeVoiceCatalogItem[], ...choices: (string | null | undefined)[]) {
+  for (const choice of choices) {
+    const match = choice && items.find(item => item.slug === choice || item.id === choice);
+    if (match) return match.slug;
+  }
+  return items[0]?.slug ?? "";
+}
+
 export async function fetchRealtimeVoiceCatalog(options?: {
+  version?: RealtimeCapability["version"];
   voiceMode?: string;
   spokenLanguage?: string;
   signal?: AbortSignal;
@@ -142,6 +160,7 @@ export async function fetchRealtimeVoiceCatalog(options?: {
   const base = apiBase();
   if (!base) return null;
   const url = new URL("/api/settings/voices", base);
+  if (options?.version) url.searchParams.set("version", options.version);
   url.searchParams.set("voice_mode", options?.voiceMode || "wingman");
   if (options?.spokenLanguage && options.spokenLanguage !== "auto") {
     url.searchParams.set("spoken_language", options.spokenLanguage);
@@ -251,7 +270,8 @@ export default function RealtimeVoiceOnboardingModal({
   const speechLanguage = useAppStore((state) => state.workbenchPreferences.speechLanguage);
 
   const [fetchedCatalog, setFetchedCatalog] = useState<SelectedRealtimeVoiceCatalog | null>(null);
-  const [selectedVoice, setSelectedVoice] = useState<string>(getSelectedRealtimeVoice);
+  const realtime = useAppStore(state => state.runtimeCapabilities?.realtime);
+  const [preferredVoice, setSelectedVoice] = useState(readStoredRealtimeVoice);
   const [appshotsConsent, setAppshotsConsent] = useState<boolean>(false);
   const [micPermission, setMicPermission] = useState<"unknown" | "granted" | "denied" | "prompt">("unknown");
   const [checkingMic, setCheckingMic] = useState(false);
@@ -278,15 +298,16 @@ export default function RealtimeVoiceOnboardingModal({
   const previewAbortRef = useRef<AbortController | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
   const activeVoiceIdRef = useRef<string | null>(null);
-  const userSelectedVoiceRef = useRef(false);
+
   const playbackCallbackRef = useRef(onPreviewPlaybackChange);
   playbackCallbackRef.current = onPreviewPlaybackChange;
 
   const catalogVoices = useMemo<readonly RealtimeVoiceCatalogItem[]>(() => {
     if (propVoices && propVoices.length > 0) return propVoices;
     if (fetchedCatalog && fetchedCatalog.voices.length > 0) return fetchedCatalog.voices;
-    return REALTIME_VOICES;
-  }, [propVoices, fetchedCatalog]);
+    return runtimeVoiceItems(realtime);
+  }, [propVoices, fetchedCatalog, realtime]);
+  const selectedVoice = availableVoice(catalogVoices, preferredVoice, realtime?.defaultVoice, fetchedCatalog?.effectiveVoiceSlug);
 
   const stopPreview = useCallback(() => {
     const hadActiveAudio = Boolean(activeVoiceIdRef.current || audioRef.current?.getAttribute("src"));
@@ -627,22 +648,18 @@ export default function RealtimeVoiceOnboardingModal({
   }, [open, voiceOutputDeviceId, syncAudioOutput]);
 
   useEffect(() => {
+    setFetchedCatalog(null);
     if (!open || (propVoices && propVoices.length > 0)) return;
     const controller = new AbortController();
     void fetchRealtimeVoiceCatalog({
       voiceMode: "wingman",
+      version: realtime?.version,
       spokenLanguage: speechLanguage,
       signal: controller.signal,
     })
       .then((catalog) => {
         if (controller.signal.aborted || !catalog) return;
         setFetchedCatalog(catalog);
-        if (!userSelectedVoiceRef.current) {
-          const hasStored = Boolean(localStorage.getItem(REALTIME_VOICE_STORAGE_KEY));
-          if (!hasStored && catalog.effectiveVoiceSlug) {
-            setSelectedVoice(catalog.effectiveVoiceSlug);
-          }
-        }
       })
       .catch(() => {
         // Keep local catalog fallback when remote voice catalog endpoint is unavailable.
@@ -650,7 +667,7 @@ export default function RealtimeVoiceOnboardingModal({
     return () => {
       controller.abort();
     };
-  }, [open, propVoices, speechLanguage]);
+  }, [open, propVoices, speechLanguage, realtime?.version]);
 
   if (!open) return null;
 
@@ -787,7 +804,6 @@ export default function RealtimeVoiceOnboardingModal({
                   aria-pressed={active}
                   title={voice.description || voice.label}
                   onClick={() => {
-                    userSelectedVoiceRef.current = true;
                     if (active && previewState?.voiceId === voice.id) {
                       stopPreview();
                       return;
