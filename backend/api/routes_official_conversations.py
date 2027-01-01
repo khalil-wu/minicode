@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.api import _state
 from backend.api.i18n import bind_request_locale, t_api
 from backend.agent.conversation_query_guard import conversation_query_guards
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.official_agents.session_store import OfficialSessionStore
 from backend.official_agents.reasoning import validate_reasoning_effort
 from backend.services.official_agents_service import OfficialAgentError, get_official_agents_service
@@ -53,11 +54,17 @@ def _session(session_id):
 
 
 def _assert_conversation_mutable(session, conversation_id) -> None:
+    from backend.app_server.service import has_registered_app_server_turn
+
     summary = session.conversation_repo.get_conversation_summary(conversation_id)
     if summary is None:
         raise HTTPException(404, "Conversation does not exist")
     if getattr(summary, "archived", False):
         raise HTTPException(409, "Archived conversations are read-only")
+    # The caller holds the conversation transition. RPC also checks this
+    # transition after registering, including before the runner is scheduled.
+    if has_registered_app_server_turn(session.conversation_repo.store_instance_id(), conversation_id):
+        raise HTTPException(409, "Stop the active turn before changing its model")
 
 
 def _snapshot(session, conversation_id):
@@ -136,7 +143,7 @@ async def set_official_conversation_model(conversation_id: str, request: Officia
             if "reasoning_effort" not in request.model_fields_set and request.model == snapshot["binding"]["model"]:
                 effort = snapshot["binding"].get("reasoning_effort")
             effort = _validated_effort(snapshot["models"], request.model, effort)
-            await asyncio.to_thread(OfficialSessionStore(session.conversation_repo).update, conversation_id,
+            await to_thread_cancel_safe(OfficialSessionStore(session.conversation_repo).update, conversation_id,
                 model=request.model, reasoning_effort=effort)
             return await asyncio.to_thread(_snapshot, session, conversation_id)
     finally:
@@ -166,10 +173,10 @@ async def rebind_official_conversation(
                 async with service._lock(old_connection_id):
                     await asyncio.to_thread(_assert_conversation_mutable, session, conversation_id)
                     snapshot = await asyncio.to_thread(_snapshot, session, conversation_id)
-                    await asyncio.to_thread(store.delete, conversation_id)
+                    await to_thread_cancel_safe(store.delete, conversation_id)
                     await _recycle_old_official_session(service, old_connection_id)
             else:
-                await asyncio.to_thread(store.delete, conversation_id)
+                await to_thread_cancel_safe(store.delete, conversation_id)
             await _broadcast_sidebar_refresh(session)
             return await asyncio.to_thread(_snapshot, session, conversation_id)
 
@@ -197,11 +204,11 @@ async def rebind_official_conversation(
                 effort = existing.get("reasoning_effort")
             effort = _validated_effort(models, request.model, effort)
             if existing is not None and existing["connection_id"] == connection_id:
-                await asyncio.to_thread(store.update, conversation_id, model=request.model, reasoning_effort=effort)
+                await to_thread_cancel_safe(store.update, conversation_id, model=request.model, reasoning_effort=effort)
             else:
                 if existing is not None:
                     old_connection_id = existing.get("connection_id")
-                await asyncio.to_thread(
+                await to_thread_cancel_safe(
                     store.rebind,
                     conversation_id,
                     connection_id=connection_id,
@@ -238,10 +245,10 @@ async def unbind_official_conversation(
             async with service._lock(old_connection_id):
                 await asyncio.to_thread(_assert_conversation_mutable, session, conversation_id)
                 await asyncio.to_thread(_snapshot, session, conversation_id)
-                await asyncio.to_thread(OfficialSessionStore(session.conversation_repo).delete, conversation_id)
+                await to_thread_cancel_safe(OfficialSessionStore(session.conversation_repo).delete, conversation_id)
                 await _recycle_old_official_session(service, old_connection_id)
         else:
-            await asyncio.to_thread(OfficialSessionStore(session.conversation_repo).delete, conversation_id)
+            await to_thread_cancel_safe(OfficialSessionStore(session.conversation_repo).delete, conversation_id)
         await _broadcast_sidebar_refresh(session)
         return await asyncio.to_thread(_snapshot, session, conversation_id)
     finally:

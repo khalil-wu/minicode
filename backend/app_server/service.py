@@ -3084,6 +3084,11 @@ def active_app_server_for_thread(store_id: str, thread_id: str) -> AppServerServ
     return turns[0].app_server if turns else None
 
 
+def has_registered_app_server_turn(store_id: str, thread_id: str) -> bool:
+    # Registration precedes the runner attaching its AppServerService.
+    return bool(_THREAD_COORDINATOR.active_turn_ids_for(store_id, thread_id))
+
+
 async def stop_app_server_turns_for_conversation(
     store_id: str,
     thread_id: str,
@@ -11835,6 +11840,26 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if total_chars > MAX_USER_INPUT_TEXT_CHARS:
             raise input_too_large_error(total_chars, max_chars=MAX_USER_INPUT_TEXT_CHARS)
 
+    async def _api_turn_block_reason(self, tid: str) -> str | None:
+        # Only the WS official-agent runner owns native account turns. An
+        # app-server API turn must not substitute the workspace's credentials.
+        # Account changes reserve a transition before checking registered turns.
+        if conversation_query_guards().has_transition(tid):
+            return "activeTurn"
+        try:
+            binding = await official_compaction_binding(self.repository, tid)
+        except CompactionOwnerError:
+            return "accountUnavailable"
+        return "officialAgent" if binding is not None else None
+
+    async def _ensure_api_turn_allowed(self, tid: str, session: JsonRpcSession) -> None:
+        reason = await self._api_turn_block_reason(tid)
+        if reason == "activeTurn":
+            raise JsonRpcError(INVALID_PARAMS, f"Thread already has an active turn: {tid}")
+        if reason is not None:
+            key = "ws.llm.official_agent_forbids_api_provider" if reason == "officialAgent" else "ws.provider_runtime_unavailable"
+            raise JsonRpcError(INVALID_REQUEST, t_api(key, locale=session_locale(session)))
+
     async def handle_turn_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
         # codex-rs turn_processor.rs:169: validate_user_input_image_urls runs
@@ -11861,6 +11886,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, f"Thread is archived: {tid}")
         # codex-rs turn_processor.rs:556-561.
         self._ensure_direct_input_allowed(tid, record)
+        await self._ensure_api_turn_allowed(tid, session)
         environments, _ = self._resolve_environment_overrides(params)
         if environments is not None:
             # turn_processor.rs:783–803. Explicit selections own their roots.
@@ -12047,6 +12073,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if conflict is not None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread cannot accept turn ({conflict}): {tid}")
         try:
+            # Recheck after registration, before a concurrent account change
+            # can be hidden by persisting the requested API model settings.
+            await self._ensure_api_turn_allowed(tid, session)
             refreshed = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
             if refreshed is None or getattr(refreshed, "archived", False):
                 raise JsonRpcError(
@@ -12811,6 +12840,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return {"status": "notSubmitted", "reason": str(conflict)}
 
         try:
+            reason = await self._api_turn_block_reason(tid)
+            if reason is not None:
+                _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id, owner=active)
+                return {"status": "notSubmitted", "reason": reason}
             await self._apply_turn_start_settings(merged_params, session)
         except BaseException:
             _THREAD_COORDINATOR.unregister_turn(store_id, tid, turn_id)
@@ -17047,6 +17080,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
         # codex-rs turn_processor.rs:385-387.
         self._ensure_direct_input_allowed(tid, record)
+        # Refuse before review replaces an existing native operation.
+        await self._ensure_api_turn_allowed(tid, session)
         try:
             request = review_request_from_target(params.get("target"))
         except ValueError as exc:
