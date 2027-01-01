@@ -14,7 +14,7 @@ type WireRecord = { connection: number; direction: "client" | "server"; atMs: nu
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 const desktopEntry = path.join(repoRoot, "desktop");
-const desktopMain = path.join(desktopEntry, "main.js");
+const offscreenEntry = path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs");
 const desktopRequire = createRequire(path.join(desktopEntry, "package.json"));
 const electronExecutable = desktopRequire("electron") as string;
 const { externalPeerEnvironment } = desktopRequire("./tests/support/external-peer.js") as {
@@ -37,8 +37,8 @@ const deletionReferences = [
 ];
 const composerMenuCommands = [
   { name: "mcp", command: "mcp", label: "/mcp", expectedLabel: "MCP", description: "Show MCP server status", expectedDescription: "显示 MCP 服务器状态", type: "local", kind: "local", source: "builtin" },
-  { name: "compact", command: "compact", label: "/compact", expectedLabel: "/compact", description: "Compact this chat's context", expectedDescription: "Compact this chat's context", type: "local", kind: "local", source: "builtin" },
-  { name: "init", command: "init", label: "/init", expectedLabel: "初始化", description: "Create an AGENTS.md file", expectedDescription: "创建包含 MiniCode 指令的 AGENTS.md 文件", type: "template", kind: "template", source: "builtin" },
+  { name: "compact", command: "compact", label: "/compact", expectedLabel: "压缩", description: "Compact this chat's context", expectedDescription: "压缩此聊天的上下文", type: "local", kind: "local", source: "builtin" },
+  { name: "init", command: "init", label: "/init", expectedLabel: "初始化", description: "Create an AGENTS.md file", expectedDescription: "创建包含 Codex 指令的 AGENTS.md 文件", type: "template", kind: "template", source: "builtin" },
 ];
 
 const processBlock = (id: string, content: string, timestamp: number) => ({
@@ -361,29 +361,24 @@ class MultiAgentBackend {
 
 async function writeHiddenDesktopEntry(userDataDir: string) {
   const entry = path.join(userDataDir, "hidden-desktop-entry.cjs");
+  await writeFile(path.join(userDataDir, "desktop-preferences.json"), JSON.stringify({
+    localeOverride: "zh-CN", defaultTaskDirectory: userDataDir, miniQuickChatEnabled: false, confirmBeforeClose: "never",
+    turnCompletionNotifications: "never", permissionNotifications: false, questionNotifications: false,
+  }));
   await writeFile(entry, `
-const Module = require('node:module');
-const desktopRequire = Module.createRequire(${JSON.stringify(path.join(desktopEntry, "package.json"))});
-const electron = desktopRequire('electron');
-const originalLoad = Module._load;
+const { app } = require("electron");
 const visibilityCalls = [];
-const desktopViewport = ${JSON.stringify(desktopViewport)};
-const HiddenBrowserWindow = new Proxy(electron.BrowserWindow, {
-  construct(Target, [options]) {
-    // Exercise the wide summary route independently of the CI display bounds.
-    const window = new Target({ ...options, ...desktopViewport, show: false,
-      webPreferences: { ...options.webPreferences, backgroundThrottling: false } });
-    for (const method of ['show', 'showInactive', 'focus', 'restore']) window[method] = () => visibilityCalls.push(method);
-    window.flashFrame = () => {};
-    return window;
-  }
-});
-const testElectron = { ...electron, BrowserWindow: HiddenBrowserWindow };
-Module._load = function(request, ...args) {
-  return request === 'electron' ? testElectron : originalLoad.call(this, request, ...args);
-};
 globalThis.__offscreenQa = { visibilityCalls };
-require(${JSON.stringify(desktopMain)});
+// Configure isolated Electron paths and suppress activation and the OS tray
+// before main creates a session. Resize after the shared fixture parks it.
+require(${JSON.stringify(offscreenEntry)});
+app.on("browser-window-created", (_, window) => {
+  for (const method of ["show", "showInactive", "focus", "restore"]) {
+    window[method] = () => { visibilityCalls.push(method); };
+  }
+  window.flashFrame = () => {};
+  window.setBounds({ x: -16000, y: -16000, ...${JSON.stringify(desktopViewport)} });
+});
 `);
   return entry;
 }
@@ -395,8 +390,24 @@ async function launchDesktop(backend: MultiAgentBackend, userDataDir: string, en
     env: { ...cleanEnv, ...backend.peer.env, MINICODE_SKIP_BACKEND: "1",
       ...electronFrontendEnv(`http://127.0.0.1:${frontendPort}/`), MINICODE_API_BASE_URL: `http://127.0.0.1:${backend.port}`,
       MINICODE_WS_BASE_URL: `ws://127.0.0.1:${backend.port}`, MINICODE_RUNTIME_TOKEN: `e2e-${randomUUID()}`,
-      MINICODE_USER_DATA_DIR: userDataDir },
+      MINICODE_USER_DATA_DIR: userDataDir, MINICODE_STATE_ROOT: userDataDir },
   });
+}
+
+async function prepareHiddenWindow(app: ElectronApplication, userDataDir: string) {
+  const page = await app.firstWindow();
+  await page.setViewportSize(desktopViewport);
+  expect(page.viewportSize()).toEqual(desktopViewport);
+  const state = await app.evaluate(({ app, BrowserWindow }) => ({
+    userData: app.getPath("userData"), sessionData: app.getPath("sessionData"),
+    windows: BrowserWindow.getAllWindows().map(window => ({ visible: window.isVisible(), focused: window.isFocused() })),
+  }));
+  expect(state.windows).toEqual([{ visible: false, focused: false }]);
+  expect(state.userData).toBe(userDataDir);
+  if (process.env.MINICODE_E2E_ISOLATION_ROOT) {
+    expect(state.sessionData).toBe(path.join(userDataDir, "session-data"));
+  }
+  return page;
 }
 
 async function nativeWindowState(app: ElectronApplication) {
@@ -506,15 +517,14 @@ test("real Electron composer deletes reference spacing without a caret jump and 
   test.setTimeout(120_000);
   const backend = new MultiAgentBackend(await externalPeerEnvironment());
   const userDataDir = await mkdtemp(path.join(tmpdir(), "minicode-composer-deletion-e2e-"));
-  const entry = await writeHiddenDesktopEntry(userDataDir);
   const observations: JsonRecord[] = [];
   let app: ElectronApplication | undefined;
-  await backend.listen();
   try {
+    const entry = await writeHiddenDesktopEntry(userDataDir);
+    await backend.listen();
     app = await launchDesktop(backend, userDataDir, entry);
-    const page = await app.firstWindow();
+    const page = await prepareHiddenWindow(app, userDataDir);
     page.on("dialog", (dialog) => { void dialog.accept().catch(() => {}); });
-    await page.setViewportSize(desktopViewport);
     await expect.poll(() => backend.commands.some(command => command.type === "session.sync"), { timeout: 30_000 }).toBe(true);
     // A fresh profile stays on home. Select the fixture's original owner
     // explicitly before opening the new draft under test.
@@ -709,14 +719,16 @@ test("real Electron composer deletes reference spacing without a caret jump and 
     })).toEqual(draftOwner);
     expect(backend.commands.some(command => ["conversation.create", "user_message", "send_message"].includes(String(command.type)))).toBe(false);
   } finally {
-    const evidencePath = testInfo.outputPath("reference-deletion-state-and-layout.json");
-    await writeFile(evidencePath, JSON.stringify({ scope: "Native Chromium editing and layout in an isolated Electron profile; loopback fixture, no model requests", observations }, null, 2));
-    await testInfo.attach("reference-deletion-state-and-layout", { path: evidencePath, contentType: "application/json" });
-    if (app) await app.close();
-    await backend.close();
-    expect(path.dirname(userDataDir)).toBe(path.resolve(tmpdir()));
-    expect(path.basename(userDataDir)).toMatch(/^minicode-composer-deletion-e2e-/);
-    await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try {
+      try { await app?.close(); } finally { await backend.close(); }
+      const evidencePath = testInfo.outputPath("reference-deletion-state-and-layout.json");
+      await writeFile(evidencePath, JSON.stringify({ scope: "Native Chromium editing and layout in an isolated Electron profile; loopback fixture, no model requests", observations }, null, 2));
+      await testInfo.attach("reference-deletion-state-and-layout", { path: evidencePath, contentType: "application/json" });
+    } finally {
+      expect(path.dirname(userDataDir)).toBe(path.resolve(tmpdir()));
+      expect(path.basename(userDataDir)).toMatch(/^minicode-composer-deletion-e2e-/);
+      await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   }
 });
 
@@ -727,14 +739,12 @@ test("real Electron workbench supports read-only child transcripts, lazy results
   const ownedApps = new Set<ElectronApplication>();
   const nativeStates: JsonRecord[] = [];
   let completed = false;
-  const entry = await writeHiddenDesktopEntry(userDataDir);
-  await backend.listen();
-
   try {
+    const entry = await writeHiddenDesktopEntry(userDataDir);
+    await backend.listen();
     const app = await launchDesktop(backend, userDataDir, entry);
     ownedApps.add(app);
-    const window = await app.firstWindow();
-    await window.setViewportSize(desktopViewport);
+    const window = await prepareHiddenWindow(app, userDataDir);
     await expect.poll(() => backend.commands.some((command) => command.type === "session.sync"), { timeout: 30_000 }).toBe(true);
     // Startup may already have restored this reader before the row is clicked.
     // Open a real local draft so selecting the fixture thread exercises a switch.
@@ -756,7 +766,10 @@ test("real Electron workbench supports read-only child transcripts, lazy results
     const runningTask = window.getByRole("button", { name: "打开子智能体任务：Verify restart recovery", exact: true });
     await expect(runningTask).toBeVisible();
     await expect(runningTask).toHaveAttribute("data-status", "running");
-    await expect(runningTask.locator(".subagents-row-status")).toHaveCount(0);
+    await expect(runningTask.locator(".subagents-row-status")).toHaveText("处理中");
+    const finishedTask = window.getByRole("button", { name: "打开子智能体任务：Review persisted state", exact: true });
+    await expect(finishedTask).toBeVisible();
+    await expect(finishedTask.locator(".subagents-row-status")).toHaveCount(0);
     await expect(window.getByRole("progressbar", { name: "Agent 执行进度" })).toHaveCount(0);
     await expect(window.locator("body")).not.toContainText(/workflow-electron|subagent-running|node_id|task_id|iteration|tool_call/i);
 
@@ -781,14 +794,14 @@ test("real Electron workbench supports read-only child transcripts, lazy results
     backend.publishRunningDone();
     await expect(transcript.getByText(runningResult, { exact: true })).toBeVisible();
     await expect(runningDetail.getByRole("button", { name: "展开处理步骤", exact: true })).toBeVisible();
-    await window.getByRole("button", { name: "返回子智能体列表" }).click();
+    await runningDetail.getByRole("button", { name: "返回子代理列表", exact: true }).click();
     await window.getByRole("button", { name: "打开子智能体任务：Verify restart recovery", exact: true }).click();
     await expectReadonlyAgentDetail(window, "Verify restart recovery");
     await expect(transcript.getByText("Checking the Electron restart path", { exact: true })).toHaveCount(0);
     await expect(transcript.getByText(runningResult, { exact: true })).toBeVisible();
     await captureDesktop(app, testInfo.outputPath("child-manual-fold.png"));
 
-    await window.getByRole("button", { name: "返回子智能体列表" }).click();
+    await runningDetail.getByRole("button", { name: "返回子代理列表", exact: true }).click();
     await window.getByRole("button", { name: "打开子智能体任务：Review persisted state", exact: true }).click();
     const lazyDetail = await expectReadonlyAgentDetail(window, "Review persisted state");
     await expect.poll(() => backend.commands.some((command) => command.type === "subagent.status"
@@ -804,8 +817,7 @@ test("real Electron workbench supports read-only child transcripts, lazy results
 
     const restarted = await launchDesktop(backend, userDataDir, entry);
     ownedApps.add(restarted);
-    const restartedWindow = await restarted.firstWindow();
-    await restartedWindow.setViewportSize(desktopViewport);
+    const restartedWindow = await prepareHiddenWindow(restarted, userDataDir);
     await expect.poll(() => backend.wire.some((record) => record.connection === 2 && record.direction === "client"
       && record.message.type === "session.restore" && record.message.last_conversation_id === ownerId
       && Number(record.message.last_seq ?? 0) === 0), { timeout: 30_000 }).toBe(true);
@@ -822,11 +834,12 @@ test("real Electron workbench supports read-only child transcripts, lazy results
     await recoveredDetail.getByRole("button", { name: "展开处理步骤", exact: true }).click();
     await expect(recoveredDetail.getByText("Loaded the persisted child journal", { exact: true })).toBeVisible();
 
-    await restartedWindow.getByRole("button", { name: "返回子智能体列表" }).click();
+    await recoveredDetail.getByRole("button", { name: "返回子代理列表", exact: true }).click();
     await expect(restartedWindow.getByRole("button", { name: "打开子智能体任务：Historical desktop review", exact: true })).toHaveCount(0);
     await restartedWindow.locator('.chat-turn[data-message-id="assistant-current"]')
       .getByRole("button", { name: "展开处理步骤", exact: true }).click();
-    await restartedWindow.getByRole("button", { name: "打开子智能体：Historical desktop review", exact: true }).click();
+    await restartedWindow.locator('.chat-turn[data-message-id="assistant-current"]')
+      .getByRole("button", { name: "打开子智能体 Historical desktop review", exact: true }).click();
     const historicalDetail = await expectReadonlyAgentDetail(restartedWindow, "Historical desktop review");
     await expect.poll(() => backend.commands.some((command) => command.type === "subagent.transcript"
       && command.subagent_id === "subagent-historical" && command.conversation_id === ownerId)).toBe(true);
@@ -857,18 +870,22 @@ test("real Electron workbench supports read-only child transcripts, lazy results
     const remainingPages = await Promise.allSettled(Array.from(ownedApps).flatMap((app) => app.windows().map(async (window) => ({
       url: window.url(), body: await window.locator("body").innerText({ timeout: 1_000 }),
     }))));
-    for (const app of ownedApps) await app.close();
-    await backend.close();
-    const evidencePath = testInfo.outputPath("protocol-evidence.json");
-    await writeFile(evidencePath, JSON.stringify({ scope: "Real Electron renderer/native shell; deterministic loopback WebSocket fixture, not live agent harness execution",
-      completed, nativeStates, remainingPages: remainingPages.map((result) => result.status === "fulfilled" ? result : { status: result.status, reason: String(result.reason) }),
-      transportErrors: backend.transportErrors, wire: backend.wire }, null, 2));
-    await testInfo.attach("protocol-evidence", { path: evidencePath, contentType: "application/json" });
-    const desktopLogPath = testInfo.outputPath("desktop.log");
-    await writeFile(desktopLogPath, await readFile(path.join(userDataDir, "desktop.log"), "utf8"));
-    await testInfo.attach("desktop-log", { path: desktopLogPath, contentType: "text/plain" });
-    expect(path.dirname(userDataDir)).toBe(path.resolve(tmpdir()));
-    expect(path.basename(userDataDir)).toMatch(/^minicode-agent-e2e-/);
-    await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try {
+      const closed = await Promise.allSettled(Array.from(ownedApps, app => app.close()));
+      await backend.close();
+      const evidencePath = testInfo.outputPath("protocol-evidence.json");
+      await writeFile(evidencePath, JSON.stringify({ scope: "Real Electron renderer/native shell; deterministic loopback WebSocket fixture, not live agent harness execution",
+        completed, nativeStates, remainingPages: remainingPages.map((result) => result.status === "fulfilled" ? result : { status: result.status, reason: String(result.reason) }),
+        transportErrors: backend.transportErrors, wire: backend.wire }, null, 2));
+      await testInfo.attach("protocol-evidence", { path: evidencePath, contentType: "application/json" });
+      const desktopLogPath = testInfo.outputPath("desktop.log");
+      await writeFile(desktopLogPath, await readFile(path.join(userDataDir, "desktop.log"), "utf8"));
+      await testInfo.attach("desktop-log", { path: desktopLogPath, contentType: "text/plain" });
+      for (const result of closed) if (result.status === "rejected") throw result.reason;
+    } finally {
+      expect(path.dirname(userDataDir)).toBe(path.resolve(tmpdir()));
+      expect(path.basename(userDataDir)).toMatch(/^minicode-agent-e2e-/);
+      await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   }
 });
