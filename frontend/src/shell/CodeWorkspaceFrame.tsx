@@ -196,8 +196,10 @@ export function CodeWorkspaceFrame() {
     // so return its logical focus too when the user enters the chat pane.
     const state = useAppStore.getState();
     const chat = state.panelSlots.find(slot => slot.kind === "chat");
+    // The native pane owns keyboard input independently of the maximized
+    // panel in the saved MainSlots layout.
     if (state.appMode === "code" && chat && !chat.focused) {
-      state.focusPanel(chat.id, { preserveRightPanelExpanded: true });
+      state.focusPanel(chat.id, { preserveRightPanelExpanded: true, preserveMaximizedSlot: true });
     }
     if (region) {
       // Update synchronously before async IPC so an in-flight

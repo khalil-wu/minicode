@@ -101,7 +101,10 @@ describe("retained Code chat through WorkbenchShell", () => {
     fireEvent.change(composer, { target: { value: "Unsent main draft A" } });
     composer.setSelectionRange(3, 8);
     const { panelSlots, editorTabs, attachments } = useAppStore.getState();
-    const expectRetained = (visible: boolean) => {
+    // Explicit reveal transfers keyboard shortcuts to the composer. Retain
+    // every other slot field, including which panel was maximized.
+    const chatFocused = panelSlots.map(slot => ({ ...slot, focused: slot.kind === "chat" }));
+    const expectRetained = (visible: boolean, expectedSlots: typeof panelSlots) => {
       expect(chat.hidden).toBe(!visible);
       expect(chat.inert).toBe(!visible);
       expect(source.dataset.root).toBe("/workspace/A");
@@ -110,7 +113,7 @@ describe("retained Code chat through WorkbenchShell", () => {
       expect(composer.value).toBe("Unsent main draft A");
       expect([composer.selectionStart, composer.selectionEnd]).toEqual([3, 8]);
       expect(useAppStore.getState()).toMatchObject({ conversationId: "A", workingDirectory: "/workspace/A",
-        draft: composer.value, panelSlots, editorTabs, attachments, activeTabPath: "shared.ts", workbenchLayout: layout,
+        draft: composer.value, panelSlots: expectedSlots, editorTabs, attachments, activeTabPath: "shared.ts", workbenchLayout: layout,
         rightSidebarWidth: 430, rightPanelOpen: false, rightStackTab: "files", fileTreeRevealRequests: [] });
     };
     const toggle = (visible: boolean) => {
@@ -118,11 +121,11 @@ describe("retained Code chat through WorkbenchShell", () => {
       expect(control.getAttribute("aria-expanded")).toBe(String(visible));
       fireEvent.click(control);
     };
-    expectRetained(true);
+    expectRetained(true, panelSlots);
     toggle(true);
-    expectRetained(false);
+    expectRetained(false, panelSlots);
     toggle(false);
-    expectRetained(true);
+    expectRetained(true, chatFocused);
     expect(document.activeElement).toBe(composer);
     act(() => mocks.source.mock.lastCall![0].onChromeChange({ height: 35, titleBackground: "#fff", panelBackground: "#fff", foreground: "#111", border: "#ddd" }));
     expect(screen.queryByRole("button", { name: "关闭右侧栏" })).toBeNull();
@@ -133,11 +136,11 @@ describe("retained Code chat through WorkbenchShell", () => {
     for (const width of [900, 899, 840, 841, 1200]) {
       vi.stubGlobal("innerWidth", width);
       fireEvent(window, new Event("resize"));
-      expectRetained(false);
+      expectRetained(false, chatFocused);
       expect(screen.queryByRole("button", { name: /切换到编辑器|切换到主聊天|切换为单页显示/ })).toBeNull();
     }
     toggleSource();
-    expectRetained(true);
+    expectRetained(true, chatFocused);
     expect(document.activeElement).toBe(composer);
   });
 });

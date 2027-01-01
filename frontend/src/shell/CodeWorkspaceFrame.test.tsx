@@ -283,6 +283,23 @@ describe("production Code entry", () => {
     expect(useAppStore.getState().panelSlots.find(slot => slot.focused)?.kind).toBe("editor");
   });
 
+  it("hands input to native chat without transferring the saved editor maximization", () => {
+    const panelSlots = useAppStore.getState().panelSlots.map(slot => ({ ...slot, maximized: slot.kind === "editor" }));
+    useAppStore.setState({ panelSlots });
+    render(<WorkbenchShell />);
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" });
+    const toggle = () => act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
+    toggle();
+    toggle();
+    expect(document.activeElement).toBe(input);
+    expect(chatInputOwner).toHaveBeenCalledWith("chat");
+    fireEvent.pointerDown(input);
+    expect(useAppStore.getState().panelSlots.map(({ id, focused, maximized }) => ({ id, focused, maximized }))).toEqual([
+      { id: "main-chat", focused: true, maximized: false },
+      { id: "source-editor", focused: false, maximized: true },
+    ]);
+  });
+
   it("updates the focused slot once when entering Code chat by pointer and focus", () => {
     render(<WorkbenchShell />);
     const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" });

@@ -780,11 +780,11 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
       }),
     focusPanel: (id, options) =>
       set((s) => {
-        const maximized = s.panelSlots.some((panel) => panel.maximized);
+        const moveMaximization = !options?.preserveMaximizedSlot && s.panelSlots.some((panel) => panel.maximized);
         const next = normalizePanelSlots(s.panelSlots.map((p) => ({
           ...p,
           focused: p.id === id,
-          ...(maximized ? { maximized: p.id === id } : {}),
+          ...(moveMaximization ? { maximized: p.id === id } : {}),
         })));
         persistPanelSlots(next);
         return { panelSlots: next, rightPanelExpanded: options?.preserveRightPanelExpanded ? s.rightPanelExpanded : false };

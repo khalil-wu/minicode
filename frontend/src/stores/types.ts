@@ -1003,7 +1003,7 @@ export interface WorkspaceSlice {
   setActiveBottomTab: (t: WorkspaceSlice["activeBottomTab"]) => void;
   addPanel: (slot: PanelSlot | (Omit<PanelSlot, "kind"> & { kind: LegacyPanelKind })) => void;
   removePanel: (id: string) => void;
-  focusPanel: (id: string, options?: { preserveRightPanelExpanded?: boolean }) => void;
+  focusPanel: (id: string, options?: { preserveRightPanelExpanded?: boolean; preserveMaximizedSlot?: boolean }) => void;
   movePanel: (id: string, direction: -1 | 1) => void;
   reorderPanels: (fromIndex: number, toIndex: number) => void;
   resizePanel: (id: string, delta: number, neighborId?: string, pairPixelWidth?: number) => void;
