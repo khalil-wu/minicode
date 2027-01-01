@@ -44,6 +44,9 @@ test("appearance reset restores keyboard focus and keeps the independent contras
   await trigger.click();
   const menu = page.getByRole("menu", { name: "高对比度模式" });
   await expect(menu.getByRole("menuitemradio")).toHaveText(["系统", "开启", "关闭"]);
+  await expect(trigger.locator("svg")).toHaveCSS("width", "14px");
+  await expect(menu).toHaveCSS("padding", "6px");
+  await expect(menu.getByRole("menuitemradio").first().locator(".mc-select-option-label")).toHaveCSS("font-weight", "500");
   await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveText("系统");
   await page.screenshot({ path: testInfo.outputPath("contrast-popup.png") });
   await menu.getByRole("menuitemradio", { name: "开启" }).click();

@@ -194,8 +194,8 @@ function AppearanceSettings({ active }: { active: boolean }) {
             <div className="settings-row-description" id={contrastDescriptionId}>{formatMessage({ id: "settings.accessibility.highContrast.description", defaultMessage: "Make muted text, icons, and controls easier to see" })}</div>
           </div>
           <div className="settings-row-control">
-            <SelectMenu className="settings-select" ariaLabel={contrastLabel} ariaDescribedBy={contrastDescriptionId}
-              itemRole="menuitemradio" triggerChevron="toolbar" align="end"
+            <SelectMenu className="settings-select settings-select-regular" ariaLabel={contrastLabel} ariaDescribedBy={contrastDescriptionId}
+              itemRole="menuitemradio" triggerChevron="regular" popoverClassName="settings-general-radio-menu" align="end"
               sideOffset={4} popoverMargin={1} menuMaxHeight="viewport"
               value={highContrastPreference} disabled={!active || desktopHighContrast && !preferences}
               onValueChange={value => {

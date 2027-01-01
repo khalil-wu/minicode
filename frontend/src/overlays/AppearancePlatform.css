@@ -8,6 +8,21 @@ html[data-pointer-cursors="true"] .appearance-dock-icon { cursor: pointer; }
 .appearance-dock-icon > input:checked + span { border-color: var(--text-primary); background: var(--surface-hover); }
 .appearance-dock-icon > input:focus-visible + span { outline: 2px solid var(--focus-ring); outline-offset: 0; }
 .appearance-reset-advanced:disabled { opacity: .5; cursor: default; }
+/* 49173 IrJv.g uses the outlineCard variant of R60d.v. */
+.appearance-high-contrast-row .settings-select .mc-select-trigger {
+  font-weight: var(--font-ui-weight);
+  background: var(--surface-base);
+  border-color: var(--codex-border-default);
+  transition: none;
+}
+.appearance-high-contrast-row .settings-select .mc-select-trigger > svg { color: var(--codex-text-foreground-tertiary); }
+:root[data-minicode-window-type="electron"] .appearance-high-contrast-row .settings-select:not([data-open="true"]) .mc-select-trigger:hover:not(:active) {
+  background: var(--surface-base);
+}
+.appearance-high-contrast-row .settings-select[data-open="true"] .mc-select-trigger,
+.appearance-high-contrast-row .settings-select .mc-select-trigger:active:not(:disabled) {
+  background: var(--codex-background-secondary-ghost-hover);
+}
 .settings-row input.appearance-font-size-input { width: 64px; height: 28px; min-height: 28px; box-sizing: border-box; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-md-base); background: var(--workbench-tool); color: var(--text-primary); font: inherit; font-size: var(--text-chrome); line-height: calc(1.25 / .875); font-variant-numeric: tabular-nums; outline: none; }
 .settings-row input.appearance-font-size-input:focus { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 28%, transparent); }
 .appearance-font-size-unit { font-size: var(--text-chrome); line-height: calc(1.25 / .875); color: var(--text-secondary); }
