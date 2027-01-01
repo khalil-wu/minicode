@@ -132,23 +132,30 @@ const maybeString = (value: string | null | undefined): string | undefined =>
 const stringValue = (value: string | null | undefined): string =>
   maybeString(value) ?? "";
 
-const setAvailableModelsForCurrentProvider = (
-  models: string[] | undefined,
-  currentModel: string,
-  provider?: string,
-  modelsSource?: string,
+const providerModelPatch = (
+  event: LlmModelUpdatedEvent | SessionRestoredEvent | SessionSyncedEvent,
+  model: string | null | undefined,
 ) => {
-  if (!models) return;
   const state = useAppStore.getState();
-  state.setAvailableModels(selectableModelsForProvider(
-    models,
-    currentModel || state.currentModel,
-    provider || state.currentProvider,
-    modelsSource ?? state.modelsSource,
-  ));
-  if (modelsSource !== undefined) {
-    state.setModelsSource(modelsSource);
-  }
+  const provider = maybeString(event.provider) ?? state.currentProvider;
+  const changed = provider !== state.currentProvider
+    || Boolean(event.base_url && state.currentProviderBaseUrl && event.base_url !== state.currentProviderBaseUrl)
+    || Boolean(event.provider_id && state.currentProviderId && event.provider_id !== state.currentProviderId);
+  // An empty model is authoritative. Only an omitted selection for the same
+  // provider can inherit the prior model and its discovery source.
+  const currentModel = model ?? (changed ? "" : state.currentModel);
+  const modelsSource = event.models_source ?? (changed ? "" : state.modelsSource);
+  const models = event.available_models ?? (changed || model === "" ? [] : undefined);
+  return {
+    currentProvider: provider,
+    currentProviderId: event.provider_id ?? (changed ? "" : state.currentProviderId),
+    currentProviderBaseUrl: event.base_url ?? (changed ? "" : state.currentProviderBaseUrl),
+    currentWireApi: event.wire_api ?? (changed ? "" : state.currentWireApi),
+    currentModel,
+    modelsSource,
+    ...(changed || model === "" ? { availableModelLabels: {}, availableModelOptions: [] } : {}),
+    ...(models ? { availableModels: selectableModelsForProvider(models, currentModel, provider, modelsSource) } : {}),
+  };
 };
 
 export const applyUserMessageQueueUpdate = (event: UserMessageQueueUpdatedEvent) => {
@@ -1454,13 +1461,13 @@ export const handleSessionEvent = (
       if (ev.conversation_id !== undefined && (ev.conversation_id || null) !== (s.conversationId || null)) return true;
       const previousModel = String(s.currentModel || "").trim();
       const previousEffort = String(s.effortLevel || "").trim().toLowerCase();
-      const model = stringValue(ev.current_model) || stringValue(ev.model);
+      const model = ev.current_model ?? ev.model;
       if ("service_tier" in ev) {
         setProjectedServiceTier(ev.conversation_id ?? s.conversationId, ev.service_tier);
       }
       const selectionPatch = modelSelectionPatch(ev);
       const nextEffort = String(selectionPatch.effortLevel || "").trim().toLowerCase();
-      useAppStore.setState(selectionPatch);
+      useAppStore.setState({ ...providerModelPatch(ev, model), ...selectionPatch });
       const explicitCommandType = String((e as { client_command_type?: unknown }).client_command_type || "").trim();
       const isExplicitInConversationSwitch = Boolean(
         ev.conversation_id
@@ -1520,7 +1527,6 @@ export const handleSessionEvent = (
           ]));
         }
       }
-            setAvailableModelsForCurrentProvider(ev.available_models, model, maybeString(ev.provider), maybeString(ev.models_source));
       const workingDirectory = maybeString(ev.working_directory);
       if (workingDirectory && !activeConversationWorkspace()) {
         s.setWorkingDirectory(workingDirectory);
@@ -1607,9 +1613,7 @@ export const handleSessionEvent = (
           pinnedConversationSortMode: "manual",
         });
       }
-      const model = stringValue(ev.current_model)
-        || stringValue(ev.model)
-        || stringValue(ev.session?.selected_model);
+      const model = ev.current_model ?? ev.model ?? ev.session?.selected_model;
       const workspaceRoot = stringValue(ev.working_directory)
         || stringValue(ev.workspace_root)
         || stringValue(ev.workspace?.root_path)
@@ -1686,12 +1690,8 @@ export const handleSessionEvent = (
       buffers.thinkingStreamBuffer.destroy();
 
       if (activate) {
-        if (model) s.setCurrentModel(model);
-        const provider = maybeString(ev.provider);
-        if (provider) s.setCurrentProvider(provider);
-        s.setCurrentProviderMeta({ providerId: stringValue(ev.provider_id), baseUrl: stringValue(ev.base_url), wireApi: stringValue(ev.wire_api) });
+        useAppStore.setState(providerModelPatch(ev, model));
         if (workspaceRoot && !switchEventWillHydrate) s.setWorkingDirectory(workspaceRoot);
-        setAvailableModelsForCurrentProvider(ev.available_models, model, provider, maybeString(ev.models_source));
       }
       if (!activate) {
         if (activeConversationId) hydrateActiveConversation(activeConversation, activeConversationId, fallbackMessages,

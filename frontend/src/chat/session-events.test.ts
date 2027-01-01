@@ -1115,6 +1115,54 @@ describe("handleSessionEvent", () => {
     expect(state.messages[0].isStreaming).toBe(true);
   });
 
+  it.each(["session.restored", "session.synced", "llm.model.updated"] as const)(
+    "%s clears the previous gateway model when the new provider explicitly has none",
+    (type) => {
+      useAppStore.setState({
+        currentProvider: "anthropic", currentProviderId: "anthropic", currentModel: "claude-sonnet-4-6",
+        currentProviderBaseUrl: "https://other.invalid", availableModels: ["claude-sonnet-4-6"],
+        availableModelLabels: { "claude-sonnet-4-6": "Old model" }, modelsSource: "live",
+      });
+      handleSessionEvent({
+        type, provider: "openai", provider_id: "openai", current_model: "", model: "stale-fallback",
+        available_models: [], base_url: "https://gateway.invalid/v1",
+      } as ServerEvent, { textStreamBuffer: makeBuffer(), thinkingStreamBuffer: makeBuffer() });
+      expect(useAppStore.getState()).toMatchObject({
+        currentProvider: "openai", currentModel: "", availableModels: [], availableModelLabels: {}, modelsSource: "",
+      });
+    },
+  );
+
+  it.each(["session.restored", "session.synced", "llm.model.updated"] as const)(
+    "%s retains a manually selected compatible model only within its own provider",
+    (type) => {
+      const buffers = { textStreamBuffer: makeBuffer(), thinkingStreamBuffer: makeBuffer() };
+      useAppStore.setState({
+        currentProvider: "openai", currentModel: "claude-sonnet-4-6", modelsSource: "live",
+        currentProviderBaseUrl: "https://gateway.invalid/v1",
+      });
+      handleSessionEvent({ type, provider: "openai", available_models: ["other"] } as ServerEvent, buffers);
+      expect(useAppStore.getState()).toMatchObject({
+        currentModel: "claude-sonnet-4-6", availableModels: ["claude-sonnet-4-6", "other"],
+      });
+      handleSessionEvent({ type, provider: "custom", available_models: ["old-fallback"] } as ServerEvent, buffers);
+      expect(useAppStore.getState()).toMatchObject({
+        currentProvider: "custom", currentModel: "", availableModels: [], modelsSource: "",
+      });
+    },
+  );
+
+  it("does not reuse the previous model after changing endpoints within a provider", () => {
+    useAppStore.setState({
+      currentProvider: "openai", currentProviderBaseUrl: "https://a.invalid/v1",
+      currentModel: "old-model", availableModels: ["old-model"],
+    });
+    handleSessionEvent({
+      type: "session.synced", provider: "openai", base_url: "https://b.invalid/v1",
+    } as ServerEvent, { textStreamBuffer: makeBuffer(), thinkingStreamBuffer: makeBuffer() });
+    expect(useAppStore.getState()).toMatchObject({ currentModel: "", availableModels: [] });
+  });
+
   it("filters stale fallback models from unknown custom gateway session events", () => {
     const textStreamBuffer = makeBuffer();
     const thinkingStreamBuffer = makeBuffer();

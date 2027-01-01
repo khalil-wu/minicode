@@ -119,7 +119,9 @@ const cardIdentityForDraft = (
   section: Pick<ProviderSection, "profile_id" | "base_url" | "wire_api">,
 ): string => {
   const profileId = String(section.profile_id || "").trim().toLowerCase();
-  if (profileId) {
+  // The history API also uses "openai" and "anthropic" as built-in
+  // profile IDs. Those slots are identified by endpoint, not a saved profile.
+  if (profileId && !(profileId === provider && (provider === "openai" || provider === "anthropic"))) {
     return `profile::${profileId}`;
   }
   const endpoint = credentialEndpointIdentity(String(section.base_url || ""));
@@ -1975,18 +1977,36 @@ export const ProviderTab = ({
     const seenProfiles = new Set<string>();
     const profiles = settingsPayload?.provider_profiles ?? {};
     const history = settingsPayload?.provider_history ?? [];
+    const activeProvider = toActiveUiProvider(settingsPayload);
+    const activeSection = activeProvider ? settingsPayload?.[backendProvider(activeProvider)] : undefined;
+    const activeProfileId = String(
+      settingsPayload?.active_provider_id
+      || (activeProvider === "custom" ? settingsPayload?.active_custom_provider_id : "")
+      || "",
+    ).trim().toLowerCase();
     history.forEach((entry, index) => {
       const entryProvider = providerForHistoryEntry(entry);
       const entryProfileId = String(entry.profile_id || "").trim().toLowerCase();
       const profileSection = entryProfileId ? profiles[entryProfileId] : undefined;
       const baseSection = sectionFromHistoryEntry(entry) ?? defaultSectionForProvider(entryProvider);
-      const section: ProviderSection = profileSection
+      let section: ProviderSection = profileSection
         ? { ...baseSection, ...profileSection, profile_id: entryProfileId }
         : { ...baseSection, ...(entryProfileId ? { profile_id: entryProfileId } : {}) };
       const identity = cardIdentityForDraft(entryProvider, section);
       if (seen.has(identity)) return;
       seen.add(identity);
-      if (entryProfileId) seenProfiles.add(entryProfileId);
+      if (profileSection) seenProfiles.add(entryProfileId);
+      if (activeProvider === entryProvider && entryProvider !== "custom"
+        && activeSection?.model !== undefined && !profiles[activeProfileId]
+        && identity === cardIdentityForDraft(entryProvider, activeSection)) {
+        // Keep the history action and title, but edit and test the same model
+        // and connection that the active endpoint currently uses.
+        section = {
+          ...activeSection,
+          profile_id: entryProfileId || undefined,
+          display_name: providerDisplayName(baseSection) || providerDisplayName(activeSection),
+        };
+      }
       const cardEntry = entryProfileId && !entry.profile_id ? { ...entry, profile_id: entryProfileId } : entry;
       cards.push({
         key: cardKeyFor(entryProvider, section, `history-${index}`),
@@ -2045,14 +2065,7 @@ export const ProviderTab = ({
         source: "saved",
       });
     });
-    const activeProvider = toActiveUiProvider(settingsPayload);
-    const activeSection = activeProvider ? settingsPayload?.[backendProvider(activeProvider)] : undefined;
     if (activeProvider && activeSection?.model?.trim()) {
-      const activeProfileId = String(
-        settingsPayload?.active_provider_id
-        || (activeProvider === "custom" ? settingsPayload?.active_custom_provider_id : "")
-        || "",
-      ).trim().toLowerCase();
       const matchedActive = activeProfileId && profiles[activeProfileId]
         ? { ...activeSection, profile_id: activeProfileId }
         : activeSection;

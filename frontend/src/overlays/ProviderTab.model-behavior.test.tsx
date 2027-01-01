@@ -156,6 +156,30 @@ it.each([false, true])("persists an API profile without applying it to an offici
   expect(JSON.parse(String(init?.body)).provider).toBe(activate ? "custom" : undefined);
 });
 
+it.each(["openai", "anthropic"] as const)("matches %s built-in history by endpoint and edits the active model", provider => {
+  const model = "claude-sonnet-4-6";
+  const current = {
+    display_name: "Configured", base_url: "https://gateway.invalid/v1", model, available_models: [model],
+    wire_api: provider === "openai" ? "responses" as const : "anthropic" as const,
+  };
+  const history = { ...current, provider, provider_id: provider, profile_id: provider, display_name: "Saved gateway",
+    base_url: "https://gateway.invalid/", model: "stale-model", available_models: ["stale-model"] };
+  const payload: LLMSettingsPayload = {
+    provider, active_provider_id: provider, active_model: model, [provider]: current,
+    provider_history: [history, { ...history, display_name: "Independent gateway", base_url: "https://other.invalid/v1", model: "other-model" }],
+  };
+  render(<ProviderTab selectedProvider={provider} settingsPayload={payload} settingsPayloadRef={{ current: payload }} onProviderChange={vi.fn()} />);
+  expect(screen.getAllByRole("button", { name: /^编辑 / })).toHaveLength(2);
+  const active = screen.getByRole("button", { name: "编辑 Saved gateway" });
+  expect(active.closest(".provider-card")?.getAttribute("data-active")).toBe("true");
+  expect(within(active).getByText(model)).toBeTruthy();
+  expect(screen.queryByText("stale-model")).toBeNull();
+  expect(within(screen.getByRole("button", { name: "编辑 Independent gateway" })).getByText("other-model")).toBeTruthy();
+  fireEvent.click(active);
+  expect(screen.getByRole("textbox", { name: "接口地址" })).toHaveProperty("value", current.base_url);
+  expect(screen.getByRole("spinbutton", { name: model + " 上下文窗口" })).toBeTruthy();
+});
+
 it("keeps one provider card for a configured endpoint already present in saved history", () => {
   const section = { display_name: "Configured gateway", base_url: "https://fixture.invalid/v1", model: "alpha", wire_api: "responses" as const };
   const payload: LLMSettingsPayload = { provider: "openai", active_model: "alpha", openai: section,
