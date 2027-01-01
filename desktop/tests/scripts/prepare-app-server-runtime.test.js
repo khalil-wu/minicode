@@ -94,6 +94,22 @@ function macFixture(t) {
     resolve: isPackaged => api.resolveAppServerRuntime({ desktopDir, resourcesPath: desktopDir, isPackaged, env: {} }) };
 }
 
+test("a clean dev checkout reads the verified host source without creating a target", t => {
+  const f = macFixture(t);
+  assert.equal(f.resolve(false), f.expected.referencePath);
+  assert.equal(fs.existsSync(f.destinationRoot), false);
+  assert.throws(() => f.resolve(true), /runtime.json/);
+  fs.writeFileSync(f.expected.referencePath, "different source");
+  assert.throws(() => f.resolve(false), /missing or differs/);
+});
+
+test("a partial dev target cannot be mistaken for a clean checkout", t => {
+  const f = macFixture(t);
+  fs.mkdirSync(f.directory, { recursive: true });
+  assert.throws(() => f.resolve(false), /runtime.json/);
+  assert.throws(() => f.resolve(true), /runtime.json/);
+});
+
 test("native packaging copies only the pinned signed bundle files and rejects damaged prepared targets", t => {
   const f = macFixture(t);
   const { binary } = f.prepare();

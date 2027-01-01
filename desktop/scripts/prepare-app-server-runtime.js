@@ -93,11 +93,13 @@ function resolveAppServerRuntime({ env = process.env, resourcesPath, desktopDir 
   const directory = isPackaged ? path.join(resourcesPath, "native-app-server-runtime", target) : path.join(desktopDir, "native-app-server-runtime", target);
   const expected = reference.targets[target];
   const receipt = path.join(directory, "runtime.json");
-  if (!isPackaged && target === hostTarget() && expected?.referencePath && fs.existsSync(receipt)) {
-    const prepared = JSON.parse(fs.readFileSync(receipt, "utf8"));
-    // Keep an older developer runtime intact across a pin change. Packaged
-    // builds always require the prepared target and never use the local app.
-    if (prepared.identity === "codex-app-server" && prepared.target === target && typeof prepared.version === "string" && prepared.version !== reference.version) {
+  if (!isPackaged && target === hostTarget() && expected?.referencePath) {
+    // A fresh checkout has no generated target. An existing target (even a
+    // dangling symlink) still needs a receipt before it can be treated as stale.
+    const absent = fs.lstatSync(directory, { throwIfNoEntry: false }) === undefined;
+    const prepared = absent ? null : JSON.parse(fs.readFileSync(receipt, "utf8"));
+    if (absent || (prepared.identity === "codex-app-server" && prepared.target === target
+      && typeof prepared.version === "string" && prepared.version !== reference.version)) {
       verifiedSourceDirectory(expected.referencePath, expected);
       return expected.referencePath;
     }
