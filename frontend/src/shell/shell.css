@@ -2092,8 +2092,9 @@ html[data-reduced-motion="true"] .session-status-spinner {
 .mc-header-end > .mc-header-right-toggle[data-active="true"] { background: var(--codex-background-secondary-ghost-hover); }
 /* Selected panel toggle uses the full foreground, as in Codex light and dark titlebars. */
 .mc-header-end > .mc-header-right-toggle[data-active="true"] { color: var(--text-primary); }
-/* Codex 26.1209 sidebar-navigation > D8ee.s > cSic.y. The navigation
-   container supplies a fixed 30px row even when the body resolves to 29px. */
+/* Desktop 49173, 946952 / hu → 509236 / PSwL.y. The navigation
+   container supplies a fixed 30px row. Selection changes the background
+   while the title retains the primary foreground across status changes. */
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover {
   --mc-sidebar-row-height: 30px;
   height: var(--mc-sidebar-row-height);
@@ -2101,7 +2102,7 @@ html[data-reduced-motion="true"] .session-status-spinner {
   border-radius: var(--radius-lg) !important;
   font-size: calc(13px * var(--app-text-scale)) !important;
   line-height: calc(20 / 14) !important;
-  color: color-mix(in oklab, var(--text-primary) 80%, transparent);
+  color: var(--text-primary);
 }
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover:is(:hover, [data-active], [data-app-action-sidebar-thread-selected="true"]) {
   background: var(--codex-background-secondary-ghost-hover) !important;
@@ -2131,7 +2132,6 @@ html[data-reduced-motion="true"] .session-status-spinner {
 #root [data-recent-row] .mc-sidebar-row-action:focus-visible { outline: revert; outline-offset: 0; }
 #root [data-recent-row] .mc-sidebar-row-action::after { content: none; }
 [data-recent-row] .mc-sidebar-row-action-inner > svg { width: 16px !important; height: 16px !important; }
-:root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover[data-active] { color: var(--text-primary); }
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover > button,
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover .mc-sidebar-marquee { color: inherit !important; }
 /* IYiP.E swaps the spinner for chat-bubble-ellipsis when motion is reduced. */

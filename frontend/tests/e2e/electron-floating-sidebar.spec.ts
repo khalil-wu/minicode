@@ -465,6 +465,44 @@ const localThreadTest = test.extend({
   },
 });
 
+localThreadTest("unread threads keep their title color and swap their dot for actions", async ({ desktop: { page } }, info) => {
+  await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+  const title = page.locator('button.mc-header-thread-title[aria-haspopup="menu"]');
+  const choose = (name: string) => page.getByRole("menuitem", { name, exact: true }).click();
+  await title.click();
+  await choose("重命名");
+  const dialog = page.getByRole("dialog", { name: "重命名聊天", exact: true });
+  await dialog.getByRole("textbox").fill("你好");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  const row = page.locator(".mc-sidebar-left [data-session-row]").filter({ hasText: "你好" });
+  const label = row.locator("[data-thread-title]");
+  await expect(label).toBeVisible();
+  const color = await label.evaluate(node => getComputedStyle(node).color);
+  const id = await row.getAttribute("data-session-thread-id");
+  const saved = () => page.evaluate(async id =>
+    (await (window as any).__MINICODE_RUNTIME__.desktop.threadReadState.read()).unreadThreadIds.includes(id), id);
+  await title.click();
+  await choose("标记为未读");
+  await expect.poll(saved).toBe(true);
+  await page.getByRole("button", { name: "新聊天", exact: true }).first().click();
+  await page.getByRole("textbox", { name: "消息输入", exact: true }).hover();
+  const dot = row.locator(".mc-session-unread-dot");
+  await expect(dot).toBeVisible();
+  await expect(dot).toHaveCSS("width", "8px");
+  await expect(dot).toHaveCSS("height", "8px");
+  await expect(label).toHaveCSS("color", color);
+  await row.screenshot({ path: info.outputPath("unread-thread.png") });
+  await label.hover();
+  await expect(dot).toBeHidden();
+  await expect(row.locator(".mc-session-action-rail")).toHaveCSS("opacity", "1");
+  await label.click();
+  await expect(row).toHaveAttribute("data-active", "true");
+  await expect(dot).toHaveCount(0);
+  await title.click();
+  await choose("标记为已读");
+  await expect.poll(saved).toBe(false);
+});
+
 localThreadTest("sidebar thread menus retain native grouping, shortcuts and section placement", async ({ desktop: { app, page, profile }, nativeMenu }, info) => {
   test.setTimeout(90_000);
   const owner = await app.browserWindow(page);
