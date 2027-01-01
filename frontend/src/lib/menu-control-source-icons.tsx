@@ -52,7 +52,7 @@ export const menuControlGlyphs = {
   },
 } as const;
 
-export function MenuControlSourceIcon({ icon, size = 16 }: { icon: keyof typeof menuControlGlyphs; size?: number }) {
+export function MenuControlSourceIcon({ icon, size = 16, ...props }: { icon: keyof typeof menuControlGlyphs; size?: number } & React.SVGProps<SVGSVGElement>) {
   const glyph = menuControlGlyphs[icon];
-  return <svg width={size} height={size} viewBox={glyph.viewBox} fill="none" aria-hidden="true">{glyph.paths}</svg>;
+  return <svg {...props} width={size} height={size} viewBox={glyph.viewBox} fill="none" aria-hidden="true">{glyph.paths}</svg>;
 }

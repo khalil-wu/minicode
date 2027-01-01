@@ -2593,7 +2593,7 @@ const sidebarEmptyRowStyle: React.CSSProperties = {
   fontFamily: "var(--font-ui)",
   fontSize: "var(--text-base)",
   lineHeight: 1.5,
-  color: "var(--app-color-text-foreground-tertiary, var(--codex-text-foreground-tertiary))",
+  color: "var(--sidebar-description)",
   opacity: 0.5,
 };
 

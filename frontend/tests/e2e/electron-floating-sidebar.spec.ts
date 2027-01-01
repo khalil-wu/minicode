@@ -58,8 +58,8 @@ test("pinning during hover entry keeps equal insets for navigation, history and 
       expect(await footer.evaluate(node => {
         const gear = node.querySelector('[data-source-icon="gear-light-16"]')!.getBoundingClientRect();
         const title = node.querySelector(".mc-sidebar-profile-label")!.getBoundingClientRect();
-        return [getComputedStyle(node).borderRadius, ...[node.getBoundingClientRect().height, gear.left, gear.width, gear.height, title.left].map(Math.round)];
-      })).toEqual(["8px", 32, 15, 18, 18, 39]);
+        return [getComputedStyle(node).borderRadius, ...[node.getBoundingClientRect().height, gear.left, gear.width, gear.height, title.left, title.height].map(Math.round)];
+      })).toEqual(["8px", 32, 15, 18, 18, 39, 21]);
       await page.keyboard.press("ControlOrMeta+Shift+s");
       await expect(sidebar).toHaveCSS("width", "0px");
       await page.mouse.move(3, 210);
