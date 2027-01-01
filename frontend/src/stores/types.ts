@@ -883,6 +883,7 @@ export interface ScheduledTaskRunEntry {
   completion_notification?: CompletionNotification | null;
   error?: string;
   /** Persisted chat truth for this run, supplied by backend scheduler snapshots. */
+  conversation_title?: string;
   conversation_archived?: boolean;
   conversation_unread?: boolean;
   conversation_read_state?: { firstUnread?: { type?: string; turnId?: string } | null; revision?: string } | null;

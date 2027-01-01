@@ -91,6 +91,7 @@ def _attach_run_conversation_state(runs: list[dict[str, Any]]) -> list[dict[str,
         summary = summaries[conversation_id]
         if summary is None:
             continue
+        run["conversation_title"] = str(getattr(summary, "title", "") or "")
         run["conversation_archived"] = bool(getattr(summary, "archived", False))
         run["conversation_unread"] = bool(getattr(summary, "has_unread_turn", False))
         run["conversation_read_state"] = dict(getattr(summary, "read_state", None) or {})

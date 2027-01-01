@@ -119,6 +119,92 @@
 .scheduled-history-run-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .scheduled-task-history time { flex-shrink: 0; color: var(--text-tertiary); font-size: var(--mc-font-secondary); }
 .scheduled-task-history > .scheduled-history-more { justify-content: center; color: var(--text-tertiary); }
+/* Desktop 49173 / 157364 aP, aD and aR, 448700 nJ8L. The 20px left
+   indicator occupies the outdent. Only the current summary owns a toolbar. */
+.scheduled-task-history[data-inbox] {
+  --run-description: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+  border: 0;
+  gap: 0;
+  padding: 0 16px 24px;
+  font-size: var(--text-sm);
+  line-height: 1.4285714286;
+  color: color-mix(in oklab, var(--codex-base-ink) 70%, transparent);
+}
+.scheduled-last-run { min-width: 0; padding-inline: 12px; }
+.scheduled-task-history[data-inbox] .scheduled-history-header {
+  margin-block: 24px 16px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border-subtle);
+  color: inherit;
+  font-size: inherit;
+  font-weight: var(--fw-medium);
+}
+.scheduled-run-summary { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.scheduled-run-summary-heading { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; align-items: center; }
+.scheduled-run-summary-heading > div { display: flex; align-items: center; gap: 8px; }
+.scheduled-task-history[data-inbox] time { font: inherit; color: inherit; white-space: nowrap; }
+.scheduled-task-history[data-inbox] .mc-icon-button { width: 20px; height: 20px; padding: 0; }
+.scheduled-run-summary p { margin: 0; font: inherit; }
+.scheduled-run-text { display: flex; flex-direction: column; gap: 4px; }
+.scheduled-run-text p { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; color: var(--text-primary); }
+.scheduled-run-text p[data-collapsed] { overflow: hidden; max-height: 9lh; mask-image: linear-gradient(black 80%, transparent); }
+.scheduled-run-link {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  gap: 4px;
+  color: var(--run-description);
+  background: transparent;
+  border: 0;
+  margin-top: 8px;
+  padding: 0;
+  font: inherit;
+}
+.scheduled-run-text .scheduled-run-link { margin-top: 6px; font-size: var(--prose-font-size); }
+.scheduled-run-link[aria-expanded="true"] svg { transform: rotate(180deg); }
+.scheduled-run-link:hover { color: var(--text-primary); }
+.scheduled-previous-runs { display: flex; flex-direction: column; min-width: 0; }
+.scheduled-previous-row { position: relative; margin-inline-start: -12px; border-radius: var(--radius-md); }
+.scheduled-previous-row:hover { background: var(--codex-background-secondary-ghost-hover); }
+.scheduled-previous-toggle {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  padding-block: 8px;
+  padding-inline: 24px 12px;
+  gap: 8px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--run-description);
+  font: inherit;
+  text-align: start;
+}
+.scheduled-previous-indicator { position: absolute; inset-inline-start: 0; width: 20px; display: flex; justify-content: center; }
+.scheduled-previous-indicator .scheduled-run-dot { background: currentColor; }
+.scheduled-previous-indicator .scheduled-run-dot.is-unread { background: var(--color-accent, var(--codex-switch-track-checked)); }
+.scheduled-previous-indicator .scheduled-run-dot.is-danger { background: var(--color-text-danger); }
+.scheduled-previous-toggle .scheduled-history-run-title { font-weight: 400; line-height: var(--leading-tight); color: var(--text-primary); }
+.scheduled-run-root { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.scheduled-task-history[data-inbox] .scheduled-previous-toggle time { margin-inline-start: auto; min-width: 4.5rem; text-align: end; font-variant-numeric: tabular-nums; }
+.scheduled-restore-run {
+  position: absolute;
+  inset-inline-end: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: var(--surface-active);
+  color: var(--text-primary);
+  font: inherit;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 0;
+  pointer-events: none;
+  opacity: 0;
+}
+.scheduled-previous-row:is(:hover, :focus-within) .scheduled-restore-run { opacity: 1; pointer-events: auto; }
+.scheduled-previous-row:is(:hover, :focus-within):has(.scheduled-restore-run) time { opacity: 0; }
+.scheduled-expanded-run { padding: 0 12px 16px; }
 .mc-dialog-backdrop.automation-dialog-backdrop.scheduled-task-create-backdrop { background: light-dark(rgba(243, 243, 243, 0.6), rgba(0, 0, 0, 0.4)); backdrop-filter: blur(2px); }
 .mc-dialog-panel.scheduled-task-create-dialog { width: min(580px, 92vw); max-height: calc(100dvh - 40px); padding: 24px; border-radius: 24px; box-shadow: 0 0 0 0.5px var(--border-subtle), 0 8px 10px -6px rgba(0, 0, 0, 0.1), 0 20px 25px -5px rgba(0, 0, 0, 0.1); overflow-y: auto; }
 .scheduled-task-create-dialog .automation-dialog-close { top: 20px; right: 20px; }

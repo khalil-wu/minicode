@@ -628,7 +628,7 @@ def test_scheduled_runs_carry_the_persisted_chat_archive_and_read_state(tmp_path
     root = tmp_path / "project"
     root.mkdir()
     repository = ConversationRepository()
-    conversation = repository.create_conversation(workspace_root=str(root), model_selection={"model": "archive-test"})
+    conversation = repository.create_conversation(title="Report from chat", workspace_root=str(root), model_selection={"model": "archive-test"})
 
     async def scenario() -> None:
         async def on_fire(task, run):
@@ -640,6 +640,7 @@ def test_scheduled_runs_carry_the_persisted_chat_archive_and_read_state(tmp_path
         await scheduler._run_tasks[run.id]
         snapshot = list_scheduled_tasks(scheduler, workspace_root=str(root))
         row = next(item for item in snapshot.runs if item["id"] == run.id)
+        assert row["conversation_title"] == "Report from chat"
         assert row["conversation_archived"] is False
         assert isinstance(row["conversation_unread"], bool)
         assert isinstance(row["conversation_read_state"], dict)

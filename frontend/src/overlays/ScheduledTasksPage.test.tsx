@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
-import { closeAutomations, getAutomationsPageState, openAutomations, toggleAutomationsSidebar } from "../lib/automations-navigation";
+import { closeAutomations, getAutomationsPageState, openAutomations, publishSchedulerChange, toggleAutomationsSidebar } from "../lib/automations-navigation";
 import { handlePeripheralEvent } from "../chat/peripheral-events";
 import type { ServerEvent } from "../protocol/events";
 import { ScheduledTasksPage } from "./ScheduledTasksPage";
@@ -1078,6 +1078,29 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(screen.getByRole("table", { name: "定时任务" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /A task/ })).toBeTruthy();
   });
+  it("reads a newly finished summary even if the sidebar has not received the new count yet", async () => {
+    const cron = { ...task("A", "C:/A", ""), kind: "cron", schedule: "0 9 * * *" };
+    let current = { ...runA, status: "running", read_at: null, result_summary: "" };
+    mocks.send.mockImplementation(async ({ type }: { type: string }) => {
+      if (type === "scheduler.list") return ack(type, { tasks: [cron], runs: [current] });
+      if (type === "scheduler.unread_counts") return ack(type, { unread_runs: {} });
+      return ack(type, { changed: 1 });
+    });
+    const writes = () => mocks.send.mock.calls.filter(([cmd]) => cmd.type === "scheduler.set_run_read_state");
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "A task" }));
+    const latest = await screen.findByTestId("scheduled-latest-run");
+    expect(within(latest).getByRole("status")).toBeTruthy();
+    expect(writes()).toHaveLength(0);
+    current = { ...current, status: "completed", result_summary: "New delivery" };
+    await act(async () => publishSchedulerChange());
+    expect(within(latest).getByText("New delivery")).toBeTruthy();
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0][0]).toMatchObject({ run_id: runA.id, is_read: true, task_workspace_root: "C:/A" });
+    await act(async () => publishSchedulerChange());
+    expect(writes()).toHaveLength(1);
+  });
+
   it("uses the persisted run chat archive/read state, cleans legacy localStorage, and rolls back failed archive requests", async () => {
     const cronTask: ScheduledTaskEntry = { ...task("C1", "C:/A", "", true), kind: "cron", name: "Cron report", schedule: "0 9 * * *" };
     const archivedRun: ScheduledTaskRunEntry = {

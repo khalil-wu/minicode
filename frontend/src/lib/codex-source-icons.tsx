@@ -2,6 +2,11 @@ import { createSourceIconElementFactory, createSourceIconFactory } from "./sourc
 
 // Static monochrome artwork from the desktop reference, in its original viewBox.
 const artwork = {
+  // Desktop 49173, 448700 nJ8L.D → 953835 zeOu.An / colV.
+  "arrow-up-right-md-light-16": {
+    "viewBox": "0 0 16 16",
+    "body": "<path d=\"M10.5875 4.8l0.125 0.0125c0.25 0.05 0.4375 0.25 0.4875 0.4875l0.0125 0.125v4.6125c0 0.3-0.2375 0.525-0.525 0.525-0.2875 0-0.525-0.225-0.525-0.525v-3.45l-5.1125 5.1125c-0.2 0.2-0.5375 0.2-0.7375 0-0.2125-0.2125-0.2125-0.5375-0.0125-0.75l5.1125-5.1h-3.4375c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h4.6125z\" fill=\"currentColor\"/>"
+  },
   // Desktop 26.1218.102019 (49173), webview 509236 / QSFV, used by IYiP.E.
   "chat-bubble-ellipsis-light-16": {
     "viewBox": "0 0 16 16",
@@ -736,6 +741,7 @@ export const Hook = sourceIcon(["hook-light-16"]);
 export const Skills = sourceIcon(["skills-light-16"]);
 export const Microphone = sourceIcon(["microphone-light-16"]);
 export const ArchiveBox = sourceIcon(["archive-light-16"]);
+export const ArrowUpRight = sourceIcon(["arrow-up-right-md-light-16"]);
 export const CopyDocument = sourceIcon(["square-on-square-light-16", "square-on-square-light-20"]);
 export const WifiSignal = sourceIcon(["wifi-light-16"]);
 export const BookOpenIcon = sourceIcon(["book-open-light-16"]);

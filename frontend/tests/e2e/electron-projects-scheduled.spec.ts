@@ -1,7 +1,10 @@
 import { expect, type Page } from "@playwright/test";
+import { execFile } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { test } from "./fixtures/desktop-session";
+import { pythonExecutable } from "./fixtures/electron";
 import { installNativeContextMenuProbe } from "./fixtures/native-context-menu";
 import { requestFolderConsent } from "./fixtures/project-consent";
 import { openSidebarDestination as navigate } from "./fixtures/sidebar-destination";
@@ -34,8 +37,10 @@ test("scheduled results sync between two windows, cover unloaded pages and survi
   await expect(dot(second)).toBeVisible();
   await navigate(page, "定时任务");
   await button(page, task.name).click();
-  const row = page.getByTestId("scheduled-run-menu-run-1");
-  await row.click();
+  await expect(page.getByTestId("scheduled-latest-run")).toContainText("报告 0");
+  await expect.poll(async () => (await stored()).find(r => r.id === "run-0")!.read_at).not.toBeNull();
+  const row = page.getByTestId("scheduled-run-toggle-run-1");
+  await row.click({ button: "right" });
   await page.getByRole("menuitem", { name: "标记为已读", exact: true }).click();
   const readAt = async () => (await stored()).find(r => r.id === "run-1")!.read_at;
   await expect.poll(readAt).not.toBeNull();
@@ -63,7 +68,7 @@ test("scheduled results sync between two windows, cover unloaded pages and survi
     await expect(dot(second)).toHaveCount(0);
     await expect(page.locator(".scheduled-task-history [data-unread=true]")).toHaveCount(0);
 
-    await row.click();
+    await row.press("Shift+F10");
     await page.getByRole("menuitem", { name: "标记为未读", exact: true }).click();
     await expect(dot(second)).toBeVisible();
     await expect.poll(unread).toBe(1);
@@ -80,6 +85,86 @@ test("scheduled results sync between two windows, cover unloaded pages and survi
   await expect(restored.getByTestId("scheduled-history-actions")).toBeVisible();
   await expect(restored.locator(".scheduled-task-history [data-unread=true]")).toHaveCount(0);
   expect(await unread()).toBe(0);
+});
+
+test("scheduled results expand inline, preserve manual unread and confirm archive before switching chats", async ({ desktop }, info) => {
+  const { profile } = desktop;
+  const file = path.join(profile, ".minicode", "scheduled_tasks.json");
+  await mkdir(path.dirname(file), { recursive: true });
+  const repository = async (expression: string, id = "") => (await promisify(execFile)(pythonExecutable(), ["-B", "-c", [
+    "import json, sys",
+    "from pathlib import Path",
+    "from backend.conversations.repository import ConversationRepository",
+    "repo = ConversationRepository(Path(sys.argv[1]) / 'data' / 'conversations')",
+    "print(json.dumps(" + expression + "))",
+  ].join("\n"), profile, id], { cwd: path.resolve(import.meta.dirname, "../../.."), env: { ...process.env, MINICODE_STATE_ROOT: profile } })).stdout.trim();
+  const chats: string[] = JSON.parse(await repository(
+    "[repo.create_conversation(title='日报 ' + str(i), transcript=[{'role':'user','content':'历史内容 ' + str(i)}]).id for i in range(3)]",
+  ));
+  const task = { id: "daily", name: "项目日报", prompt: "整理本地变更", schedule: "0 9 * * 1-5",
+    kind: "cron", timezone: "Asia/Shanghai", enabled: false, workspace_root: "" };
+  const runs = chats.map((chat, i) => {
+    const at = new Date(Date.now() - (i + 1) * 3_600_000).toISOString();
+    return { id: "result-" + i, task_id: task.id, workspace_root: "", status: "completed", conversation_id: chat,
+      scheduled_at: at, started_at: at, finished_at: at, read_at: null,
+      result_summary: i ? "简报 " + i : Array.from({ length: 12 }, (_, j) => "最新消息 " + (j + 1)).join("\n") };
+  });
+  await writeFile(file, JSON.stringify({ version: 4, tasks: [task], runs }));
+  const isRead = async (i: number) => JSON.parse(await readFile(file, "utf8")).runs
+    .find((row: { id: string }) => row.id === runs[i].id).read_at !== null;
+  const isArchived = async () => JSON.parse(await repository("repo.get_conversation_summary(sys.argv[2]).archived", chats[1]));
+  const page = await desktop.restart();
+  await navigate(page, "定时任务");
+  await button(page, task.name).click();
+  const latest = page.getByTestId("scheduled-latest-run");
+  await expect.poll(() => isRead(0)).toBe(true);
+  const text = latest.locator(".scheduled-run-text p");
+  const lines = () => text.evaluate(p => Math.round(p.getBoundingClientRect().height / parseFloat(getComputedStyle(p).lineHeight)));
+  await expect.poll(lines).toBe(9);
+  await latest.getByRole("button", { name: "显示更多" }).click();
+  await expect.poll(lines).toBe(12);
+  await latest.getByRole("button", { name: "收起" }).click();
+  await expect.poll(lines).toBe(9);
+  await latest.getByTestId("scheduled-run-menu-result-0").click();
+  await page.getByRole("menuitem", { name: "标记为未读" }).click();
+  await expect.poll(() => isRead(0)).toBe(false);
+  const first = page.getByTestId("scheduled-run-toggle-result-1");
+  const second = page.getByTestId("scheduled-run-toggle-result-2");
+  await expect(first).toContainText("日报 1");
+  await first.press("Enter");
+  await expect(first).toHaveAttribute("aria-expanded", "true");
+  await expect.poll(() => isRead(1)).toBe(true);
+  await expect(page.getByText("简报 1", { exact: true })).toBeVisible();
+  await second.click();
+  await expect(first).toHaveAttribute("aria-expanded", "false");
+  await expect(second).toHaveAttribute("aria-expanded", "true");
+  await expect.poll(() => isRead(2)).toBe(true);
+  await second.click();
+  await expect(second).toHaveAttribute("aria-expanded", "false");
+  const archive = async () => {
+    await first.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "归档", exact: true }).click();
+    return page.locator(".mc-service-dialog-panel");
+  };
+  const dialog = await archive();
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(await isArchived()).toBe(false);
+  await archive();
+  await dialog.getByRole("button", { name: /归档/ }).click();
+  await expect.poll(isArchived).toBe(true);
+  await first.hover();
+  await button(page, "取消归档").click();
+  await expect.poll(isArchived).toBe(false);
+  await expect(button(page, "取消归档")).toHaveCount(0);
+  expect(await isRead(0)).toBe(false);
+  await first.click();
+  const expanded = page.locator(".scheduled-expanded-run");
+  await expect(expanded).toContainText("简报 1");
+  await page.screenshot({ path: info.outputPath("scheduled-expanded.png") });
+  await expanded.getByRole("button", { name: "打开聊天" }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(chats[1]);
+  await expect(page.getByText("历史内容 1", { exact: true })).toBeVisible();
 });
 
 test("existing folder project persists changes and removal preserves its files", async ({ desktop: { app, page, profile } }, info) => {

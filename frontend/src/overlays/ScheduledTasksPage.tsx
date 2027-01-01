@@ -2,7 +2,8 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { createPortal } from "react-dom";
 import { AlertTriangle, ArrowLeft, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, Layers, List, MoreHorizontal, Sparkles, X } from "../lib/icons";
 import { SourceNavigationAddProject as Plus, SourceNavigationButton } from "../components/SourceNavigationButton";
-import { ActivityFilter, Search, XmarkCircleFill } from "../lib/codex-source-icons";
+import { ActivityFilter, ArchiveBox, LoadingIndicator, Search, XmarkCircleFill } from "../lib/codex-source-icons";
+import { RunTime, ScheduledRunSummary, useRunClock } from "./ScheduledRunSummary";
 import { useI18n, type Translate } from "../i18n";
 import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
@@ -1050,6 +1051,8 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
   const [archivedOverrides, setArchivedOverrides] = useState<Record<string, boolean>>({});
   const [unreadOverrides, setUnreadOverrides] = useState<Record<string, boolean>>({});
   const [showArchived, setShowArchived] = useState(false);
+  const [expandedRun, setExpandedRun] = useState<string | null>(null);
+  const lastViewed = useRef<string | null>(null);
   const [runMenu, setRunMenu] = useState<{ run: ScheduledTaskRunEntry; position: { x: number; y: number }; anchor?: HTMLButtonElement } | null>(null);
   const [historyActionsAnchor, setHistoryActionsAnchor] = useState<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
@@ -1067,6 +1070,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
     setLoading(false);
     setError("");
     setShowArchived(false);
+    setExpandedRun(null);
     setRunMenu(null);
     // A newly selected task starts from the backend-owned chat state again.
     setArchivedOverrides({});
@@ -1109,7 +1113,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
           await markAllAutomationsRead(task);
         } else {
           const run = targetRuns[0];
-          if (!run || !canMark(run) || isRunUnread(run) === unread) return true;
+          if (!run || !canMark(run)) return true;
           await setAutomationRunRead(task, run.id, !unread, isRunArchived(run));
         }
         return true;
@@ -1205,6 +1209,33 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
     }
     return { succeededCount: succeededIds.length, failedCount };
   };
+  const [archiving, setArchiving] = useState(false);
+  const confirmArchive = async (selected: ScheduledTaskRunEntry[], announceAll = false) => {
+    if (archiving || !selected.length) return;
+    setArchiving(true);
+    try {
+      const count = selected.length;
+      const confirmed = await showConfirm({
+        title: formatMessage({
+          id: "inbox.automations.history.archiveAllConfirmTitleNatural",
+          defaultMessage: "{count, plural, one {Archive this run?} other {Archive # runs?}}",
+        }, { count }),
+        message: formatMessage({
+          id: "inbox.automations.history.archiveAllConfirmSubtitleNatural",
+          defaultMessage: "{count, plural, one {You can find this run’s chat later in archived chats} other {You can find these runs’ chats later in archived chats}}",
+        }, { count }),
+        confirmLabel: formatMessage({
+          id: "inbox.automations.history.archiveAllConfirm",
+          defaultMessage: "{count, plural, one {Archive} other {Archive all}}",
+        }, { count }),
+        cancelLabel: formatMessage({ id: "inbox.automations.history.archiveAllCancel", defaultMessage: "Cancel" }),
+        danger: true,
+      });
+      if (confirmed) await setRunsArchivedState(selected, true, { announceAll });
+    } finally {
+      if (mountedRef.current) setArchiving(false);
+    }
+  };
   const loadMore = async () => {
     const seq = ++requestSeqRef.current;
     setLoading(true); setError("");
@@ -1233,9 +1264,32 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
     };
   });
   const archivedCount = formattedRuns.filter(item => item.archived).length;
-  const displayedRuns = formattedRuns.filter(item => (showArchived ? item.archived : !item.archived));
+  // Desktop 49173, 157364 aP. A fresh result is the visible summary. Its
+  // read cursor is not an effect dependency: Mark unread must stick.
+  const latest = hasInbox ? formattedRuns[0] : undefined;
+  const clock = useRunClock(active && hasInbox);
+  useEffect(() => {
+    if (!active || !latest) {
+      lastViewed.current = null;
+      return;
+    }
+    const { run, unread } = latest;
+    const key = JSON.stringify([run.id, run.status, run.result_summary, run.error]);
+    if (lastViewed.current === key) return;
+    lastViewed.current = key;
+    // A scheduler snapshot can arrive before its matching unread-count
+    // invalidation. The new result's own read cursor is authoritative here.
+    if (run.read_at === null || (run.read_at === undefined && (run.conversation_unread ?? unread))) {
+      void markRunReadState([run], false);
+    }
+  }, [active, latest?.run.id, latest?.run.status, latest?.run.result_summary, latest?.run.error]);
+  const displayedRuns = hasInbox ? formattedRuns.slice(1)
+    : formattedRuns.filter(item => (showArchived ? item.archived : !item.archived));
+  const archiveable = hasInbox ? formattedRuns.filter(({ run, archived }) =>
+    !archived && run.conversation_id && canMark(run)) : displayedRuns;
   const groupedRuns = useMemo(() => {
     const groups: Array<{ key: string; label: string; items: typeof displayedRuns }> = [];
+    if (hasInbox) return groups;
     for (const item of displayedRuns) {
       const bucket = getRunDateBucket(item.timestamp, locale, formatMessage);
       const last = groups[groups.length - 1];
@@ -1243,22 +1297,45 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
       else groups.push({ key: bucket.key, label: bucket.label, items: [item] });
     }
     return groups;
-  }, [displayedRuns, formatMessage, locale]);
+  }, [displayedRuns, formatMessage, hasInbox, locale]);
   const invalidTimezone = formattedRuns.find(item => item.formatted.invalidTimezone)?.formatted.invalidTimezone ?? null;
   const emptyConfirmed = !loading && !error && page !== null && formattedRuns.length === 0;
-  const hasUnreadDisplayed = Boolean(hasInbox && unreadIds?.size) || displayedRuns.some(item => item.unread);
+  const hasUnreadDisplayed = Boolean(hasInbox && unreadIds?.size) || displayedRuns.some(item => item.unread && !item.archived);
   const runTitle = (run: ScheduledTaskRunEntry) => {
     if (run.result_summary) return run.result_summary;
     const status = runStatusLabel(run, formatMessage);
     return run.status === "failed" && run.error ? `${status}: ${run.error}` : status;
   };
   const archivedTooltip = formatMessage({ id: "inbox.automations.history.archivedTooltip", defaultMessage: "Run was archived" });
-  return <section className="scheduled-task-history" aria-label={tr("运行历史")}>
-    {formattedRuns.length > 0 && (
+  const openChat = (id: string) => {
+    closeAutomations();
+    useAppStore.getState().requestConversationSwitch(id);
+  };
+  const renderTime = (item: typeof formattedRuns[number]) =>
+    <RunTime timestamp={item.timestamp} absolute={item.formatted.text} now={clock} />;
+  const menuLabel = formatMessage({ id: "automations.scheduled.localRun.actions", defaultMessage: "Run actions" });
+  const openMenu = (run: ScheduledTaskRunEntry, anchor: HTMLButtonElement) => {
+    const rect = anchor.getBoundingClientRect();
+    setRunMenu({ run, anchor, position: { x: rect.right, y: rect.bottom } });
+  };
+  return <section className="scheduled-task-history" data-inbox={hasInbox || undefined} aria-label={tr("运行历史")}>
+    {latest && <div className="scheduled-last-run" data-testid="scheduled-latest-run"
+      onContextMenu={event => {
+        event.preventDefault();
+        setRunMenu({ run: latest.run, position: { x: event.clientX, y: event.clientY } });
+      }}>
+      <ScheduledRunSummary key={latest.run.id} run={latest.run} archived={latest.archived} timestamp={renderTime(latest)}
+        onOpenChat={openChat} actions={<button type="button" className="mc-icon-button"
+          data-testid={`scheduled-run-menu-${latest.run.id}`} aria-label={menuLabel} aria-haspopup="menu"
+          aria-expanded={runMenu?.run.id === latest.run.id} onClick={event => openMenu(latest.run, event.currentTarget)}>
+          <MoreHorizontal size={16} />
+        </button>} />
+    </div>}
+    {(hasInbox ? displayedRuns.length > 0 : formattedRuns.length > 0) && (
       <div className="scheduled-history-header" data-testid="scheduled-history-toolbar">
         <span className="scheduled-history-title">{formatMessage({ id: "inbox.automations.history", defaultMessage: "Previous runs" })}</span>
         <div className="scheduled-history-header-actions">
-          {(archivedCount > 0 || showArchived) && (
+          {!hasInbox && (archivedCount > 0 || showArchived) && (
             <button
               type="button"
               className="settings-action-button"
@@ -1289,6 +1366,49 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
     )}
     {invalidTimezone && <p className="scheduled-task-note" role="status">{tr("任务时区“{timezone}”无效，已按本地时间显示运行历史。", { timezone: invalidTimezone })}</p>}
     {emptyConfirmed && <p className="scheduled-task-note" role="status">{formatMessage({ id: "automations.runs.empty", defaultMessage: "No runs yet" })}</p>}
+    {hasInbox && displayedRuns.length > 0 && <div className="scheduled-previous-runs" role="list">
+      {displayedRuns.map(item => {
+        const { run, archived, unread } = item;
+        const expanded = expandedRun === run.id;
+        const root = workspaceDisplayName(run.workspace_root, "");
+        return <div key={run.id} role="listitem">
+          <div className="scheduled-previous-row" title={archived ? archivedTooltip : undefined}>
+            <button type="button" data-testid={`scheduled-run-toggle-${run.id}`}
+              className="scheduled-previous-toggle" aria-expanded={expanded} data-run-status={run.status}
+              data-unread={unread || undefined}
+              onContextMenu={event => {
+                event.preventDefault();
+                setRunMenu({ run, position: { x: event.clientX, y: event.clientY } });
+              }}
+              onKeyDown={event => {
+                if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+                event.preventDefault();
+                openMenu(run, event.currentTarget);
+              }}
+              onClick={() => {
+                setExpandedRun(expanded ? null : run.id);
+                if (!expanded && unread) void markRunReadState([run], false);
+              }}>
+              <span className="scheduled-previous-indicator" aria-hidden="true">
+                {run.status === "running" || run.status === "pending" ? <LoadingIndicator size={14} className="animate-spin" />
+                  : archived && !unread ? <ArchiveBox size={16} />
+                    : <span className={`scheduled-run-dot${unread ? archived ? " is-danger" : " is-unread" : ""}`} />}
+              </span>
+              <span className="scheduled-history-run-title">{conversationForRun(run)?.title || run.conversation_title || task.name}</span>
+              {root && <span className="scheduled-run-root">{root}</span>}
+              {renderTime(item)}
+            </button>
+            {archived && run.conversation_id && <button type="button" className="scheduled-restore-run"
+              onClick={() => void setRunsArchivedState([run], false)}>
+              {formatMessage({ id: "inbox.automations.history.unarchive", defaultMessage: "Unarchive" })}
+            </button>}
+          </div>
+          {expanded && <div className="scheduled-expanded-run">
+            <ScheduledRunSummary run={run} archived={archived} timestamp={renderTime(item)} onOpenChat={openChat} />
+          </div>}
+        </div>;
+      })}
+    </div>}
     {groupedRuns.map((group) => (
       <div key={group.key} className="scheduled-history-date-group" data-testid={`scheduled-history-date-group-${group.key}`}>
         <div className="scheduled-history-date-label">{group.label}</div>
@@ -1309,8 +1429,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
               disabled={!run.conversation_id}
               onClick={() => {
                 void markRunReadState([run], false);
-                closeAutomations();
-                useAppStore.getState().requestConversationSwitch(run.conversation_id!);
+                openChat(run.conversation_id!);
               }}
             >
               <span className="scheduled-history-run-lead">
@@ -1333,13 +1452,9 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
               type="button"
               className="mc-icon-button"
               data-testid={`scheduled-run-menu-${run.id}`}
-              aria-label={formatMessage({ id: "automations.scheduled.localRun.actions", defaultMessage: "Run actions" })}
+              aria-label={menuLabel}
               aria-haspopup="menu"
-              onClick={(event) => {
-                const anchor = event.currentTarget;
-                const rect = anchor.getBoundingClientRect();
-                setRunMenu({ run, anchor, position: { x: rect.right, y: rect.bottom } });
-              }}
+              onClick={event => openMenu(run, event.currentTarget)}
             >
               <MoreHorizontal size={14} />
             </button>
@@ -1347,7 +1462,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
         ))}
       </div>
     ))}
-    {active && (!page || page.has_more) && <button type="button" className="scheduled-history-more" disabled={loading} onClick={() => { void loadMore(); }}>{loading ? formatMessage({ id: "automations.runs.loading", defaultMessage: "Loading task results" }) : formatMessage({ id: "automations.runs.loadMore", defaultMessage: "Load more" })}</button>}
+    {active && (page ? page.has_more : !hasInbox || recentRuns.length >= 100) && <button type="button" className="scheduled-history-more" disabled={loading} onClick={() => { void loadMore(); }}>{loading ? formatMessage({ id: "automations.runs.loading", defaultMessage: "Loading task results" }) : formatMessage({ id: "automations.runs.loadMore", defaultMessage: "Load more" })}</button>}
     {error && <p role="alert">{formatMessage({ id: "automations.runs.error", defaultMessage: "Couldn’t load task results" })}{isEn ? ": " : "："}{error}<button type="button" onClick={() => { void loadMore(); }}>{formatMessage({ id: "automations.runs.retry", defaultMessage: "Try again" })}</button></p>}
     {historyActionsAnchor && (
       <ContextMenu
@@ -1372,30 +1487,8 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
           },
           {
             label: formatMessage({ id: "inbox.automations.history.archiveAll", defaultMessage: "Archive all" }),
-            disabled: displayedRuns.length === 0,
-            onClick: () => {
-              void (async () => {
-                const count = displayedRuns.length;
-                const confirmed = await showConfirm({
-                  title: formatMessage({
-                    id: "inbox.automations.history.archiveAllConfirmTitleNatural",
-                    defaultMessage: "{count, plural, one {Archive this run?} other {Archive # runs?}}",
-                  }, { count }),
-                  message: formatMessage({
-                    id: "inbox.automations.history.archiveAllConfirmSubtitleNatural",
-                    defaultMessage: "{count, plural, one {You can find this run’s chat later in archived chats} other {You can find these runs’ chats later in archived chats}}",
-                  }, { count }),
-                  confirmLabel: formatMessage({
-                    id: "inbox.automations.history.archiveAllConfirm",
-                    defaultMessage: "{count, plural, one {Archive} other {Archive all}}",
-                  }, { count }),
-                  cancelLabel: formatMessage({ id: "inbox.automations.history.archiveAllCancel", defaultMessage: "Cancel" }),
-                  danger: true,
-                });
-                if (!confirmed) return;
-                await setRunsArchivedState(displayedRuns.map(item => item.run), true, { announceAll: true });
-              })();
-            },
+            disabled: archiving || archiveable.length === 0,
+            onClick: () => void confirmArchive(archiveable.map(item => item.run), true),
           },
         ]}
       />
@@ -1404,10 +1497,10 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
       <ContextMenu
         anchor={runMenu.anchor}
         position={runMenu.position}
-        ariaLabel={formatMessage({ id: "automations.scheduled.localRun.actions", defaultMessage: "Run actions" })}
+        ariaLabel={menuLabel}
         onClose={() => setRunMenu(null)}
         items={[
-          ...(isRunArchived(runMenu.run) ? [{
+          ...(isRunArchived(runMenu.run) && runMenu.run.conversation_id ? [{
             label: formatMessage({ id: "inbox.automations.history.unarchive", defaultMessage: "Unarchive" }),
             onClick: () => void setRunsArchivedState([runMenu.run], false),
           }] : []),
@@ -1418,9 +1511,10 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
             disabled: !canMark(runMenu.run),
             onClick: () => void markRunReadState([runMenu.run], !isRunUnread(runMenu.run)),
           },
-          ...(!isRunArchived(runMenu.run) && runMenu.run.conversation_id ? [{
+          ...(!isRunArchived(runMenu.run) && runMenu.run.conversation_id && canMark(runMenu.run) ? [{
             label: formatMessage({ id: "inbox.contextMenu.archiveRun", defaultMessage: "Archive" }),
-            onClick: () => void setRunsArchivedState([runMenu.run], true),
+            disabled: archiving,
+            onClick: () => void confirmArchive([runMenu.run]),
           }] : []),
         ]}
       />
