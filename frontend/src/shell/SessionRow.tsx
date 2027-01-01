@@ -708,7 +708,6 @@ const SessionRowComponent = ({
                 : (isEn ? "Dictation needs attention" : "听写待重试")
           }
           style={{
-            display: "inline-flex",
             alignItems: "center",
             color: dictationPhase === "error" ? "var(--state-danger)" : "var(--accent-primary)",
             flexShrink: 0,

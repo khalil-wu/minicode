@@ -217,6 +217,30 @@ test("Antigravity compacts only on the original account and keeps the chat usabl
   expect((await sessionCalls()).slice(checkpoint + 3)).toEqual([
     ["session/load", owner, false], ["session/prompt", owner, false], ["session/load", owner, false],
   ]);
+  const failedRow = reopened.locator(".mc-sidebar-left [data-session-row]").filter({ has: reopened.locator(".mc-session-status-error") });
+  const errorIcon = failedRow.locator(".mc-session-status-error");
+  const actions = failedRow.locator(".mc-session-action-rail");
+  const nav = failedRow.locator("[data-interactive-row-button]");
+  await input.focus();
+  await input.hover();
+  await expect(errorIcon).toBeVisible();
+  await expect(actions).toHaveCSS("opacity", "0");
+  const idleWidth = (await nav.boundingBox())!.width;
+  await failedRow.screenshot({ path: info.outputPath("failed-row-idle.png") });
+  await nav.hover();
+  await expect(actions).toHaveCSS("opacity", "1");
+  await expect(errorIcon).toBeHidden();
+  await expect(actions.getByRole("button")).toHaveCount(2);
+  await failedRow.screenshot({ path: info.outputPath("failed-row-hover.png") });
+  await input.hover();
+  await expect(errorIcon).toBeVisible();
+  await nav.press("Tab");
+  await expect(actions.getByRole("button").first()).toBeFocused();
+  await expect(actions).toHaveCSS("opacity", "1");
+  await expect(errorIcon).toBeHidden();
+  await input.focus();
+  await expect(errorIcon).toBeVisible();
+  expect((await nav.boundingBox())!.width).toBe(idleWidth);
   await reopened.screenshot({ path: info.outputPath("native-failures.png") });
 
   // Retrying a failed input rewinds the local turn. Its replacement session

@@ -90,6 +90,7 @@ export const sessionRowStyle: React.CSSProperties = {
   alignItems: "center",
   minHeight: "var(--mc-sidebar-row-height)",
   padding: "5px 8px 5px 32px",
+  paddingInlineEnd: "calc(8px + var(--session-action-space, 0px))",
   cursor: "pointer",
   gap: 6,
   position: "relative",
