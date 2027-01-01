@@ -217,6 +217,25 @@ it("opens a real file atom and removes only that file with native selection, pre
   }
 });
 
+it("compacts once when history is restored before the slash catalog and menu handler", async () => {
+  useAppStore.setState({ messages: [{ role: "assistant", id: "restored", content: "Restored", timestamp: 1 }] });
+  render(<Composer />);
+  const input = screen.getByRole("textbox", { name: "消息输入" });
+  paste(input, "/comp");
+  expect(useAppStore.getState()).toMatchObject({ slashPanelOpen: true, slashCommands: [], draft: "/comp" });
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+  expect(mocks.send).not.toHaveBeenCalled();
+  paste(input, "act");
+  expect(useAppStore.getState().draft).toBe("/compact");
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 229, isComposing: true });
+  expect(mocks.send).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(mocks.send.mock.calls[0][0]).toMatchObject({
+    conversationId: "rich-owner", backendContent: "/compact", skipLocalAppend: true, awaitAdmission: true,
+  });
+});
+
 it("sends the original model paths and display metadata from the same rich document then clears only the submitted input", async () => {
   const saved = seedInlineReferences();
   render(<Composer />);

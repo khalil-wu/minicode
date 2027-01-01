@@ -3375,7 +3375,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           if (!slashPanelOpen || historyOpen || hasPendingApproval || guardianApprovalOwner
             || (reviewOwner && !reviewOwner.dismissed) || contextSuggestion?.composing) return;
           const state = useAppStore.getState();
-          if (!state.slashPanelOpen || state.pendingConversationSwitchId || state.draft !== draft) return;
+          if (!state.slashPanelOpen || state.pendingConversationSwitchId || state.draft !== draft
+            || state.conversationId !== conversationId || state.activeConversationDraftId !== activeDraftId) return;
           if (key === "Escape") return handleMenuSelect("");
           // Only an exact catalog selection is unambiguous before the list
           // appears. Preserve the regular template, skill and command paths.
@@ -3383,6 +3384,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           if (typed !== menuFilter.trim().toLowerCase()) return;
           const exact = buildRuntimeSlashMenuItems(state.slashCommands).find(item => item.name.toLowerCase() === typed);
           if (exact) handleMenuSelect(exact.name);
+          // Restored history can arrive before its command catalog. Use the
+          // same manual compression path as Enter with the menu closed.
+          else if (!state.slashCommands.length && typed === "/compact") void submit();
         }}
         onHistorySearch={openPromptHistory}
         onDropFiles={handleComposerFiles}
