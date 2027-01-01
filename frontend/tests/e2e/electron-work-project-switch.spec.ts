@@ -1,8 +1,107 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type ElectronApplication, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "./fixtures/desktop-session";
+
+type ProjectDesktop = { page: Page; app: ElectronApplication; profile: string };
+
+async function registerProject({ page, app, profile }: ProjectDesktop, name: string, git: boolean) {
+  const input = page.getByRole("textbox", { name: "消息输入", exact: true });
+  const hero = page.locator("h1.workbench-empty-title").getByRole("button");
+  const picker = page.locator(".composer-project-trigger");
+  const menu = page.locator(".composer-project-menu");
+  const option = (label: string) => menu.getByRole("option", { name: label, exact: true });
+  const directory = path.join(profile, name);
+  await mkdir(directory);
+  if (git) execFileSync("git", ["-C", directory, "init", "--template=", "-b", "main"], { windowsHide: true });
+  // Replace the OS folder chooser only. Registration and switching go through the desktop API.
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = (async (_win, options) => options?.properties?.includes("openDirectory")
+      ? { canceled: false, filePaths: [folder] } : { canceled: true, filePaths: [] }) as typeof dialog.showOpenDialog;
+  }, directory);
+  await option("新建项目").click();
+  await expect(menu).toBeHidden();
+  const dialog = page.getByRole("dialog", { name: "创建项目", exact: true });
+  await dialog.getByRole("button", { name: "添加", exact: true }).click();
+  await expect(dialog.locator(".mc-project-source-title")).toHaveText(name);
+  const projectName = dialog.getByRole("textbox", { name: "项目名称" });
+  await expect(projectName).toHaveValue("");
+  await projectName.fill(name);
+  await dialog.getByRole("button", { name: "创建项目", exact: true }).click();
+  const trust = page.getByRole("dialog", { name: "信任此文件夹吗？" });
+  await expect(trust.getByRole("listitem")).toHaveText(directory);
+  const registered = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/projects" && response.request().method() === "POST");
+  await trust.getByRole("button", { name: "信任文件夹", exact: true }).click();
+  const response = await registered;
+  expect(response.ok()).toBe(true);
+  expect(await response.json()).toMatchObject({ project: { name, path: directory, source_folders: [directory] } });
+  await expect(trust).toBeHidden();
+  await expect(dialog).toBeHidden();
+  await picker.click();
+  await expect(option(name)).toBeVisible();
+  await option(name).click();
+  await expect(hero).toHaveText(name);
+  await expect(input).toBeFocused();
+  return directory;
+}
+
+test("worktree suggestions follow a local Git draft and stay dismissed after restart", async ({ desktop }, info) => {
+  test.setTimeout(90_000);
+  const { app, page } = desktop;
+  const input = page.getByRole("textbox", { name: "消息输入", exact: true });
+  const banner = page.getByTestId("composer-worktree-suggestion-banner");
+  const location = page.locator(".composer-scope-location");
+  const draft = "Keep my changes while I start another task";
+  await input.fill(draft);
+  await expect(banner).toHaveCount(0);
+  await page.locator(".composer-project-trigger").click();
+  const project = await registerProject(desktop, "Worktree", true);
+  await input.fill("unrelated worktreesuffix");
+  await expect(banner).toHaveCount(0);
+  await input.fill(draft);
+  await expect(banner).toBeVisible();
+  await expect(banner.getByRole("button")).toHaveCount(3);
+  await expect(page.getByTestId("composer-tip")).toHaveCount(0);
+  await banner.screenshot({ path: info.outputPath("worktree-banner.png") });
+
+  // Exercise the renderer and native URL handler, intercepting only the OS handoff.
+  const probe = await app.evaluateHandle(({ shell }) => {
+    const original = shell.openExternal;
+    const calls: string[] = [];
+    shell.openExternal = async value => { calls.push(value); };
+    return { original, calls };
+  });
+  try {
+    await banner.getByRole("button", { name: "了解更多" }).click();
+    await expect.poll(() => probe.evaluate(state => state.calls)).toEqual(["https://developers.openai.com/codex/app/worktrees"]);
+  } finally {
+    await app.evaluate(({ shell }, state) => { shell.openExternal = state.original; }, probe);
+    await probe.dispose();
+  }
+  await banner.getByRole("button", { name: "新建工作树" }).click();
+  await expect(location).toHaveAttribute("data-location-kind", "worktree");
+  await expect(banner).toHaveCount(0);
+  await expect(input).toBeFocused();
+  await expect(input).toHaveText(draft);
+  expect(execFileSync("git", ["-C", project, "worktree", "list", "--porcelain"], { encoding: "utf8" })
+    .match(/^worktree /gm)).toHaveLength(1);
+
+  await location.click();
+  const target = page.getByTestId("execution-target-menu");
+  await expect(target.locator("[data-target-action=create-worktree]")).toHaveAttribute("aria-pressed", "true");
+  await target.getByRole("button", { name: "本地工作区" }).click();
+  await expect(location).toHaveAttribute("data-location-kind", "local");
+  await banner.getByRole("button", { name: "对工作树建议不感兴趣" }).click();
+  await expect(banner).toHaveCount(0);
+  await expect(input).toHaveText(draft);
+  const restarted = await desktop.restart();
+  await expect(restarted.getByRole("textbox", { name: "消息输入", exact: true })).toHaveText(draft);
+  await expect(restarted.locator("h1.workbench-empty-title")).toContainText("Worktree");
+  expect(await restarted.evaluate(() => localStorage.getItem("worktree-onboarding-state-v1"))).toBe("dismissed");
+  await expect(restarted.getByTestId("composer-worktree-suggestion-banner")).toHaveCount(0);
+});
 
 test("new chat restores an unsent workspace draft on immediate restart and remembers clearing it", async ({ desktop }, info) => {
   test.setTimeout(90_000);
@@ -73,40 +172,7 @@ test("new chat switches registered projects from the hero and composer while pre
           items: measure(".composer-project-menu button"), icons: measure(".composer-project-menu svg") };
       });
     };
-    const addProject = async (name: string, git: boolean) => {
-      const directory = path.join(profile, name);
-      await mkdir(directory);
-      if (git) execFileSync("git", ["-C", directory, "init", "--template=", "-b", "main"], { windowsHide: true });
-      // Replace the OS folder chooser only. Registration and switching go through the desktop API.
-      await app.evaluate(({ dialog }, folder) => {
-        dialog.showOpenDialog = (async (_win, options) => options?.properties?.includes("openDirectory")
-          ? { canceled: false, filePaths: [folder] } : { canceled: true, filePaths: [] }) as typeof dialog.showOpenDialog;
-      }, directory);
-      await option("新建项目").click();
-      await expect(menu).toBeHidden();
-      const dialog = page.getByRole("dialog", { name: "创建项目", exact: true });
-      await dialog.getByRole("button", { name: "添加", exact: true }).click();
-      await expect(dialog.locator(".mc-project-source-title")).toHaveText(name);
-      const projectName = dialog.getByRole("textbox", { name: "项目名称" });
-      await expect(projectName).toHaveValue("");
-      await projectName.fill(name);
-      await dialog.getByRole("button", { name: "创建项目", exact: true }).click();
-      const trust = page.getByRole("dialog", { name: "信任此文件夹吗？" });
-      await expect(trust.getByRole("listitem")).toHaveText(directory);
-      const registered = page.waitForResponse(response =>
-        new URL(response.url()).pathname === "/api/projects" && response.request().method() === "POST");
-      await trust.getByRole("button", { name: "信任文件夹", exact: true }).click();
-      const response = await registered;
-      expect(response.ok()).toBe(true);
-      expect(await response.json()).toMatchObject({ project: { name, path: directory, source_folders: [directory] } });
-      await expect(trust).toBeHidden();
-      await expect(dialog).toBeHidden();
-      await picker.click();
-      await expect(option(name)).toBeVisible();
-      await option(name).click();
-      await expect(hero).toHaveText(name);
-      await expect(input).toBeFocused();
-    };
+    const addProject = (name: string, git: boolean) => registerProject({ page, app, profile }, name, git);
 
     await expect(title).toHaveText("我们要构建什么？");
     await picker.click();
