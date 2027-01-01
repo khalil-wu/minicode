@@ -271,8 +271,24 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
         # interrupted operation in the transcript.
         if compact and on_compaction_started is not None:
             await on_compaction_started()
-        prompt_task = asyncio.create_task(client.request("session/prompt", {
-            "sessionId": session_id, "prompt": [{"type": "text", "text": "/compact" if compact else prompt}]}, timeout=None))
+        dispatch_ready = asyncio.Event() if compact else None
+        prompt_started = False
+
+        async def send_prompt():
+            nonlocal prompt_started
+            if dispatch_ready is not None:
+                # Publishing progress and scheduling this task can both yield
+                # to a replacement command list. Keep the notification reader
+                # out until the sending task has checked the latest list.
+                try:
+                    await _discard_setup_updates(client, session_id, compact=True, advertised=True)
+                finally:
+                    dispatch_ready.set()
+            prompt_started = True
+            return await client.request("session/prompt", {
+                "sessionId": session_id, "prompt": [{"type": "text", "text": "/compact" if compact else prompt}]}, timeout=None)
+
+        prompt_task = asyncio.create_task(send_prompt())
         read_task = None
         text, item_number, item_id = "", 0, ""
         tools = {}
@@ -387,6 +403,10 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
                 usage = {"input_tokens": int(data.get("inputTokens") or 0), "output_tokens": int(data.get("outputTokens") or 0)}
 
         try:
+            if dispatch_ready is not None:
+                await dispatch_ready.wait()
+                if not prompt_started:
+                    return await prompt_task  # Propagate the pre-dispatch protocol error.
             while True:
                 if prompt_task.done() and client.notifications.empty():
                     result = prompt_task.result()
@@ -402,9 +422,10 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
                     read_task.cancel()
                     await asyncio.gather(read_task, return_exceptions=True)
         except asyncio.CancelledError:
-            with suppress(Exception):
-                async with asyncio.timeout(3 if compact else None):
-                    await client.notify("session/cancel", {"sessionId": session_id})
+            if prompt_started:
+                with suppress(Exception):
+                    async with asyncio.timeout(3 if compact else None):
+                        await client.notify("session/cancel", {"sessionId": session_id})
             raise
         finally:
             for task in (read_task, prompt_task):

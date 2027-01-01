@@ -127,6 +127,64 @@ async def test_codex_rejects_mismatched_history_failed_turn_and_stale_items(tmp_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["revoked", "scheduled", "foreign", "cancel-preflight"])
+async def test_acp_rechecks_compact_at_dispatch_after_publishing_progress(monkeypatch, change):
+    calls = []
+    checking = asyncio.Event()
+    client = SimpleNamespace(initialize_result={"agentCapabilities": {"loadSession": True}},
+                             notifications=asyncio.Queue(), notify=AsyncMock())
+
+    def commands(owner, names):
+        client.notifications.put_nowait({"method": "session/update", "params": {
+            "sessionId": owner, "update": {"sessionUpdate": "available_commands_update",
+                "availableCommands": [{"name": name} for name in names]}}})
+
+    async def request(method, params, **_):
+        calls.append(method)
+        if method == "session/load":
+            commands("owner", ["compact"])
+        if method == "session/prompt":
+            assert params == {"sessionId": "owner", "prompt": [{"type": "text", "text": "/compact"}]}
+            return {"stopReason": "end_turn"}
+        return {}
+
+    async def respond(*args, **kwargs):
+        checking.set()
+        await asyncio.Future()
+
+    @asynccontextmanager
+    async def connect(_):
+        client.request, client.respond = request, respond
+        yield client
+
+    async def on_started():
+        calls.append("progress")
+        if change == "scheduled":
+            asyncio.get_running_loop().call_soon(commands, "owner", [])
+        elif change == "cancel-preflight":
+            client.notifications.put_nowait({"id": "setup", "method": "unknown"})
+        else:
+            commands("foreign" if change == "foreign" else "owner", ["usage"])
+
+    monkeypatch.setattr(acp_runtime, "open_official_agent", connect)
+    async with asyncio.timeout(2):
+        task = asyncio.create_task(compact_official_session({"provider": "antigravity", "cwd": "."},
+            session_id="owner", model="", on_started=on_started))
+        if change == "cancel-preflight":
+            await checking.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        elif change == "foreign":
+            assert (await task)["status"] == "completed"
+        else:
+            with pytest.raises(NativeCompactionUnavailable, match="does not advertise"):
+                await task
+    assert calls == ["authenticate", "session/load", "progress"] + (["session/prompt"] if change == "foreign" else [])
+    client.notify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_cancel_while_acp_prompt_pending_notifies_only_original_session(monkeypatch):
     started = asyncio.Event()
     client = SimpleNamespace(initialize_result={"agentCapabilities": {"loadSession": True}},
