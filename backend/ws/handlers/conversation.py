@@ -5141,7 +5141,8 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
     async def publish_compaction_error(exc: Exception) -> bool:
         if isinstance(exc, CompactionOwnerError):
             message = t_api(f"ws.compaction.{exc}", locale=session_locale(session))
-            error_type, error_code = "context", f"context.{exc}"
+            error_type = "unsupported" if str(exc) in {"official_managed", "official_focus"} else "context"
+            error_code = f"context.{exc}"
         elif isinstance(exc, CompactionNoopError):
             message, error_type, error_code = str(exc), "context", "context.nothing_to_compact"
         elif isinstance(exc, RuntimeError) and "active turn" in str(exc):

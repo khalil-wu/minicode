@@ -47,10 +47,9 @@ async def run_official_compaction(
             spec["reasoning_effort"] = binding["reasoning_effort"]
         unregister = service.register_session(binding["connection_id"], stop, catalog_owner=spec.get("catalog_owner"))
         try:
-            if on_started is not None:
-                await on_started()
             result = await compact_official_session(
                 spec, session_id=binding["native_session_id"], model=binding["model"],
+                on_started=on_started,
             )
         finally:
             unregister()

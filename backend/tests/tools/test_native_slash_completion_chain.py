@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import subprocess
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import httpx
 
@@ -294,7 +294,11 @@ async def test_direct_compact_slash_uses_bound_agent_and_persists_receipt(native
     store.update(tid, native_session_id="native-session", reasoning_effort="high")
     service = SimpleNamespace(turn_launch_spec=AsyncMock(return_value={"provider": "antigravity"}),
                               register_session=Mock(return_value=Mock()))
-    compact = AsyncMock(return_value={"status": "completed", "usage": {}})
+    async def complete(spec, *, session_id, model, on_started):
+        await on_started()
+        return {"status": "completed", "usage": {}}
+
+    compact = AsyncMock(side_effect=complete)
     monkeypatch.setattr("backend.services.official_agents_service.get_official_agents_service", lambda: service)
     monkeypatch.setattr("backend.official_agents.compaction.compact_official_session", compact)
     monkeypatch.setattr("backend.ws.handlers.conversation._capture_manual_compaction_model",
@@ -303,7 +307,7 @@ async def test_direct_compact_slash_uses_bound_agent_and_persists_receipt(native
     assert completion(events)["data"]["native_completion"] == "completed"
     assert events[0]["command"] == "context.compact" and events[0]["level"] == "success"
     compact.assert_awaited_once_with(service.turn_launch_spec.return_value,
-                                     session_id="native-session", model="gemini-4-neon")
+                                     session_id="native-session", model="gemini-4-neon", on_started=ANY)
     assert compact.await_args.args[0]["reasoning_effort"] == "high"
     cold = ConversationRepository(repo.storage_root)
     saved = cold.get_conversation(tid)

@@ -76,7 +76,8 @@ async def _discard_setup_updates(client, session_id, *, compact, advertised=None
         raise NativeCompactionUnavailable("This ACP session does not advertise /compact")
 
 
-async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_session, compact=False):
+async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_session,
+                  compact=False, on_compaction_started=None):
     async with open_official_agent(spec) as client:
         caps = client.initialize_result.get("agentCapabilities", {})
         if compact and (not session_id or caps.get("loadSession") is not True):
@@ -265,6 +266,11 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
         # history already belongs to MiniCode's durable conversation transcript.
         # Recheck advertisements queued while applying model/mode changes.
         await _discard_setup_updates(client, session_id, compact=compact, advertised=compact)
+        # A session without /compact never started an operation. Publishing
+        # an item during discovery would turn a capability check into an
+        # interrupted operation in the transcript.
+        if compact and on_compaction_started is not None:
+            await on_compaction_started()
         prompt_task = asyncio.create_task(client.request("session/prompt", {
             "sessionId": session_id, "prompt": [{"type": "text", "text": "/compact" if compact else prompt}]}, timeout=None))
         read_task = None

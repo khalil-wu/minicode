@@ -1795,6 +1795,16 @@ const applyChatStreamEvent = (
         return true;
       }
       const commandError = e as unknown as { error_code?: string; error_type?: string; message?: string };
+      if (commandError.error_type === "unsupported" && (
+        commandError.error_code === "context.official_managed" || commandError.error_code === "context.official_focus"
+      )) {
+        // No operation started. Keep the explanation without marking a
+        // successfully completed chat as failed in the sidebar.
+        s.upsertSystemMessage("system-compact-status", commandError.message || "", {
+          conversationId, title: translateApp("压缩上下文"), processing: false,
+        });
+        return true;
+      }
       // Account ownership can reject a manual compaction before an item
       // starts. This failure belongs to the request, never to the last turn.
       if (commandError.error_code === "context.compact_failed"

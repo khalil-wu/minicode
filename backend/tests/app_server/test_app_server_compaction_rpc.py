@@ -36,8 +36,9 @@ async def test_compaction_rpc_never_uses_api_credentials_for_an_official_thread(
     agents = SimpleNamespace(turn_launch_spec=AsyncMock(return_value={"provider": "antigravity"}),
                              register_session=Mock(return_value=unregister))
 
-    async def compact(spec, *, session_id, model):
+    async def compact(spec, *, session_id, model, on_started):
         assert session_id == "native-id" and model == "gemini-4-neon"
+        await on_started()
         started.set()
         if action == "interrupt":
             try:

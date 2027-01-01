@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
@@ -185,7 +185,11 @@ def test_official_compact_reuses_native_session_and_receipt_without_api_fallback
         service = SimpleNamespace(turn_launch_spec=AsyncMock(return_value={"provider": provider}),
                                   register_session=Mock(return_value=unregister))
         monkeypatch.setattr("backend.services.official_agents_service.get_official_agents_service", lambda: service)
-        compact = AsyncMock(return_value={"status": "completed", "usage": {}})
+        async def complete(spec, *, session_id, model, on_started):
+            await on_started()
+            return {"status": "completed", "usage": {}}
+
+        compact = AsyncMock(side_effect=complete)
         monkeypatch.setattr(compaction, "compact_official_session", compact)
         data = {"conversation_id": before.id, "client_command_id": "manual-native"}
         for _ in range(2):
@@ -194,7 +198,7 @@ def test_official_compact_reuses_native_session_and_receipt_without_api_fallback
         service.turn_launch_spec.assert_awaited_once_with(binding, str(tmp_path))
         assert service.register_session.call_args.args[0] == "bound"
         unregister.assert_called_once_with()
-        compact.assert_awaited_once_with(service.turn_launch_spec.return_value, session_id="original-session", model=model)
+        compact.assert_awaited_once_with(service.turn_launch_spec.return_value, session_id="original-session", model=model, on_started=ANY)
         assert "history" not in compact.await_args.args[0]
         assert adapters == initial and not endpoint.requests
         assert store.get(before.id) == binding
@@ -233,6 +237,10 @@ def test_official_compact_refuses_unavailable_agent_and_does_not_leak_history_on
             events = [call.args[0] for call in session.send_event.await_args_list]
             assert "private-detail" not in str([event.data for event in events])
             assert events[-2].type == "error" and events[-2].data["error_code"] == code
+            if code in {"context.official_managed", "context.official_focus"}:
+                assert events[-2].data["error_type"] == "unsupported"
+                assert not any(event.type.startswith("item.") for event in events)
+                assert not compaction_states(session)
             assert events[-1].type == "command.result" and events[-1].data["level"] == "error"
             assert events[-1].data["data"]["error_code"] == code
             assert events[-1].data["data"]["conversation_id"] == before.id
@@ -449,7 +457,8 @@ def test_official_compact_interrupt_does_not_commit_or_consume_a_retry(monkeypat
         service = SimpleNamespace(turn_launch_spec=AsyncMock(return_value={"provider": "antigravity"}),
                                   register_session=Mock(return_value=unregister))
 
-        async def compact(spec, *, session_id, model):
+        async def compact(spec, *, session_id, model, on_started):
+            await on_started()
             if not started.is_set():
                 started.set()
                 try:

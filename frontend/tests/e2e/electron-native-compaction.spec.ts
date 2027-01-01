@@ -1,0 +1,135 @@
+import { expect } from "@playwright/test";
+import { readFile, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { test } from "./fixtures/desktop-session";
+import { pythonExecutable } from "./fixtures/electron";
+
+// A real stdio ACP peer. Only the external CLI is replaced. Desktop settings,
+// provider selection, the WebSocket, the backend and persistence are live.
+const agent = String.raw`
+import json, os, sys
+from pathlib import Path
+if "acp" not in sys.argv:
+    sys.exit(0)
+root = Path(__file__).parent
+def send(**frame):
+    print(json.dumps({"jsonrpc": "2.0", **frame}), flush=True)
+def update(**value):
+    send(method="session/update", params={"sessionId": sid, "update": value})
+for line in sys.stdin:
+    request = json.loads(line)
+    method, params = request["method"], request.get("params", {})
+    if "id" not in request:
+        continue
+    sid = params.get("sessionId", "thread-" + str(os.getpid()))
+    text = "".join(p.get("text", "") for p in params.get("prompt", []))
+    with (root / "acp.jsonl").open("a") as log:
+        print(json.dumps([method, sid, text == "/compact"]), file=log)
+    result = {}
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentInfo": {"name": "local", "version": "1.5.0"},
+                  "agentCapabilities": {"loadSession": True}}
+    elif method == "authenticate":
+        assert params["methodId"] == "oauth-personal"
+    elif method in ("session/new", "session/load"):
+        available = [] if (root / "unsupported").exists() else [{"name": "compact", "description": "Compact"}]
+        update(sessionUpdate="available_commands_update", availableCommands=available)
+        result = {"sessionId": sid, "models": {"currentModelId": "gemini-4-neon", "availableModels": [
+            {"modelId": "gemini-4-neon", "name": "Gemini Neon (High)"},
+            {"modelId": "gemini-4-neon-low", "name": "Gemini Neon (Low)"}]}}
+    elif method == "session/prompt":
+        if text != "/compact":
+            reply = "原会话仍可继续" if "继续" in text else "这是第一个回复"
+            update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": reply})
+        result = {"stopReason": "end_turn"}
+    else:
+        raise AssertionError(method)
+    send(id=request["id"], result=result)
+`;
+
+test("Antigravity compacts only on the original account and keeps the chat usable without /compact", async ({ desktop }, info) => {
+  test.skip(process.platform === "win32", "The local ACP peer uses an executable shebang");
+  test.setTimeout(90_000);
+  const { page, profile } = desktop;
+  page.setDefaultTimeout(9_000);
+  const binary = path.join(profile, "local-agy");
+  await writeFile(binary, "#!" + pythonExecutable() + "\n" + agent, { mode: 0o700 });
+  const calls = async (): Promise<[string, string, boolean][]> =>
+    (await readFile(path.join(profile, "acp.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  await page.waitForFunction(() => (window as any).__zustandStore.getState().composerDraftsReady);
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.locator("#settings-search").fill("模型与账号");
+  await page.locator(".settings-search-results").getByRole("button", { name: "模型与账号", exact: true }).click();
+  await page.getByRole("button", { name: /^添加官方智能体账号/ }).click();
+  await page.getByRole("option", { name: /^Antigravity\b/ }).click();
+  const account = page.getByRole("region", { name: "Antigravity", exact: true });
+  await account.getByRole("button", { name: "编辑", exact: true }).click();
+  await account.getByLabel("可执行文件路径").fill(binary);
+  await account.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("dialog", { name: /确认修改可执行程序配置/ }).getByRole("button", { name: /确认(并)?保存/ }).click();
+  await account.getByRole("button", { name: "验证连接", exact: true }).click();
+  await expect(account.getByText("已登录", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId("models-accounts-back-btn").click();
+  await page.getByRole("link", { name: "返回应用", exact: true }).click();
+  const trigger = page.locator(".composer-model-select:visible").first();
+  await trigger.click();
+  const views = page.locator(".composer-model-views");
+  if (await views.getAttribute("data-view") === "simple") await views.locator(".composer-model-view-toggle").click();
+  await page.locator(".composer-model-official-group button").filter({ hasText: "Gemini Neon" }).click();
+  await expect(trigger).toHaveAccessibleName("模型与推理强度：Gemini Neon，高");
+  await page.keyboard.press("Escape");
+  const composer = page.getByRole("textbox", { name: "消息输入", exact: true });
+  const send = async (text: string) => {
+    await composer.fill(text);
+    if (text === "/compact") await expect(page.getByRole("option").filter({ hasText: /压缩|优化|\/compact/ }).first()).toBeVisible();
+    await composer.press("Enter");
+  };
+  const reply = async (text: string) => {
+    await expect(page.locator(".assistant-cell-wrap").filter({ hasText: text })).toBeVisible({ timeout: 15_000 });
+    await page.waitForFunction(() => !(window as any).__zustandStore.getState().isStreaming);
+  };
+  await send("你好");
+  await reply("这是第一个回复");
+  const first = await calls();
+  const owner = first.find(([method]) => method === "session/prompt")![1];
+  await send("/compact");
+  const complete = page.locator(".context-compaction-cell").filter({ hasText: /已压缩|已优化/ });
+  await expect(complete).toHaveCount(1, { timeout: 15_000 });
+  const after = await calls();
+  expect(after.slice(first.length).filter(([method]) => method.startsWith("session/"))).toEqual([
+    ["session/load", owner, false], ["session/prompt", owner, true],
+  ]);
+  await page.screenshot({ path: info.outputPath("native-complete.png") });
+  await writeFile(path.join(profile, "unsupported"), "");
+  await send("/compact");
+  await expect(page.getByText(/当前连接不支持手动压缩/).first()).toBeVisible({ timeout: 15_000 });
+  expect((await calls()).slice(after.length).filter(([method]) => method.startsWith("session/"))).toEqual([
+    ["session/load", owner, false],
+  ]);
+  await expect(page.getByText(/HTTP 401|模型鉴权失败/)).toHaveCount(0);
+  await expect(page.getByText(/优化已中断|压缩已中断|压缩失败/)).toHaveCount(0);
+  await expect(page.locator(".context-compaction-cell")).toHaveCount(1);
+  await expect(page.locator(".mc-sidebar-left .mc-session-status-error")).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("native-managed.png") });
+  await send("继续");
+  await reply("原会话仍可继续");
+  expect((await calls()).filter(([method]) => method === "session/prompt")).toEqual([
+    ["session/prompt", owner, false], ["session/prompt", owner, true], ["session/prompt", owner, false],
+  ]);
+  await expect(complete).toHaveCount(1);
+  await unlink(path.join(profile, "unsupported"));
+  const reopened = await desktop.restart();
+  await reopened.locator(".mc-sidebar-left [data-thread-title]").filter({ hasText: "你好" }).first().click();
+  await expect(reopened.locator(".assistant-cell-wrap").filter({ hasText: "原会话仍可继续" })).toBeVisible();
+  const restored = reopened.locator(".context-compaction-cell").filter({ hasText: /已压缩|已优化/ });
+  await expect(restored).toHaveCount(1);
+  const input = reopened.getByRole("textbox", { name: "消息输入", exact: true });
+  await input.fill("/compact");
+  await input.press("Enter");
+  await expect(restored).toHaveCount(2, { timeout: 15_000 });
+  expect((await calls()).filter(([method]) => method === "session/prompt").slice(3)).toEqual([
+    ["session/prompt", owner, true],
+  ]);
+  await expect(reopened.locator(".mc-sidebar-left .mc-session-status-error")).toHaveCount(0);
+  await reopened.screenshot({ path: info.outputPath("native-restarted.png") });
+});

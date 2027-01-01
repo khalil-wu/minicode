@@ -158,6 +158,23 @@ describe("handleChatStreamEvent typed lifecycle", () => {
     expect(pushToast).not.toHaveBeenCalled();
   });
 
+  it.each(["context.official_managed", "context.official_focus"])("keeps %s capability refusals informational", error_code => {
+    const previous = { ...useAppStore.getState().messages[0], content: "完整回答", isStreaming: false, terminalStatus: "completed" as const };
+    useAppStore.setState({ messages: [previous], isStreaming: false, draft: "保留草稿" });
+    const message = "此连接不支持手动压缩。";
+    const event = { type: "error", conversation_id: "conv-stream", error_type: "unsupported",
+      error_code, message, recoverable: true } as ServerEvent;
+    expect(handle(event)).toBe(true);
+    expect(handle(event)).toBe(true);
+    const { messages, draft } = useAppStore.getState();
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toBe(previous);
+    expect(messages[1]).toMatchObject({ content: message, role: "system", systemNoticeProcessing: false });
+    expect(messages[1].failureMessage).toBeUndefined();
+    expect(draft).toBe("保留草稿");
+    expect(pushToast).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["context.official_managed", "该会话的上下文由官方智能体管理。"],
     ["context.official_focus", "该官方智能体不支持自定义压缩重点。"],

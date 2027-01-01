@@ -13,14 +13,14 @@ from .transport import AgentProtocolError
 _COMPACTION_TIMEOUT_SECONDS = 300
 
 
-async def compact_official_session(spec, *, session_id, model):
+async def compact_official_session(spec, *, session_id, model, on_started=None):
     if not isinstance(session_id, str) or not session_id.strip():
         raise NativeCompactionUnavailable("No native session to compact")
     provider = spec.get("provider")
     protocol = spec.get("protocol", "codex" if provider == "codex" else "acp")
     if provider == "codex" and protocol == "codex":
         async with asyncio.timeout(_COMPACTION_TIMEOUT_SECONDS):
-            return await _compact_codex(spec, session_id, model)
+            return await _compact_codex(spec, session_id, model, on_started)
     if provider != "antigravity" or protocol != "acp":
         raise NativeCompactionUnavailable("This provider has no native compaction command")
 
@@ -34,7 +34,7 @@ async def compact_official_session(spec, *, session_id, model):
     async with asyncio.timeout(_COMPACTION_TIMEOUT_SECONDS):
         return await run_acp(spec, prompt="", model=model, session_id=session_id,
                              emit=ignore_event, approve=reject_operation, save_session=reject_operation,
-                             compact=True)
+                             compact=True, on_compaction_started=on_started)
 
 
 async def _interrupt_compaction(lease, session_id, turn_id):
@@ -56,7 +56,7 @@ async def _interrupt_compaction(lease, session_id, turn_id):
         await lease.invalidate(force=False)
 
 
-async def _compact_codex(spec, session_id, model):
+async def _compact_codex(spec, session_id, model, on_started):
     # Desktop 49173 app-server-host-816-2264cb0fd84206d7.js only submits
     # threadId to the connection that already owns the history subscription.
     async with acquire_codex_session(spec) as lease:
@@ -74,6 +74,8 @@ async def _compact_codex(spec, session_id, model):
                 raise AgentProtocolError("Codex exited before compaction")
         turn_id = None
         compacted = False
+        if on_started is not None:
+            await on_started()
         try:
             # The empty acknowledgement is not a completion signal.
             await client.request("thread/compact/start", {"threadId": session_id})
