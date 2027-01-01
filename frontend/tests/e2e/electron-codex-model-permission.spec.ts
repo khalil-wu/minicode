@@ -176,7 +176,7 @@ class DesktopRun {
   }
   async rename(title: string) {
     const mark = this.wire.length;
-    await this.page.getByRole("button", { name: "聊天操作", exact: true }).click();
+    await this.page.locator('.mc-header-thread-title[aria-haspopup="menu"], button[aria-label="聊天操作"][aria-haspopup="menu"]').click();
     await this.page.getByRole("menuitem", { name: "重命名", exact: true }).click();
     const dialog = this.page.getByRole("dialog", { name: "重命名聊天", exact: true });
     await dialog.getByRole("textbox").fill(title); await dialog.getByRole("button", { name: "保存", exact: true }).click();
@@ -401,7 +401,7 @@ test("Model defaults, supported effort and Full access through the actual offscr
       const project = path.basename(canonicalWorkspace);
       const projectSection = run.page.getByRole("region", { name: `工作区 ${project}`, exact: true });
       await projectSection.getByRole("button", { name: project, exact: true }).hover();
-      await projectSection.getByRole("button", { name: `在 ${project} 中新建任务`, exact: true }).click();
+      await projectSection.getByRole("button", { name: `在 ${project} 中开始新聊天`, exact: true }).click();
       await expect.poll(() => run.state().then(({ owner, workspace, draftId, switchId, attachments, draft }) =>
         ({ owner, workspace, draftId, switchId, attachments, draft })))
         .toEqual({ owner: null, workspace: canonicalWorkspace, draftId: expect.any(String), switchId: null, attachments: [], draft: "" });

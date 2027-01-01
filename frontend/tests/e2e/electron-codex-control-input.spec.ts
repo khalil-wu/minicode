@@ -493,7 +493,7 @@ require(${JSON.stringify(path.join(root, "frontend/tests/e2e/fixtures/offscreen-
     // inherited parent requests remain reference history in the provider.
     const mainOwner = await page.evaluate(() => (window as any).__zustandStore.getState().conversationId);
     await page.locator('.mc-header-thread-title[aria-haspopup="menu"], button[aria-label="聊天操作"][aria-haspopup="menu"]').click();
-    await page.getByRole("menuitem", { name: "打开侧边聊天", exact: true }).click();
+    await page.getByRole("menuitem", { name: "新建侧边聊天", exact: true }).click();
     const sideOwner = await page.evaluate(() => (window as any).__zustandStore.getState().activeSideChatId);
     await expect.poll(() => wire.some(frame => frame.type === "command.result" && frame.command === "conversation.create"
       && frame.level === "success" && frame.data?.conversation_id === sideOwner && frame.data?.source_conversation_id === mainOwner)).toBe(true);
