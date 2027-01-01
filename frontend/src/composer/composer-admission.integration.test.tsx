@@ -168,6 +168,30 @@ describe("actual composer durable admission boundary", () => {
   const secondComment: DiffComment = { ...comment, position: { path: "src/other.ts", side: "left", line: 7 },
     content: [{ content_type: "text", text: "发送期间新写的评论" }] };
 
+  it("handles an exact command before the first lazy slash menu has mounted", async () => {
+    useAppStore.setState({ draft: "", slashCommands: [
+      { name: "compact", command: "compact", label: "/compact", description: "压缩上下文", type: "local" },
+    ] });
+    render(<Composer />);
+    const input = screen.getByRole("textbox", { name: "消息输入" });
+    fireEvent.change(input, { target: { value: "/comp" } });
+    expect(useAppStore.getState().slashPanelOpen).toBe(true);
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    expect(wire.commands).toHaveLength(0);
+    fireEvent.change(input, { target: { value: "/compact" } });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", isComposing: true });
+    expect(wire.commands).toHaveLength(0);
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(wire.commands).toHaveLength(1));
+    const command = wire.commands[0];
+    expect(command).toMatchObject({ conversation_id: "main", content: "/compact", context_refs: [] });
+    act(() => received(command));
+    await act(async () => handleCommandResultEvent(nativeReceipt(command, "completed")));
+    expect(wire.commands).toHaveLength(1);
+    expect(useAppStore.getState()).toMatchObject({ draft: "", slashPanelOpen: false });
+  });
+
   it("sends an ordinary authored input when a saved goal mode is disabled in the current workspace", async () => {
     const goal = { text: "Keep this saved goal", status: "active" };
     useAppStore.setState({ draft: "实际普通消息", goalMode: true, activeGoal: goal,

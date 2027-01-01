@@ -33,6 +33,7 @@ interface Props {
   isResponseInProgress?: boolean;
   menuOpen?: boolean;
   menuEmpty?: boolean;
+  onPendingMenuKey?: (key: "Enter" | "Escape") => void;
   onDropFiles?: (files: File[]) => void;
   onPasteText?: (text: string) => boolean;
   minimal?: boolean;
@@ -68,6 +69,7 @@ export const ComposerTextarea = ({
   isResponseInProgress = false,
   menuOpen,
   menuEmpty = false,
+  onPendingMenuKey,
   onDropFiles,
   onPasteText,
   minimal = false,
@@ -247,6 +249,9 @@ export const ComposerTextarea = ({
     if (menuOpen && !menuEmpty && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
       && ["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(e.key)) {
       e.preventDefault();
+      // A mounted menu consumes these in document capture. On the first
+      // keystroke its lazy chunk may not yet have installed that listener.
+      if (!e.repeat && (e.key === "Enter" || e.key === "Escape")) onPendingMenuKey?.(e.key);
       return;
     }
     if (menuOpen && !menuEmpty && e.key !== "Enter") return;

@@ -103,6 +103,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { buildContextNativeAttachments, buildContextPayload } from "./context-payload";
 import {
+  buildRuntimeSlashMenuItems,
   executeRuntimeSlashCommand,
   getActiveRuntimeSlashCommand,
   parseComposerShellCommand,
@@ -3370,6 +3371,19 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         isResponseInProgress={isStreaming}
         menuOpen={Boolean(contextSuggestion) || Boolean(reviewOwner && !reviewOwner.dismissed) || slashPanelOpen || mentionPanelOpen || skillPanelOpen || historyOpen}
         menuEmpty={menuEmpty}
+        onPendingMenuKey={key => {
+          if (!slashPanelOpen || historyOpen || hasPendingApproval || guardianApprovalOwner
+            || (reviewOwner && !reviewOwner.dismissed) || contextSuggestion?.composing) return;
+          const state = useAppStore.getState();
+          if (!state.slashPanelOpen || state.pendingConversationSwitchId || state.draft !== draft) return;
+          if (key === "Escape") return handleMenuSelect("");
+          // Only an exact catalog selection is unambiguous before the list
+          // appears. Preserve the regular template, skill and command paths.
+          const typed = draft.trim().toLowerCase();
+          if (typed !== menuFilter.trim().toLowerCase()) return;
+          const exact = buildRuntimeSlashMenuItems(state.slashCommands).find(item => item.name.toLowerCase() === typed);
+          if (exact) handleMenuSelect(exact.name);
+        }}
         onHistorySearch={openPromptHistory}
         onDropFiles={handleComposerFiles}
         onPasteText={handlePasteThreadDeepLinks}
