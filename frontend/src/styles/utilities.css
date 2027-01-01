@@ -830,7 +830,9 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
   margin-inline: 6px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--color-unread, var(--app-color-accent-blue));
+  /* Desktop 49173 bg-unread follows the accent unless the preset supplies
+     a separate unread shade. The checked track shares that desktop accent. */
+  background: var(--color-unread, var(--color-accent, var(--codex-switch-track-checked, var(--app-color-accent-blue))));
 }
 /* xefq.mG renders ungrouped threads in both lists. Nested projects keep their own indent. */
 .mc-sidebar-pinned,

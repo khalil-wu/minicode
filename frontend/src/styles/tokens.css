@@ -797,6 +797,19 @@ html[data-desktop="true"] body {
   --accent-rgb:           82, 82, 82;
 }
 
+/* Desktop 49173 c1686baad7bb.css, preset exceptions to the unread accent.
+   blue-500 mixes blue-400 with black, blue-300 with white. */
+:root[data-code-theme="gruvbox"] { --unread-blue-400: #458588; }
+:root[data-code-theme="monokai"] { --unread-blue-400: #6a7ec8; }
+:root[data-code-theme="raycast"] { --unread-blue-400: light-dark(#138af2, #56c2ff); }
+:root[data-code-theme="vscode-plus"] { --unread-blue-400: #007acc; }
+:root[data-theme="light"]:is([data-code-theme="absolutely"], [data-code-theme="everforest"], [data-code-theme="raycast"], [data-code-theme="rose-pine"]) {
+  --color-unread: color-mix(in srgb, var(--unread-blue-400, var(--app-color-accent-blue)) 84%, black);
+}
+:root[data-theme="dark"]:is([data-code-theme="absolutely"], [data-code-theme="gruvbox"], [data-code-theme="monokai"], [data-code-theme="sentry"], [data-code-theme="vscode-plus"]) {
+  --color-unread: color-mix(in srgb, var(--unread-blue-400, var(--app-color-accent-blue)) 75%, white);
+}
+
 /* Desktop semantic accents follow the selected appearance preset. */
 :root:is([data-code-theme="catppuccin"], [data-code-theme="everforest"], [data-code-theme="nord"], [data-code-theme="rose-pine"], [data-code-theme="tokyo-night"]) {
   --color-background-danger-soft-alpha: color-mix(in srgb, var(--app-color-accent-red) 16%, transparent);

@@ -3,6 +3,46 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, it } from "vitest";
 
+it("uses the sidebar unread accent unless the active light or dark preset overrides it", async () => {
+  const postcss = (await import("postcss")).default;
+  const utilities = postcss.parse(readFileSync(resolve(__dirname, "./utilities.css"), "utf8"));
+  const fills: string[] = [];
+  utilities.walkRules(".mc-session-unread-dot", rule => {
+    rule.walkDecls("background", decl => { fills.push(decl.value); });
+  });
+  expect(fills).toEqual(["var(--color-unread, var(--color-accent, var(--codex-switch-track-checked, var(--app-color-accent-blue))))"]);
+
+  const style = document.createElement("style");
+  style.textContent = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");
+  const root = document.documentElement;
+  const { theme, codeTheme } = root.dataset;
+  document.head.append(style);
+  try {
+    for (const variant of ["light", "dark"]) {
+      root.dataset.theme = variant;
+      for (const preset of ["codex", "catppuccin", "everforest", "rose-pine", "raycast", "absolutely", "monokai", "gruvbox", "sentry", "vscode-plus"]) {
+        root.dataset.codeTheme = preset;
+        const tokens = getComputedStyle(root);
+        const shade = tokens.getPropertyValue("--color-unread").trim();
+        if (variant === "light" && ["everforest", "rose-pine", "raycast", "absolutely"].includes(preset)) {
+          expect(shade).toMatch(/84%,\s*black\)$/);
+        } else if (variant === "dark" && ["gruvbox", "monokai", "vscode-plus", "sentry", "absolutely"].includes(preset)) {
+          expect(shade).toMatch(/75%,\s*white\)$/);
+        } else {
+          expect(shade).toBe("");
+        }
+        if (preset === "codex") expect(tokens.getPropertyValue("--codex-switch-track-checked").trim()).toBe("#0285ff");
+      }
+    }
+  } finally {
+    if (theme === undefined) delete root.dataset.theme;
+    else root.dataset.theme = theme;
+    if (codeTheme === undefined) delete root.dataset.codeTheme;
+    else root.dataset.codeTheme = codeTheme;
+    style.remove();
+  }
+});
+
 it("aligns --codex-shadow-md, --codex-shadow-lg, --codex-shadow-card, --codex-shadow-xl, and --codex-shadow-viewer-surface to upstream a22ebfba2edf.css / c1686baad7bb.css across root, dark, and light themes", () => {
   const tokensCss = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");
   const styleEl = document.createElement("style");
