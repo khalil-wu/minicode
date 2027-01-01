@@ -647,7 +647,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
       expect(within(chooser).getAllByRole("radio")).toHaveLength(3);
       expect(chooser.parentElement).toBe(modeRow.querySelector(".settings-row-control"));
       const variants = modeRow.parentElement!.querySelector(".settings-appearance-theme-variants");
-      expect(modeRow.nextElementSibling).toBe(variants);
+      const contrast = modeRow.parentElement!.querySelector<HTMLElement>(".appearance-high-contrast-row")!;
+      expect(modeRow.nextElementSibling).toBe(contrast);
+      expect(within(contrast).getByRole("button", { name: locale === "zh-CN" ? /^高对比度模式/ : /^High contrast mode/ })).toBeTruthy();
+      expect(contrast.nextElementSibling).toBe(variants);
       expect(variants!.querySelectorAll(".settings-appearance-colors")).toHaveLength(1);
       for (const description of text.descriptions) {
         const copy = pageContent.getByText(description);

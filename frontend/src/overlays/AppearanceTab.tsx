@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { z } from "zod";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
@@ -7,6 +7,7 @@ import { EditorPreferencesSettings } from "./EditorPreferencesSettings";
 import { AppearanceColors, AppearanceWindowCapabilitiesProvider, useAppearanceTranslucency } from "./AppearanceColors";
 import { AppearanceFontCatalogProvider } from "./AppearanceFonts";
 import { Tip } from "../components/Tooltip";
+import { SelectMenu } from "../components/SelectMenu";
 import { AppearanceModePreview } from "./AppearanceModePreview";
 import { hasAdvancedThemeChanges } from "../lib/appearance-themes";
 import { pushToast } from "./ToastContainer";
@@ -27,7 +28,7 @@ const onRadioGroupKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
   buttons[next].focus(); buttons[next].click();
 };
 const THEMES = [{ id: "system", label: "系统" }, { id: "light", label: "浅色" }, { id: "dark", label: "深色" }] as const;
-// Codex 26.1218.102019 210604.3d30f3a878.js dsv6 / 950469.01942da596.js dsv6: System / On / Off.
+// Desktop 49173, 950469.01942da596.js sS → w → IrJv.g, dsv6 options.
 const HIGH_CONTRAST_OPTIONS = [
   { id: "system", labelId: "settings.accessibility.highContrast.system", label: "系统" },
   { id: "on", labelId: "settings.accessibility.highContrast.on", label: "开启" },
@@ -78,6 +79,8 @@ function AppearanceSettings({ active }: { active: boolean }) {
   const desktopPointerCursors = Boolean(api?.preferences);
   const desktopHighContrast = Boolean(api?.preferences);
   const highContrastPreference = desktopHighContrast ? preferences?.highContrast ?? "system" : localHighContrast;
+  const contrastDescriptionId = useId();
+  const contrastLabel = formatMessage({ id: "settings.accessibility.highContrast.label", defaultMessage: "High contrast mode" });
   const highContrastSaveError = () => formatMessage({ id: "settings.accessibility.saveError", defaultMessage: "Couldn’t save accessibility setting" });
   const setHighContrastPreference = async (next: "system" | "on" | "off") => {
     if (!desktopHighContrast) {
@@ -126,16 +129,17 @@ function AppearanceSettings({ active }: { active: boolean }) {
   const variants = separateModes ? ["light", "dark"] as const : [resolved];
   const advancedThemeChanged = (["light", "dark"] as const).some(variant =>
     hasAdvancedThemeChanges(variant, themes[variant], supportsTranslucency));
+  // Desktop 49173, 950469.tL / tO: accessibility contrast (w → f.Ai)
+  // is independent of both advanced theme resets.
   const platformReset: DesktopPreferencesPatch = preferences ? {
     ...(macOS && dockIconPreviews && preferences.dockIconPreference !== "app-default" ? { dockIconPreference: "app-default" } : {}),
     ...(macOS && !preferences.useFontSmoothing ? { useFontSmoothing: true } : {}),
-    ...(highContrastPreference !== "system" ? { highContrast: "system" as const } : {}),
     ...(pointer ? { usePointerCursors: false } : {}),
     ...(!spellCheck ? { composerSpellCheck: true } : {}),
   } : {};
   const platformChanged = Object.keys(platformReset).length > 0;
   const workbenchAppearanceChanged = workbenchPreferences.fullWidthPages || workbenchPreferences.smartPunctuation;
-  const canReset = separateModes || textScale !== 1 || codeScale * codeBase !== 12 || motion !== "system" || highContrastPreference !== "system" || pointer || markers !== "color" || advancedThemeChanged || platformChanged || workbenchAppearanceChanged || !spellCheck;
+  const canReset = separateModes || textScale !== 1 || codeScale * codeBase !== 12 || motion !== "system" || pointer || markers !== "color" || advancedThemeChanged || platformChanged || workbenchAppearanceChanged || !spellCheck;
   const reset = async () => {
     setResetting(true);
     setResetError(null);
@@ -184,21 +188,28 @@ function AppearanceSettings({ active }: { active: boolean }) {
           </button></Tip>)}
         </div></div>
       </div>
-        <div className="settings-appearance-theme-variants">
-          {variants.map(variant => <AppearanceColors key={variant} variant={variant} separateModes={separateModes} active={active} />)}
-        </div>
-        <div className="settings-row settings-row-nested appearance-high-contrast-row" {...searchAnchor(APPEARANCE_SETTING_IDS.highContrast)}>
+        <div className="settings-row appearance-high-contrast-row" {...searchAnchor(APPEARANCE_SETTING_IDS.highContrast)}>
           <div className="settings-row-copy">
-            <div className="settings-row-title">{formatMessage({ id: "settings.accessibility.highContrast.label", defaultMessage: "High contrast mode" })}</div>
-            <div className="settings-row-description">{formatMessage({ id: "settings.accessibility.highContrast.description", defaultMessage: "Make muted text, icons, and controls easier to see" })}</div>
+            <div className="settings-row-title">{contrastLabel}</div>
+            <div className="settings-row-description" id={contrastDescriptionId}>{formatMessage({ id: "settings.accessibility.highContrast.description", defaultMessage: "Make muted text, icons, and controls easier to see" })}</div>
           </div>
           <div className="settings-row-control">
-            <div className="appearance-segmented" role="radiogroup" aria-label={formatMessage({ id: "settings.accessibility.highContrast.label", defaultMessage: "High contrast mode" })} onKeyDown={onRadioGroupKeyDown}>
-              {HIGH_CONTRAST_OPTIONS.map(item => <button type="button" key={item.id} role="radio" aria-checked={highContrastPreference === item.id}
-                tabIndex={highContrastPreference === item.id ? 0 : -1} disabled={!active || desktopHighContrast && !preferences}
-                onClick={() => { void setHighContrastPreference(item.id); }}>{formatMessage({ id: item.labelId, defaultMessage: item.label })}</button>)}
-            </div>
+            <SelectMenu className="settings-select" ariaLabel={contrastLabel} ariaDescribedBy={contrastDescriptionId}
+              itemRole="menuitemradio" triggerChevron="toolbar" align="end"
+              sideOffset={4} popoverMargin={1} menuMaxHeight="viewport"
+              value={highContrastPreference} disabled={!active || desktopHighContrast && !preferences}
+              onValueChange={value => {
+                const choice = HIGH_CONTRAST_OPTIONS.find(item => item.id === value);
+                if (choice && choice.id !== highContrastPreference) void setHighContrastPreference(choice.id);
+              }}>
+              {HIGH_CONTRAST_OPTIONS.map(item => <option key={item.id} value={item.id}>
+                {formatMessage({ id: item.labelId, defaultMessage: item.label })}
+              </option>)}
+            </SelectMenu>
           </div>
+        </div>
+        <div className="settings-appearance-theme-variants">
+          {variants.map(variant => <AppearanceColors key={variant} variant={variant} separateModes={separateModes} active={active} />)}
         </div>
       </div></div>
     </section>

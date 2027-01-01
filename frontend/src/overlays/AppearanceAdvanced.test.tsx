@@ -123,8 +123,8 @@ it("shows two host-owned macOS Dock choices and persists platform values without
 
 it("resets both palettes independently, retains the failed variant and retries only its advanced changes", async () => {
   const state = useAppStore.getState();
-  await state.patchAppearanceTheme("light", { fonts: { ui: "Visual", code: "Custom Mono" } });
-  await state.patchAppearanceTheme("dark", { fonts: { ui: "Visual", code: "Dark Mono" } });
+  await state.patchAppearanceTheme("light", { contrast: 27, fonts: { ui: "Visual", code: "Custom Mono" } });
+  await state.patchAppearanceTheme("dark", { contrast: 81, fonts: { ui: "Visual", code: "Dark Mono" } });
   const savedLight = readAppearanceVariant("light");
   const write = Storage.prototype.setItem;
   const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
@@ -142,12 +142,16 @@ it("resets both palettes independently, retains the failed variant and retries o
   expect(readAppearanceVariant("light")).toEqual(savedLight);
   expect(useAppStore.getState().appearanceThemes.light).toEqual(savedLight.theme);
   expect(readAppearanceVariant("dark").theme?.fonts).toMatchObject({ ui: "Visual", code: null });
+  expect(readAppearanceVariant("dark").theme?.contrast).toBe(81);
   expect(reset).toHaveProperty("disabled", false);
   spy.mockRestore();
   const retry = vi.spyOn(Storage.prototype, "setItem");
   await act(async () => { fireEvent.click(reset); });
   expect(retry.mock.calls.some(([key]) => key === APPEARANCE_STORAGE_KEYS.dark)).toBe(false);
   expect(readAppearanceVariant("light").theme?.fonts).toMatchObject({ ui: "Visual", code: null });
+  expect(readAppearanceVariant("light").theme?.contrast).toBe(27);
+  expect(readAppearanceVariant("dark").theme?.contrast).toBe(81);
+  expect(screen.queryByRole("button", { name: "重置为默认设置", exact: true })).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -342,6 +346,26 @@ it("saves a theme when the browser has no View Transition API", () => {
     if (descriptor) Object.defineProperty(document, "startViewTransition", descriptor);
     else Reflect.deleteProperty(document, "startViewTransition");
   }
+});
+
+it("keeps a contrast-only palette intact while resetting the UI font size", async () => {
+  useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences } });
+  render(<AppearanceTab />);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
+  const slider = screen.getByRole("slider", { name: "深色 对比度" });
+  fireEvent.change(slider, { target: { value: "87" } });
+  await waitFor(() => expect(readAppearanceVariant("dark").theme?.contrast).toBe(87));
+  expect(screen.queryByRole("button", { name: "重置为默认设置", exact: true })).toBeNull();
+  const font = screen.getByRole("spinbutton", { name: "界面字号" });
+  fireEvent.change(font, { target: { value: "15" } });
+  fireEvent.blur(font);
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })); });
+  expect(font).toHaveProperty("value", "14");
+  expect(slider).toHaveProperty("value", "87");
+  expect(readAppearanceVariant("dark").theme?.contrast).toBe(87);
+  expect(writes).not.toHaveBeenCalledWith(APPEARANCE_STORAGE_KEYS.dark, expect.anything());
+  expect(screen.queryByRole("button", { name: "重置为默认设置", exact: true })).toBeNull();
 });
 
 it("keeps the contrast slider track gradient fixed at the 32% accent stop across all slider values", async () => {
@@ -654,32 +678,72 @@ it("B7-W5: renders upstream advanced appearance descriptions in zh-CN and en-US 
   expect(wtKeep.get("border-radius")).toBe("var(--radius-md-base)");
 });
 
-it("F93: renders the Codex three-state high contrast control, applies data-contrast and resets with appearance defaults", async () => {
+it.each([true, false])("restores focus after resetting font size only when reset had focus (%s)", async focused => {
   render(<AppearanceTab />);
-  const group = screen.getByRole("radiogroup", { name: "高对比度模式" });
-  const row = group.closest(".settings-row")! as HTMLElement;
+  const advanced = screen.getByRole("button", { name: "高级", exact: true });
+  fireEvent.click(advanced);
+  const font = screen.getByRole("spinbutton", { name: "界面字号" });
+  fireEvent.change(font, { target: { value: "15" } });
+  fireEvent.keyDown(font, { key: "Enter" });
+  const reset = screen.getByRole("button", { name: "重置为默认设置", exact: true });
+  (focused ? reset : font).focus();
+  const focus = vi.spyOn(advanced, "focus");
+  await act(async () => { fireEvent.click(reset); });
+  expect(document.activeElement).toBe(focused ? advanced : font);
+  if (focused) expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  else expect(focus).not.toHaveBeenCalled();
+  expect(font).toHaveProperty("value", "14");
+  expect(readAppearancePreferences().textScale).toBe(1);
+  expect(advanced.getAttribute("aria-expanded")).toBe("true");
+});
+
+it("keeps the three-state high contrast choice when resetting advanced font sizes", async () => {
+  useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences } });
+  render(<AppearanceTab />);
+  const trigger = screen.getByRole("button", { name: /^高对比度模式/ });
+  const row = trigger.closest(".settings-row")! as HTMLElement;
+  expect(row.previousElementSibling?.classList.contains("settings-mode-row")).toBe(true);
+  expect(row.nextElementSibling?.classList.contains("settings-appearance-theme-variants")).toBe(true);
+  expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+  fireEvent.click(trigger);
+  const group = screen.getByRole("menu", { name: "高对比度模式" });
   expect(row.id).toBe("accessibility-high-contrast");
   expect(row.getAttribute("data-settings-search-entry")).toBe("accessibility-high-contrast");
   expect(row.textContent).toContain("让颜色较淡的文本、图标和控件更清晰易辨");
-  expect(within(group).getAllByRole("radio").map(radio => radio.textContent)).toEqual(["系统", "开启", "关闭"]);
-  expect(within(group).getByRole("radio", { name: "系统" }).getAttribute("aria-checked")).toBe("true");
+  expect(within(group).getAllByRole("menuitemradio").map(radio => radio.textContent)).toEqual(["系统", "开启", "关闭"]);
+  expect(within(group).getByRole("menuitemradio", { name: "系统" }).getAttribute("aria-checked")).toBe("true");
   expect(document.documentElement.dataset.contrast).toBe("normal");
 
-  fireEvent.click(within(group).getByRole("radio", { name: "开启" }));
+  fireEvent.click(within(group).getByRole("menuitemradio", { name: "开启" }));
   expect(useAppStore.getState().highContrastPreference).toBe("on");
   expect(useAppStore.getState().highContrast).toBe(true);
   expect(document.documentElement.dataset.contrast).toBe("high");
   expect(localStorage.getItem("minicode.appearanceHighContrast")).toBe("on");
 
-  fireEvent.click(within(group).getByRole("radio", { name: "关闭" }));
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "关闭" }));
   expect(useAppStore.getState().highContrastPreference).toBe("off");
   expect(document.documentElement.dataset.contrast).toBe("normal");
   expect(localStorage.getItem("minicode.appearanceHighContrast")).toBe("off");
+  expect(screen.queryByRole("button", { name: "重置为默认设置", exact: true })).toBeNull();
 
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
+  const font = screen.getByRole("spinbutton", { name: "界面字号" });
+  fireEvent.change(font, { target: { value: "15" } });
+  fireEvent.keyDown(font, { key: "Enter" });
+  const writes = vi.spyOn(Storage.prototype, "setItem");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })); });
-  expect(useAppStore.getState().highContrastPreference).toBe("system");
+  expect(writes).not.toHaveBeenCalledWith("minicode.appearanceHighContrast", expect.anything());
+  expect(useAppStore.getState().highContrastPreference).toBe("off");
+  expect(readAppearancePreferences()).toMatchObject({ highContrastPreference: "off", textScale: 1 });
+  expect(font).toHaveProperty("value", "14");
   expect(document.documentElement.dataset.contrast).toBe("normal");
-  expect(within(group).getByRole("radio", { name: "系统" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.queryByRole("button", { name: "重置为默认设置", exact: true })).toBeNull();
+  fireEvent.click(trigger);
+  expect(screen.getByRole("menuitemradio", { name: "关闭" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "系统" }));
+  expect(readAppearancePreferences().highContrastPreference).toBe("system");
 });
 
 it("F93: follows prefers-contrast: more for System while On and Off override the OS preference", () => {
@@ -698,18 +762,42 @@ it("F93: follows prefers-contrast: more for System while On and Off override the
   }
 });
 
-it("F93: persists high contrast through the desktop preference owner and resets it via the platform patch", async () => {
+it("preserves the native high contrast value across an advanced platform reset and remount", async () => {
+  useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences } });
   const bridge = bindAppearanceNative();
-  render(<AppearanceTab />);
-  const group = screen.getByRole("radiogroup", { name: "高对比度模式" });
-  await waitFor(() => expect(within(group).getByRole("radio", { name: "开启" }).hasAttribute("disabled")).toBe(false));
-  await act(async () => { fireEvent.click(within(group).getByRole("radio", { name: "开启" })); });
+  const view = render(<AppearanceTab />);
+  const trigger = screen.getByRole("button", { name: /^高对比度模式/ });
+  await waitFor(() => expect(trigger.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "系统" }));
+  expect(bridge.set).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  await act(async () => { fireEvent.click(screen.getByRole("menuitemradio", { name: "开启" })); });
   expect(bridge.set).toHaveBeenCalledWith({ highContrast: "on" });
   expect((bridge.getPreferences() as unknown as Record<string, unknown>).highContrast).toBe("on");
-  await waitFor(() => expect(within(group).getByRole("radio", { name: "开启" }).getAttribute("aria-checked")).toBe("true"));
+  await waitFor(() => expect(trigger.textContent).toContain("开启"));
+  fireEvent.click(trigger);
+  const selected = screen.getByRole("menuitemradio", { name: "开启" });
+  expect(selected.getAttribute("aria-checked")).toBe("true");
+  fireEvent.keyDown(selected, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.queryByRole("button", { name: "重置为默认设置", exact: true })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
+  await act(async () => { fireEvent.click(screen.getByRole("switch", { name: "使用指针光标" })); });
+  expect(bridge.set).toHaveBeenLastCalledWith({ usePointerCursors: true });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })); });
+  expect(bridge.set).toHaveBeenLastCalledWith({ usePointerCursors: false });
+  expect(bridge.getPreferences()).toMatchObject({ highContrast: "on", usePointerCursors: false });
+  expect(screen.queryByRole("button", { name: "重置为默认设置", exact: true })).toBeNull();
+  view.unmount();
+  render(<AppearanceTab />);
+  const restored = screen.getByRole("button", { name: /^高对比度模式/ });
+  await waitFor(() => expect(restored.textContent).toContain("开启"));
+  fireEvent.click(restored);
+  expect(screen.getByRole("menuitemradio", { name: "开启" }).getAttribute("aria-checked")).toBe("true");
+  await act(async () => { fireEvent.click(screen.getByRole("menuitemradio", { name: "系统" })); });
   expect(bridge.set).toHaveBeenLastCalledWith({ highContrast: "system" });
-  await waitFor(() => expect(within(group).getByRole("radio", { name: "系统" }).getAttribute("aria-checked")).toBe("true"));
+  await waitFor(() => expect(restored.textContent).toContain("系统"));
 });
 
 it("F93: applies the desktop high contrast preference through useDesktopBehaviorPreferences", async () => {

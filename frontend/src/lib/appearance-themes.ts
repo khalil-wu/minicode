@@ -58,6 +58,8 @@ export function hasAdvancedThemeChanges(variant: AppearanceVariant, theme: Appea
   if (!theme) return false;
   const defaults = defaultThemePreferences(variant);
   const fonts = theme.fonts;
-  return theme.contrast !== defaults.contrast || (supportsTranslucency && theme.opaqueWindows !== defaults.opaqueWindows)
+  // Desktop 49173, 946952.resetAdvancedThemeSettings keeps the palette's
+  // numeric contrast independent of font and window preference resets.
+  return (supportsTranslucency && theme.opaqueWindows !== defaults.opaqueWindows)
     || Boolean(fonts?.uiFace || fonts?.contentFace || fonts?.codeFace || fonts?.content || fonts?.code);
 }

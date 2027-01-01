@@ -121,12 +121,15 @@ it("resets only Source Advanced preferences while preserving visual UI family, p
   const before = useAppStore.getState();
   state.resetAdvancedAppearance(false);
   expect(useAppStore.getState()).toMatchObject({ codeFontBase: 12, codeTextScale: 1, textScale: 1, reducedMotionPreference: "system", pointerCursors: false, diffMarkerStyle: "color" });
-  expect(useAppStore.getState().appearanceThemes.dark).toMatchObject({ contrast: 60, opaqueWindows: true, fonts: { ui: "Visual Family", content: null, code: null } });
+  expect(useAppStore.getState().appearanceThemes.dark).toMatchObject({ contrast: 88, opaqueWindows: true, fonts: { ui: "Visual Family", content: null, code: null } });
+  expect(readAppearanceVariant("dark").theme).toMatchObject({ contrast: 88, opaqueWindows: true });
   expect(useAppStore.getState().appearanceThemes.dark?.fonts?.uiFace).toBeUndefined();
   expect(useAppStore.getState().appearanceColors.dark?.accent).toBe("#2468ac");
   expect(useAppStore.getState().workbenchPreferences.proseSize).toBe(21);
   for (const key of ["draft", "attachments", "editorTabs", "workspaceComposerDrafts"] as const) expect(useAppStore.getState()[key]).toBe(before[key]);
-  state.resetAdvancedAppearance(true); expect(useAppStore.getState().appearanceThemes.dark?.opaqueWindows).toBe(false);
+  state.resetAdvancedAppearance(true);
+  expect(useAppStore.getState().appearanceThemes.dark).toMatchObject({ contrast: 88, opaqueWindows: false });
+  expect(readAppearanceVariant("dark").theme).toMatchObject({ contrast: 88, opaqueWindows: false });
 });
 
 it.each([11, 14, 14.5, 16])("applies peer UI size %spx and keeps code size independent through a legacy workbench event", size => {

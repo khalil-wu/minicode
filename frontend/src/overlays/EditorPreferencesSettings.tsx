@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Plus, RotateCcw, Trash2 } from "../lib/icons";
 import { AppearanceDisclosureDown, AppearanceDisclosureRight } from "../lib/appearance-disclosure-source-icons";
@@ -53,6 +53,7 @@ export function EditorPreferencesSettings({ children, canReset = false, resettin
   const models = useAppStore((state) => state.availableModels);
   const usage = useAppStore((state) => state.inlineCompletionUsage);
   const advancedId = useId();
+  const advancedTrigger = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [snippetExpanded, setSnippetExpanded] = useState(false);
   const [snippet, setSnippet] = useState<CodeSnippet>({ id: "", language: "typescript", prefix: "", body: "", description: "" });
@@ -65,11 +66,15 @@ export function EditorPreferencesSettings({ children, canReset = false, resettin
   return <section className="settings-appearance-advanced-shell settings-appearance-advanced" data-settings-anchor="editor-advanced">
     <div className="settings-appearance-advanced-header">
       <div className="settings-appearance-advanced-title"><div className="settings-appearance-advanced-title-copy">
-        <button type="button" className="settings-appearance-advanced-trigger" aria-controls={advancedId} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <button ref={advancedTrigger} type="button" className="settings-appearance-advanced-trigger" aria-controls={advancedId} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {t("高级")}{expanded ? <AppearanceDisclosureDown size={16} aria-hidden="true" /> : <AppearanceDisclosureRight size={16} aria-hidden="true" />}
         </button>
       </div></div>
-      {canReset && <div className="settings-appearance-advanced-actions"><button type="button" className="appearance-reset-advanced" disabled={resetting} onClick={() => onReset?.()}>{t("重置为默认设置")}</button></div>}
+      {canReset && <div className="settings-appearance-advanced-actions"><button type="button" className="appearance-reset-advanced" disabled={resetting} onClick={event => {
+        // Desktop 49173 sS / tO returns focus before the action disappears.
+        if (event.currentTarget.matches(":focus")) advancedTrigger.current?.focus({ preventScroll: true });
+        void onReset?.();
+      }}>{t("重置为默认设置")}</button></div>}
     </div>
     {expanded && <div id={advancedId} className="settings-appearance-advanced-body">
     {children}

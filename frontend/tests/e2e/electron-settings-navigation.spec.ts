@@ -28,6 +28,54 @@ async function openSection(page: Page, id: string) {
   return pane;
 }
 
+test("appearance reset restores keyboard focus and keeps the independent contrast choice across restart", async ({ desktop }, testInfo) => {
+  const { page } = desktop;
+  const openAppearance = async (target: Page) => {
+    await target.keyboard.press("ControlOrMeta+,");
+    return openSection(target, "appearance");
+  };
+  const pane = await openAppearance(page);
+  const trigger = pane.getByRole("button", { name: /^高对比度模式/ });
+  const reset = pane.getByRole("button", { name: "重置为默认设置", exact: true });
+  const advanced = pane.getByRole("button", { name: "高级", exact: true });
+  const font = pane.getByRole("spinbutton", { name: "界面字号" });
+  const highContrast = (target: Page) => target.evaluate(async () =>
+    (await (window as any).__MINICODE_RUNTIME__.desktop.preferences.get()).highContrast);
+  await trigger.click();
+  const menu = page.getByRole("menu", { name: "高对比度模式" });
+  await expect(menu.getByRole("menuitemradio")).toHaveText(["系统", "开启", "关闭"]);
+  await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveText("系统");
+  await page.screenshot({ path: testInfo.outputPath("contrast-popup.png") });
+  await menu.getByRole("menuitemradio", { name: "开启" }).click();
+  await expect.poll(() => highContrast(page)).toBe("on");
+  await expect(page.locator("html")).toHaveAttribute("data-contrast", "high");
+  await expect(reset).toHaveCount(0);
+  await advanced.click();
+  await expect(font).toHaveValue("14");
+  await font.fill("15");
+  await font.press("Enter");
+  await expect(reset).toBeEnabled();
+  await reset.focus();
+  await page.keyboard.press("Enter");
+  await expect(advanced).toBeFocused();
+  await expect(font).toHaveValue("14");
+  await expect(reset).toHaveCount(0);
+  await expect(trigger).toContainText("开启");
+  await page.locator(".settings-back-button").click();
+  const restored = await desktop.restart();
+  const restoredPane = await openAppearance(restored);
+  await expect.poll(() => highContrast(restored)).toBe("on");
+  const restoredTrigger = restoredPane.getByRole("button", { name: /^高对比度模式/ });
+  await expect(restoredTrigger).toContainText("开启");
+  await expect(restored.locator("html")).toHaveAttribute("data-contrast", "high");
+  for (const [name, value] of [["关闭", "off"], ["系统", "system"]]) {
+    await restoredTrigger.click();
+    await restored.getByRole("menuitemradio", { name, exact: true }).click();
+    await expect.poll(() => highContrast(restored)).toBe(value);
+    if (value === "off") await expect(restored.locator("html")).toHaveAttribute("data-contrast", "normal");
+  }
+});
+
 async function checkMenus(page: Page, pane: Locator) {
   const triggers = pane.locator("button.mc-select-trigger:visible:enabled");
   for (const trigger of await triggers.all()) {
