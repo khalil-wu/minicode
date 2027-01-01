@@ -796,6 +796,61 @@ describe("CommandPalette pending user action guard", () => {
       };
     });
 
+    it("navigates recent chats from the query and activates only the selected conversation", () => {
+      const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+      const requestConversationSwitch = vi.fn();
+      try {
+        act(() => useAppStore.setState({
+          conversations: ["Alpha", "Beta", "Gamma"].map(id => ({ id, title: id, updatedAt: "2026-11-17" })),
+          shortcutBindings: resolveShortcutKeymap([]), requestConversationSwitch, draft: "keep draft",
+        }));
+        select("聊天");
+        const input = screen.getByRole("combobox");
+        const move = (key: string, name: string, modifiers: KeyboardEventInit = {}) => {
+          expect(fireEvent.keyDown(input, { key, ...modifiers })).toBe(false);
+          const selected = screen.getByRole("option", { selected: true });
+          expect(selected.textContent).toContain(name);
+          expect(input.getAttribute("aria-activedescendant")).toBe(selected.id);
+          expect(document.activeElement).toBe(input);
+        };
+        move("End", "Gamma");
+        move("Home", "Alpha");
+        move("ArrowDown", "Gamma", { metaKey: true });
+        move("ArrowUp", "Alpha", { metaKey: true });
+        move("p", "Gamma", { ctrlKey: true });
+        move("n", "Alpha", { ctrlKey: true });
+        move("k", "Gamma", { ctrlKey: true });
+        move("j", "Alpha", { ctrlKey: true });
+        move("j", "Beta", { ctrlKey: true });
+        fireEvent.keyDown(input, { key: "Home", shiftKey: true });
+        fireEvent.keyDown(input, { key: "End", shiftKey: true });
+        fireEvent.keyDown(input, { key: "Home", isComposing: true });
+        fireEvent.keyDown(input, { key: "j", ctrlKey: true, keyCode: 229 });
+        expect(requestConversationSwitch).not.toHaveBeenCalled();
+        fireEvent.keyDown(input, { key: "Enter" });
+        expect(requestConversationSwitch).toHaveBeenCalledExactlyOnceWith("Beta");
+        expect(useAppStore.getState()).toMatchObject({ commandPaletteOpen: false, draft: "keep draft" });
+      } finally {
+        platform.mockRestore();
+      }
+    });
+
+    it("consumes Enter without a chat selection and keeps Tab inside the theme subpage until Escape", () => {
+      select("聊天");
+      const input = screen.getByRole("combobox");
+      expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+      expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(false);
+      select("操作");
+      fireEvent.click(screen.getByRole("option", { name: /^主题/ }));
+      expect(screen.queryByRole("tablist")).toBeNull();
+      fireEvent.keyDown(input, { key: "Tab" });
+      expect(screen.getByPlaceholderText("搜索主题…")).toBe(input);
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(screen.getByRole("tab", { selected: true }).textContent).toBe("操作");
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+    });
+
     it("activates desktop scopes from the focused tab and returns to the query for typing", () => {
       const input = screen.getByRole("combobox");
       const rail = screen.getByRole("tablist");

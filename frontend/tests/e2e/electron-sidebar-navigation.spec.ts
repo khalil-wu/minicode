@@ -57,6 +57,68 @@ test("Scheduled and the plugin catalog open on the first click after Projects", 
   await page.screenshot({ path: info.outputPath("draft.png") });
 });
 
+test("Sidebar search navigates live results, ignores empty Enter and backs out of Theme before closing", async ({ desktop: { page } }, info) => {
+  const search = page.locator(".mc-sidebar-left .mc-sidebar-heading").getByRole("button", { name: "搜索", exact: true });
+  const dialog = page.locator('[role="dialog"][data-unified-search="true"]');
+  const input = dialog.getByRole("combobox");
+  const options = dialog.getByRole("option");
+  const draft = "从搜索返回后保留这份草稿";
+  const composer = page.getByRole("textbox", { name: "消息输入", exact: true });
+  await openSidebarDestination(page, "新聊天");
+  await composer.fill(draft);
+  await search.click();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("");
+  const expectSelection = async (index: number) => {
+    const row = options.nth(index);
+    await expect(row).toHaveAttribute("aria-selected", "true");
+    await expect(input).toHaveAttribute("aria-activedescendant", (await row.getAttribute("id"))!);
+    await expect(input).toBeFocused();
+  };
+  await expect(options.first()).toContainText("新聊天");
+  await expect(options.nth(1)).toContainText("打开文件夹");
+  await expectSelection(0);
+  await page.keyboard.press("End");
+  await expectSelection(-1);
+  await page.keyboard.press("Home");
+  await expectSelection(0);
+  await page.keyboard.press("Control+j");
+  await expectSelection(1);
+  if (process.platform === "darwin") {
+    await page.keyboard.press("Meta+ArrowUp");
+    await expectSelection(0);
+    await page.keyboard.press("Meta+ArrowDown");
+    await expectSelection(-1);
+  }
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("tab", { selected: true })).toHaveText("聊天");
+  await input.fill("无此聊天-8de542");
+  await expect(dialog.locator(".command-palette-state")).toContainText("没有匹配结果");
+  await expect(options).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("无此聊天-8de542");
+  await dialog.screenshot({ path: info.outputPath("search-empty-chat.png") });
+
+  await input.fill("");
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("tab", { selected: true })).toHaveText("操作");
+  await dialog.getByRole("option", { name: /^主题/ }).click();
+  await expect(input).toHaveAttribute("placeholder", "搜索主题…");
+  await expect(input).toBeFocused();
+  await expect(dialog.getByRole("tablist")).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect(input).toHaveAttribute("placeholder", "搜索主题…");
+  await dialog.screenshot({ path: info.outputPath("search-theme.png") });
+  await page.keyboard.press("Escape");
+  await expect(dialog.getByRole("tab", { selected: true })).toHaveText("操作");
+  await expect(input).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(search).toBeFocused();
+  await expect(composer).toHaveText(draft);
+});
+
 test("Sidebar context menus customize the live destinations and restore focus after pinning and reset", async ({ desktop: { app, page } }, info) => {
   test.setTimeout(65_000);
   const sidebar = page.locator(".mc-sidebar-left");

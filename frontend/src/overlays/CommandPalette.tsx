@@ -1464,14 +1464,14 @@ const CommandPaletteActions = ({
   const handleSurfaceKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.defaultPrevented || isImeComposing(e) || e.repeat) return;
     if (e.key === "Tab") {
-      if (desktopSearch && (e.target !== inputRef.current || e.ctrlKey || e.metaKey || e.altKey)) return;
+      if (desktopSearch && (themePageActive || e.target !== inputRef.current || e.ctrlKey || e.metaKey || e.altKey)) return;
       e.preventDefault();
       e.stopPropagation();
       cyclePaletteScope(e.shiftKey ? -1 : 1);
       return;
     }
     if (e.key === "F6") {
-      if (desktopSearch && (e.ctrlKey || e.metaKey || e.altKey)) return;
+      if (desktopSearch && (themePageActive || e.ctrlKey || e.metaKey || e.altKey)) return;
       e.preventDefault();
       e.stopPropagation();
       if (paletteScope === "text" && document.activeElement !== maskInputRef.current && maskInputRef.current) {
@@ -1585,19 +1585,25 @@ const CommandPaletteActions = ({
               return;
             }
             if (e.defaultPrevented || isImeComposing(e)) return;
-            if (e.key === "ArrowDown") {
+            // 49173 yKhV forwards result navigation through X0of.L to U9EF.
+            // Preserve configured global shortcuts (e.g. Ctrl+K on Windows).
+            const control = desktopSearch && e.ctrlKey && ["n", "j", "p", "k"].includes(e.key);
+            if (control && MODAL_GLOBAL_ACTIONS.some(action => matchesShortcut(e.nativeEvent, shortcuts[action]))) return;
+            const down = e.key === "ArrowDown" || (control && (e.key === "n" || e.key === "j"));
+            const up = e.key === "ArrowUp" || (control && !down);
+            if (down || up || (desktopSearch && (e.key === "Home" || e.key === "End"))) {
               e.preventDefault();
               selectionSourceRef.current = "keyboard";
               keyboardNavigatingRef.current = true;
-              setActiveIdx((i) => filtered.length ? (Math.min(i, filtered.length - 1) + 1) % filtered.length : 0);
-            } else if (e.key === "ArrowUp") {
+              const count = filtered.length;
+              if (desktopSearch && (e.metaKey || e.key === "Home" || e.key === "End")) {
+                setActiveIdx(down || e.key === "End" ? Math.max(0, count - 1) : 0);
+              } else {
+                setActiveIdx(i => count ? (Math.min(i, count - 1) + (down ? 1 : -1) + count) % count : 0);
+              }
+            } else if (e.key === "Enter" && (desktopSearch || filtered.length > 0)) {
               e.preventDefault();
-              selectionSourceRef.current = "keyboard";
-              keyboardNavigatingRef.current = true;
-              setActiveIdx((i) => filtered.length ? (Math.min(i, filtered.length - 1) - 1 + filtered.length) % filtered.length : 0);
-            } else if (e.key === "Enter" && filtered.length > 0) {
-              e.preventDefault();
-              runAction(clampedActiveIdx);
+              if (activeOptionId) runAction(clampedActiveIdx);
             }
           }}
           placeholder={searchPlaceholder()}
@@ -1786,7 +1792,7 @@ const CommandPaletteActions = ({
             </div>
           )}
         </div>
-        {desktopSearch ? scopes : <div
+        {desktopSearch ? (!themePageActive && scopes) : <div
           aria-hidden="true"
           className="command-palette-footer"
         >
