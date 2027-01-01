@@ -1,4 +1,4 @@
-"""Isolated Python subprocesses for checkpoint and query recovery tests."""
+"""Isolated subprocesses for recovery and official-agent tests."""
 from __future__ import annotations
 
 import os
@@ -19,6 +19,7 @@ def recovery_process_env(root: Path) -> dict[str, str]:
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONNOUSERSITE": "1",
         "HOME": str(home),
+        "USERPROFILE": str(home),
         "CFFIXED_USER_HOME": str(home),
         "TMPDIR": str(temp),
         "TMP": str(temp),

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from pathlib import Path
 import sys
 
@@ -11,13 +10,14 @@ import pytest
 from backend.official_agents.transport import AgentProtocolError, JsonRpcClient, open_official_agent
 from backend.official_agents.codex_runtime import run_codex
 from backend.official_agents.acp_runtime import run_acp
+from backend.tests.support.recovery_process import recovery_process_env
 
 
 def peer(tmp_path, body, provider="codex"):
     path = tmp_path / "peer.py"
     path.write_text("import sys,json,os,time\n" + body)
     return {"command": sys.executable, "args": ["-u", str(path)], "cwd": str(tmp_path),
-            "provider": provider, "env": {"PATH": os.environ.get("PATH", "")}}
+            "provider": provider, "env": recovery_process_env(tmp_path)}
 
 
 @pytest.mark.asyncio
@@ -27,12 +27,17 @@ async def test_rpc_environment_request_error_eof_and_cleanup(tmp_path, monkeypat
 for line in sys.stdin:
  q=json.loads(line)
  if q['method']=='exit': break
- if q['method']=='reject': out={'error':{'code':403,'message':'permission denied'}}
+ if q['method']=='paths':
+  import tempfile
+  out={'result': [os.path.expanduser("~"), tempfile.gettempdir(), os.getenv("XDG_CACHE_HOME")]}
+ elif q['method']=='reject': out={'error':{'code':403,'message':'permission denied'}}
  else: out={'result': {'api_key_present': 'OPENAI_API_KEY' in os.environ}}
  print(json.dumps({'jsonrpc':'2.0','id':q['id'],**out}),flush=True)
 ''')
     async with JsonRpcClient(spec) as client:
         assert await client.request("env") == {"api_key_present": False}
+        home, temp, cache = await client.request("paths")
+        assert all(Path(path).resolve().is_relative_to(tmp_path.resolve()) for path in (home, temp, cache))
         with pytest.raises(AgentProtocolError, match="permission denied") as error:
             await client.request("reject")
         assert error.value.code == 403
@@ -783,7 +788,7 @@ async def test_rpc_startup_exit_126_127_reports_safe_message_without_stderr_leak
         "args": [],
         "cwd": str(tmp_path),
         "provider": "codex",
-        "env": {"PATH": os.environ.get("PATH", "")},
+        "env": recovery_process_env(tmp_path),
     }
     async with JsonRpcClient(spec) as client:
         with pytest.raises(AgentProtocolError) as exc_info:

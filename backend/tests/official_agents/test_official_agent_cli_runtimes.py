@@ -12,6 +12,7 @@ import pytest
 from backend.official_agents.claude_runtime import probe_claude, run_claude
 from backend.official_agents.pi_runtime import probe_pi, run_pi
 from backend.official_agents.transport import AgentProtocolError
+from backend.tests.support.recovery_process import recovery_process_env
 
 
 def executable(tmp_path, name, source):
@@ -22,7 +23,7 @@ def executable(tmp_path, name, source):
 
 
 def spec_for(tmp_path, command, provider):
-    return {"command": command, "args": [], "env": {"PATH": os.environ.get("PATH", "")},
+    return {"command": command, "args": [], "env": recovery_process_env(tmp_path),
         "cwd": str(tmp_path), "profile_path": str(tmp_path / "profile"), "provider": provider}
 
 
