@@ -924,7 +924,8 @@ async def test_node_repl_turn_ended_hook_cleanup_and_catalog_invariance(tmp_path
                 {"hook_event_name": event_name, "session_id": "sess-1", "turn_id": "turn-42"},
             )
             assert not ended.is_error, body(ended)
-            payload = json.loads(body(ended))
+            assert body(ended) == "{}"
+            payload = ended.structured_content
             assert payload["ok"] is True
             assert payload["ended"] is True
             assert payload["hook_event_name"] == event_name
@@ -939,7 +940,7 @@ async def test_node_repl_turn_ended_hook_cleanup_and_catalog_invariance(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_hook_mcp_executor_allows_builtin_node_repl_turn_ended_and_blocks_unauthorized_hidden_tools(tmp_path):
+async def test_hook_mcp_executor_allows_builtin_node_repl_turn_ended_and_blocks_unauthorized_hidden_tools(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from backend.hooks.mcp_executor import HookMcpExecutor
     from backend.hooks.runners import HookExecutionError
@@ -966,7 +967,17 @@ async def test_hook_mcp_executor_allows_builtin_node_repl_turn_ended_and_blocks_
             sandbox_policy=None,
         )
 
-        # Real HookMcpExecutor dispatch to builtin node_repl/turn_ended succeeds.
+        # Check both channels of the same call. Only the text reaches the strict
+        # hook output parser, while diagnostics remain on the original result.
+        call_tool = fixture.client.call_tool
+        receipts = []
+
+        async def record_receipt(*args, **kwargs):
+            result = await call_tool(*args, **kwargs)
+            receipts.append(result.structured_content)
+            return result
+
+        monkeypatch.setattr(fixture.client, "call_tool", record_receipt)
         for hook_event in ("Stop", "Interrupt", "SubagentStop"):
             out = await executor.execute(
                 server="node_repl",
@@ -975,7 +986,8 @@ async def test_hook_mcp_executor_allows_builtin_node_repl_turn_ended_and_blocks_
                 timeout=5.0,
                 tool_context=tool_ctx,
             )
-            payload = json.loads(out.text)
+            assert out.text == "{}"
+            payload = receipts.pop()
             assert payload["ok"] is True
             assert payload["ended"] is True
             assert payload["hook_event_name"] == hook_event

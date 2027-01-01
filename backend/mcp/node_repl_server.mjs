@@ -1034,11 +1034,9 @@ async function handleTurnEnded(rawArgs) {
       data: { event: 'turn_ended', ...payload },
     },
   });
-  return {
-    content: [text(JSON.stringify(payload))],
-    isError: false,
-    structuredContent: payload,
-  };
+  // Desktop 49173 node_repl returns "{}" for all three turn_ended events.
+  // Text becomes hook stdout. The cleanup receipt is not a hook decision.
+  return { content: [text('{}')], isError: false, structuredContent: payload };
 }
 async function handle(request) {
   const params = request && typeof request.params === 'object' && request.params !== null ? request.params : {};

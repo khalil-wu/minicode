@@ -2,6 +2,13 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
+// Hook stdout must satisfy Stop, SubagentStop and Interrupt. Keep cleanup
+// diagnostics on the structured channel, as in the Node companion.
+const turnEndedResult = closed => ({
+  content: [{ type: 'text', text: '{}' }], isError: false,
+  structuredContent: { ok: true, closed: Boolean(closed) },
+});
+
 export function createNativeCuaExtension({ send, python, pythonSource, apiModule, appAccess, approvalHome, implementation, nativeHelper, enabledSurfaces, exposeTurnEnded = false }) {
   const computerEnabled = enabledSurfaces.includes('computer'), browserEnabled = enabledSurfaces.includes('browser');
   const receiving = computerEnabled ? { 'minicode-win32': { platform: 'win32', label: 'Windows' },
@@ -196,18 +203,18 @@ export function createNativeCuaExtension({ send, python, pythonSource, apiModule
         const sessionId = String(args?.session_id || args?.sessionId || '').trim();
         const turnId = String(args?.turn_id || args?.turnId || '').trim();
         if (!computerEnabled || !sessionId || !turnId) {
-          return { content: [{ type: 'text', text: JSON.stringify({ ok: true, closed: false }) }], isError: false, structuredContent: { ok: true, closed: false } };
+          return turnEndedResult(false);
         }
         if (helper?.pending.size) {
           const active = [...helper.pending.values()].some(call => call.owner.session_id === sessionId && call.owner.turn_id === turnId);
           if (!active) {
-            return { content: [{ type: 'text', text: JSON.stringify({ ok: true, closed: false }) }], isError: false, structuredContent: { ok: true, closed: false } };
+            return turnEndedResult(false);
           }
           await stopHelper(`turn_ended hook (${args?.hook_event_name || 'Stop'})`);
-          return { content: [{ type: 'text', text: JSON.stringify({ ok: true, closed: true }) }], isError: false, structuredContent: { ok: true, closed: true } };
+          return turnEndedResult(true);
         }
         const closed = await endTurn({ session_id: sessionId, turn_id: turnId });
-        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, closed: Boolean(closed) }) }], isError: false, structuredContent: { ok: true, closed: Boolean(closed) } };
+        return turnEndedResult(closed);
       }
       if (name !== '__minicode_close_cua_turn') return undefined;
       if (!computerEnabled) return { content: [], isError: false, structuredContent: { closed: true } };
