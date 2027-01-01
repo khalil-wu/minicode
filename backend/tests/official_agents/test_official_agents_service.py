@@ -243,6 +243,7 @@ async def test_official_connections_do_not_share_host_model_settings_or_other_ag
 
 @pytest.mark.asyncio
 async def test_codex_default_account_uses_desktop_cli_before_path_and_respects_explicit_binary(tmp_path, monkeypatch):
+    monkeypatch.delenv("MINICODE_DESKTOP_OWNED", raising=False)
     service = OfficialAgentsService(state_dir=tmp_path / "state", client_factory=factory_for(NativeClient(signed_in=False)))
     shim = tmp_path / "codex"
     shim.touch(mode=0o700)
@@ -269,6 +270,48 @@ async def test_codex_default_account_uses_desktop_cli_before_path_and_respects_e
         for invalid in ("", "relative-cli", str(tmp_path), str(tmp_path / "missing")):
             monkeypatch.setenv("MINICODE_CODEX_CLI_PATH", invalid)
             assert service.connection_launch_spec(cid)["command"] == str(shim)
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_desktop_codex_invalid_runtime_never_falls_back_to_path_or_stale_models(tmp_path, monkeypatch):
+    native = NativeClient()
+    service = OfficialAgentsService(state_dir=tmp_path / "state", client_factory=factory_for(native))
+    shim = tmp_path / "codex"
+    shim.touch(mode=0o700)
+    monkeypatch.setattr(service, "_resolve_command_in_path", lambda provider: str(shim))
+    monkeypatch.setenv("MINICODE_DESKTOP_OWNED", "1")
+    monkeypatch.setenv("MINICODE_CODEX_CLI_PATH", sys.executable)
+    try:
+        cid = (await service.create({"provider": "codex"}))["connection"]["id"]
+        await service.start(cid, "refresh")
+        ready = await settle(service, cid)
+        assert ready["can_run"] and ready["models"]
+        native.calls.clear()
+        invalid_paths = ["relative-cli", str(tmp_path), str(tmp_path / "missing"), ""]
+        if sys.platform != "win32":
+            non_executable = tmp_path / "not-executable"
+            non_executable.touch(mode=0o600)
+            invalid_paths.insert(0, str(non_executable))
+        for invalid in invalid_paths:
+            monkeypatch.setenv("MINICODE_CODEX_CLI_PATH", invalid)
+            with pytest.raises(OfficialAgentError, match="找不到"):
+                service.connection_launch_spec(cid)
+            stale = service.get_connection(cid)["connection"]
+            assert stale["state"] == "not_installed" and not stale["can_run"] and not stale["models"]
+            assert not stale["runtime"]["available"] and stale["runtime"]["path"] is None
+        for action in ("refresh", "login"):
+            await service.start(cid, action)
+            failed = await settle(service, cid)
+            assert failed["operation"]["status"] == "error" and failed["state"] == "not_installed"
+            assert not failed["runtime"]["available"] and not failed["can_run"] and not failed["models"]
+        assert not native.calls
+        await service.update(cid, {"binary_path": sys.executable})
+        assert service.connection_launch_spec(cid)["command"] == sys.executable
+        await service.update(cid, {"binary_path": ""})
+        monkeypatch.delenv("MINICODE_CODEX_CLI_PATH")
+        assert service.connection_launch_spec(cid)["command"] == str(shim)
     finally:
         await service.close()
 

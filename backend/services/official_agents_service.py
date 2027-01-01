@@ -182,6 +182,12 @@ def _valid_secret_name(name: str) -> bool:
                 and not name.upper().startswith(_BLOCKED_SECRET_ENV_PREFIXES))
 
 
+def _uses_desktop_codex_cli(row: dict) -> bool:
+    return (row["provider"] == "codex" and not row.get("binary_path")
+            and os.environ.get("MINICODE_DESKTOP_OWNED") == "1"
+            and "MINICODE_CODEX_CLI_PATH" in os.environ)
+
+
 def _is_native_acp(provider: str) -> bool:
     meta = PROVIDERS.get(provider) or {}
     return meta.get("protocol") == "acp" and meta.get("login_mode") == "native"
@@ -665,6 +671,11 @@ class OfficialAgentsService:
             if managed_cmd:
                 login_command = shlex.join([managed_cmd, *login_args])
         runtime = cached.get("runtime")
+        # A previously verified desktop binary may disappear before the next
+        # probe. Do not offer its cached models for a launch that cannot run.
+        if runtime and runtime.get("available") and _uses_desktop_codex_cli(row) and self._resolve_binary(row) is None:
+            runtime = {**runtime, "available": False, "path": None, "version": None}
+            cached = {**cached, "models": [], "probe_succeeded": False}
         operation = cached.get("operation") or {}
         can_run = bool(row["enabled"] and runtime and runtime.get("available") and cached.get("probe_succeeded")
             and not cached.get("error")
@@ -1243,8 +1254,13 @@ class OfficialAgentsService:
             # Use the same native app-server as the desktop. A PATH shim may
             # look for its installation under the isolated account's HOME.
             cli = Path(os.environ.get("MINICODE_CODEX_CLI_PATH", ""))
-            if cli.is_absolute() and cli.is_file() and os.access(cli, os.X_OK):
-                return str(cli)
+            with contextlib.suppress(OSError):
+                if cli.is_absolute() and cli.is_file() and os.access(cli, os.X_OK):
+                    return str(cli)
+            # A managed desktop exports an empty value when its native runtime
+            # failed verification. Never replace that decision with a PATH shim.
+            if _uses_desktop_codex_cli(row):
+                return None
         if row["provider"] == "cursor":
             editor_node = os.environ.get("MINICODE_EDITOR_NODE")
             if editor_node and Path(editor_node).is_file() and os.access(editor_node, os.X_OK):
