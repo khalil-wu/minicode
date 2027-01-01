@@ -7,8 +7,20 @@ import { openSidebarDestination } from "./fixtures/sidebar-destination";
 // Simulate a completed turn and the corresponding ChatGPT in-conversation offer.
 // The conversation, ProseMirror editor, scheduler and navigation are real.
 async function startConversation(page: Page) {
-  await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
-  await page.waitForFunction(() => (window as any).__zustandStore.getState().conversationId);
+  const createdId = await page.evaluate(async () => {
+    const store = (window as any).__zustandStore;
+    const creating = store.getState().createConversation({ bindWorkspace: false, appMode: "cowork" });
+    const conversationId = store.getState().pendingConversationCreateId;
+    if (!await creating || !conversationId) throw new Error("Conversation creation failed");
+    return conversationId;
+  });
+  // A restored conversation id can be visible until the new thread has loaded.
+  await page.waitForFunction(id => {
+    const state = (window as any).__zustandStore.getState();
+    return state.conversationId === id && !state.pendingConversationSwitchId && !state.pendingConversationCreateId
+      && state.conversations.some((item: { id: string }) => item.id === id);
+  }, createdId);
+  await expect(page.getByRole("textbox", { name: "消息输入", exact: true })).toBeVisible();
   await page.evaluate(() => {
     const store = (window as any).__zustandStore;
     const { conversationId } = store.getState();
@@ -73,6 +85,7 @@ test("the voice tip, footer and app shortcut share onboarding and never dictate 
   if (process.platform === "darwin") {
     await input.focus();
     await page.keyboard.press("Control+Shift+v");
+    await expect(dialog.getByRole("button", { name: "关闭引导弹窗" })).toBeFocused();
     await expect(dialog).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
