@@ -201,6 +201,7 @@ async def test_source_reference_cap_and_gif_flag_reject_before_provider_dispatch
 @pytest.mark.parametrize("scenario,background,expected_background", [
     ("completed", "transparent", True), ("completed", "opaque", False), ("completed", None, None),
     ("failed", None, None), ("empty", None, None),
+    ("malformed", None, None), ("truncated", None, None), ("invalid-base64", None, None),
 ])
 async def test_source_response_consumes_first_image_and_retains_request_id_on_all_paths(monkeypatch, tmp_path,
         scenario, background, expected_background):
@@ -218,6 +219,12 @@ async def test_source_response_consumes_first_image_and_retains_request_id_on_al
             body = {"error": {"message": "image service unavailable"}}
         elif scenario == "empty":
             body["data"] = []
+        elif scenario == "malformed":
+            body["data"][0]["b64_json"] = base64.b64encode(b"not an image").decode()
+        elif scenario == "truncated":
+            body["data"][0]["b64_json"] = base64.b64encode(png("purple")[:24]).decode()
+        elif scenario == "invalid-base64":
+            body["data"][0]["b64_json"] = "%%%invalid"
         return httpx.Response(503 if scenario == "failed" else 200, json=body,
             headers={"x-codex-imagegen-request-id": "nested-request-one"})
 
@@ -238,6 +245,11 @@ async def test_source_response_consumes_first_image_and_retains_request_id_on_al
     assert metadata["imagegenRequestId"] == "nested-request-one"
     assert metadata["transparentBackground"] is expected_background
     assert result.is_error is (scenario != "completed")
+    if scenario in {"malformed", "truncated", "invalid-base64"}:
+        assert "invalid image data" in result.content
+        assert not result.images and metadata["savedPath"] is None
+        assert metadata["generationId"] is None and not metadata["result"]
+        assert not list(tmp_path.rglob("*.png"))
     if scenario == "completed":
         assert result.images == [{"data": first, "media_type": "image/png"}]
         assert metadata["generationId"] == "generation-one"

@@ -762,7 +762,7 @@ export function ImagePreviewHeader({
           <button
             type="button"
             className="mc-image-preview-pill mc-image-preview-pill-icon"
-            aria-label={tr("关闭图片预览")}
+            aria-label={item.closeLabel ?? tr("关闭图片预览")}
             title={tr("关闭")}
             onPointerDown={(event) => {
               event.preventDefault();

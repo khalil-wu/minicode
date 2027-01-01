@@ -1,8 +1,12 @@
 """Source imagegen admission and active-provider Images JSON requests."""
 from __future__ import annotations
 
+import asyncio
 import base64
+from io import BytesIO
 from typing import Any
+
+from PIL import Image
 
 from backend.llm.openai_adapter import _openai_http_stream
 from backend.llm.responses_metadata import extension_turn_metadata
@@ -30,6 +34,20 @@ def image_generation_available(config, definition, runtime=None, provider=None) 
     authorized = actor or (requires_auth and auth is not None and auth.auth_mode == "chatgpt"
         and auth.supports_codex_backend_routes)
     return settings.wire_api == "responses" and extension_available and authorized
+
+
+def _decode_native_result(value: str) -> tuple[str, str]:
+    # The native endpoint returns the first PNG/GIF result. A successful
+    # HTTP response alone must not create a file or a broken image card.
+    encoded = str(value or "").strip()
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+        with Image.open(BytesIO(raw), formats=("PNG", "GIF")) as image:
+            mime = Image.MIME[image.format]
+            image.verify()
+    except (ValueError, OSError, SyntaxError, Image.DecompressionBombError) as error:
+        raise ValueError("Images API returned invalid image data") from error
+    return encoded, mime
 
 
 async def native_image_request(adapter, prompt, *, input_images, transparent_background, gif,
@@ -65,7 +83,12 @@ async def native_image_request(adapter, prompt, *, input_images, transparent_bac
         if body.get("background") is not None:
             response_meta_sink["background"] = body["background"]
         images = body.get("data") or []
-        if images and images[0].get("generation_id"):
-            response_meta_sink["generation_id"] = images[0]["generation_id"]
-        from backend.tools.image_generation_io import detect_generated_image_format
-        return [(image["b64_json"], detect_generated_image_format(image["b64_json"])[1]) for image in images[:1]]
+        if not images:
+            return []
+        if not isinstance(images, list) or not isinstance(images[0], dict):
+            raise ValueError("Images API returned invalid image data")
+        first = images[0]
+        decoded = await asyncio.to_thread(_decode_native_result, first.get("b64_json"))
+        if first.get("generation_id"):
+            response_meta_sink["generation_id"] = first["generation_id"]
+        return [decoded]

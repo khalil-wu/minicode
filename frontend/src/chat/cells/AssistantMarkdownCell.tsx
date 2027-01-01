@@ -142,10 +142,14 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   const renderInlineVisualizations = useOrdinaryVisualizations();
   const fileMarkdown = useMemo(() => {
     const paths = (cell.attachments ?? []).map(attachment => attachment.path);
-    const beforeSource = cell.markdownBeforeArtifacts?.trim() ? cell.markdownBeforeArtifacts : displayMarkdown;
+    // A zero text offset puts the whole answer after the image, even when
+    // the generated image is not selected for display.
+    const after = cell.markdownAfterArtifacts ?? "";
+    const before = cell.markdownBeforeArtifacts ?? "";
+    const beforeSource = before.trim() || after.trim() ? before : displayMarkdown;
     return {
       before: projectStandaloneFileResources(beforeSource, paths, workspaceRoot),
-      after: projectStandaloneFileResources(cell.markdownAfterArtifacts ?? "", paths, workspaceRoot),
+      after: projectStandaloneFileResources(after, paths, workspaceRoot),
     };
   }, [cell.attachments, cell.markdownBeforeArtifacts, cell.markdownAfterArtifacts, displayMarkdown, workspaceRoot]);
   const visibleGeneratedFiles = useMemo(() => {
@@ -199,7 +203,12 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
     });
   }, [cell.imageProgress, cell.terminalStatus, allImageArtifacts]);
   const imageRows = useMemo(() => {
-    const rows: ({ type: "progress"; progress: ProgressContentBlock } | { type: "artifact"; artifact: ArtifactPreview })[] = [];
+    const rows: ({ type: "progress"; progress: ProgressContentBlock } | { type: "artifact"; artifact: ArtifactPreview; imageNumber?: number })[] = [];
+    let generatedCount = 0;
+    const addImage = (artifact: ArtifactPreview) => {
+      const imageNumber = artifact.source === "image_generation" ? ++generatedCount : undefined;
+      rows.push({ type: "artifact", artifact, imageNumber });
+    };
     const artifactsByCall = new Map<string, ArtifactPreview[]>();
     for (const artifact of imageArtifacts) {
       if (!artifact.toolCallId) continue;
@@ -212,13 +221,13 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
     for (const progress of cell.imageProgress ?? []) {
       for (const artifact of progress.toolCallId ? artifactsByCall.get(progress.toolCallId) ?? [] : []) {
         if (placed.has(artifact.artifactId)) continue;
-        rows.push({ type: "artifact", artifact });
+        addImage(artifact);
         placed.add(artifact.artifactId);
       }
       if (visible.has(progress.id)) rows.push({ type: "progress", progress });
     }
     for (const artifact of imageArtifacts) {
-      if (!placed.has(artifact.artifactId)) rows.push({ type: "artifact", artifact });
+      if (!placed.has(artifact.artifactId)) addImage(artifact);
     }
     return rows;
   }, [cell.imageProgress, imageArtifacts, visibleImageProgress]);
@@ -443,6 +452,7 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
               <GeneratedArtifactCard
                 key={row.artifact.artifactId}
                 artifact={row.artifact}
+                imageNumber={row.imageNumber}
                 conversationId={conversationId || undefined}
               />
             ))}
@@ -1040,12 +1050,19 @@ function ImageGenerationProgress({
 
 function GeneratedArtifactCard({
   artifact,
+  imageNumber,
   conversationId,
 }: {
   artifact: ArtifactPreview;
+  imageNumber?: number;
   conversationId?: string;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, formatMessage } = useI18n();
+  const generatedLabel = imageNumber === undefined ? undefined
+    : formatMessage({ id: "codex.localConversation.generatedImage" }, { imageNumber });
+  const closeLabel = imageNumber === undefined ? undefined
+    : formatMessage({ id: "codex.localConversation.closeGeneratedImagePreview" });
+  const imageAlt = generatedLabel ?? tr("图片");
   const ownerId = useId();
   const stateModRef = useRef<ImagePreviewStateModule | null>(null);
   const overlayWantedRef = useRef(false);
@@ -1096,7 +1113,8 @@ function GeneratedArtifactCard({
         {
           id: artifact.artifactId,
           src: imageUrl,
-          alt: tr("图片"),
+          alt: imageAlt,
+          closeLabel,
           title: artifact.summary || generatedImageFilename(artifact),
           mediaType: mediaType || "image/png",
           artifactId: artifact.artifactId,
@@ -1106,7 +1124,7 @@ function GeneratedArtifactCard({
         },
       ],
     });
-  }, [artifact, conversationId, imageUrl, mediaType, ownerId, tr]);
+  }, [artifact, closeLabel, conversationId, imageAlt, imageUrl, mediaType, ownerId]);
 
   useEffect(() => {
     return () => {
@@ -1146,7 +1164,8 @@ function GeneratedArtifactCard({
           {
             id: artifact.artifactId,
             src: nextUrl,
-            alt: tr("图片"),
+            alt: imageAlt,
+            closeLabel,
             title: artifact.summary || generatedImageFilename(artifact),
             mediaType: mediaType || "image/png",
             artifactId: artifact.artifactId,
@@ -1229,12 +1248,12 @@ function GeneratedArtifactCard({
             onClick={() => {
               if (imageLoaded) openImageLightbox();
             }}
-            aria-label={tr("查看图片大图")}
+            aria-label={generatedLabel ?? tr("查看图片大图")}
           >
             <img
               className="assistant-cell-generated-image"
               src={imageUrl}
-              alt={tr("图片")}
+              alt={imageAlt}
               loading="lazy"
               decoding="async"
               onLoad={() => {

@@ -527,6 +527,23 @@ describe("AssistantMarkdownCell image generation", () => {
     expect(screen.getByRole("img", { name: "图片" })).toBeTruthy();
   });
 
+  it("numbers generated images only and keeps ordinary tool previews distinct", async () => {
+    const image = { kind: "image" as const, summary: "PNG", mediaType: "image/png",
+      url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" };
+    render(<AssistantMarkdownCell cell={cell({ artifacts: [
+      { ...image, artifactId: "shot", source: "tool" },
+      { ...image, artifactId: "output-one", source: "image_generation" },
+      { ...image, artifactId: "output-two", source: "image_generation" },
+    ] })} />);
+    expect(screen.getByRole("button", { name: "查看图片大图" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "已生成图像 1" })).toBeTruthy();
+    fireEvent.load(screen.getByRole("img", { name: "已生成图像 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "已生成图像 2" }));
+    const dialog = await screen.findByRole("dialog", { name: "图片预览" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭图像预览" }));
+    expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull();
+  });
+
   it("replaces the mask with the complete live image artifact", async () => {
     const dataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     render(
@@ -592,6 +609,28 @@ describe("AssistantMarkdownCell image generation", () => {
     expect(screen.getByRole("button", { name: "查看大图" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "查看图片大图" }));
     expect(await screen.findByRole("dialog", { name: "图片预览" })).toBeTruthy();
+  });
+
+  it.each([true, false])("renders text following a zero-offset image once (streaming=%s)", (isStreaming) => {
+    const text = "图像已经为你生成好了。";
+    const reply = cell({
+      isStreaming,
+      markdownSource: text,
+      markdownBeforeArtifacts: "",
+      markdownAfterArtifacts: text,
+    });
+    const { rerender } = render(<AssistantMarkdownCell cell={reply} />);
+    expect(screen.getAllByText(text)).toHaveLength(1);
+    rerender(<AssistantMarkdownCell cell={{ ...reply, artifacts: [{
+      artifactId: "image-at-zero",
+      kind: "image",
+      summary: "生成图片",
+      mediaType: "image/png",
+      url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      textOffset: 0,
+    }] }} />);
+    const image = screen.getByRole("img", { name: "图片" });
+    expect(image.compareDocumentPosition(screen.getByText(text)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("renders the generated image between the provider intro and completion text", () => {

@@ -51,6 +51,7 @@ export interface ImagePreviewItem {
   id: string;
   src: string;
   alt: string;
+  closeLabel?: string;
   title?: string;
   mediaType?: string;
   sourceImage?: { transparentBackground?: boolean };
@@ -167,6 +168,7 @@ function itemsEqual(a: ImagePreviewItem[], b: ImagePreviewItem[]): boolean {
       a[i].id !== b[i].id
       || a[i].src !== b[i].src
       || a[i].alt !== b[i].alt
+      || a[i].closeLabel !== b[i].closeLabel
       || a[i].title !== b[i].title
       || a[i].filePath !== b[i].filePath
       || a[i].mediaType !== b[i].mediaType
