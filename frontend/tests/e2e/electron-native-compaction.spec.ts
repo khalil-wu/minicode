@@ -225,6 +225,9 @@ test("Antigravity compacts only on the original account and keeps the chat usabl
   await input.hover();
   await expect(errorIcon).toBeVisible();
   await expect(actions).toHaveCSS("opacity", "0");
+  await expect(errorIcon).toHaveAccessibleName("任务未成功");
+  await expect(errorIcon).toHaveCSS("width", "20px");
+  await expect(errorIcon.locator('svg[data-source-icon="circle-info-light-16"]')).toHaveCSS("width", "16px");
   const idleWidth = (await nav.boundingBox())!.width;
   await failedRow.screenshot({ path: info.outputPath("failed-row-idle.png") });
   await nav.hover();

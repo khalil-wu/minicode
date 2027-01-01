@@ -1030,7 +1030,7 @@ describe('ConversationsTab project navigation', () => {
     })
     const { container } = render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
     const row = (title: string) => screen.getAllByText(title)[0].closest('[data-session-row="true"]')!
-    expect(row('Completed EEG').querySelector('[aria-label="任务运行中"]')).toBeNull()
+    expect(row('Completed EEG').querySelector('[aria-label="正在处理"]')).toBeNull()
     expect(row('Old waiting metadata').querySelector('.mc-session-status-icon')).toBeNull()
     expect(row('Live model question').querySelector('.session-status-spinner')).toBeTruthy()
 
@@ -1839,7 +1839,7 @@ describe('ConversationsTab project navigation', () => {
     expect(within(priority).getByText('Waiting earlier')).toBeTruthy()
     expect(within(priority).getByText('Unread task')).toBeTruthy()
     expect(within(priority).getByLabelText('等待回复')).toBeTruthy()
-    expect(within(priority).getAllByLabelText('任务运行中')).toHaveLength(1)
+    expect(within(priority).getAllByLabelText('正在处理')).toHaveLength(1)
     expect([...priority.querySelectorAll('[data-session-thread-id]')].map(row => row.getAttribute('data-session-thread-id'))).toEqual(['waiting', 'unread', 'running'])
     expect(within(screen.getByRole('region', { name: '今天' })).getByText('Today task')).toBeTruthy()
     expect(within(screen.getByRole('region', { name: '昨天' })).getByText('Yesterday task')).toBeTruthy()
@@ -2185,7 +2185,7 @@ describe('ConversationsTab project navigation', () => {
     )
 
     const failedRow = screen.getByRole('button', { name: 'Failed turn chat' }).closest('[data-session-row="true"]')!
-    expect(failedRow.querySelector('svg.mc-session-status-error[data-source-icon="circle-exclamation-mark-light-16"]')).toBeTruthy()
+    expect(failedRow.querySelector('.mc-session-status-error[role="img"] svg[data-source-icon="circle-info-light-16"]')).toBeTruthy()
 
     const waitingRow = screen.getByRole('button', { name: 'Expiring approval chat' }).closest('[data-session-row="true"]')!
     const pill = waitingRow.querySelector<HTMLElement>('.mc-session-status-pill')
@@ -2193,7 +2193,16 @@ describe('ConversationsTab project navigation', () => {
     const progressEl = waitingRow.querySelector<HTMLElement>('.mc-session-status-pill-progress')
     expect(progressEl).toBeTruthy()
     expect(progressEl?.style.transform).toMatch(/^scaleX\(0\.\d+\)$/)
-    expect(container.querySelectorAll('svg.mc-session-status-error').length).toBe(1)
+    expect(container.querySelectorAll('.mc-session-status-error[role="img"]').length).toBe(1)
+
+    act(() => useAppStore.setState({
+      pendingAskUser: { requestId: 'ask-next', conversationId: 'conv-waiting', question: 'Continue?' },
+    }))
+    expect(waitingRow.querySelectorAll('.mc-session-status-pill')).toHaveLength(1)
+    expect(waitingRow.querySelector('.mc-session-status-pill')?.getAttribute('data-waiting-kind')).toBe('input')
+    expect(waitingRow.querySelector('.mc-session-status-pill-label')?.textContent).toBe('等待输入')
+    act(() => useAppStore.setState({ pendingAskUser: null }))
+    expect(waitingRow.querySelector('.mc-session-status-pill')?.getAttribute('data-waiting-kind')).toBe('approval')
   })
 
   it('confirms the project assignment for the selected conversation', async () => {

@@ -3,12 +3,13 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, use
 import type { CSSProperties, FocusEvent, Ref, SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import type { DraggableAttributes } from "@dnd-kit/core";
-import { CircleAlert, Folder, GitBranch, Globe, Laptop, Mic, RotateCcw } from "../lib/icons";
+import { Folder, GitBranch, Globe, Laptop, Mic, RotateCcw } from "../lib/icons";
 import type { ConversationMeta } from "../stores/types";
 import { useAppStore } from "../stores";
 import { desktop } from "../desktop/runtime";
 import { SessionArchiveIcon, SessionPinIcon } from "./SessionRowActionIcons";
-import { LoadingIndicator } from "../lib/codex-source-icons";
+import { ChatBubbleEllipsis, InfoCircleIcon, LoadingIndicator } from "../lib/codex-source-icons";
+import { Tip } from "../components/Tooltip";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import type { ProjectAppearance } from "../lib/project-appearance";
 import { ThreadPullRequestBadge, type LinkedPullRequest, type PullRequestProjection } from "./ThreadPullRequestBadge";
@@ -205,14 +206,24 @@ const SessionRowComponent = ({
         ? "review"
         : "input");
   const waitingPillLabel = resolvedWaitingKind === "approval"
-    ? (isEn ? "Needs approval" : "待批准")
+    ? formatMessage({ id: "sidebar.aggregate.awaitingApproval", defaultMessage: "Needs approval" })
     : resolvedWaitingKind === "review"
       ? (isEn ? "Needs review" : "待审阅")
-      : (isEn ? "Needs input" : "待输入");
+      : formatMessage({ id: "sidebar.aggregate.needsInput", defaultMessage: "Needs input" });
   const clampedWaitingProgress = typeof waitingProgress === "number" && Number.isFinite(waitingProgress)
     ? Math.max(0, Math.min(1, waitingProgress))
     : null;
-  const showErrorIndicator = !deleting && (sessionStatus === "error" || Boolean(hasError));
+  // Desktop 49173, PSwL.y → eZPW.u selects one trailing indicator.
+  const indicator = archivePreview || deleting ? null
+    : sessionStatus === "waiting" ? "waiting"
+    : sessionStatus === "error" || hasError ? "error"
+    : dictationPhase ? "recording"
+    : sessionStatus === "running" ? "working"
+    : (c.hasUnreadTurn || hasDotUnread) && !active ? "unread"
+    : pullRequest || pullRequestStatus?.pr || pullRequestStatus?.fallbackUrl ? "pullRequest" : null;
+  const showErrorIndicator = indicator === "error";
+  const failedLabel = formatMessage({ id: "taskRow.failed", defaultMessage: "Task failed" });
+  const workingLabel = formatMessage({ id: "taskRow.working", defaultMessage: "Working" });
   const rowRef = useRef<HTMLDivElement>(null);
   const [contextInvocation, setContextInvocation] = useState<{
     position: { x: number; y: number }; target: HTMLButtonElement; pointer?: boolean; webFallback?: boolean;
@@ -488,11 +499,11 @@ const SessionRowComponent = ({
   );
   const hoverStatusInfo = useMemo(() => {
     if (!hoverCardOpen) return null;
-    if (showErrorIndicator) return { label: isEn ? "Run failed" : "执行失败", tone: "danger" as const };
+    if (showErrorIndicator) return { label: failedLabel, tone: "danger" as const };
     if (sessionStatus === "waiting") return { label: waitingLabel || waitingPillLabel, tone: "warning" as const };
-    if (sessionStatus === "running") return { label: tr("任务运行中"), tone: "accent" as const };
+    if (indicator === "working") return { label: workingLabel, tone: "accent" as const };
     return null;
-  }, [hoverCardOpen, isEn, sessionStatus, showErrorIndicator, tr, waitingLabel, waitingPillLabel]);
+  }, [failedLabel, hoverCardOpen, indicator, sessionStatus, showErrorIndicator, waitingLabel, waitingPillLabel, workingLabel]);
 
   useLayoutEffect(() => {
     if (!hoverCardOpen) return;
@@ -529,6 +540,7 @@ const SessionRowComponent = ({
       ref={rowRef}
       className="session-row-hover"
       data-session-row="true"
+      data-sidebar-indicator={indicator ?? undefined}
       data-recent-row={recentRow || undefined}
       data-sidebar-cycle-item={!deleting && !renaming && (!c.archived || archivePreview) ? "" : undefined}
       data-session-thread-id={!deleting && !renaming ? c.id : undefined}
@@ -679,7 +691,7 @@ const SessionRowComponent = ({
         </button>
       )}
 
-      {!archivePreview && !deleting && (pullRequest || pullRequestStatus?.pr || pullRequestStatus?.fallbackUrl) && (
+      {indicator === "pullRequest" && (
         <ThreadPullRequestBadge
           pr={pullRequest ?? pullRequestStatus?.pr}
           fallbackUrl={pullRequestStatus?.fallbackUrl}
@@ -687,7 +699,7 @@ const SessionRowComponent = ({
           error={pullRequestStatus?.error}
         />
       )}
-      {!archivePreview && !deleting && dictationPhase && (
+      {indicator === "recording" && (
         <span
           className="mc-session-status-icon"
           data-testid="session-row-dictation-badge"
@@ -716,14 +728,13 @@ const SessionRowComponent = ({
           <Mic size={13} aria-hidden="true" />
         </span>
       )}
-      {!archivePreview && !deleting && sessionStatus === "running" && (
-        <LoadingIndicator
-          size={16}
-          className="session-status-spinner mc-session-status-icon"
-          aria-label={tr("任务运行中")}
-        />
+      {indicator === "working" && (
+        <span role="status" className="mc-session-status-icon mc-session-working" aria-label={workingLabel}>
+          <ChatBubbleEllipsis size={16} className="mc-session-static" aria-hidden="true" />
+          <LoadingIndicator size={16} className="session-status-spinner" aria-hidden="true" />
+        </span>
       )}
-      {!archivePreview && !deleting && sessionStatus === "waiting" && (
+      {indicator === "waiting" && (
         <span
           className="mc-session-status-pill"
           data-waiting-kind={resolvedWaitingKind}
@@ -742,15 +753,15 @@ const SessionRowComponent = ({
           {waitingLabel && waitingLabel !== waitingPillLabel && <span className="sr-only">{waitingLabel}</span>}
         </span>
       )}
-      {!archivePreview && showErrorIndicator && (
-        <CircleAlert
-          size={14}
-          className="mc-session-status-icon mc-session-status-error"
-          aria-label={isEn ? "Error" : "执行失败"}
-        />
+      {showErrorIndicator && (
+        <span className="mc-session-status-icon mc-session-status-error" role="img" aria-label={failedLabel}>
+          <Tip content={failedLabel} lazyTrigger>
+            <InfoCircleIcon size={16} aria-hidden="true" />
+          </Tip>
+        </span>
       )}
 
-      {!archivePreview && (c.hasUnreadTurn || hasDotUnread) && !active && !deleting && (
+      {indicator === "unread" && (
         <span
           className="mc-session-unread-dot"
           data-dot-notification={hasDotUnread && !c.hasUnreadTurn ? "true" : undefined}

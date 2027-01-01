@@ -82,6 +82,21 @@ describe("SessionRow hydration status", () => {
     expect(callbacks.onSwitch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["waiting", true, "recording", "waiting"],
+    ["running", true, "recording", "error"],
+    ["running", false, "recording", "recording"],
+    ["running", false, null, "working"],
+    ["idle", false, null, "unread"],
+  ] as const)("shows only one indicator for %s, error=%s, dictation=%s", (sessionStatus, hasError, dictationPhase, expected) => {
+    const { container } = render(<SessionRow {...callbacks}
+      conversation={{ id: "overlap", title: "Concurrent events", updatedAt: "2026-10-08T00:00:00Z", hasUnreadTurn: true }}
+      sessionStatus={sessionStatus} hasError={hasError} dictationPhase={dictationPhase}
+      active={false} menuOpen={false} renaming={false} renameValue="" waitingLabel={null} />);
+    expect(container.querySelector("[data-session-row]")?.getAttribute("data-sidebar-indicator")).toBe(expected);
+    expect(container.querySelectorAll(".mc-session-status-icon, .mc-session-status-pill, .mc-session-unread-dot")).toHaveLength(1);
+  });
+
   it.each([false, true])("animates a real running row with active=%s", (active) => {
     render(<SessionRow
       conversation={{ id: "live", title: "Live task", updatedAt: "2026-10-08T00:00:00Z" }}
@@ -94,8 +109,9 @@ describe("SessionRow hydration status", () => {
       {...callbacks}
     />);
 
-    const indicator = screen.getByLabelText("任务运行中");
-    expect(indicator.classList.contains("session-status-spinner")).toBe(true);
+    const indicator = screen.getByLabelText("正在处理");
+    expect(indicator.querySelector(".session-status-spinner")).toBeTruthy();
+    expect(indicator.querySelector('svg.mc-session-static[data-source-icon="chat-bubble-ellipsis-light-16"]')).toBeTruthy();
     expect(indicator.classList.contains("mc-session-status-active")).toBe(false);
   });
 
@@ -119,7 +135,7 @@ describe("SessionRow hydration status", () => {
     );
 
     expect(screen.queryByLabelText("正在恢复会话上下文")).toBeNull();
-    expect(screen.queryByLabelText("任务运行中")).toBeNull();
+    expect(screen.queryByLabelText("正在处理")).toBeNull();
   });
 
   it("shows only the conversation title even when summary metadata exists", () => {
@@ -503,7 +519,7 @@ describe("SessionRow hydration status", () => {
     );
 
     expect(screen.queryByLabelText("正在删除会话")).toBeNull();
-    expect(screen.queryByLabelText("任务运行中")).toBeNull();
+    expect(screen.queryByLabelText("正在处理")).toBeNull();
     expect((screen.getByRole("button", { name: "Delete me" }) as HTMLButtonElement).disabled).toBe(true);
     const row = screen.getByRole("button", { name: "Delete me" }).closest("[data-session-row]")!;
     fireEvent.contextMenu(row);
@@ -707,7 +723,7 @@ describe("SessionRow hydration status", () => {
     expect(container.querySelector("svg.lucide-clock-3")).toBeNull();
     const approvalPill = container.querySelector<HTMLElement>(".mc-session-status-pill");
     expect(approvalPill?.dataset.waitingKind).toBe("approval");
-    expect(approvalPill?.textContent).toContain("待批准");
+    expect(approvalPill?.textContent).toContain("待审批");
 
     const archiveBtn = container.querySelector<HTMLButtonElement>(".session-row-archive button")!;
     expect(archiveBtn).toBeTruthy();
@@ -728,7 +744,7 @@ describe("SessionRow hydration status", () => {
         onArchive={onArchive}
       />,
     );
-    expect(container.querySelector('svg.mc-session-status-error[data-source-icon="circle-exclamation-mark-light-16"]')).toBeTruthy();
+    expect(container.querySelector('.mc-session-status-error[role="img"] svg[data-source-icon="circle-info-light-16"]')).toBeTruthy();
   });
 
   it("AUDIT261204-W10ICO-10: opens flicker-proof TaskRowHoverCard with metadata, supports click-to-rename inline commit, and closes on menu or Escape", async () => {
@@ -1229,7 +1245,7 @@ describe("SessionRow hydration status", () => {
       expect(row.hasAttribute("data-sidebar-cycle-item")).toBe(true);
 
       // Status, unread, and dictation indicators suppressed on archive preview rows.
-      expect(screen.queryByLabelText("任务运行中")).toBeNull();
+      expect(screen.queryByLabelText("正在处理")).toBeNull();
       expect(screen.queryByLabelText("未读")).toBeNull();
       expect(screen.queryByTestId("session-row-dictation-badge")).toBeNull();
 

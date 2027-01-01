@@ -703,23 +703,24 @@ const ConversationList = memo(function ConversationList({
   const waitingInfoByConversation = useMemo(() => {
     const info = new Map<string, { label: string; kind: SessionRowWaitingKind; progress: number | null; hasError: boolean }>();
     const nowMs = Date.now();
-    for (const prompt of [pendingApproval, ...approvalQueue]) {
-      const id = prompt?.conversationId?.trim();
-      if (id && !info.has(id)) {
-        info.set(id, {
-          label: tr("等待批准 {tool}", { tool: readableToolLabel(prompt?.toolName || "") }),
-          kind: "approval",
-          progress: computeWaitingExpiryProgress(prompt?.expiresAt, nowMs),
-          hasError: prompt?.status === "error" || Boolean(prompt?.error),
-        });
-      }
-    }
+    // Desktop 49173, 509236 / eZPW.u ranks input before approval.
     for (const prompt of [pendingAskUser, ...askUserQueue]) {
       const id = prompt?.conversationId?.trim();
       if (id && !info.has(id)) {
         info.set(id, {
           label: tr("等待回复"),
           kind: "input",
+          progress: computeWaitingExpiryProgress(prompt?.expiresAt, nowMs),
+          hasError: prompt?.status === "error" || Boolean(prompt?.error),
+        });
+      }
+    }
+    for (const prompt of [pendingApproval, ...approvalQueue]) {
+      const id = prompt?.conversationId?.trim();
+      if (id && !info.has(id)) {
+        info.set(id, {
+          label: tr("等待批准 {tool}", { tool: readableToolLabel(prompt?.toolName || "") }),
+          kind: "approval",
           progress: computeWaitingExpiryProgress(prompt?.expiresAt, nowMs),
           hasError: prompt?.status === "error" || Boolean(prompt?.error),
         });

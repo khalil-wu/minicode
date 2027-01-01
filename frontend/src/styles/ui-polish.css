@@ -1719,12 +1719,6 @@ html[data-debug-disable-css-motion="true"] *::after {
   transition-property: none;
 }
 
-/* Sidebar approval status pill uses amber/warning (not green success). */
-.mc-session-status-pill[data-waiting-kind="approval"] {
-  background: color-mix(in oklab, var(--state-warning) 16%, transparent);
-  color: var(--state-warning);
-}
-
 /* Keep top toast notifications cleanly below header bars without colliding with status chrome. */
 .toast-container {
   top: calc(var(--app-shell-header-height, var(--header-height)) + 12px);

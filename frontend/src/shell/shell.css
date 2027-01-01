@@ -2134,8 +2134,16 @@ html[data-reduced-motion="true"] .session-status-spinner {
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover[data-active] { color: var(--text-primary); }
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover > button,
 :root :is(.mc-sidebar-left, .mc-sidebar-sort-overlay) .session-row-hover .mc-sidebar-marquee { color: inherit !important; }
-/* Codex running indicator: default loading icon in the secondary foreground. */
-#root .mc-sidebar-left .session-status-spinner { color: var(--text-secondary); }
+/* IYiP.E swaps the spinner for chat-bubble-ellipsis when motion is reduced. */
+.mc-session-working { color: color-mix(in oklab, var(--text-primary) 70%, transparent); }
+.mc-session-working .session-status-spinner { animation-duration: 2s; }
+.mc-session-static { display: none; }
+html[data-reduced-motion="true"] .mc-session-working .session-status-spinner { display: none; }
+html[data-reduced-motion="true"] .mc-session-static { display: block; }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .mc-session-working .session-status-spinner { display: none; }
+  html:not([data-reduced-motion="false"]) .mc-session-static { display: block; }
+}
 /* Codex bell badge reads the accent icon colour. */
 .mc-sidebar-left { --accent-icon: var(--accent-primary); }
 .context-menu-surface.mc-activity-options-menu:not(.mc-editor-menu-surface) {

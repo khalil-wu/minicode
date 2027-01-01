@@ -2045,7 +2045,7 @@ describe("SidebarLeft session status", () => {
     render(<SidebarLeft />);
 
     expect(screen.getByText("Background run")).toBeTruthy();
-    expect(screen.getByLabelText("任务运行中")).toBeTruthy();
+    expect(screen.getByLabelText("正在处理")).toBeTruthy();
     expect(screen.getByText("Active session")).toBeTruthy();
   });
 

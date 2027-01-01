@@ -3,6 +3,36 @@ import { test } from "./fixtures/desktop-session";
 import { installNativeContextMenuProbe } from "./fixtures/native-context-menu";
 import { openSidebarDestination } from "./fixtures/sidebar-destination";
 
+test("a linked PR keeps the same click target when Archive appears", async ({ desktop: { page } }) => {
+  await page.mouse.move(500, 400);
+  await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+  const row = page.locator(".mc-sidebar-left [data-session-row][data-active=true]").first();
+  await expect(row).toBeVisible();
+  await page.evaluate(() => {
+    const store = (window as any).__zustandStore;
+    const { conversations, conversationId } = store.getState();
+    store.setState({ conversations: conversations.map((c: { id: string }) => c.id !== conversationId ? c : {
+      ...c, resourceReferences: [{ id: "pr-ref", attachment_type: "pull_request", created_at: 1,
+        payload: { url: "https://example.invalid/pull/1" } }],
+    }) });
+  });
+  const pr = row.locator(".mc-thread-pr-badge");
+  const rail = row.locator(".mc-session-action-rail");
+  await expect(pr).toBeVisible();
+  await expect(rail).toHaveCSS("opacity", "0");
+  const box = (await pr.boundingBox())!;
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.move(point.x, point.y);
+  await expect(rail).toHaveCSS("opacity", "1");
+  await expect(rail.getByRole("button", { name: "归档聊天", exact: true })).toBeVisible();
+  expect(await pr.evaluate((el, p) => document.elementFromPoint(p.x, p.y)?.closest("button") === el, point)).toBe(true);
+  await pr.click({ trial: true });
+  await page.mouse.move(500, 400);
+  await pr.focus();
+  await expect(pr).toBeFocused();
+  expect(await pr.boundingBox()).toEqual(box);
+});
+
 test("Scheduled and the plugin catalog open on the first click after Projects", async ({ desktop: { page } }, info) => {
   const open = (name: Parameters<typeof openSidebarDestination>[1]) => openSidebarDestination(page, name);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
