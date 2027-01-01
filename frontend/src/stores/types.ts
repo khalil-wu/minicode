@@ -855,6 +855,7 @@ export interface ScheduledTaskEntry {
   permission_mode: string;
   enabled: boolean;
   last_run_at?: string | null;
+  run_count?: number;
   next_run_at?: string | null;
   schedule_exhausted?: boolean;
   created_at?: string;

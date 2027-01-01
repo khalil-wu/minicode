@@ -1078,6 +1078,27 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(screen.getByRole("table", { name: "定时任务" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /A task/ })).toBeTruthy();
   });
+  it("requests missing results in the owning workspace and lets a failed history load retry without an empty state", async () => {
+    const cron = { ...task("A", "C:/A", ""), kind: "cron", schedule: "0 9 * * *", run_count: 1 };
+    const history = vi.fn().mockResolvedValueOnce({ level: "error", message: "offline" })
+      .mockResolvedValueOnce(ack("scheduler.history", { runs: [{ ...runA, read_at: 1 }], next_offset: 1, has_more: false }));
+    mocks.send.mockImplementation(async command => {
+      if (command.type === "scheduler.list") return ack(command.type, { tasks: [cron], runs: [] });
+      if (command.type === "scheduler.history") return history(command);
+      return ack(command.type, { unread_runs: {} });
+    });
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "A task" }));
+    const retry = await screen.findByRole("button", { name: "重试" });
+    expect(history).toHaveBeenCalledExactlyOnceWith({ type: "scheduler.history", scheduler_scope: "global",
+      task_workspace_root: "C:/A", task_id: "A", limit: 200, offset: 0 });
+    expect(screen.queryByText("尚未运行")).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByText("A completed result")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(history).toHaveBeenCalledTimes(2);
+  });
+
   it("reads a newly finished summary even if the sidebar has not received the new count yet", async () => {
     const cron = { ...task("A", "C:/A", ""), kind: "cron", schedule: "0 9 * * *" };
     let current = { ...runA, status: "running", read_at: null, result_summary: "" };

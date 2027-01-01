@@ -45,6 +45,13 @@ def test_history_pages_reach_all_runs_and_remain_scoped(monkeypatch, tmp_path):
     assert [page["has_more"] for page in pages] == [True, True, False]
     assert len({run["id"] for page in pages for run in page["runs"]}) == 121
     assert all(run["task_id"] == task.id for page in pages for run in page["runs"])
+    assert scheduler.list_tasks(workspace_root=root)[0]["run_count"] == 121
+    selected = scheduled_run_history(scheduler, {"task_id": task.id, "limit": 200}, workspace_root=root)
+    assert selected["runs"] == [row for page in pages for row in page["runs"]]
+    assert not selected["has_more"]
+    for invalid in ({"limit": 101}, {"task_id": task.id, "limit": 201}):
+        with pytest.raises(SchedulerServiceError, match="page size"):
+            scheduled_run_history(scheduler, invalid, workspace_root=root)
 
 
 def test_edit_during_execution_changes_only_future_input(monkeypatch, tmp_path):

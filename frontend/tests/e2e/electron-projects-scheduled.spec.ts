@@ -18,12 +18,14 @@ test("scheduled results sync between two windows, cover unloaded pages and survi
   await mkdir(path.dirname(file), { recursive: true });
   const task = { id: "daily", name: "项目日报", prompt: "整理本地变更", schedule: "0 9 * * 1-5",
     kind: "cron", timezone: "Asia/Shanghai", enabled: false, workspace_root: "" };
-  const runs = Array.from({ length: 103 }, (_, index) => {
+  const older = { ...task, id: "weekly", name: "更早的周报" };
+  const empty = { ...task, id: "new", name: "尚无结果的任务" };
+  const runs = Array.from({ length: 204 }, (_, index) => {
     const at = new Date(Date.now() - (index + 1) * 3_600_000).toISOString();
-    return { id: `run-${index}`, task_id: task.id, workspace_root: "", status: "completed", conversation_id: `chat-${index}`,
+    return { id: `run-${index}`, task_id: index === 203 ? older.id : task.id, workspace_root: "", status: "completed", conversation_id: `chat-${index}`,
       scheduled_at: at, started_at: at, finished_at: at, result_summary: `报告 ${index}`, read_at: null };
   });
-  await writeFile(file, JSON.stringify({ version: 4, tasks: [task], runs }));
+  await writeFile(file, JSON.stringify({ version: 4, tasks: [task, older, empty], runs }));
   const stored = async () => JSON.parse(await readFile(file, "utf8")).runs as { id: string; read_at: number | null }[];
   const unread = async () => (await stored()).filter(row => row.read_at == null).length;
   const dot = (p: Page) => button(p, "更多").locator(".mc-sidebar-unread-dot");
@@ -45,9 +47,14 @@ test("scheduled results sync between two windows, cover unloaded pages and survi
   const readAt = async () => (await stored()).find(r => r.id === "run-1")!.read_at;
   await expect.poll(readAt).not.toBeNull();
   const firstRead = await readAt();
-  // The first window has not requested the second page.
-  await expect.poll(unread).toBeGreaterThan(100);
+  // The desktop window contains 200 results, including the summary. Four
+  // more are outside it and must also be covered by the sidebar action.
+  await expect.poll(unread).toBeGreaterThan(200);
+  await expect(page.getByTestId("scheduled-run-toggle-run-199")).toHaveCount(1);
+  await expect(page.getByTestId("scheduled-run-toggle-run-200")).toHaveCount(0);
   await expect(page.getByText("报告 102", { exact: true })).toHaveCount(0);
+  await page.getByTestId("scheduled-run-toggle-run-102").click();
+  await expect(page.getByText("报告 102", { exact: true })).toBeVisible();
 
   const native = await installNativeContextMenuProbe(desktop.app);
   try {
@@ -81,8 +88,13 @@ test("scheduled results sync between two windows, cover unloaded pages and survi
   }
   const restored = await desktop.restart();
   await navigate(restored, "定时任务");
+  await button(restored, empty.name).click();
+  await expect(restored.getByText("尚未运行", { exact: true })).toBeVisible();
+  await expect(restored.getByRole("button", { name: "加载更多", exact: true })).toHaveCount(0);
+  await button(restored, older.name).click();
+  await expect(restored.getByTestId("scheduled-latest-run")).toContainText("报告 203");
   await button(restored, task.name).click();
-  await expect(restored.getByTestId("scheduled-history-actions")).toBeVisible();
+  await expect(restored.getByTestId("scheduled-history-actions").filter({ visible: true })).toBeVisible();
   await expect(restored.locator(".scheduled-task-history [data-unread=true]")).toHaveCount(0);
   expect(await unread()).toBe(0);
 });

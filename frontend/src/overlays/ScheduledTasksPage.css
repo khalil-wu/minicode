@@ -131,6 +131,8 @@
   color: color-mix(in oklab, var(--codex-base-ink) 70%, transparent);
 }
 .scheduled-last-run { min-width: 0; padding-inline: 12px; }
+.scheduled-history-loading { display: flex; justify-content: center; align-items: center; }
+.scheduled-task-history[data-inbox] > .scheduled-task-note { margin: 0 12px; font: inherit; color: inherit; user-select: none; }
 .scheduled-task-history[data-inbox] .scheduled-history-header {
   margin-block: 24px 16px;
   padding-top: 24px;

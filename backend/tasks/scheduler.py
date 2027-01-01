@@ -759,6 +759,9 @@ class TaskScheduler:
         self._sweep_expired()
         now = datetime.now(UTC)
         requested_workspace = _normalize_workspace_root(workspace_root) if workspace_root is not None else None
+        # The aggregate only carries 100 recent runs across all tasks.
+        # A missing entry there does not imply this task has no history.
+        counts = Counter((run.task_id, run.workspace_root) for run in list(self._runs.values()))
         rows: list[dict[str, Any]] = []
         for task in list(self._tasks.values()):
             if task.deleted_at is not None:
@@ -766,6 +769,7 @@ class TaskScheduler:
             if requested_workspace is not None and task.workspace_root != requested_workspace:
                 continue
             row = task.to_dict()
+            row["run_count"] = counts[task.id, task.workspace_root]
             unusable = False
             if task.enabled:
                 try:

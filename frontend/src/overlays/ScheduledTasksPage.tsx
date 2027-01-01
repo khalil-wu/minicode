@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, ArrowLeft, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, Layers, List, MoreHorizontal, Sparkles, X } from "../lib/icons";
 import { SourceNavigationAddProject as Plus, SourceNavigationButton } from "../components/SourceNavigationButton";
@@ -1078,10 +1078,20 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
   }, [task.id]);
   const conversationForRun = (run: ScheduledTaskRunEntry) =>
     run.conversation_id ? conversations.find(conversation => conversation.id === run.conversation_id) : undefined;
-  const runs = [...new Map([...(page?.runs ?? []), ...recentRuns.filter(run => run.task_id === task.id)].map(run => [run.id, run])).values()]
-    .sort((left, right) => (right.started_at || right.scheduled_at).localeCompare(left.started_at || left.scheduled_at));
+  const recent = useMemo(() => recentRuns.filter(run => run.task_id === task.id), [recentRuns, task.id]);
   const connected = useAppStore(state => state.isConnected);
-  const hasInbox = task.kind !== "heartbeat" && runs.some(run => run.read_at !== undefined || run.inherits_chat_read_state);
+  const hasInbox = task.kind !== "heartbeat" && (task.run_count !== undefined ||
+    recent.some(run => run.read_at !== undefined || run.inherits_chat_read_state));
+  // Desktop 49173 U4R8.E / Sp2U.B. A complete list response is already
+  // enough, otherwise read the task's own last 200, even if no row made
+  // the global snapshot. Older servers retain paged history below.
+  const needsHistory = hasInbox && (task.run_count ?? recent.length) > recent.length;
+  const runs = useMemo(() => {
+    const extra = !hasInbox || needsHistory ? page?.runs ?? [] : [];
+    const merged = [...new Map([...extra, ...recent].map(run => [run.id, run])).values()];
+    merged.sort((left, right) => (right.started_at || right.scheduled_at).localeCompare(left.started_at || left.scheduled_at));
+    return hasInbox ? merged.slice(0, 200) : merged;
+  }, [hasInbox, needsHistory, page, recent]);
   const inbox = useAutomationInbox(active && connected && hasInbox);
   const unreadIds = inbox?.get(task.id);
   const canMark = (run: ScheduledTaskRunEntry) => !hasInbox || ["completed", "partial", "failed"].includes(run.status);
@@ -1179,7 +1189,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
         failureMessage = errorMessage(failure) || failureMessage;
       }
     }
-    if (succeededIds.length && mountedRef.current) {
+    if (!hasInbox && succeededIds.length && mountedRef.current) {
       setArchivedOverrides(previous => {
         const next = { ...previous };
         for (const id of succeededIds) next[id] = archived;
@@ -1236,23 +1246,29 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
       if (mountedRef.current) setArchiving(false);
     }
   };
-  const loadMore = async () => {
+  const loadHistory = useCallback(async (offset: number, replace: boolean) => {
     const seq = ++requestSeqRef.current;
     setLoading(true); setError("");
     try {
       const result = await sendClientCommandAwaitResult({ type: "scheduler.history", task_id: task.id, task_workspace_root: task.workspace_root,
         ...(owner.schedulerScope === "global" ? { scheduler_scope: "global" as const } : { owner_conversation_id: owner.id, workspace_root: owner.workspaceRoot }),
-        offset: page?.next_offset ?? runs.length, limit: 50 }, "scheduler.history");
+        offset, limit: replace ? 200 : 50 }, "scheduler.history");
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
       if (!commandResultSucceeded(result)) throw new Error(result.message || tr("无法读取定时任务。"));
       const next = result.data as unknown as NonNullable<typeof page>;
-      setPage(previous => ({ ...next, runs: [...(previous?.runs ?? []), ...next.runs] }));
+      setPage(previous => replace ? next : { ...next, runs: [...(previous?.runs ?? []), ...next.runs] });
     } catch (failure) {
       if (mountedRef.current && requestSeqRef.current === seq) setError(errorMessage(failure));
     } finally {
       if (mountedRef.current && requestSeqRef.current === seq) setLoading(false);
     }
-  };
+  }, [task.id, task.workspace_root, owner.schedulerScope, owner.id, owner.workspaceRoot, tr]);
+  useEffect(() => {
+    if (!active || !connected || !needsHistory) return;
+    void loadHistory(0, true);
+    return () => { requestSeqRef.current += 1; };
+  }, [active, connected, needsHistory, loadHistory, recentRuns]);
+  const loadMore = () => loadHistory(hasInbox ? 0 : page?.next_offset ?? runs.length, hasInbox);
   const formattedRuns = runs.map(run => {
     const timestamp = run.started_at || run.scheduled_at;
     return {
@@ -1299,7 +1315,8 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
     return groups;
   }, [displayedRuns, formatMessage, hasInbox, locale]);
   const invalidTimezone = formattedRuns.find(item => item.formatted.invalidTimezone)?.formatted.invalidTimezone ?? null;
-  const emptyConfirmed = !loading && !error && page !== null && formattedRuns.length === 0;
+  const emptyConfirmed = !error && formattedRuns.length === 0 &&
+    (hasInbox ? !needsHistory || (!loading && page !== null) : !loading && page !== null);
   const hasUnreadDisplayed = Boolean(hasInbox && unreadIds?.size) || displayedRuns.some(item => item.unread && !item.archived);
   const runTitle = (run: ScheduledTaskRunEntry) => {
     if (run.result_summary) return run.result_summary;
@@ -1365,6 +1382,10 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
       </div>
     )}
     {invalidTimezone && <p className="scheduled-task-note" role="status">{tr("任务时区“{timezone}”无效，已按本地时间显示运行历史。", { timezone: invalidTimezone })}</p>}
+    {hasInbox && loading && !latest && <div className="scheduled-history-loading" role="status"
+      aria-label={formatMessage({ id: "automations.runs.loading", defaultMessage: "Loading task results" })}>
+      <LoadingIndicator size={16} className="animate-spin" aria-hidden="true" />
+    </div>}
     {emptyConfirmed && <p className="scheduled-task-note" role="status">{formatMessage({ id: "automations.runs.empty", defaultMessage: "No runs yet" })}</p>}
     {hasInbox && displayedRuns.length > 0 && <div className="scheduled-previous-runs" role="list">
       {displayedRuns.map(item => {
@@ -1462,7 +1483,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
         ))}
       </div>
     ))}
-    {active && (page ? page.has_more : !hasInbox || recentRuns.length >= 100) && <button type="button" className="scheduled-history-more" disabled={loading} onClick={() => { void loadMore(); }}>{loading ? formatMessage({ id: "automations.runs.loading", defaultMessage: "Loading task results" }) : formatMessage({ id: "automations.runs.loadMore", defaultMessage: "Load more" })}</button>}
+    {active && !hasInbox && (page?.has_more ?? true) && <button type="button" className="scheduled-history-more" disabled={loading} onClick={() => { void loadMore(); }}>{loading ? formatMessage({ id: "automations.runs.loading", defaultMessage: "Loading task results" }) : formatMessage({ id: "automations.runs.loadMore", defaultMessage: "Load more" })}</button>}
     {error && <p role="alert">{formatMessage({ id: "automations.runs.error", defaultMessage: "Couldn’t load task results" })}{isEn ? ": " : "："}{error}<button type="button" onClick={() => { void loadMore(); }}>{formatMessage({ id: "automations.runs.retry", defaultMessage: "Try again" })}</button></p>}
     {historyActionsAnchor && (
       <ContextMenu

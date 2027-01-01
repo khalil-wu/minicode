@@ -229,11 +229,14 @@ def update_scheduled_task(scheduler: Any, data: dict[str, Any], *, workspace_roo
 def scheduled_run_history(scheduler: Any, data: dict[str, Any], *, workspace_root: str | None) -> dict[str, Any]:
     offset = data.get("offset", 0)
     limit = data.get("limit", 50)
+    task_id = str(data.get("task_id") or "") or None
+    # Desktop 49173 U4R8.E requests the most recent 200 for a selected task.
+    maximum = 200 if task_id else 100
     if (isinstance(offset, bool) or not isinstance(offset, int)
             or isinstance(limit, bool) or not isinstance(limit, int)
-            or offset < 0 or not 1 <= limit <= 100):
-        raise SchedulerServiceError("History offset must be non-negative and page size must be between 1 and 100")
-    rows = scheduler.list_runs(task_id=str(data.get("task_id") or "") or None,
+            or offset < 0 or not 1 <= limit <= maximum):
+        raise SchedulerServiceError(f"History offset must be non-negative and page size must be between 1 and {maximum}")
+    rows = scheduler.list_runs(task_id=task_id,
                                workspace_root=workspace_root, offset=offset, limit=limit + 1)
     page = rows[:limit]
     return {"runs": _attach_run_conversation_state(page), "has_more": len(rows) > limit,
