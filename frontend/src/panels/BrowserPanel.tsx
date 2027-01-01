@@ -109,6 +109,7 @@ import {
   browserWorkbenchLayout,
   currentBrowserOwnerId,
   handleHostBrowserTeardownRequest,
+  projectBrowserWorkbenchEvent,
   publishBrowserMediaActivity,
   readBrowserWorkbench,
   reconcilePersistedBrowserWorkbench,
@@ -621,6 +622,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     return origin ? blockedAudioOrigins.has(origin) : false;
   }, [blockedAudioOrigins]);
   const placeholderTab = useRef(tabs[0].id);
+  const generatedPlaceholder = useRef<string | null>(null);
   const [hydratedConversationId, setHydratedConversationId] = useState<string | null>(null);
   const browserHydrated = hydratedConversationId === conversationId;
   useEffect(() => {
@@ -1176,6 +1178,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       && !isBackgroundBrowserPage({ id: tab.id, conversationId })).map(tab => tab.id));
     const initialTab = initialTabs.find(tab => tab.id === saved?.activeId) ?? initialTabs[0];
     placeholderTab.current = initialTab.id;
+    generatedPlaceholder.current = saved?.tabs.length ? null : initialTab.id;
     createdIdsRef.current.clear();
     visibleIdsRef.current.clear();
     navigationRequestsRef.current.clear();
@@ -1735,8 +1738,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           error: undefined,
         }
       : blankTab(newTabId);
+    // A real, saved empty tab can be the user's only remaining tab. Only
+    // replace the synthetic placeholder created while mounting an empty panel.
     const replacePlaceholder = restored && tabsRef.current.length === 1
-      && tabsRef.current[0].id === placeholderTab.current && !tabsRef.current[0].url;
+      && tabsRef.current[0].id === generatedPlaceholder.current && !tabsRef.current[0].url && !tabsRef.current[0].draftUrl;
     const nextTabs = replacePlaceholder ? [tab] : reusableBlank
       ? tabsRef.current.map((current) => current.id === tab.id ? tab : current)
       : [...tabsRef.current.slice(0, insertAt), tab, ...tabsRef.current.slice(insertAt)];
@@ -2112,7 +2117,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     if (!isDesktop() || !browserHydrated) return;
     return subscribeBrowserRequests((request) => {
       if (request.conversationId !== ownerRef.current) return;
-      if (request.kind === "focus-address" && !browserVisible) return;
+      if ((request.kind === "focus-address" || request.kind === "reopen") && !browserVisible) return;
       acknowledgeBrowserRequest(request.id);
       if (request.kind === "reopen") {
         // 49173 XOpw: a closed page gets its route back, never its old grants.
@@ -2235,6 +2240,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         if (placeholder) {
           setActiveId(placeholder.id);
           placeholderTab.current = "";
+          generatedPlaceholder.current = null;
           addressRef.current?.focus();
         } else openTab();
         return;
@@ -2302,6 +2308,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         )));
         return false;
       }
+    } else {
+      // No native "closed" event will arrive for a blank tab. The last tab
+      // unmounts this panel before its normal persistence effect can run.
+      projectBrowserWorkbenchEvent({ ...targetTab, type: "closed", conversationId: owner });
     }
     removeClosedTab(tabId);
     return true;

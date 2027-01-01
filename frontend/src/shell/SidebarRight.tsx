@@ -80,7 +80,8 @@ import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { isMacShortcutPlatform } from "../lib/shortcut-context";
 import { allowDebugMenu } from "../lib/desktop-debug";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
-import { closeThreadAutomationEditor, useThreadAutomationEditors } from "../lib/automations-navigation";
+import { closeThreadAutomationEditor, getAutomationsPageState, useThreadAutomationEditors } from "../lib/automations-navigation";
+import { getCodeReviewRoute } from "../lib/code-review-navigation";
 import { markPlanSidePanelClosed, registerPlanSidePanelCloseHandler, usePlanSidePanels } from "../lib/plan-side-panel";
 import {
   clearSideChatComposerFocus,
@@ -1573,7 +1574,8 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       const editorFocused = workspaceVisible && numbered?.surface !== "sidebar" && state.appMode === "code" && !inSidebar
         && state.panelSlots.find(slot => slot.focused)?.kind === "editor";
       if (event.type === "workspace:reopen-closed-tab") {
-        if (event.defaultPrevented || !workspaceVisible || editorFocused || state.pendingConversationSwitchId) return;
+        if (event.defaultPrevented || !workspaceVisible || editorFocused || state.pendingConversationSwitchId
+          || getAutomationsPageState().open || getCodeReviewRoute().open) return;
         const stack = closedBrowserTabs.current.get(browserOwnerId(state));
         const route = stack?.pop();
         if (!route) return;

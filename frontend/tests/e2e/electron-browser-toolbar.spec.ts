@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { test } from "./fixtures/desktop-session";
 import { installNativeContextMenuProbe } from "./fixtures/native-context-menu";
+import { openSidebarDestination } from "./fixtures/sidebar-destination";
 
 test.describe.configure({ timeout: 100_000 });
 const button = (page: Page, name: string) => page.locator(".mc-browser-panel").getByRole("button", { name, exact: true });
@@ -2267,6 +2268,102 @@ async function denyRestoredBrowserPrompts(app: ElectronApplication) {
     return { calls, restore() { dialog.showMessageBox = original; } };
   });
 }
+
+test("reopen the last blank browser tab keeps its name, selection and address focus", async ({ desktop: { app, page } }) => {
+  const native = process.platform === "darwin" ? await installNativeContextMenuProbe(app) : null;
+  try {
+    await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+    await page.waitForFunction(() => (window as any).__zustandStore.getState().conversationId);
+    await page.keyboard.press("ControlOrMeta+t");
+    const tab = page.locator('[role="tab"][id^="right-browser-tab-"]:visible');
+    await expect(tab).toHaveCount(1);
+    const id = (await tab.getAttribute("id"))!;
+    await expect(address(page)).toHaveValue("");
+    await tab.click({ button: "right" });
+    if (native) {
+      await native.waitForMenu();
+      await native.choose("重命名");
+    } else {
+      await page.getByRole("menu", { name: "标签页操作" }).getByRole("menuitem", { name: "重命名" }).click();
+    }
+    const name = page.getByRole("textbox", { name: "标签页标题" });
+    await name.fill("空白草稿");
+    await name.press("Enter");
+    await expect(tab).toHaveAccessibleName("空白草稿");
+    await tab.hover();
+    await tab.locator("..").locator("[data-panel-tab-close]").click();
+    await expect(tab).toHaveCount(0);
+    await expect(page.locator("#workbench-right-sidebar")).toHaveAttribute("data-open", "false");
+    await page.keyboard.press("ControlOrMeta+Shift+t");
+    await expect(tab).toHaveCount(1);
+    await expect(tab).toHaveAttribute("id", id);
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(tab).toHaveAccessibleName("空白草稿");
+    await expect(address(page)).toHaveValue("");
+    await expect(address(page)).toBeFocused();
+  } finally {
+    await native?.dispose();
+  }
+});
+
+test("reopen closed browser tabs stays scoped to the visible conversation and preserves a saved blank tab", async ({ desktop: { page, app } }) => {
+  const fixture = await browserFixture(app, page);
+  const guard = await denyRestoredBrowserPrompts(app);
+  try {
+    await fixture.start();
+    const owner = await page.evaluate(() => (window as any).__zustandStore.getState().conversationId as string);
+    const tabs = page.locator('[role="tab"][id^="right-browser-tab-"]:visible');
+    const ids = () => tabs.evaluateAll(nodes => nodes.map(node => node.id));
+    await page.keyboard.press("ControlOrMeta+t");
+    await expect(tabs).toHaveCount(2);
+    const original = await ids();
+    await tabs.first().click({ button: "middle" });
+    await expect.poll(ids).toEqual([original[1]]);
+    const calls = () => guard.evaluate(({ calls }) => calls);
+    const reopen = () => page.keyboard.press("ControlOrMeta+Shift+t");
+    await openSidebarDestination(page, "定时任务");
+    const scheduled = page.locator("main.scheduled-tasks-main");
+    await expect(scheduled).toBeVisible();
+    await reopen();
+    await expect(scheduled).toBeVisible();
+    expect(await calls()).toEqual([]);
+    await page.getByRole("navigation", { name: "工作区导航" }).getByRole("button", { name: "代码审查", exact: true }).click();
+    const review = page.getByRole("region", { name: "代码审查", exact: true });
+    await expect(review).toBeVisible();
+    await reopen();
+    await expect(review).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(review).toBeHidden();
+    await expect.poll(ids).toEqual([original[1]]);
+    expect(await calls()).toEqual([]);
+    await page.evaluate(() => (window as any).__zustandStore.getState().createConversation({ bindWorkspace: false, appMode: "cowork" }));
+    await page.waitForFunction(id => {
+      const state = (window as any).__zustandStore.getState();
+      return state.conversationId && state.conversationId !== id && !state.pendingConversationSwitchId;
+    }, owner);
+    await reopen();
+    expect(await ids()).not.toContain(original[0]);
+    expect(await calls()).toEqual([]);
+    await page.evaluate(id => (window as any).__zustandStore.getState().requestConversationSwitch(id), owner);
+    await page.waitForFunction(id => {
+      const state = (window as any).__zustandStore.getState();
+      return state.conversationId === id && !state.pendingConversationSwitchId;
+    }, owner);
+    await page.evaluate(() => (window as any).__zustandStore.getState().setRightStackTab("browser"));
+    await expect.poll(ids).toEqual([original[1]]);
+    expect(await calls()).toEqual([]);
+    await reopen();
+    await expect.poll(calls).toEqual(["Open local browser target?"]);
+    await expect.poll(ids).toEqual(original);
+    await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(".mc-browser-panel").getByRole("alert")).toBeVisible();
+    expect(fixture.hits.filter(path => path === "/")).toHaveLength(1);
+  } finally {
+    await guard.evaluate(({ restore }) => restore());
+    await guard.dispose();
+    await fixture.close();
+  }
+});
 
 test("reopen closed browser tabs restores strip order without reusing local address approval", async ({ desktop }) => {
   const { page, app } = desktop;
