@@ -281,7 +281,17 @@ async function launch(profile: string, providerUrl: string, offscreen = false) {
   return app;
 }
 
-async function isolateQaWindow(app: ElectronApplication) {
+async function isolateQaWindow(app: ElectronApplication, page: Page) {
+  if (process.env.MINICODE_E2E_ISOLATION_ROOT) {
+    // offscreen-desktop already isolates the window at creation. On a cold
+    // reopen firstWindow can still point at the initial blank document.
+    await page.waitForURL(pathToFileURL(frontendFile(process.env.MINICODE_CONTROLLED_FRONTEND_FILE)).href,
+      { waitUntil: "load", timeout: 60_000 });
+    await page.waitForFunction(() => {
+      const state = (window as any).__zustandStore?.getState();
+      return state?.isConnected && state.composerDraftsReady;
+    }, undefined, { timeout: 60_000 });
+  }
   await app.evaluate(({ BrowserWindow }) => {
     const qaWindow = BrowserWindow.getAllWindows()[0];
     qaWindow.webContents.setBackgroundThrottling(false);
@@ -390,7 +400,7 @@ test("CONTROLLED environment: real multi-agent start, follow-up, refusal, failur
   try {
     app = await launch(profile, providerUrl, true);
     let page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     expect(await app.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     expect(page.url()).toBe(pathToFileURL(frontendFile(process.env.MINICODE_CONTROLLED_FRONTEND_FILE)).href);
@@ -532,7 +542,7 @@ test("CONTROLLED environment: real multi-agent start, follow-up, refusal, failur
     app = undefined;
     app = await launch(profile, providerUrl, true);
     page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await attachWireEvidence(page, incoming, outgoing);
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId), { timeout: 30_000 }).toBe(conversationId);
@@ -648,7 +658,7 @@ test("CONTROLLED V2: real waiting survives renderer reload and desktop restart w
   try {
     app = await launch(profile, providerUrl, true);
     let page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     expect(page.url()).toBe(pathToFileURL(frontendFile(process.env.MINICODE_CONTROLLED_FRONTEND_FILE)).href);
     expect(await app.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
@@ -718,7 +728,7 @@ test("CONTROLLED V2: real waiting survives renderer reload and desktop restart w
     app = undefined;
     app = await launch(profile, providerUrl, true);
     page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(conversation);
     await expect(page.getByText("CONTROLLED_WAIT_PARENT_FINAL", { exact: true })).toBeVisible();
@@ -785,7 +795,7 @@ test("CONTROLLED V2: child reports reach the parent before and after follow-up a
         wire_api: "chat", available_models: [fixtureModel], model_metadata: { [fixtureModel]: { multi_agent_version: "v2" } } } } }));
     app = await launch(profile, providerUrl, true);
     let page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     expect(page.url()).toBe(pathToFileURL(frontendFile(process.env.MINICODE_CONTROLLED_FRONTEND_FILE)).href);
     expect(await app.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
@@ -819,7 +829,7 @@ test("CONTROLLED V2: child reports reach the parent before and after follow-up a
     app = undefined;
     app = await launch(profile, providerUrl, true);
     page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(conversation);
     await attachWireEvidence(page, incoming, outgoing);
@@ -882,7 +892,7 @@ test("CONTROLLED V2: real wait error remains readable after desktop restart", as
   try {
     app = await launch(profile, providerUrl, true);
     let page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     expect(await app.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await attachWireEvidence(page, incoming, outgoing);
@@ -904,7 +914,7 @@ test("CONTROLLED V2: real wait error remains readable after desktop restart", as
     await app.close();
     app = await launch(profile, providerUrl, true);
     page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(conversation);
     await expect(page.getByText("CONTROLLED_WAIT_ERROR_FINAL", { exact: true })).toBeVisible();
@@ -956,7 +966,7 @@ test("CONTROLLED: queued follow-ups survive regeneration and desktop restart", a
   try {
     app = await launch(profile, providerUrl, true);
     let page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     expect(await app.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await attachWireEvidence(page, incoming, outgoing);
@@ -1006,7 +1016,7 @@ test("CONTROLLED: queued follow-ups survive regeneration and desktop restart", a
     await app.close();
     app = await launch(profile, providerUrl, true);
     page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(conversation);
     await expect.poll(async () => (await queued(page)).map((item: Fact) => item.content)).toEqual(expectedContents);
@@ -1058,7 +1068,7 @@ test("CONTROLLED: Escape closes a narrow queued attachment preview without inter
   try {
     app = await launch(profile, providerUrl, true);
     const page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 900));
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await attachWireEvidence(page, incoming, outgoing);
@@ -1127,12 +1137,20 @@ test("CONTROLLED: first draft failure restores its error, capabilities and unsen
     // Electron's unload coordinator owns draft persistence and permits exit.
     // Observing the dialog keeps Playwright from auto-dismissing the same one.
     page.on("dialog", dialog => { expect(dialog.type()).toBe("beforeunload"); });
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await attachWireEvidence(page, incoming, outgoing);
     const composer = page.locator(".composer-input-region").getByRole("textbox", { name: "消息输入", exact: true });
-    await composer.fill("CONTROLLED_ROOT_PROVIDER_ERROR: First draft provider denial.");
+    const prompt = "CONTROLLED_ROOT_PROVIDER_ERROR: First draft provider denial.";
+    await composer.fill(prompt);
+    await expect(composer).toHaveText(prompt);
+    await expect.poll(() => page.evaluate(() => {
+      const s = (window as any).__zustandStore.getState();
+      const draft = s.conversationDrafts[s.activeConversationDraftId];
+      return s.composerDraftsReady && !s.pendingConversationSwitchId && !draft?.preferencesLoading && !draft?.selectionLoading;
+    })).toBe(true);
     await composer.press("Enter");
+    await expect.poll(() => outgoing.map(command => command.type)).toContain("conversation.switch");
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().messages
       .some((message: Fact) => message.role === "assistant" && message.terminalStatus === "failed")), { timeout: 60_000 }).toBe(true);
     const conversation = await page.evaluate(() => (window as any).__zustandStore.getState().conversationId);
@@ -1149,7 +1167,7 @@ test("CONTROLLED: first draft failure restores its error, capabilities and unsen
     app = await launch(profile, providerUrl, true);
     page = await app.firstWindow();
     page.on("dialog", dialog => { expect(dialog.type()).toBe("beforeunload"); });
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(conversation);
     await expect(page.locator(".composer-input-region").getByRole("textbox", { name: "消息输入", exact: true })).toContainText("保留尚未发送的下一条输入");
@@ -1196,7 +1214,7 @@ test("CONTROLLED: root provider denial retains the real reason through restart",
   try {
     app = await launch(profile, providerUrl, true);
     let page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await attachWireEvidence(page, incoming, outgoing);
     await page.evaluate(async root => {
@@ -1217,7 +1235,7 @@ test("CONTROLLED: root provider denial retains the real reason through restart",
     await app.close();
     app = await launch(profile, providerUrl, true);
     page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(conversation);
     observations.push({ phase: "restored", messages: await messages(page) });
@@ -1309,7 +1327,7 @@ test("CONTROLLED: root provider retry preserves the opened row, latest reason an
   try {
     app = await launch(profile, providerUrl, true);
     let page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await attachWireEvidence(page, incoming, outgoing);
     await page.evaluate(async root => {
@@ -1400,7 +1418,7 @@ test("CONTROLLED: root provider retry preserves the opened row, latest reason an
     await app.close();
     app = await launch(profile, providerUrl, true);
     page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await attachWireEvidence(page, incoming, outgoing);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(conversation);
@@ -1847,7 +1865,7 @@ test("CONTROLLED: question response keeps exact whitespace and the unsent draft"
   try {
     app = await launch(profile, providerUrl, true);
     let page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await attachWireEvidence(page, incoming, outgoing);
     await page.evaluate(async root => {
@@ -1883,7 +1901,7 @@ test("CONTROLLED: question response keeps exact whitespace and the unsent draft"
     await app.close();
     app = await launch(profile, providerUrl, true);
     page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(conversation);
     await expect(page.locator(".composer-input-region").getByRole("textbox", { name: "消息输入", exact: true })).toHaveText("UNSENT_QUESTION_DRAFT");
@@ -1940,7 +1958,7 @@ test("CONTROLLED: native command approval timeout retains its diagnostic and dra
   try {
     app = await launch(profile, providerUrl, true);
     let page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await attachWireEvidence(page, incoming, outgoing);
     await page.evaluate(async root => {
@@ -1975,7 +1993,7 @@ test("CONTROLLED: native command approval timeout retains its diagnostic and dra
     await app.close();
     app = await launch(profile, providerUrl, true);
     page = await app.firstWindow();
-    await isolateQaWindow(app);
+    await isolateQaWindow(app, page);
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(conversation);
     await expect(page.getByText("CONTROLLED_APPROVAL_FINAL", { exact: true })).toBeVisible();
