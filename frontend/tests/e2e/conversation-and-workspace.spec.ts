@@ -531,7 +531,7 @@ test.describe("Bug Fix: authoritative live projection", () => {
     await expect(page.locator('.collaboration-cell[data-status="running"]')).toHaveCount(0);
     await expect(page.getByText("读取 fact-1.txt", { exact: true })).toHaveCount(0);
     await expect(page.locator(".collaboration-delegated-row")).toHaveCount(2);
-    await page.getByRole("button", { name: "打开子智能体：Ada" }).click();
+    await page.getByRole("button", { name: "打开子智能体 Ada" }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().focusedSubagentId)).toBe("worker-ada");
   });
 
@@ -539,7 +539,7 @@ test.describe("Bug Fix: authoritative live projection", () => {
     await page.setViewportSize({ width: 1600, height: 1000 });
     await page.evaluate(() => (window as any).__zustandStore.setState({ leftSidebarWidth: 272 }));
     const newChat = page.getByRole("button", { name: "新聊天", exact: true });
-    const switcher = page.getByRole("button", { name: "切换工作模式", exact: true });
+    const switcher = page.getByRole("button", { name: "切换模式，当前模式：MiniCode", exact: true });
     for (const control of [newChat, switcher]) {
       await expect(control).toBeVisible();
       expect(await control.evaluate(element => {
@@ -550,11 +550,16 @@ test.describe("Bug Fix: authoritative live projection", () => {
     await newChat.click();
     await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore.getState().activeConversationDraftId))).toBe(true);
     await switcher.click();
-    await page.getByRole("menuitem", { name: "Code", exact: true }).click();
+    const menu = page.getByRole("menu", { name: "工作模式", exact: true });
+    await expect(menu.getByRole("menuitem", { name: "MiniCode", exact: true })).toHaveAttribute("aria-current", "true");
+    await menu.getByRole("menuitem", { name: "Code", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().appMode)).toBe("code");
-    await switcher.click();
-    await page.getByRole("menuitem", { name: "MiniCode", exact: true }).click();
+    // The web Code workbench moves mode switching to its title bar.
+    await page.getByRole("button", { name: "切换工作模式", exact: true }).click();
+    await expect(menu.getByRole("menuitem", { name: "Code", exact: true })).toHaveAttribute("aria-current", "true");
+    await menu.getByRole("menuitem", { name: "MiniCode", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().appMode)).toBe("cowork");
+    await expect(switcher).toBeVisible();
   });
 });
 
@@ -643,79 +648,29 @@ test.describe("Slash command menu", () => {
     await composer.fill("/");
     const menu = page.locator('.composer-menu-list[data-kind="slash"]');
     await expect(menu.getByRole("option", { name: "计划模式 开启计划模式" })).toBeVisible();
-    await expect(menu.getByRole("option", { name: /^\/compact\b/ })).toBeVisible();
+    await expect(menu.getByRole("option", { name: "压缩 压缩此聊天的上下文", exact: true })).toBeVisible();
     await composer.fill("/plan");
     await expect(menu.getByRole("option", { name: "计划模式 开启计划模式" })).toBeVisible();
   });
 
-  test("selecting /compact sends user_message over WebSocket", async ({
-    page,
-  }) => {
-    // /compact is a command that sends a user_message (unlike /plan which is local-only)
-    await page.evaluate(() => {
-      const messages = (window as any).__mockWsMessages;
-      if (messages) messages.length = 0;
+  for (const method of ["click", "keyboard"] as const) {
+    test(method === "click"
+      ? "selecting /compact sends user_message over WebSocket"
+      : "typing /compact and pressing Enter sends user_message", async ({ page }) => {
+      const composer = page.getByRole("textbox", { name: "消息输入", exact: true });
+      await composer.fill(method === "click" ? "/" : "/compact");
+      const option = page.locator('.composer-menu-list[data-kind="slash"]')
+        .getByRole("option", { name: "压缩 压缩此聊天的上下文", exact: true });
+      await expect(option).toBeVisible();
+      if (method === "click") await option.click();
+      else await composer.press("Enter");
+
+      await expect.poll(() => page.evaluate(() => (window as any).__mockWsMessages
+        .map((raw: string) => JSON.parse(raw))
+        .filter((command: { type: string }) => command.type === "user_message")
+        .map((command: { content: string }) => command.content))).toEqual(["/compact"]);
     });
-
-    const composer = page.locator(
-      'textarea, input[placeholder*="message" i], [contenteditable="true"]'
-    ).first();
-
-    if (await composer.isVisible()) {
-      await composer.click();
-      await composer.fill("/");
-      await page.waitForTimeout(300);
-
-      // Click the /compact option in the slash menu
-      const compactOption = page.locator("span").filter({ hasText: /^\/compact$/ }).first();
-      if (await compactOption.isVisible()) {
-        await compactOption.click();
-        await page.waitForTimeout(500);
-
-        const sentMessages = await page.evaluate(() => {
-          return (window as any).__mockWsMessages ?? [];
-        });
-
-        const userMsg = sentMessages.find((m: string) => {
-          const parsed = JSON.parse(m);
-          return parsed.type === "user_message" && parsed.content?.includes("/compact");
-        });
-
-        expect(userMsg).toBeTruthy();
-      }
-    }
-  });
-
-  test("typing /compact and pressing Enter sends user_message", async ({ page }) => {
-    // Verify slash commands round-trip through user_message when typed directly
-    const composer = page.locator(
-      'textarea, input[placeholder*="message" i], [contenteditable="true"]'
-    ).first();
-
-    if (await composer.isVisible()) {
-      await composer.click();
-      await composer.fill("/compact");
-      await page.waitForTimeout(300);
-
-      await page.keyboard.press("Enter");
-      await page.waitForTimeout(500);
-
-      const wsSent = await page.evaluate(() => {
-        return (window as any).__mockWsMessages ?? [];
-      });
-
-      const hasSentMessage = wsSent.some((m: string) => {
-        try {
-          const p = JSON.parse(m);
-          return p.type === "user_message";
-        } catch {
-          return false;
-        }
-      });
-
-      expect(hasSentMessage).toBeTruthy();
-    }
-  });
+  }
 
   test("/skills shows a second-level skill picker and attaches selected skill", async ({ page }) => {
     const composer = page.locator(
@@ -1100,21 +1055,31 @@ test.describe("Message context and compact assistant process UI", () => {
       });
     });
 
-    await expect(page.getByLabel("Agent is waiting for input")).toBeVisible();
-    await expect(page.getByText("允许 MiniCode 运行此命令？", { exact: false })).toBeVisible();
+    const approval = page.getByRole("region", { name: "Agent 正在等待输入", exact: true });
+    await expect(approval).toBeVisible();
+    await expect(approval.getByText("允许 MiniCode 运行此命令？", { exact: false })).toBeVisible();
     await expect(page.locator(".composer-input-region [contenteditable=true]")).toBeHidden();
-    await expect(page.getByRole("button", { name: "允许使用工具" })).toBeVisible();
+    const allowOnce = approval.getByRole("button", { name: "允许一次", exact: true });
+    await expect(allowOnce).toBeVisible();
     await expect(page.locator(".overlay-backdrop")).toHaveCount(0);
 
-    await page.getByRole("button", { name: "允许使用工具" }).click();
+    await allowOnce.click();
+    await expect(approval).toHaveAttribute("aria-busy", "true");
+    const decision = await page.evaluate(() => (window as any).__mockWsMessages
+      .map((raw: string) => JSON.parse(raw))
+      .find((command: { type: string }) => command.type === "control_response"));
+    expect(decision).toMatchObject({
+      request_id: "approval-inline-1", client_command_id: expect.any(String),
+      response: { response: { action: "approve" } },
+    });
+    // The transport ACK alone cannot settle a blocking prompt.
+    await expect(composer).toBeHidden();
+    await page.evaluate(clientCommandId => (window as any).__mockWs._receive({
+      type: "command.result", command: "control_response", level: "success", message: "",
+      client_command_id: clientCommandId, conversation_id: "conv-e2e", data: {},
+    }), decision.client_command_id);
+    await expect(approval).toHaveCount(0);
     await expect(composer).toHaveText("Preserve this unsent draft");
-    const sent = await page.evaluate(() => (window as any).__mockWsMessages ?? []);
-    expect(sent.some((raw: string) => {
-      const parsed = JSON.parse(raw);
-      return parsed.type === "control_response"
-        && parsed.request_id === "approval-inline-1"
-        && parsed.response?.response?.action === "approve";
-    })).toBeTruthy();
   });
 
   test("agent planning and execution stream is visible across chat and Activity", async ({ page }) => {
@@ -1512,6 +1477,18 @@ test.describe("Conversation history scrolling", () => {
     await openApp(page);
   });
 
+  async function wheelToOldestHistory(page: Page) {
+    const scroller = page.getByTestId("message-list-scroll");
+    await scroller.hover();
+    // A newly measured virtual row can increase the range after one wheel.
+    await expect.poll(async () => {
+      await page.mouse.wheel(0, -await scroller.evaluate(el => el.scrollHeight));
+      return scroller.evaluate(el => new Promise<number>(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(el.scrollTop)));
+      }));
+    }).toBe(0);
+  }
+
   test("chat history has a constrained scroll container", async ({ page }) => {
     await page.evaluate(() => {
       const store = (window as any).__zustandStore;
@@ -1560,14 +1537,7 @@ test.describe("Conversation history scrolling", () => {
     await page.mouse.wheel(0, -600);
     await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeLessThan(beforeUserScroll);
 
-
-    // Measure upstream rows through the real wheel until history reaches its top.
-    await expect.poll(async () => {
-      await page.mouse.wheel(0, -await scroller.evaluate((el) => el.scrollHeight));
-      return scroller.evaluate((el) => new Promise<number>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve(el.scrollTop)));
-      }));
-    }).toBe(0);
+    await wheelToOldestHistory(page);
 
     await page.getByTestId("scroll-to-bottom-button").click();
     await expect
@@ -1598,10 +1568,13 @@ test.describe("Conversation history scrolling", () => {
         scroller.evaluate((el) => el.scrollHeight - el.clientHeight),
       )
       .toBeGreaterThan(500);
-    await scroller.evaluate((el) => {
-      el.scrollTop = 0;
-      el.dispatchEvent(new Event("scroll", { bubbles: true }));
-    });
+    // Initial layout queues a latest-turn snap. A synthetic scroll during
+    // that frame is ignored, while the wheel handler takes user control.
+    await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(500);
+    await wheelToOldestHistory(page);
+    const oldest = scroller.locator('[data-message-id="history-read-0"]').first();
+    await expect(oldest).toBeInViewport();
+    await expect(page.getByTestId("scroll-to-bottom-button")).toBeVisible();
 
     await page.evaluate(() => {
       const store = (window as any).__zustandStore;
@@ -1620,8 +1593,20 @@ test.describe("Conversation history scrolling", () => {
       }));
     });
 
-    await page.waitForTimeout(250);
-    await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeLessThan(80);
+    await expect(scroller).toContainText("A new message arrived while the user is reading old history.");
+    // No more input after appending. A single early read could pass before
+    // the next layout/ResizeObserver follow frame moves the viewport.
+    const furthestScroll = await scroller.evaluate(async el => {
+      const started = performance.now();
+      let furthest = el.scrollTop;
+      do {
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        furthest = Math.max(furthest, el.scrollTop);
+      } while (performance.now() - started < 250);
+      return furthest;
+    });
+    expect(furthestScroll).toBeLessThan(80);
+    await expect(oldest).toBeInViewport();
     await expect(page.getByTestId("scroll-to-bottom-button")).toBeVisible();
   });
 });
@@ -1666,7 +1651,7 @@ test.describe("Conversation session cache", () => {
     await expect(page.getByText("Conversation B is separate")).toHaveCount(0);
   });
 
-  test("clicking a task immediately hides the old chat until its page arrives", async ({ page }) => {
+  test("clicking a task immediately hides the old chat until its page arrives", async ({ page }, testInfo) => {
     await page.evaluate(() => {
       const store = (window as any).__zustandStore;
       const oldMessage = { id: "old-answer", role: "assistant", content: "Old task content", artifacts: [], timestamp: Date.now() };
@@ -1692,7 +1677,7 @@ test.describe("Conversation session cache", () => {
     await expect(page.locator(".chat-pane")).toHaveAttribute("data-switching", "true");
     await expect(page.getByText("Old task content")).toBeHidden();
     await expect(targetTask.locator("xpath=ancestor::button[1]")).toHaveAttribute("aria-current", "page");
-    await page.screenshot({ path: "../output/playwright/session-switch-pending-20260928.png", fullPage: true });
+    await page.screenshot({ path: testInfo.outputPath("session-switch-pending-20260928.png"), fullPage: true });
 
     await page.evaluate(() => (window as any).__mockWs._receive({
       type: "conversation.switched",
@@ -1706,7 +1691,7 @@ test.describe("Conversation session cache", () => {
     }));
     await expect(page.locator(".chat-pane")).toHaveAttribute("data-switching", "false");
     await expect(page.getByText("New task content")).toBeVisible();
-    await page.screenshot({ path: "../output/playwright/session-switch-ready-20260928.png", fullPage: true });
+    await page.screenshot({ path: testInfo.outputPath("session-switch-ready-20260928.png"), fullPage: true });
   });
 
   test("switching conversations follows the conversation workspace immediately", async ({ page }) => {
