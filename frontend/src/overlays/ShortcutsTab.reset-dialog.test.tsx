@@ -5,7 +5,7 @@ import { ShortcutsTab } from "./ShortcutsTab";
 import { useAppStore } from "../stores";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
 import * as shortcutCatalog from "../lib/keyboard-shortcuts";
-import { LS } from "../stores/shared-helpers";
+import { initialShortcutBindings, LS } from "../stores/shared-helpers";
 
 vi.mock("../desktop/runtime", async (load) => ({
   ...await load<typeof import("../desktop/runtime")>(),
@@ -92,6 +92,53 @@ it("hides unavailable shortcut sections while retaining available sections for a
 
   fireEvent.change(search, { target: { value: "" } });
   expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeTruthy();
+});
+
+it.each(["replace", "append"] as const)("keeps %s capture open when another slot of the same command already owns the key", async mode => {
+  const checkConflicts = vi.fn().mockResolvedValue({ conflicts: [] });
+  const previous = window.__MINICODE_RUNTIME__;
+  window.__MINICODE_RUNTIME__ = { ...previous, desktop: {
+    ...previous?.desktop, platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+    shortcuts: { checkConflicts },
+  } as never };
+  try {
+    const saved = localStorage.getItem(LS.shortcutBindings);
+    const original = ["Mod+K", "Mod+Shift+P"];
+    const view = render(<ShortcutsTab active />);
+    const row = view.container.querySelector<HTMLElement>('[data-shortcut-id="commandPalette"]')!;
+    const begin = () => {
+      fireEvent.click(row.querySelector(mode === "replace" ? ".settings-shortcut-edit button" : ".settings-shortcut-append")!);
+      return within(row).getByRole("textbox");
+    };
+    // Replacing K with the second slot must not merge them. Appending K
+    // from its own plus button must also check the original slot.
+    const modifier = navigator.platform.startsWith("Mac") ? { metaKey: true } : { ctrlKey: true };
+    const duplicate = mode === "replace" ? { key: "P", code: "KeyP", shiftKey: true } : { key: "k", code: "KeyK" };
+    const input = begin();
+    fireEvent.keyDown(input, { ...modifier, ...duplicate, repeat: true });
+    expect(input.hasAttribute("aria-invalid")).toBe(false);
+    fireEvent.keyDown(input, { ...modifier, ...duplicate });
+    expect(document.activeElement).toBe(input);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(document.getElementById(input.getAttribute("aria-describedby")!)?.textContent).toContain("命令面板");
+    expect(checkConflicts).not.toHaveBeenCalled();
+    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(original);
+    expect(localStorage.getItem(LS.shortcutBindings)).toBe(saved);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(within(row).queryByRole("textbox")).toBeNull();
+    expect(initialShortcutBindings().commandPalette).toEqual(original);
+
+    const retry = begin();
+    fireEvent.keyDown(retry, { ...modifier, ...duplicate });
+    fireEvent.keyDown(retry, { key: "7", code: "Digit7", altKey: true, shiftKey: true });
+    await waitFor(() => expect(within(row).queryByRole("textbox")).toBeNull());
+    expect(checkConflicts).toHaveBeenCalledTimes(1);
+    const expected = mode === "replace" ? ["Alt+Shift+Digit7", original[1]] : [...original, "Alt+Shift+Digit7"];
+    expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(expected);
+    expect(initialShortcutBindings().commandPalette).toEqual(expected);
+  } finally {
+    window.__MINICODE_RUNTIME__ = previous;
+  }
 });
 
 it("keeps the reset confirmation dialog open with inline error on storage failure, supports Escape/cancel, and closes on direct retry success", async () => {

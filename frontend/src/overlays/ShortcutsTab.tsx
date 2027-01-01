@@ -5,7 +5,7 @@ import { Tip } from "../components/Tooltip";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import "./ShortcutsTab.css";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy, SHORTCUT_SECTIONS, usesSourceShortcutCopy, type ShortcutSection } from "../lib/shortcut-sections";
-import { shortcutDefaultsForTarget, allowsShortcutSequences, supportsBrowserBinding, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
+import { shortcutDefaultsForTarget, allowsShortcutSequences, supportsBrowserBinding, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutPrefixesConflict, shortcutsEqual, toElectronAccelerator, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { shortcutSearchMatcher } from "../lib/shortcut-search";
 import { useAppStore } from "../stores";
 import { composerSubmitDisabled, composerSubmitUsesShiftEnter, shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
@@ -458,6 +458,15 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
     if (capture.previousBinding && capture.mode !== "append" && shortcutsEqual(capture.previousBinding, binding)) {
       cancelCapture(); return;
     }
+    // 49173, 482204.101e7719cd.js OW43.P/eZ checks sibling slots with
+    // r98L.J before looking up other commands. Append has no slot to exclude.
+    const destination = availableShortcuts.find(shortcut => shortcut.id === capture.action)?.label;
+    if (!destination) return;
+    if (snapshot[capture.action].some(existing =>
+      (capture.mode !== "replace" || existing !== capture.previousBinding) && shortcutPrefixesConflict(existing, binding))) {
+      setCaptureConflict(destination);
+      return;
+    }
     const conflicts = findShortcutConflicts(snapshot, capture.action, binding,
       capture.mode === "replace" ? capture.previousBinding! : undefined);
     if (conflicts.length > 0 && (conflicts.length !== 1 || !conflicts[0].reassignable)) {
@@ -497,7 +506,6 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
     };
     if (conflicts.length === 1) {
       const conflict = conflicts[0];
-      const destination = availableShortcuts.find(shortcut => shortcut.id === capture.action)!.label;
       setRecording(null);
       const shortcutLabel = formatShortcutForDisplay(conflict.binding);
       const titleTemplate = tr("重新分配 {v0}", { v0: "{shortcut}" }).split("{shortcut}");

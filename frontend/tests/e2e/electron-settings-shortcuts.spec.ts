@@ -86,6 +86,55 @@ test("shortcut menus follow layout shifts, preserve canceled edits and restore i
   await expect(restored.locator('[data-shortcut-id="focusTab1"] kbd[data-unassigned="false"]')).toBeVisible();
 });
 
+test("command palette accelerators stay in shortcut capture when a sibling binding conflicts", async ({ desktop }) => {
+  const { app, page } = desktop;
+  await openShortcuts(page);
+  const row = page.locator('[data-shortcut-id="commandPalette"]');
+  const keys = row.locator("kbd");
+  await expect(keys).toHaveCount(2);
+  const before = await keys.allTextContents();
+  const palette = page.getByRole("dialog", { name: "命令面板", exact: true });
+  const accelerators = () => app.evaluate(({ Menu }) => {
+    const menu = Menu.getApplicationMenu();
+    const primary = menu?.getMenuItemById("minicode-shortcut-commandPalette");
+    if (!menu || !primary) return [];
+    return menu.items.flatMap(item => item.submenu?.items ?? [])
+      .filter(item => item.label === primary.label && !item.visible && item.accelerator)
+      .map(item => item.accelerator).sort();
+  });
+  const assigned = ["CommandOrControl+K", "CommandOrControl+Shift+P"];
+  await expect.poll(accelerators).toEqual(assigned);
+  const edit = row.locator(".settings-shortcut-edit").first();
+  const pencil = edit.locator("button").first();
+  const input = row.locator("[data-shortcut-recording]");
+  for (const chord of ["ControlOrMeta+Shift+p", "ControlOrMeta+k"]) {
+    if (chord === "ControlOrMeta+k") {
+      await pencil.hover();
+      await edit.locator(".settings-shortcut-append").click();
+    } else {
+      await pencil.click();
+    }
+    await expect(input).toBeFocused();
+    await page.keyboard.press(chord);
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+    await expect(input).toBeFocused();
+    await expect(row.locator(".settings-shortcut-capture-conflict")).toContainText("命令面板");
+    await expect(palette).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(input).toHaveCount(0);
+    await expect(pencil).toBeFocused();
+    await expect(keys).toHaveText(before);
+    await expect.poll(accelerators).toEqual(assigned);
+  }
+  await page.getByRole("link", { name: "返回应用", exact: true }).click();
+  for (const chord of ["ControlOrMeta+Shift+p", "ControlOrMeta+k"]) {
+    await page.keyboard.press(chord);
+    await expect(palette).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(palette).toHaveCount(0);
+  }
+});
+
 test("a canceled browser shortcut recording never applies a late desktop conflict reply", async ({ desktop }) => {
   const { app, page } = desktop;
   await openShortcuts(page);
