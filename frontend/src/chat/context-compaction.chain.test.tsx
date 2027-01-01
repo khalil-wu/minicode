@@ -35,6 +35,31 @@ beforeEach(() => { useAppStore.setState({ ...initial, appMode: "cowork", convers
 afterEach(() => { cleanup(); vi.useRealTimers(); useAppStore.setState(initial, true); });
 
 describe("Source ContextCompaction item to live/history UI", () => {
+  it.each(["unsupported", "context"])("replaces only the interrupted native item with its %s result on every window", error_type => {
+    const id = "context-compaction-" + "a".repeat(32);
+    const turn_id = "compact-turn-activity";
+    for (const completed of [false, true]) {
+      const { item, ...header } = event(completed, "owner", id);
+      delete (header as Partial<typeof header>).message_id;
+      accept({ ...header, turn_id,
+        item: { ...item, source: "manual", status: completed ? "interrupted" : "in_progress" } });
+    }
+    const failure = error_type !== "unsupported";
+    const result = { type: "error", conversation_id: "owner", turn_id, compaction_item_id: id, error_type,
+      error_code: failure ? "context.official_failed" : "context.official_managed", recoverable: true,
+      message: failure ? "官方智能体未能压缩此聊天" : "当前连接不支持手动压缩" };
+    accept(result);
+    accept({ ...result, client_command_id: "private", replayed: true });
+    const { messages, draft } = useAppStore.getState();
+    expect(messages).toHaveLength(2);
+    expect(messages[0].id).toBe("assistant");
+    expect(messages[1]).toMatchObject({ id, content: result.message, systemNoticeProcessing: false });
+    expect(messages[1].failureMessage).toBe(failure ? result.message : undefined);
+    const projected = projectMessagesToTurns([messages[1]], false)[0].committedCells;
+    expect(projected).toEqual([expect.objectContaining({ kind: "status_notice", tone: failure ? "danger" : "info" })]);
+    expect(draft).toBe("UNSENT_DRAFT");
+  });
+
   it("keeps the two public failures around the intervening answer when replay strips the command envelope", () => {
     const failed = (turn: string) => ({ type: "error", conversation_id: "owner", turn_id: turn,
       message: "官方智能体未能压缩此聊天", error_type: "context", error_code: "context.official_failed", recoverable: true });

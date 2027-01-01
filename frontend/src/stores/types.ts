@@ -1809,7 +1809,7 @@ export interface ChatSlice {
   sideChats: Record<string, SideChatThread>;
   toolCallCount: number;
   sendMessage: (content: string, options?: { assistant?: boolean; contextRefs?: MessageContextRef[]; attachmentRefs?: MessageAttachmentRef[] }) => void;
-  upsertSystemMessage: (id: string, content: string, options?: { conversationId?: string; replacePrefix?: string; title?: string; processing?: boolean; failureMessage?: string; process?: Omit<ProcessContentBlock, "type" | "timestamp"> & { timestamp?: number } }) => void;
+  upsertSystemMessage: (id: string, content: string, options?: { conversationId?: string; replacePrefix?: string; title?: string; processing?: boolean; failureMessage?: string; process?: null | Omit<ProcessContentBlock, "type" | "timestamp"> & { timestamp?: number } }) => void;
   recallMessage: (id: string) => Promise<boolean>;
   removeEmptyStreamingAssistant: (conversationId?: string, messageId?: string) => void;
   interrupt: () => void;

@@ -5144,7 +5144,7 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
     # the same public operation ID even if native setup fails before item.started.
     operation_turn_id = "compact-turn-" + uuid4().hex
 
-    async def publish_compaction_error(exc: Exception) -> bool:
+    async def publish_compaction_error(exc: Exception, *, interrupted_item_id: str | None = None) -> bool:
         if isinstance(exc, CompactionOwnerError):
             message = t_api(f"ws.compaction.{exc}", locale=session_locale(session))
             error_type = "unsupported" if str(exc) in {"official_managed", "official_focus"} else "context"
@@ -5158,6 +5158,10 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
             message, error_type, error_code = f"Compact failed: {exc}", "context", "context.compact_failed"
         error_event = AgentEvent.error(message, recoverable=True, error_type=error_type, error_code=error_code)
         error_event.data.update(conversation_id=conversation_id, turn_id=operation_turn_id)
+        if interrupted_item_id and isinstance(exc, CompactionOwnerError):
+            # A native capability can be withdrawn after the progress item
+            # reached other windows. Settle that item with the public reason.
+            error_event.data["compaction_item_id"] = interrupted_item_id
         return await publish_refusal(error_event)
 
     target_adapter = None
@@ -5337,7 +5341,7 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
                         "state": "failed", "summary": t_api("ws.compaction.failed", locale=session_locale(session), error=reason),
                         "compaction_item_id": compaction_item["id"],
                     }))
-                return await publish_compaction_error(exc)
+                return await publish_compaction_error(exc, interrupted_item_id=compaction_item["id"] if started else None)
 
             summary_text = committed.summary
             if getattr(committed, "reused", False):

@@ -1796,12 +1796,16 @@ const applyChatStreamEvent = (
         return true;
       }
       const commandError = e as unknown as { error_code?: string; error_type?: string; message?: string };
+      // An ACP command may be withdrawn after item.started. Both the initiating
+      // window and observers should replace the same interrupted progress row.
+      const nativeItemId = e.compaction_item_id && /^context-compaction-[0-9a-f]{32}$/.test(e.compaction_item_id)
+        ? e.compaction_item_id : undefined;
       if (commandError.error_type === "unsupported" && (
         commandError.error_code === "context.official_managed" || commandError.error_code === "context.official_focus"
       )) {
-        // No operation started. Keep the explanation without marking a
-        // successfully completed chat as failed in the sidebar.
-        s.upsertSystemMessage(compactionNoticeId(e), commandError.message || "", {
+        // A capability refusal does not make a completed chat a failed turn.
+        s.upsertSystemMessage(nativeItemId ?? compactionNoticeId(e), commandError.message || "", {
+          ...(nativeItemId && { process: null }),
           conversationId, title: translateApp("压缩上下文"), processing: false,
         });
         return true;
@@ -1814,7 +1818,8 @@ const applyChatStreamEvent = (
         || commandError.error_code === "context.official_failed"
         || commandError.error_code === "context.owner_unavailable") {
         const failure = normalizeAgentErrorMessage(commandError.message || translateApp("压缩失败"));
-        s.upsertSystemMessage(compactionNoticeId(e), failure, {
+        s.upsertSystemMessage(nativeItemId ?? compactionNoticeId(e), failure, {
+          ...(nativeItemId && { process: null }),
           conversationId, title: translateApp("压缩失败"), processing: false, failureMessage: failure,
         });
         return true;

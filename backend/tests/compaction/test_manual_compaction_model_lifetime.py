@@ -215,6 +215,44 @@ def test_official_compact_reuses_native_session_and_receipt_without_api_fallback
         asyncio.run(scenario(endpoint))
 
 
+@pytest.mark.parametrize("withdrawn", [True, False])
+def test_native_refusal_after_progress_settles_the_exact_item(monkeypatch, tmp_path, withdrawn):
+    from backend.official_agents import compaction
+    from backend.official_agents.session_store import OfficialSessionStore
+
+    async def scenario(endpoint):
+        session, adapters, before = await prepare(monkeypatch, tmp_path, endpoint)
+        initial = list(adapters)
+        store = OfficialSessionStore(session.conversation_repo)
+        store.bind(before.id, connection_id="bound", provider="antigravity", model="gemini-4-neon", label="Native")
+        store.update(before.id, native_session_id="original-session")
+        service = SimpleNamespace(turn_launch_spec=AsyncMock(return_value={"provider": "antigravity"}),
+                                  register_session=Mock(return_value=Mock()))
+        monkeypatch.setattr("backend.services.official_agents_service.get_official_agents_service", lambda: service)
+
+        async def refuse(spec, *, session_id, model, on_started):
+            await on_started()
+            if withdrawn:
+                raise compaction.NativeCompactionUnavailable("private-detail")
+            raise RuntimeError("private-detail")
+
+        monkeypatch.setattr(compaction, "compact_official_session", refuse)
+        assert await handle_context_compact(session, {"conversation_id": before.id})
+        events = [call.args[0] for call in session.send_event.await_args_list]
+        start, end = [event.data for event in events if event.type.startswith("item.")]
+        error, = [event.data for event in events if event.type == "error"]
+        assert error["error_type"] == ("unsupported" if withdrawn else "context")
+        assert error["compaction_item_id"] == end["item"]["id"] == start["item"]["id"]
+        assert error["turn_id"] == start["turn_id"] == end["turn_id"]
+        assert end["item"]["status"] == "interrupted"
+        assert "private-detail" not in str([event.data for event in events])
+        assert adapters == initial and not endpoint.requests
+        assert session.conversation_repo.get_conversation(before.id) == before
+
+    with CompactEndpoint() as endpoint:
+        asyncio.run(scenario(endpoint))
+
+
 def test_official_compact_refuses_unavailable_agent_and_does_not_leak_history_on_retry(monkeypatch, tmp_path):
     from backend.official_agents import compaction
     from backend.official_agents.session_store import OfficialSessionStore

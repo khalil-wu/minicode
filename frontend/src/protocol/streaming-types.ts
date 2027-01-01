@@ -698,6 +698,7 @@ export interface DoneEvent {
 
 export interface ErrorEvent {
   type: "error";
+  compaction_item_id?: string;
   message: string;
   recoverable: boolean;
   error_type: "api" | "tool" | "budget" | "stagnant" | string;

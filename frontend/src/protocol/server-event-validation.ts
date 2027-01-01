@@ -1826,6 +1826,7 @@ const hasValidSemanticPayload = (
         ["message_id", 1_024],
         ["tool_call_id", 1_024],
         ["request_id", 1_024],
+        ["compaction_item_id", 1_024],
         ["error_code", 256],
         ["provider_error_type", 256],
         ["provider", 256],

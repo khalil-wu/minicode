@@ -577,7 +577,9 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
         systemNoticeTitle: options?.title,
         systemNoticeProcessing: options?.processing,
         failureMessage: options?.failureMessage,
-        ...(options?.process ? { blocks: [{ ...options.process, type: "process" as const, timestamp: options.process.timestamp ?? Date.now() }] } : {}),
+        ...(options?.process === null ? { blocks: [] } : options?.process
+          ? { blocks: [{ ...options.process, type: "process" as const, timestamp: options.process.timestamp ?? Date.now() }] }
+          : {}),
         artifacts: [],
         timestamp: Date.now(),
       };
