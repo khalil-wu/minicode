@@ -375,6 +375,62 @@ it("W11DESK-11 & SKL-03: MiniQuickChat consumes miniQuickChat.onOverlayAction fo
   }
 });
 
+it("restores the same unsent input when Mini is refocused from history, collapse or corner mode", async () => {
+  const { act, fireEvent, render, screen } = await import("@testing-library/react");
+  const { MiniQuickChat } = await import("./MiniQuickChat");
+  const f = fixture();
+  window.__MINICODE_RUNTIME__!.desktop!.appshots = f.api;
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ requirements: { allow_appshots: true } })));
+  const hide = vi.fn(async () => {});
+  let focus!: () => void;
+  let visible!: (shown: boolean) => void;
+  let overlay!: (event: { action: string }) => void;
+  const view = render(<MiniQuickChat api={{
+    platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+    preferences: { get: vi.fn(async () => ({}) as never), onChanged: () => () => {} },
+    windowControls: { captureUnloadIntent: () => ({ id: "1", action: "close", ignoreCache: false }), resumeUnload: async () => true },
+    appshots: f.api,
+    miniQuickChat: {
+      hide, resize: vi.fn(async () => {}),
+      onFocus: cb => { focus = cb; return () => {}; },
+      onVisibilityChanged: cb => { visible = cb; return () => {}; },
+      onOverlayAction: cb => { overlay = cb; return () => {}; },
+    },
+  }} />);
+  try {
+    const draft = "Hold for next time";
+    const editor = () => screen.getByRole("textbox", { name: "消息输入" }) as HTMLTextAreaElement;
+    const checkDraft = () => {
+      expect(document.activeElement).toBe(editor());
+      expect(editor().value).toBe(draft);
+      expect(useAppStore.getState().activeConversationDraftId).toBe("mini-input");
+    };
+    const option = (name: string) => {
+      fireEvent.click(screen.getByRole("button", { name: "聊天选项" }));
+      fireEvent.click(screen.getByRole("menuitem", { name }));
+    };
+    fireEvent.change(editor(), { target: { value: draft } });
+    fireEvent.click(screen.getByRole("button", { name: "查看聊天历史记录，当前聊天：新聊天" }));
+    expect(screen.getByRole("region", { name: "历史记录" })).toBeTruthy();
+    act(() => focus());
+    checkDraft();
+    option("折叠聊天");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    act(() => overlay({ action: "focus-quick-chat" }));
+    checkDraft();
+    option("将聊天最小化到角落");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(hide).toHaveBeenCalledOnce();
+    act(() => visible(false));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    act(() => visible(true));
+    checkDraft();
+    expect(mocks.send).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});
+
 it("F158: MiniQuickChat exposes history, new chat, status, response preview, options and minimize-to-corner", async () => {
   const { act, fireEvent, render, screen, waitFor } = await import("@testing-library/react");
   const { MiniQuickChat } = await import("./MiniQuickChat");

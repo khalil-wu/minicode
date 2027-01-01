@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { useAppStore } from "../stores";
 import { readLS, writeLS } from "../stores/shared-helpers";
 import { setThreadReadState } from "../chat/thread-read-state";
@@ -88,15 +89,25 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
   const canSend = canAccept && input.trim().length > 0 && !submission.submitting && !submission.queued
     && !attachments.some(item => item.status === "error");
 
+  const focusEditor = useCallback(() => {
+    // Desktop 49173, 736971.b56e247798.js / focus-quick-chat: mount the editor before
+    // focusing it. History, collapse and corner mode unmount ComposerTextarea.
+    flushSync(() => {
+      setMinimized(false);
+      setCollapsed(false);
+      setHistoryOpen(false);
+      setMenuOpen(false);
+    });
+    window.dispatchEvent(new Event("composer:focus"));
+  }, []);
   useEffect(() => { owner.start(); return owner.stop; }, [owner]);
   useEffect(() => {
-    const focus = () => window.dispatchEvent(new Event("composer:focus"));
-    const stopFocus = api.miniQuickChat.onFocus(focus);
-    const stopVisibility = api.miniQuickChat.onVisibilityChanged(visible => { if (visible) focus(); });
+    const stopFocus = api.miniQuickChat.onFocus(focusEditor);
+    const stopVisibility = api.miniQuickChat.onVisibilityChanged(visible => { if (visible) focusEditor(); });
     const stopOverlayAction = api.miniQuickChat.onOverlayAction?.((event) => {
       if (!event?.action) return;
       if (event.action === "focus-quick-chat") {
-        focus();
+        focusEditor();
         return;
       }
       if (event.action === "toggle-quick-chat") {
@@ -124,7 +135,7 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
     };
     window.addEventListener("keydown", escape);
     return () => { stopFocus(); stopVisibility(); stopOverlayAction?.(); window.removeEventListener("keydown", escape); };
-  }, [api, menuOpen, historyOpen]);
+  }, [api, focusEditor, menuOpen, historyOpen]);
   useEffect(() => {
     const route = { allowed: availability.allowed === true, canAccept, isNewChatRoute: true,
       conversationId: null, draftId, workspaceRoot: "", appMode: "cowork" as const };
@@ -199,7 +210,7 @@ export function MiniQuickChat({ api }: { api: MiniQuickChatDesktop }) {
       <ToastContainer />
       <button type="button" className="mini-quick-chat-restore"
         aria-label={formatMessage({ id: "quickChat.restoreFloatingChat", defaultMessage: "Restore floating chat: {title}" }, { title: trackedTitle })}
-        onClick={() => setMinimized(false)}>
+        onClick={focusEditor}>
         <Minimize2 size={14} aria-hidden="true" />
         <span className="mini-quick-chat-restore-label">{formatMessage({ id: "quickChat.mainConversation", defaultMessage: "Chat" })}</span>
         {working && <span className="mini-quick-chat-restore-dot" data-working="true" aria-hidden="true" />}
