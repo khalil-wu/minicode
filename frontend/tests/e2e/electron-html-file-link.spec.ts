@@ -1,6 +1,6 @@
 /** Only the loopback model is deterministic. VM, nested IO, WebSocket,
  * Markdown, workspace HTTP, IPC and WebContentsView use production code. */
-import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from "@playwright/test";
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page, type Request } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
@@ -511,12 +511,35 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     await capture(app, page, "01-plain-click-real-native-html-browser");
 
     await presentQaWindow(app);
-    const previewRequest = page.waitForEvent("requestfinished", request => request.method() === "GET"
-      && new URL(request.url()).pathname === "/api/workspace/browser-preview"
-      && new URL(request.url()).searchParams.get("path") === "genghis-xiongnu.html");
+    // 49173 ignores pointer activation over a noncollapsed document selection.
+    // Leave address editing through the composer before exercising the modifier.
+    await composer.press("ArrowRight");
+    await expect(composer).toHaveText(draft);
+    expect(await page.evaluate(() => document.getSelection()?.isCollapsed)).toBe(true);
     const modifier = await page.evaluate(() => /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? "Meta" : "Control");
-    await plain.click({ modifiers: [modifier as "Meta" | "Control"] });
-    const response = await (await previewRequest).response();
+    const isPreview = (request: Request) => request.method() === "GET"
+      && new URL(request.url()).pathname === "/api/workspace/browser-preview"
+      && new URL(request.url()).searchParams.get("path") === "genghis-xiongnu.html";
+    const previewRequests: Request[] = [], failures: string[] = [];
+    const onComplete = (request: Request) => { if (isPreview(request)) previewRequests.push(request); };
+    const onFailure = (request: Request) => { if (isPreview(request)) failures.push(request.failure()?.errorText ?? "failed"); };
+    page.on("requestfinished", onComplete);
+    page.on("requestfailed", onFailure);
+    try {
+      await plain.click({ modifiers: [modifier as "Meta" | "Control"] });
+      await expect.poll(() => page!.evaluate(() => {
+        const s = (window as any).__zustandStore.getState();
+        const file = s.workspaceFileTabs.find((tab: Fact) => s.rightStackTab === "file:" + tab.id);
+        return { connected: s.isConnected, path: file?.path, owner: file?.owner?.conversationId };
+      })).toEqual({ connected: true, path: "genghis-xiongnu.html", owner: conversationId });
+      await expect.poll(async () => ({
+        complete: previewRequests.length > 0, failures, rendered: await page!.getByTestId("file-viewer-html-preview").count(),
+      }), { timeout: 12_000 }).toMatchObject({ complete: true, rendered: 1 });
+    } finally {
+      page.off("requestfinished", onComplete);
+      page.off("requestfailed", onFailure);
+    }
+    const response = await previewRequests[0].response();
     if (!response) throw new Error("The completed HTML preview request has no response");
     expect(response.status()).toBe(200);
     const previewUrl = new URL(response.url()), previewBody = await response.json();
@@ -528,6 +551,7 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     await expect(viewer).toBeVisible();
     const htmlPreview = viewer.getByTestId("file-viewer-html-preview");
     await expect(htmlPreview).toBeVisible();
+    await expect(htmlPreview).toHaveAttribute("srcdoc", html);
     await expect(htmlPreview.contentFrame().getByRole("heading", { name: documentMarker })).toBeVisible();
     const goToLine = viewer.getByRole("button", { name: "转到行 (Ctrl+G)", exact: true });
     const lineInput = viewer.getByRole("textbox", { name: "行号", exact: true });
