@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 
+from backend.services import scheduler_service
 from backend.services.scheduler_service import (
     SchedulerServiceError,
     add_scheduled_task,
@@ -84,7 +87,20 @@ def test_task_mutations_return_the_durable_record_with_a_stable_id(tmp_path, mon
     assert TaskScheduler().list_tasks(workspace_root=str(root))[0] == updated.task
 
 
-def test_task_configuration_preserves_raw_rrule_execution_model_and_notification_policy(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize(("now", "expected_next"), [
+    (datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC), "2027-01-01T00:00:00+00:00"),
+    (datetime(2027, 1, 1, 0, 0, 1, tzinfo=UTC), "2028-01-01T00:00:00+00:00"),
+])
+def test_task_configuration_preserves_raw_rrule_execution_model_and_notification_policy(
+    tmp_path, monkeypatch, now, expected_next,
+) -> None:
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(scheduler_module, "datetime", Clock)
+    monkeypatch.setattr(scheduler_service, "datetime", Clock)
     monkeypatch.setattr(scheduler_module, "SCHEDULE_FILE", tmp_path / "global.json")
     managed, execution = tmp_path / "managed", tmp_path / "execution"
     managed.mkdir()
@@ -97,7 +113,7 @@ def test_task_configuration_preserves_raw_rrule_execution_model_and_notification
     added = add_scheduled_task(scheduler, payload, workspace_root=str(managed))
     task_id = added.task["id"]
     assert added.task["schedule"] == rule
-    assert added.task["next_run_at"] == "2027-01-01T00:00:00+00:00"
+    assert added.task["next_run_at"] == expected_next
     updated = update_scheduled_task(scheduler, {"task_id": task_id, "name": "Edited", "prompt": "Keep choices", "schedule": rule,
         "permission_mode": "auto", "conversation_id": ""}, workspace_root=str(managed))
     assert updated.task["notification_policy"] == "failed_runs_only" and updated.task["model"] == "gpt-5"
