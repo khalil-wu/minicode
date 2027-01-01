@@ -1,12 +1,13 @@
 /** Only the model endpoint is controlled. All messages, acknowledgements,
  * compaction, attachments and UI state come through the production desktop. */
-import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
+import { _electron as electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
 import { createServer } from "node:http";
 import { createServer as createPortServer } from "node:net";
 import { createRequire } from "node:module";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,8 +19,16 @@ type ProviderRequest = { model: string; stream?: boolean; messages: WireMessage[
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 const desktopRoot = path.join(repoRoot, "desktop");
 const executablePath = createRequire(path.join(desktopRoot, "package.json"))("electron") as string;
-const evidenceRoot = path.resolve(process.env.MINICODE_COMPACT_E2E_EVIDENCE_ROOT || path.join(repoRoot, "output/playwright/compact-composer-e2e"));
+const test = base.extend<{ testRoot: string }>({
+  testRoot: async ({}, use) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "mc-compact-"));
+    try { await use(directory); }
+    finally { await rm(directory, { recursive: true, force: true, maxRetries: 3 }); }
+  },
+});
+const evidenceDirectory = () => path.resolve(process.env.MINICODE_COMPACT_E2E_EVIDENCE_ROOT || test.info().outputPath("compact"));
 const fixtureModel = "minicode-compact-ui-loopback";
+const compactPrompt = readFileSync(path.join(repoRoot, "backend/agent/codex_prompt_resources/compact-prompt.md"), "utf8").trim();
 const messageText = (message: WireMessage) => typeof message.content === "string" ? message.content : message.content.map(part => part.text || "").join("\n");
 
 class CompactProvider {
@@ -37,8 +46,10 @@ class CompactProvider {
     const body = JSON.parse(Buffer.concat(buffers).toString("utf8")) as ProviderRequest;
     const texts = body.messages.map(messageText);
     const memory = texts.some(text => text.includes("## Memory Writing Agent: Phase 2 (Consolidation)"));
-    const compact = !memory && body.messages.some(message => message.role === "system"
-      && messageText(message).includes("You are a context summarization assistant."));
+    // compact.rs appends the checkpoint input after the actual history.
+    // Match the wire role and the exact current Codex prompt.
+    const last = body.messages.at(-1);
+    const compact = !memory && last?.role === "user" && messageText(last).trim() === compactPrompt;
     const turn = body.messages.filter(message => message.role === "user").map(messageText)
       .findLast(text => /COMPACT_UI_TURN_\d/.test(text))?.match(/COMPACT_UI_TURN_(\d)/)?.[1];
     const route = memory ? "memory-consolidation" : compact ? "compact" : body.tools?.length && turn !== undefined ? "foreground" : "auxiliary";
@@ -93,8 +104,10 @@ async function availablePort() {
 
 async function launch(profile: string, providerUrl: string) {
   const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
-  return electron.launch({ executablePath, args: isolatedElectronArgs(path.join(desktopRoot, "main.js"), profile), cwd: desktopRoot,
-    env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(await availablePort()),
+  const entry = path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs");
+  return electron.launch({ executablePath, args: isolatedElectronArgs(entry, profile), cwd: desktopRoot,
+    env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_STATE_ROOT: profile, MINICODE_BACKEND_PORT: String(await availablePort()),
+      MINICODE_CONFIG_DIR: path.join(profile, "config"), MINICODE_PYTHON: pythonExecutable(),
       ...electronFrontendEnv(), MINICODE_DISABLE_HARDWARE_ACCELERATION: "1",
       MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent-system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "absent-requirements.toml"),
       MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_API_KEY: "controlled-loopback-key",
@@ -115,7 +128,7 @@ async function capture(app: ElectronApplication, page: Page, name: string) {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].showInactive());
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].capturePage()).toPNG().toString("base64"));
-  await writeFile(path.join(evidenceRoot, `${name}.png`), Buffer.from(png, "base64"));
+  await writeFile(path.join(evidenceDirectory(), `${name}.png`), Buffer.from(png, "base64"));
   await hide(app);
 }
 
@@ -146,12 +159,11 @@ async function durableContext(data: string, conversationId: string) {
   return JSON.parse(result.stdout) as { transcript: string; snapshot: Fact };
 }
 
-test("COMPACT: chat composer acknowledges promptly and preserves draft, quote, attachment and durable history", async () => {
+test("COMPACT: chat composer acknowledges promptly and preserves draft, quote, attachment and durable history", async ({ testRoot }) => {
   test.setTimeout(240_000);
-  const testRoot = await mkdtemp(path.join(tmpdir(), "minicode-compact-ui-"));
+  const evidenceRoot = evidenceDirectory();
   const profile = path.join(testRoot, "profile"), data = path.join(profile, "data");
-  const workspaceBase = process.platform === "win32" ? path.join(process.env.SystemRoot!, "Temp") : tmpdir();
-  const workspace = await mkdtemp(path.join(workspaceBase, "minicode-compact-ui-workspace-"));
+  const workspace = await mkdtemp(path.join(testRoot, "workspace-"));
   await mkdir(data, { recursive: true });
   await mkdir(evidenceRoot, { recursive: true });
   await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({ localeOverride: "zh-CN" }));
@@ -216,7 +228,8 @@ test("COMPACT: chat composer acknowledges promptly and preserves draft, quote, a
     const lastReply = page.locator(".assistant-cell-wrap").filter({ hasText: "COMPACT_UI_REPLY_7" });
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].showInactive());
     await lastReply.hover();
-    await lastReply.getByRole("button", { name: "引用回复", exact: true }).click();
+    await lastReply.getByRole("button", { name: "更多操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "引用回复", exact: true }).click();
     await hide(app);
     await pickComposerFiles(app, page, [attachment], path.join(evidenceRoot, "native-attachment-picker.json"));
     await expect.poll(async () => (await composerContext(page)).attachments[0]?.status).toBe("ready");
@@ -226,7 +239,7 @@ test("COMPACT: chat composer acknowledges promptly and preserves draft, quote, a
 
     // The first command goes through the actual slash menu's Enter handler.
     await composer.fill("/compact");
-    await expect(page.getByRole("option").filter({ hasText: "/compact" }).first()).toBeVisible();
+    await expect(page.getByRole("option", { selected: true }).filter({ hasText: /压缩|\/compact/ })).toBeVisible();
     await composer.press("Enter");
     await expect.poll(() => provider.gates.has(0), { timeout: 30_000 }).toBe(true);
     const compactCommands = () => outgoing.filter(event => event.type === "user_message" && event.content === "/compact");
@@ -363,8 +376,7 @@ test("COMPACT: chat composer acknowledges promptly and preserves draft, quote, a
   } finally {
     for (const gate of provider.gates.values()) gate(false);
     provider.gates.clear();
-    if (app) await app.close();
-    await provider.close();
+    try { await app?.close(); } finally { await provider.close(); }
     await writeFile(path.join(evidenceRoot, "compact-composer-evidence.json"), JSON.stringify({ environment: "CONTROLLED model HTTP; production built Electron/frontend/backend/dispatcher/ACK/compaction/CAS; no message or event/store fixtures",
       passed: !testFailure && verdicts.length === 2, testFailure, testRoot, workspace, verdicts, providerRequests: provider.requests, fixtureFailures: provider.failures, incomingEvents: incoming, outgoingCommands: outgoing }, null, 2));
   }
