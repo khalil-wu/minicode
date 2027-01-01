@@ -7084,6 +7084,8 @@
   "composerTips.calendar.action": "Connect Calendar",
   "composerTips.multipleThreads.content": "ChatGPT can work on multiple tasks at once",
   "composerTips.multipleThreads.action": "Start new chat",
+  "composerTips.voiceChat.content": "Start a voice chat when it’s easier to talk things through.",
+  "composerTips.voiceChat.action": "Start voice",
   "chat-window.composer.queue.moveUp": "Move up",
   "chat-window.composer.queue.moveDown": "Move down",
   "settings.accessibility.highContrast.label": "High contrast mode",

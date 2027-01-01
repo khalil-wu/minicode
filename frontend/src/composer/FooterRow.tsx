@@ -100,6 +100,7 @@ interface Props {
    * Used by the Cowork landing page composer.
    */
   minimal?: boolean;
+  voiceStartRef?: ComponentProps<typeof RealtimeComposerActions>["startActionRef"];
   contextSuggestions?: {
     state: ComposerContextSuggestion | null;
     surfaceRef?: React.RefObject<HTMLDivElement>;
@@ -112,7 +113,7 @@ interface Props {
   };
 }
 
-export const FooterRow = memo(({ sendState, isStopping = false, submitting = false, onSend, onStop, compact = false, minimal = false, contextSuggestions }: Props) => {
+export const FooterRow = memo(({ sendState, isStopping = false, submitting = false, onSend, onStop, compact = false, minimal = false, voiceStartRef, contextSuggestions }: Props) => {
   const { t: tr, locale, formatMessage } = useI18n();
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const { preferences } = useDesktopPreferences();
@@ -1163,7 +1164,8 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             icon={<StopFill size={14} className="anim-icon-swap" />}
           />
         ) : null}
-         <RealtimeComposerActions sendButton={<SendIconBtn sendState={sendState} followUpBehavior={followUpBehavior} isStopping={isStopping} onSend={onSend} disabledReason={disabledReason} />} />
+        <RealtimeComposerActions startActionRef={voiceStartRef} registerShortcut={!minimal}
+          sendButton={<SendIconBtn sendState={sendState} followUpBehavior={followUpBehavior} isStopping={isStopping} onSend={onSend} disabledReason={disabledReason} />} />
       </div>
     </div>
   );

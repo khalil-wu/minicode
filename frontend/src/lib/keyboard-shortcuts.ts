@@ -94,7 +94,7 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "composerAddPhotos", group: "thread", nativeId: "composer.addPhotos", label: "添加照片", description: "从本地选择图片附入当前输入框。", action: "Add photos", defaultBinding: "" },
   { id: "composerAddFiles", group: "thread", nativeId: "composer.addFiles", label: "添加文件附件", description: "打开文件选择器将附件添加到当前输入框。", action: "Add files", defaultBinding: "Mod+U" },
   { id: "composerToggleDictation", group: "thread", nativeId: "composer.toggleDictation", label: "开关语音听写", description: "开始或停止输入框语音听写。", action: "Toggle dictation", defaultBinding: "Mod+Shift+D" },
-  { id: "composerStartVoiceMode", group: "thread", nativeId: "composer.startVoiceMode", label: "启动语音模式", description: "启动语音交互/录制模式。", action: "Start voice mode", defaultBinding: "Ctrl+Shift+V" },
+  { id: "composerStartVoiceMode", group: "thread", nativeId: "composer.startVoiceMode", label: "切换语音聊天", description: "开始或结束语音聊天。", action: "Toggle voice chat", defaultBinding: "Ctrl+Shift+V" },
   { id: "toggleTraceRecording", group: "app", label: "切换诊断追踪录制", description: "开始或停止性能与诊断追踪录制。", action: "Toggle trace recording", defaultBinding: "" },
   { id: "toggleDebugModal", group: "app", label: "切换调试面板", description: "打开或关闭开发者调试与 GPU 撕裂隔离浮层。", action: "Toggle debug panel", defaultBinding: "Ctrl+D" },
   { id: "forceReloadSkills", group: "skills", label: "强制重载技能列表", description: "重新扫描并刷新所有技能定义。", action: "Force reload skills", defaultBinding: "" },
@@ -239,7 +239,7 @@ const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string
   composerAddPhotos: "Pick photos to attach to the composer.",
   composerAddFiles: "Pick files to attach to the composer.",
   composerToggleDictation: "Start or stop composer voice dictation.",
-  composerStartVoiceMode: "Start voice recording or voice mode.",
+  composerStartVoiceMode: "Start or end voice chat.",
   toggleTraceRecording: "Start or stop diagnostic trace recording.",
   toggleDebugModal: "Open or close the developer debug and GPU tearing isolation panel.",
   forceReloadSkills: "Reload all skills from disk.",
@@ -305,6 +305,7 @@ export const getDefaultShortcutBindings = (): ShortcutBindings => Object.fromEnt
         ? isMacNavigatorPlatform() ? ["Mod+Shift+C", "Mod+Alt+Shift+C"] : ["Mod+Shift+C"]
       : definition.id === "composerToggleDictation"
         ? isMacNavigatorPlatform() ? ["Mod+Shift+D", "Ctrl+Shift+D"] : ["Mod+Shift+D"]
+      : definition.id === "composerStartVoiceMode" ? (isMacNavigatorPlatform() ? ["Ctrl+Shift+V"] : [])
       : definition.id === "openRecentModels" ? [isMacNavigatorPlatform() ? "Ctrl+Mod+M" : "Alt+M"]
       // Codex electron only binds toggleChatFocus on macOS; elsewhere Command/Cmd+Slash owns shortcut help.
       : definition.id === "toggleChatFocus" ? (isMacNavigatorPlatform() ? ["Ctrl+Slash"] : [])

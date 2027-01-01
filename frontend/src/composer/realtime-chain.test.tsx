@@ -174,6 +174,68 @@ describe("Source timeline to live and cold frontend projection", () => {
 });
 
 describe("the proven composer entry point", () => {
+  it("shares voice start with the tip, guards drafts and drops onboarding on thread switches", async () => {
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn() } });
+    vi.stubGlobal("AudioContext", class {}); vi.stubGlobal("AudioWorkletNode", class {});
+    localStorage.removeItem("minicode.realtime.onboardingCompleted");
+    const action: { current: { start: () => void } | null } = { current: null };
+    const view = render(<RealtimeComposerActions startActionRef={action} sendButton={null} />);
+    expect(action.current).toBeTruthy();
+    act(() => action.current?.start());
+    expect(await screen.findByTestId("realtime-voice-onboarding-modal")).toBeTruthy();
+    expect(action.current).toBeNull();
+    act(() => useAppStore.setState({ conversationId: "B", draft: "unsent" }));
+    expect(screen.queryByTestId("realtime-voice-onboarding-modal")).toBeNull();
+    const toggle = () => fireEvent(window, new CustomEvent("composer:start-voice-mode"));
+    toggle();
+    expect(action.current).toBeNull();
+    expect(screen.queryByTestId("realtime-voice-onboarding-modal")).toBeNull();
+    act(() => useAppStore.setState({ draft: "" }));
+    expect(action.current).toBeTruthy();
+    expect(screen.queryByTestId("realtime-voice-onboarding-modal")).toBeNull();
+    toggle();
+    expect(await screen.findByTestId("realtime-voice-onboarding-modal")).toBeTruthy();
+    act(() => useAppStore.setState({ isConnected: false }));
+    expect(screen.queryByTestId("realtime-voice-onboarding-modal")).toBeNull();
+    expect(action.current).toBeNull();
+    act(() => useAppStore.setState({ isConnected: true, runtimeCapabilities: { realtime: { ...capability, configured: false } } }));
+    expect(action.current).toBeNull();
+    toggle();
+    expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "voice" });
+    act(() => useAppStore.setState({ settingsOpen: false, settingsTab: "general" }));
+    view.unmount();
+    toggle();
+    expect(useAppStore.getState().settingsOpen).toBe(false);
+    expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    expect(fixtures.awaitResult).not.toHaveBeenCalledWith(expect.objectContaining({ type: "thread/realtime/start" }), expect.anything());
+  });
+
+  it("toggles a configured realtime call with the app shortcut without starting dictation", async () => {
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn() } });
+    vi.stubGlobal("AudioContext", class {}); vi.stubGlobal("AudioWorkletNode", class {});
+    localStorage.setItem("minicode.realtime.onboardingCompleted", "true");
+    const toggle = () => fireEvent(window, new CustomEvent("start-voice"));
+    const view = render(<RealtimeComposerActions sendButton={null} registerShortcut={false} />);
+    try {
+      toggle();
+      expect(realtimeController.getSnapshot().phase).toBe("inactive");
+      view.rerender(<RealtimeComposerActions sendButton={null} />);
+      toggle();
+      await waitFor(() => expect(fixtures.awaitResult).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "thread/realtime/start" }), "thread/realtime/start"));
+      act(() => realtimeController.handleEvent(started));
+      await waitFor(() => expect(realtimeController.getSnapshot().phase).toBe("active"));
+      toggle();
+      await waitFor(() => expect(realtimeController.getSnapshot().phase).toBe("inactive"));
+      expect(fixtures.awaitResult).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "thread/realtime/stop", threadId: "A" }), "thread/realtime/stop", { silent: true });
+      expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem("minicode.realtime.onboardingCompleted");
+      await act(async () => { await realtimeController.stop(); });
+    }
+  });
+
   it("replaces the empty send action, restores it for text, and keeps the voice entry guiding to setup when unconfigured", () => {
     Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn() } });
     vi.stubGlobal("AudioContext", class {}); vi.stubGlobal("AudioWorkletNode", class {});

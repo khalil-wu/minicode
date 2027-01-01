@@ -96,8 +96,10 @@ function useFirstTaskEligibility(offer: InConversationBeacon | undefined) {
 export function ComposerTip({
   wideMode,
   onPrefill,
+  onStartVoice,
 }: {
   wideMode: boolean;
+  onStartVoice?: () => void;
   onPrefill: (prompt: string, reference?: InlineComposerReference) => void;
 }) {
   const { formatMessage, locale, t } = useI18n();
@@ -112,6 +114,7 @@ export function ComposerTip({
     skill.name.toLowerCase() === tip.skillName && skill.user_invocable !== false && skill.plugin_enabled !== false) : undefined;
   const skill = useAppStore(selectSkill);
   if (!tip || !placement || !eligible || !desktopEligible || (tip.skillName && !skill)) return null;
+  if (tip.action === "voice-chat" && !onStartVoice) return null;
   if (needsPlugins && (inventory.loading || inventory.error)) return null;
   if (tip.id === "computer-use" && inventory.plugins.some(entry => entry.enabled && entry.name === "computer-use")) return null;
   const plugin = tip.pluginId ? inventory.plugins.find(entry => entry.enabled && entry.id === tip.pluginId) : undefined;
@@ -166,6 +169,9 @@ export function ComposerTip({
         state.startConversationDraft({ ...currentNewConversationOptions(state), appMode });
         break;
       }
+      case "voice-chat":
+        onStartVoice?.();
+        break;
       case "notifications":
         void desktop()?.openNotificationSettings?.().catch(() => {});
         break;

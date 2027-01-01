@@ -2,7 +2,7 @@
  * Codex 26.1218.102019 composer tips (composerTips.* in 447241.7590e01998.js).
  * The active conversation's banner chooses one catalog entry.
  */
-export type ComposerTipAction = "prefill" | "skills" | "plugins" | "computerUse" | "automations" | "work-mode" | "new-chat" | "notifications";
+export type ComposerTipAction = "prefill" | "skills" | "plugins" | "computerUse" | "automations" | "work-mode" | "new-chat" | "notifications" | "voice-chat";
 
 export interface ComposerTipSpec {
   id: string;
@@ -175,6 +175,14 @@ export const COMPOSER_TIPS: readonly ComposerTipSpec[] = [
     contentDefault: "ChatGPT can work on multiple tasks at once",
     actionLabelId: "composerTips.multipleThreads.action",
     actionLabelDefault: "Start new chat",
+  },
+  {
+    id: "voice-chat",
+    action: "voice-chat",
+    contentId: "composerTips.voiceChat.content",
+    contentDefault: "Start a voice chat when it’s easier to talk things through.",
+    actionLabelId: "composerTips.voiceChat.action",
+    actionLabelDefault: "Start voice",
   },
   {
     id: "notifications",

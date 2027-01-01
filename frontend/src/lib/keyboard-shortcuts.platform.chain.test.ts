@@ -262,6 +262,7 @@ describe("platform modifiers and the native shortcut contract", () => {
     expect(bindings.commandPalette).toEqual(["Mod+K", "Mod+Shift+P"]);
     expect(bindings.copyConversationPath).toEqual([]);
     expect(bindings.copyWorkingDirectory).toEqual(mac ? ["Mod+Shift+C", "Mod+Alt+Shift+C"] : ["Mod+Shift+C"]);
+    expect(bindings.composerStartVoiceMode).toEqual(mac ? ["Ctrl+Shift+V"] : []);
     expect(bindings.composerToggleDictation).toEqual(mac ? ["Mod+Shift+D", "Ctrl+Shift+D"] : ["Mod+Shift+D"]);
     expect(bindings.openModelPicker).toEqual(["Ctrl+Shift+M"]);
     expect(bindings.openRecentModels).toEqual([mac ? "Ctrl+Mod+M" : "Alt+M"]);

@@ -364,6 +364,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   useEffect(installRetainedInputEditRecovery, []);
   const { t: tr, locale, formatMessage } = useI18n();
   const persistentTurn = usePersistentTurn(minimal);
+  const [voiceAction, setVoiceAction] = useState<{ start: () => void } | null>(null);
   const draft = useAppStore((s) => s.draft);
   const richDraft = useAppStore(s => s.richDraft);
   const setDraft = useAppStore((s) => s.setDraft);
@@ -2764,10 +2765,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       if (dictationController.getSnapshot().phase !== "idle") dictationController.stop();
       else void dictationController.start();
     };
-    const onStartVoiceMode = () => {
-      if (minimal) return;
-      void dictationController.start();
-    };
     window.addEventListener("composer:open-slash-card", onOpenSlashCard);
     window.addEventListener("composer:dictation-submit", onDictationSubmit);
     window.addEventListener("composer:add-photos", onAddPhotos);
@@ -2779,8 +2776,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     window.addEventListener("composer:submit-steer", onSubmitSteer);
     window.addEventListener("composer:toggle-dictation", onToggleDictation);
     window.addEventListener("toggle-dictation", onToggleDictation);
-    window.addEventListener("composer:start-voice-mode", onStartVoiceMode);
-    window.addEventListener("start-voice", onStartVoiceMode);
     return () => {
       window.clearTimeout(dictationSubmitTimer);
       window.removeEventListener("composer:open-slash-card", onOpenSlashCard);
@@ -2794,8 +2789,6 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       window.removeEventListener("composer:submit-steer", onSubmitSteer);
       window.removeEventListener("composer:toggle-dictation", onToggleDictation);
       window.removeEventListener("toggle-dictation", onToggleDictation);
-      window.removeEventListener("composer:start-voice-mode", onStartVoiceMode);
-      window.removeEventListener("start-voice", onStartVoiceMode);
     };
   }, [minimal, openSketch, startOrStopAudioRecording]);
 
@@ -3228,7 +3221,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         </PersistentTurnProgress>
       ) : !minimal && <TurnPlanProgress wide={wideMode} />}
       {allowSuggestion && conversationId && !emptyConversation && (
-        <ComposerTip wideMode={wideMode} onPrefill={(text, reference) => contextInput()?.appendText(text, reference)} />
+        <ComposerTip wideMode={wideMode} onStartVoice={voiceAction?.start}
+          onPrefill={(text, reference) => contextInput()?.appendText(text, reference)} />
       )}
       {worktreeOnboarding && <WorktreeOnboardingBanner wideMode={wideMode} {...worktreeOnboarding} />}
       {!minimal && (hasStatusBanner || showFullAccessWarning) && (
@@ -3459,6 +3453,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         </Suspense>
       )}
       <FooterRow
+        voiceStartRef={minimal ? undefined : setVoiceAction}
         sendState={sendState}
         submitting={submitting}
         isStopping={isStopping}

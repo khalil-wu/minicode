@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useState, type Ref, useSyncExternalStore, type ReactNode } from "react";
 import { AudioLines, LoaderCircle, Mic, MicOff, Sparkles, Volume2, VolumeX, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
@@ -39,7 +39,11 @@ function isRemoteWorkspaceContext(
   return false;
 }
 
-export function RealtimeComposerActions({ sendButton }: { sendButton: ReactNode }) {
+export function RealtimeComposerActions({ sendButton, startActionRef, registerShortcut = true }: {
+  sendButton: ReactNode;
+  startActionRef?: Ref<{ start: () => void }>;
+  registerShortcut?: boolean;
+}) {
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
   const pick = (zh: string, en: string) => (isEn ? en : zh);
@@ -62,12 +66,73 @@ export function RealtimeComposerActions({ sendButton }: { sendButton: ReactNode 
     || !!state.pendingConversationCreateId || state.isStreaming || !!state.draft.trim() || !!state.attachments.length
     || !!state.quotedMessage || !!state.selectedMentions.length || !!state.selectedSkills.length || state.goalMode) || hasDiffComments;
 
-  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboarding, setOnboarding] = useState<{ conversationId: string | null; activeDraftId: string | null } | null>(null);
   const [latencyBannerDismissed, setLatencyBannerDismissed] = useState(false);
 
   const isRemoteProject = isRemoteWorkspaceContext(conversationId, activeDraftId, conversations);
   const ownsCall = call.phase !== "inactive" && (!call.conversationId || call.conversationId === conversationId);
   const callActiveInOtherThread = call.phase !== "inactive" && Boolean(call.conversationId) && call.conversationId !== conversationId;
+
+  const capable = Boolean(
+    capability?.enabled
+    && capability.configured
+    && capability.transports.includes("websocket")
+    && typeof navigator.mediaDevices?.getUserMedia === "function"
+    && typeof AudioContext !== "undefined"
+    && typeof AudioWorkletNode !== "undefined",
+  );
+  const guardReason = call.otherWindowCallActive
+    ? { testId: "realtime-guard-other-window", message: pick("其他窗口正在进行实时语音通话", "A realtime voice call is active in another window") }
+    : isRemoteProject
+      ? { testId: "realtime-guard-remote", message: pick("实时语音暂不支持远程主机工作区", "Realtime voice is not supported in remote workspaces") }
+      : null;
+
+  const ready = call.phase === "inactive"
+    && dictation.phase === "idle"
+    && !blocked;
+  const available = capable && ready;
+  const label = conversationId ? t("开始语音聊天") : t("开始新的语音聊天");
+
+  const canStart = available && !guardReason;
+  const onboardingOpen = canStart && !!onboarding && onboarding.conversationId === conversationId
+    && onboarding.activeDraftId === activeDraftId;
+  useEffect(() => {
+    if (onboarding && !onboardingOpen) setOnboarding(null);
+  }, [onboarding, onboardingOpen]);
+
+  const startCallWithOnboardingCheck = useCallback(() => {
+    if (!capability || !canStart || onboardingOpen) return;
+    if (!hasCompletedRealtimeOnboarding()) {
+      setOnboarding({ conversationId, activeDraftId });
+      return;
+    }
+    void realtimeController.start(capability);
+  }, [capability, canStart, onboardingOpen, conversationId, activeDraftId]);
+
+  // Codex 49173 444252.L exposes the actual start action to the composer.
+  // It must disappear with the voice control, including during onboarding.
+  useImperativeHandle(canStart && !onboardingOpen ? startActionRef : null,
+    () => ({ start: startCallWithOnboardingCheck }), [startCallWithOnboardingCheck]);
+
+  // The app shortcut toggles voice chat (946952). Inline dictation has a
+  // separate shortcut and should never receive a voice-chat command.
+  useEffect(() => {
+    if (!registerShortcut) return;
+    const toggle = () => {
+      const { phase } = realtimeController.getSnapshot();
+      if (phase === "active") void realtimeController.stop();
+      else if (phase === "inactive" && ready && !guardReason && !onboardingOpen) {
+        if (capable) startCallWithOnboardingCheck();
+        else openSettings("voice");
+      }
+    };
+    window.addEventListener("composer:start-voice-mode", toggle);
+    window.addEventListener("start-voice", toggle);
+    return () => {
+      window.removeEventListener("composer:start-voice-mode", toggle);
+      window.removeEventListener("start-voice", toggle);
+    };
+  }, [registerShortcut, ready, guardReason, onboardingOpen, capable, startCallWithOnboardingCheck]);
 
   if (ownsCall) {
     const micLabel = call.microphoneMuted ? t("取消麦克风静音") : t("麦克风静音");
@@ -174,35 +239,6 @@ export function RealtimeComposerActions({ sendButton }: { sendButton: ReactNode 
     );
   }
 
-  const capable = Boolean(
-    capability?.enabled
-    && capability.configured
-    && capability.transports.includes("websocket")
-    && typeof navigator.mediaDevices?.getUserMedia === "function"
-    && typeof AudioContext !== "undefined"
-    && typeof AudioWorkletNode !== "undefined",
-  );
-  const guardReason = call.otherWindowCallActive
-    ? { testId: "realtime-guard-other-window", message: pick("其他窗口正在进行实时语音通话", "A realtime voice call is active in another window") }
-    : isRemoteProject
-      ? { testId: "realtime-guard-remote", message: pick("实时语音暂不支持远程主机工作区", "Realtime voice is not supported in remote workspaces") }
-      : null;
-
-  const ready = call.phase === "inactive"
-    && dictation.phase === "idle"
-    && !blocked;
-  const available = capable && ready;
-  const label = conversationId ? t("开始语音聊天") : t("开始新的语音聊天");
-
-  const startCallWithOnboardingCheck = () => {
-    if (!capability || guardReason) return;
-    if (!hasCompletedRealtimeOnboarding()) {
-      setOnboardingOpen(true);
-      return;
-    }
-    void realtimeController.start(capability);
-  };
-
   return (
     <>
       {callActiveInOtherThread && call.conversationId && (
@@ -256,9 +292,9 @@ export function RealtimeComposerActions({ sendButton }: { sendButton: ReactNode 
         <Suspense fallback={null}>
           <RealtimeVoiceOnboardingModal
             open={onboardingOpen}
-            onClose={() => setOnboardingOpen(false)}
+            onClose={() => setOnboarding(null)}
             onComplete={({ voice, appshotsConsent }) => {
-              setOnboardingOpen(false);
+              setOnboarding(null);
               if (appshotsConsent) {
                 void desktop()?.appshots?.acceptIntro?.().catch(() => {});
               }

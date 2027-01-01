@@ -406,6 +406,23 @@ it("never reuses a desktop query from another offer or offers unavailable system
   expect(screen.queryByTestId("composer-tip")).toBeNull();
 });
 
+it("shows voice only while the owning composer exposes a realtime start action", () => {
+  const start = vi.fn(), prefill = vi.fn();
+  offer("voice-chat");
+  const { rerender } = render(<ComposerTip wideMode={false} onPrefill={prefill} />);
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  rerender(<ComposerTip wideMode={false} onPrefill={prefill} onStartVoice={start} />);
+  expect(screen.getByTestId("composer-tip-action").textContent).toBe("开始语音");
+  rerender(<ComposerTip wideMode={false} onPrefill={prefill} />);
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  expect(start).not.toHaveBeenCalled();
+  rerender(<ComposerTip wideMode={false} onPrefill={prefill} onStartVoice={start} />);
+  fireEvent.click(screen.getByTestId("composer-tip-action"));
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(prefill).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+});
+
 it("runs the skills, plugins, automations and computer-use tip actions", async () => {
   const onPrefill = vi.fn();
   offer("skills");

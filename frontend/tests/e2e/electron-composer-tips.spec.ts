@@ -33,6 +33,52 @@ async function offer(page: Page, id: string) {
   await expect(page.getByTestId("composer-tip")).toHaveAttribute("data-tip-id", id);
 }
 
+test("the voice tip, footer and app shortcut share onboarding and never dictate on cancel", async ({ desktop }, info) => {
+  const { page } = desktop;
+  await startConversation(page);
+  // Supply a local voice capability and reject any attempt to record.
+  await page.evaluate(() => {
+    const store = (window as any).__zustandStore;
+    localStorage.removeItem("minicode.realtime.onboardingCompleted");
+    (window as any).microphoneCalls = 0;
+    navigator.mediaDevices.getUserMedia = async () => {
+      (window as any).microphoneCalls++;
+      throw new Error("Unexpected audio capture before consent");
+    };
+    store.setState({ runtimeCapabilities: { ...store.getState().runtimeCapabilities,
+      realtime: { enabled: true, configured: true, transports: ["websocket"], version: "v2",
+        model: "local-test", inputSampleRate: 24000, inputChannels: 1 } } });
+  });
+  const dialog = page.getByTestId("realtime-voice-onboarding-modal");
+  const button = page.getByRole("button", { name: "开始语音聊天", exact: true });
+  const input = page.getByRole("textbox", { name: "消息输入", exact: true });
+  await offer(page, "voice-chat");
+  await input.fill("语音草稿");
+  await expect(page.getByTestId("composer-tip")).toHaveCount(0);
+  await input.fill("");
+  await expect(page.getByTestId("composer-tip-action")).toHaveText("开始语音");
+  await page.getByTestId("composer-tip").screenshot({ path: info.outputPath("tip-voice.png") });
+  await page.getByTestId("composer-tip-action").click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("composer-tip")).toHaveCount(0);
+  await button.click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "关闭引导弹窗" }).click();
+  await expect(dialog).toHaveCount(0);
+  if (process.platform === "darwin") {
+    await input.focus();
+    await page.keyboard.press("Control+Shift+v");
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  }
+  await expect(input).toHaveText("");
+  expect(await page.evaluate(() => [(window as any).microphoneCalls,
+    localStorage.getItem("minicode.realtime.onboardingCompleted")])).toEqual([0, null]);
+});
+
 test("the extension offer opens Computer Use, and disabled notifications use the OS settings handoff", async ({ desktop }, info) => {
   const { app, page } = desktop;
   await startConversation(page);

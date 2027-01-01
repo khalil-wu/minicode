@@ -7049,6 +7049,8 @@
   "composerTips.calendar.action": "建立日历连接",
   "composerTips.multipleThreads.content": "ChatGPT 可以同时处理多个任务",
   "composerTips.multipleThreads.action": "开始新聊天",
+  "composerTips.voiceChat.content": "如果语音沟通更方便，就发起语音聊天。",
+  "composerTips.voiceChat.action": "开始语音",
   "chat-window.composer.queue.moveUp": "上移",
   "chat-window.composer.queue.moveDown": "下移",
   "settings.accessibility.highContrast.label": "高对比度模式",
