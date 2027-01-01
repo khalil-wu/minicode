@@ -1053,6 +1053,62 @@ describe("complete source workbench presentation", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Original geometry owner rejected"));
     expect(fixture.openFile).not.toHaveBeenCalled(); expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
     expect(fixture.state.editorOpenRequests).toEqual([request]);
+    expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
+  });
+
+  it.each(["click", "Escape"])("cancels only the failed open via %s and restores the same dirty workbench", async action => {
+    const chromeChange = vi.fn(), chrome = { title: "draft.ts", height: 35 };
+    const ready = { workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, presentationId: "live", chrome };
+    fixture.show.mockResolvedValue(ready);
+    fixture.resize.mockImplementation(async bounds => ({ ...ready, visible: bounds.width > 0 && bounds.height > 0 }));
+    const request: EditorOpenRequest = { id: "missing", path: "src/deleted.ts" };
+    fixture.state.editorOpenRequests = [request];
+    fixture.openFile.mockRejectedValueOnce(new Error("Error invoking remote method 'minicode:vscodeWorkbench:openFile': Error: ENOENT: missing"));
+    const originalTabs = fixture.state.editorTabs;
+    const { container } = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" onChromeChange={chromeChange} />);
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    expect(screen.getByRole("alert").textContent).toContain("文件不存在或已移动");
+    expect(fixture.resize.mock.calls.at(-1)?.[0]).toMatchObject({ width: 0, height: 0 });
+    expect(chromeChange).toHaveBeenLastCalledWith(null);
+    if (action === "Escape") {
+      const retry = screen.getByRole("button", { name: "重试" });
+      retry.focus();
+      fireEvent.keyDown(retry, { key: "Escape", isComposing: true });
+      expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
+      fireEvent.keyDown(retry, { key: "Escape" });
+    } else fireEvent.click(cancel);
+    await waitFor(() => expect(chromeChange).toHaveBeenLastCalledWith(chrome));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(container.firstElementChild?.getAttribute("data-source-status")).toBe("ready");
+    expect(fixture.state.consumeEditorOpenRequest).toHaveBeenCalledExactlyOnceWith(request.id);
+    expect(fixture.resize.mock.calls.at(-1)?.[0]).toMatchObject({ width: 1440, height: 860, presentation: { id: "live" } });
+    expect(fixture.show).toHaveBeenCalledOnce();
+    expect(fixture.hide).not.toHaveBeenCalled();
+    expect(fixture.openFile).toHaveBeenCalledOnce();
+    expect(fixture.state.editorTabs).toBe(originalTabs);
+    expect(fixture.state.editorTabs[0].content).toBe("unsaved source");
+  });
+
+  it("advances to the next owned file on Cancel without consuming another task's request", async () => {
+    const foreign: EditorOpenRequest = { id: "different-session", path: "private.ts",
+      workspaceOwner: { session_id: "foreign-session", conversation_id: "owned-conversation" } };
+    const missing: EditorOpenRequest = { id: "missing", path: "removed.ts" };
+    const next: EditorOpenRequest = { id: "next", path: "next.ts", line: 7, column: 4, preview: false };
+    fixture.state.editorOpenRequests = [foreign, missing, next];
+    fixture.state.activeEditorOpenRequestId = next.id;
+    fixture.openFile.mockRejectedValueOnce(new Error("Missing file"));
+    render(<NativeVSCodeWorkbench workspaceRoot="/workspace" />);
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    fixture.sessionId = "different";
+    fireEvent.click(cancel);
+    expect(fixture.state.consumeEditorOpenRequest).not.toHaveBeenCalled();
+    fixture.sessionId = "owned-session";
+    fireEvent.click(cancel);
+    await waitFor(() => expect(fixture.state.consumeEditorOpenRequest.mock.calls).toEqual([[missing.id], [next.id]]));
+    expect(fixture.state.editorOpenRequests).toEqual([foreign]);
+    expect(fixture.openFile.mock.calls.map(call => call[0].path)).toEqual(["removed.ts", "next.ts"]);
+    expect(fixture.openFile.mock.calls[1][0]).toMatchObject({ line: 7, column: 4, preview: false, preserveFocus: false });
+    expect(fixture.hide).not.toHaveBeenCalled();
   });
 
   it("yields the native region to Retry after a file error until the retained open succeeds", async () => {

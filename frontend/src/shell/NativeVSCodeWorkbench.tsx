@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { desktop, runtime, subscribeRuntimeUpdates, type VSCodeDraftMigrationAdmission, type VSCodeDraftMigrationEvent, type VSCodeDraftMigrationScope, type VSCodeWorkbenchState, type VSCodeWorkspaceFolderRequest, type VSCodeWorkbenchChrome, type VSCodeWorkbenchShellAction, type VSCodeWorkbenchBounds as Bounds } from "../desktop/runtime";
 import { type Translate, useI18n } from "../i18n";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { useAppStore } from "../stores";
 import { cachedEditorDrafts, flushEditorDrafts, readEditorDraftMigrationReceipts, reserveEditorDraftMigration, updateEditorDraftMigrationReceipt } from "../stores/editor-drafts";
 import { editorWorkspaceKey, persistEditorTabs, restoreWorkspaceEditorDrafts } from "../stores/shared-helpers";
@@ -150,7 +151,9 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   const [retry, setRetry] = useState(0);
   const [presentation, setPresentation] = useState<Presentation>("starting");
   const [error, setError] = useState("");
-  const errorOrigin = useRef<"other" | "lifecycle" | "state-read" | "event" | null>(null);
+  const errorOrigin = useRef<"other" | "file-open" | "lifecycle" | "state-read" | "event" | null>(null);
+  const rejectedFile = useRef<{ request: EditorOpenRequest; owned: () => boolean } | null>(null);
+  const restoringFileView = useRef(false);
   const [serverPid, setServerPid] = useState<number | null>(null);
   const [occlusionSnapshot, setOcclusionSnapshot] = useState<VSCodeWorkbenchState["occlusionSnapshot"]>();
   const sourcePresentation = useRef<{ id: string; serverPid: number } | null>(null);
@@ -330,7 +333,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       if (cancelled) return;
       // A retained file/body/geometry failure has no automatic lifecycle
       // recovery. A later source read must not replace its owner or message.
-      if (errorOrigin.current === "other" && origin !== "other") return;
+      if ((errorOrigin.current === "other" || errorOrigin.current === "file-open") && origin !== "other") return;
       errorOrigin.current = origin;
       setOcclusionSnapshot(undefined);
       setPresentation("failed");
@@ -340,6 +343,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       if (!owned() || !api) return;
       cancelAnimationFrame(frame);
       const epoch = occlusionEpoch.current, source = sourcePresentation.current;
+      const chromeEpoch = chromeEventEpoch.current;
       const occlusionId = `${source?.id ?? ""}:${epoch}`;
       const result = await api.resize({ ...bounds(), ...(source ? { presentation: { id: source.id, epoch,
         ...(waitForSourcePage ? { waitForSourcePage: true } : {}) } } : {}),
@@ -347,6 +351,13 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
           workspaceRoot, serverPid: source.serverPid, presentationId: source.id, occlusionId, epoch,
         } } : {}) });
       const snapshot = result?.occlusionSnapshot;
+      if (restoringFileView.current && owned() && !occludedRef.current && !errorOrigin.current
+        && epoch === occlusionEpoch.current && source === sourcePresentation.current) {
+        restoringFileView.current = false;
+        if (result?.status === "ready" && result.visible && result.workspaceRoot === workspaceRoot
+          && source && result.presentationId === source.id && result.serverPid === source.serverPid
+          && chromeEpoch === chromeEventEpoch.current) shellCallbacks.current.onChromeChange?.(result.chrome ?? null);
+      }
       if (owned() && occludedRef.current && epoch === occlusionEpoch.current && source === sourcePresentation.current
         && snapshot?.presentationId === source?.id && snapshot?.occlusionId === occlusionId
         && snapshot?.workspaceRoot === workspaceRoot && snapshot.serverPid === source?.serverPid) {
@@ -386,6 +397,8 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
     };
     setError("");
     errorOrigin.current = null;
+    rejectedFile.current = null;
+    restoringFileView.current = false;
     if (!visible || !composerDraftsReady || pendingConversationSwitchId) {
       setPresentation("starting");
       void api?.hide().catch(failed);
@@ -600,6 +613,13 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
     if (!request) return;
     opening.current.add(request);
     const currentOwner = () => mounted.current && ownerEpoch.current === epoch && owned(request);
+    const reportFailure = (cause: unknown, failedOpen?: EditorOpenRequest) => {
+      if (!currentOwner() || errorOrigin.current) return;
+      rejectedFile.current = failedOpen ? { request: failedOpen, owned: () => owned(failedOpen) } : null;
+      errorOrigin.current = failedOpen ? "file-open" : "other";
+      setError(fileIntentError(cause, tr));
+      setPresentation("failed");
+    };
     void (async () => {
       // A ready source can still have zero native bounds while a dialog's
       // restoring rAF is pending. Use the same geometry consumer as that rAF
@@ -624,22 +644,35 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       const state = useAppStore.getState();
       const activeId = request.task || request.workspaceOwner
         ? state.editorOpenRequests.filter(owned).at(-1)?.id : state.activeEditorOpenRequestId;
-      await api.openFile({ workspaceRoot, path: request.path, line: request.line, column: request.column,
-        endLine: request.endLine, endColumn: request.endColumn, preview: request.preview,
-        preserveFocus: newerChatInput || (request.preserveFocus ?? (activeId !== request.id)) });
-      if (currentOwner()) useAppStore.getState().consumeEditorOpenRequest(request.id);
-    })().catch(cause => {
-      if (currentOwner()) {
-        errorOrigin.current = "other";
-        setError(fileIntentError(cause, tr));
-        setPresentation("failed");
+      try {
+        await api.openFile({ workspaceRoot, path: request.path, line: request.line, column: request.column,
+          endLine: request.endLine, endColumn: request.endColumn, preview: request.preview,
+          preserveFocus: newerChatInput || (request.preserveFocus ?? (activeId !== request.id)) });
+      } catch (cause) {
+        reportFailure(cause, request);
+        return;
       }
-    }).finally(() => {
+      if (currentOwner()) useAppStore.getState().consumeEditorOpenRequest(request.id);
+    })().catch(cause => reportFailure(cause)).finally(() => {
       opening.current.delete(request);
       if (mounted.current) setQueueRevision(value => value + 1);
     });
   }, [requests, reveals, chatInputEpoch, conversationId, activeDraftId, workspaceRoot, visible, occluded, presentation, serverPid, requestSessionId, pendingConversationSwitchId, composerDraftsReady, queueRevision]);
 
+  // VS Code EditorPanes.doShowErrorDialog → EditorGroupView.doOpenEditor:
+  // cancelling abandons only the rejected input. Preflight failures occur
+  // before _workbench.open, so preserve the live editor and its undo stack.
+  const failedOpen = failureVisible && errorOrigin.current === "file-open" ? rejectedFile.current : null;
+  const cancelFileOpen = () => {
+    if (!failedOpen || !visible || occluded || !mounted.current || errorOrigin.current !== "file-open"
+      || rejectedFile.current !== failedOpen || !failedOpen.owned()) return;
+    rejectedFile.current = null;
+    errorOrigin.current = null;
+    restoringFileView.current = true;
+    useAppStore.getState().consumeEditorOpenRequest(failedOpen.request.id);
+    setError("");
+    setPresentation("ready");
+  };
   const english = locale === "en-US";
   return <div ref={region} className="mc-native-vscode-workbench" data-source-workbench="vscode"
     data-source-status={presentation} data-server-pid={serverPid ?? undefined} aria-label={english ? "VS Code workbench" : "VS Code 工作台"}>
@@ -649,7 +682,16 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       <p>{presentation === "unavailable" ? (english ? "The complete VS Code workbench is not available." : "完整 VS Code 工作台尚未准备就绪。")
         : presentation === "starting" ? (english ? "Switching to Code mode…" : "正在切换到 Code 模式…")
           : error}</p>
-      {(presentation === "failed" || presentation === "unavailable") && <button type="button" className="btn-ghost" onClick={() => setRetry(value => value + 1)}>{tr("重试")}</button>}
+      {(presentation === "failed" || presentation === "unavailable") && <div className="mc-native-vscode-status-actions"
+        onKeyDown={event => {
+          if (!failedOpen || event.defaultPrevented || event.key !== "Escape" || isImeComposingEvent(event)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          cancelFileOpen();
+        }}>
+        <button type="button" className="btn-ghost" onClick={() => setRetry(value => value + 1)}>{tr("重试")}</button>
+        {failedOpen && <button type="button" className="btn-ghost" onClick={cancelFileOpen}>{tr("取消")}</button>}
+      </div>}
     </div>}
   </div>;
 }

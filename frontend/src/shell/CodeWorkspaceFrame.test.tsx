@@ -93,6 +93,7 @@ beforeEach(() => {
   useAppStore.setState({ appMode: "code", workingDirectory: "/workspace/demo", settingsOpen: false, modelsOpen: false,
     skillsMarketplaceOpen: false, projectsOpen: false, commandPaletteOpen: false, quickOpenVisible: false,
     shortcutsHelpOpen: false, liveArtifactsOpen: false, taskRunnerOpen: false, testExplorerOpen: false, pullRequestsOpen: false,
+    panelSlots: [{ id: "main-chat", kind: "chat" }, { id: "source-editor", kind: "editor", focused: true }],
     rightPanelOpen: false, draft: "retained chat draft", editorTabs: [{ id: "dirty", path: "draft.ts", content: "retained editor draft", original: "disk", loading: false }] });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -249,6 +250,7 @@ describe("production Code entry", () => {
     input.setSelectionRange(2, 7);
     toggle();
     expect(chatInputOwner).not.toHaveBeenCalled();
+    expect(useAppStore.getState().panelSlots.find(slot => slot.focused)?.kind).toBe("editor");
 
     // The child WebContentsView owns native focus. The parent can change
     // activeElement without receiving focusin until Electron focuses it.
@@ -263,6 +265,7 @@ describe("production Code entry", () => {
     expect(chatInputOwner).toHaveBeenCalledTimes(1);
     expect(chatInputOwner).toHaveBeenCalledWith("chat");
     expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(1);
+    expect(useAppStore.getState().panelSlots.find(slot => slot.focused)?.kind).toBe("chat");
     expect([input.selectionStart, input.selectionEnd]).toEqual([2, 7]);
     expect(useAppStore.getState().draft).toBe("retained chat draft");
     expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
@@ -277,6 +280,19 @@ describe("production Code entry", () => {
     expect(document.activeElement).not.toBe(input);
     expect(chatInputOwner).not.toHaveBeenCalled();
     expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(0);
+    expect(useAppStore.getState().panelSlots.find(slot => slot.focused)?.kind).toBe("editor");
+  });
+
+  it("updates the focused slot once when entering Code chat by pointer and focus", () => {
+    render(<WorkbenchShell />);
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" });
+    const focused = () => useAppStore.getState().panelSlots.find(slot => slot.focused)?.id;
+    expect(focused()).toBe("source-editor");
+    fireEvent.pointerDown(input);
+    expect(focused()).toBe("main-chat");
+    const slots = useAppStore.getState().panelSlots;
+    fireEvent.focus(input);
+    expect(useAppStore.getState().panelSlots).toBe(slots);
   });
 
   it("does not take focus from the workbench on startup or when an application overlay closes", () => {

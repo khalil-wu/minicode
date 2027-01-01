@@ -90,7 +90,10 @@ test("native Code workspace opens the selected folder, saves, undoes and closes 
   const root = path.join(profile, "workspace");
   const file = path.join(root, "README.md");
   const original = "# Test project\nOwned file.\n";
-  await mkdir(root);
+  // Code OSS treats a short web auto-save delay as already saving and hides
+  // the dirty tab marker. This workspace must retain edits until explicit save.
+  await mkdir(path.join(root, ".vscode"), { recursive: true });
+  await writeFile(path.join(root, ".vscode/settings.json"), JSON.stringify({ "files.autoSave": "off" }));
   await writeFile(file, original);
   await writeFile(path.join(root, "preview.md"), "# Preview\n");
   const { conversation, id } = await openFolder(app, page, root);
@@ -142,8 +145,41 @@ test("native Code workspace opens the selected folder, saves, undoes and closes 
     await click(".part.editor .monaco-editor[data-uri] .view-lines .view-line");
     await editor.insert("EDIT_");
     await expect.poll(content).toContain("EDIT_");
+    await expect.poll(editor.read).toMatchObject({ dirty: true });
+    const dirty = await editor.read();
+    expect(await readFile(file, "utf8")).toBe(original);
+    const source = page.locator('[data-source-workbench="vscode"]');
+    await expect(source).toHaveAttribute("data-server-pid", /^[1-9]\d*$/);
+    const serverPid = (await source.getAttribute("data-server-pid"))!;
+    const rendererPid = () => app.evaluate(({ webContents }, id) => webContents.fromId(id)?.getOSProcessId(), id);
+    const originalPid = await rendererPid();
+    expect(originalPid).toBeGreaterThan(0);
+
+    // Dispatch the same request as a stale file link in chat. The desktop host
+    // must reject a real missing path and keep the original editor alive.
+    const missing = path.join(root, "removed.md");
+    await expect(readFile(missing, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    await page.evaluate(file => (window as any).__zustandStore.getState().openEditorFile(file), missing);
+    const openFailure = source.getByRole("alert");
+    await expect(openFailure).toContainText("文件不存在或已移动");
+    await expect(openFailure).not.toContainText(missing);
+    await expect(openFailure.getByRole("button", { name: "重试", exact: true })).toBeVisible();
+    await expect.poll(() => workbench(app, page)).toBeNull();
+    await page.screenshot({ path: info.outputPath("missing-file-actions.png") });
+    await openFailure.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(openFailure).toBeHidden();
+    await expect(source).toHaveAttribute("data-source-status", "ready");
+    await expect(source).toHaveAttribute("data-server-pid", serverPid);
+    await expect.poll(() => workbench(app, page)).toBe(id);
+    expect(await rendererPid()).toBe(originalPid);
+    await expect.poll(active).toBe("README.md");
+    await expect.poll(tabs).toBe(1);
+    await expect.poll(editor.read).toEqual(dirty);
+    expect(await readFile(file, "utf8")).toBe(original);
+    await snapshot("cancel-missing-file");
     await shortcut("z");
     await expect.poll(content).toBe(original.trimEnd());
+    await expect.poll(editor.read).toMatchObject({ dirty: false });
     await expect.poll(() => readFile(file, "utf8")).toBe(original);
     await editor.insert("SAVED_");
     await shortcut("s");
@@ -204,6 +240,8 @@ test("native Code workspace opens the selected folder, saves, undoes and closes 
     await expect(chat).toBeVisible();
     await expect.poll(sourceSize).toEqual(initialSize);
     await expect(composer).toHaveText("Keep the chat visible after closing code.");
+    await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().panelSlots
+      .find((slot: any) => slot.focused)?.kind)).toBe("chat");
     await expect.poll(tabs).toBe(1);
     await expect.poll(() => inspect(() => document.querySelector(".part.editor .tab.active .label-name")?.textContent)).toBe("README.md");
     await click(".part.editor .tab.active .tab-actions .action-label");

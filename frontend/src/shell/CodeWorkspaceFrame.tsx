@@ -192,6 +192,13 @@ export function CodeWorkspaceFrame() {
     const reqSeq = ++chatSurfaceReqSeq.current;
     const region = chatRegion.current;
     const api = desktop()?.vscodeWorkbench;
+    // File intents focus the editor slot. Native Code renders outside MainSlots,
+    // so return its logical focus too when the user enters the chat pane.
+    const state = useAppStore.getState();
+    const chat = state.panelSlots.find(slot => slot.kind === "chat");
+    if (state.appMode === "code" && chat && !chat.focused) {
+      state.focusPanel(chat.id, { preserveRightPanelExpanded: true });
+    }
     if (region) {
       // Update synchronously before async IPC so an in-flight
       // clearStaleChatFocus script cannot blur a newly-clicked chat composer.
