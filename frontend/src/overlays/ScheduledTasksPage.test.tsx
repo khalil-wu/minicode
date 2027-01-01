@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
-import { closeAutomations, getAutomationsPageState, openAutomations, publishSchedulerChange, toggleAutomationsSidebar } from "../lib/automations-navigation";
+import { closeAutomations, getAutomationsPageState, openAutomations, publishSchedulerChange, requestAutomationCreation, toggleAutomationsSidebar } from "../lib/automations-navigation";
 import { handlePeripheralEvent } from "../chat/peripheral-events";
 import type { ServerEvent } from "../protocol/events";
 import { ScheduledTasksPage } from "./ScheduledTasksPage";
@@ -241,6 +241,33 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(screen.queryByRole("dialog", { name: "设置定时任务" })).toBeNull();
     expect(editSelectedTask().getByRole("textbox", { name: "说明…" })).toHaveProperty("value", request.prompt);
     expect(mocks.preferences).not.toHaveBeenCalled();
+  });
+
+  it("opens automationMode=create once on connection and resumes the right unsent task after cancel", async () => {
+    useAppStore.setState({ isConnected: false });
+    requestAutomationCreation();
+    await renderPage();
+    expect(screen.queryByRole("dialog", { name: "设置定时任务" })).toBeNull();
+    await act(async () => useAppStore.setState({ isConnected: true }));
+    const dialog = createDialog();
+    change(within(dialog).getByRole("textbox", { name: "说明…" }), "Only a draft");
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await act(async () => publishSchedulerChange());
+    expect(screen.queryByRole("dialog", { name: "设置定时任务" })).toBeNull();
+    act(() => { openAutomations(); requestAutomationCreation(); });
+    expect(within(createDialog()).getByRole("textbox", { name: "说明…" })).toHaveProperty("value", "Only a draft");
+    expect(useAppStore.getState().draft).toBe("A main draft");
+    expect(mocks.send.mock.calls.some(([command]) => command.type === "scheduler.add")).toBe(false);
+  });
+
+  it("drops a pending creation if the user leaves before the connection is ready", async () => {
+    useAppStore.setState({ isConnected: false });
+    requestAutomationCreation();
+    closeAutomations();
+    openAutomations();
+    await renderPage();
+    await act(async () => useAppStore.setState({ isConnected: true }));
+    expect(screen.queryByRole("dialog", { name: "设置定时任务" })).toBeNull();
   });
 
   it("keeps separate A and B creation drafts when cancelled or hidden and never modifies either main composer", async () => {

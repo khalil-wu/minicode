@@ -63,6 +63,22 @@ export const COMPOSER_TIPS: readonly ComposerTipSpec[] = [
     actionLabelDefault: "Schedule task",
   },
   {
+    id: "morning-briefing",
+    action: "automations",
+    contentId: "composerTips.morningBriefing.content",
+    contentDefault: "Get a morning briefing from your connected apps.",
+    actionLabelId: "composerTips.scheduleTask.action",
+    actionLabelDefault: "Schedule task",
+  },
+  {
+    id: "recurring-work",
+    action: "automations",
+    contentId: "composerTips.recurringWork.content",
+    contentDefault: "Save time by turning a repeated request into a scheduled task.",
+    actionLabelId: "composerTips.scheduleTask.action",
+    actionLabelDefault: "Schedule task",
+  },
+  {
     id: "plugins",
     action: "plugins",
     contentId: "composerTips.plugins.content",

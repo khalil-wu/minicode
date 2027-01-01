@@ -1,10 +1,13 @@
+import { useEffect, useState } from "react";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import type { AppStore } from "../stores/types";
 import { X } from "../lib/icons";
 import { openSettings } from "../lib/settings-navigation";
 import { visitNavigationRoot } from "../lib/page-navigation";
-import { resolveComposerTip } from "./composer-tips";
+import { requestAutomationCreation, subscribeSchedulerChanges } from "../lib/automations-navigation";
+import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { resolveComposerTip, type InConversationBeacon } from "./composer-tips";
 import "./ComposerTip.css";
 
 function selectTip(state: AppStore) {
@@ -13,7 +16,34 @@ function selectTip(state: AppStore) {
   const last = state.messages.at(-1);
   if (last?.role !== "assistant" || last.isStreaming || (last.terminalStatus && last.terminalStatus !== "completed")) return null;
   const tip = resolveComposerTip(state.inConversationBeacon, state.conversationId, last.id);
+  if (tip?.action === "automations" && !state.isConnected) return null;
   return tip?.action === "prefill" && !state.composerDraftsReady ? null : tip;
+}
+
+// 49173 V4Zd checks hasAutomations === false, including other workspaces.
+// Don't infer an empty directory from missing data or from the current thread.
+function useFirstTaskEligibility(offer: InConversationBeacon | undefined) {
+  const [eligible, setEligible] = useState<InConversationBeacon>();
+  useEffect(() => {
+    setEligible(undefined);
+    if (!offer) return;
+    let revision = 0;
+    const refresh = async () => {
+      const request = ++revision;
+      setEligible(undefined);
+      try {
+        const result = await sendClientCommandAwaitResult(
+          { type: "scheduler.list", scheduler_scope: "global" }, "scheduler.list", { silent: true },
+        );
+        if (request === revision && commandResultSucceeded(result)
+          && Array.isArray(result.data?.tasks) && !result.data.tasks.length) setEligible(offer);
+      } catch { /* Wait for a scheduler change or reconnect. */ }
+    };
+    const unsubscribe = subscribeSchedulerChanges(refresh);
+    void refresh();
+    return () => { revision++; unsubscribe(); };
+  }, [offer]);
+  return !offer || eligible === offer;
 }
 
 /**
@@ -31,7 +61,8 @@ export function ComposerTip({
   const { formatMessage } = useI18n();
   const placement = useAppStore(state => state.inConversationBeacon);
   const tip = useAppStore(selectTip);
-  if (!tip || !placement) return null;
+  const eligible = useFirstTaskEligibility(tip?.id === "scheduled-tasks" ? placement : undefined);
+  if (!tip || !placement || !eligible) return null;
 
   // Codex 49173 RfBd.g / RfBd.q consume the offered instance. A newer
   // placement may have the same tip id, even in the same conversation.
@@ -72,6 +103,7 @@ export function ComposerTip({
         break;
       case "automations":
         visitNavigationRoot("automations");
+        requestAutomationCreation();
         break;
     }
   };

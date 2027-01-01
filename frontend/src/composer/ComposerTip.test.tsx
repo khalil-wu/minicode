@@ -7,6 +7,13 @@ import { ComposerTip } from "./ComposerTip";
 import { useAppStore } from "../stores";
 import { defaultWorkbenchPreferences } from "../lib/workbench-preferences";
 import { resolveComposerTip } from "./composer-tips";
+import { closeAutomations, getAutomationDeepLinkIntent, openAutomations, publishSchedulerChange } from "../lib/automations-navigation";
+
+const schedule = vi.hoisted(() => vi.fn());
+vi.mock("../protocol/ws-outbox", async importOriginal => ({
+  ...await importOriginal<typeof import("../protocol/ws-outbox")>(),
+  sendClientCommandAwaitResult: schedule,
+}));
 
 const openSettingsMock = vi.fn();
 const visitNavigationRootMock = vi.fn();
@@ -30,12 +37,14 @@ const offer = (id: string) => act(() => {
 beforeEach(() => {
   localStorage.clear();
   openSettingsMock.mockReset();
-  visitNavigationRootMock.mockReset();
+  visitNavigationRootMock.mockReset().mockImplementation(root => { if (root === "automations") openAutomations(); });
+  schedule.mockReset().mockResolvedValue({ type: "command.result", level: "success", data: { tasks: [] } });
   useAppStore.setState({
     conversationId: "thread",
     composerDraftsReady: true,
     activeConversationDraftId: null,
     pendingConversationSwitchId: null,
+    isConnected: true,
     isStreaming: false,
     messages: [{ role: "assistant", id: "answer", content: "OK", timestamp: 1 }],
     inConversationBeacon: undefined,
@@ -51,6 +60,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  closeAutomations();
 });
 
 it("reserves no space on home, during loading, or without a matching in-conversation banner", () => {
@@ -179,7 +189,46 @@ it("prefills and consumes just the offered instance across mounts, allowing a ne
   expect(screen.getByTestId("composer-tip").getAttribute("data-tip-id")).toBe("plan-mode");
 });
 
-it("runs the skills, plugins, automations and computer-use tip actions", () => {
+it("only offers a first schedule for a confirmed empty global directory and ignores stale replies", async () => {
+  let release!: () => void;
+  schedule.mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve({ level: "success", data: { tasks: [] } });
+  })).mockResolvedValueOnce({ level: "success", data: { tasks: [{ id: "other", workspace_root: "elsewhere" }] } })
+    .mockResolvedValueOnce({ level: "error", data: { tasks: [] } })
+    .mockRejectedValueOnce(new Error("offline"));
+  offer("scheduled-tasks");
+  render(<ComposerTip wideMode={false} onPrefill={vi.fn()} />);
+  expect(schedule).toHaveBeenCalledWith({ type: "scheduler.list", scheduler_scope: "global" }, "scheduler.list", { silent: true });
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  await act(async () => publishSchedulerChange());
+  await act(async () => release());
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+  for (let i = 0; i < 2; i++) {
+    await act(async () => publishSchedulerChange());
+    expect(screen.queryByTestId("composer-tip")).toBeNull();
+  }
+  act(() => useAppStore.setState({ isConnected: false }));
+  expect(schedule).toHaveBeenCalledTimes(4);
+  await act(async () => useAppStore.setState({ isConnected: true }));
+  expect(screen.getByTestId("composer-tip").getAttribute("data-tip-id")).toBe("scheduled-tasks");
+  act(() => useAppStore.setState({ isConnected: false }));
+  expect(screen.queryByTestId("composer-tip")).toBeNull();
+});
+
+it.each([
+  ["morning-briefing", "从已连接的应用获取晨间简报。"],
+  ["recurring-work", "将重复请求转为定时任务，以节省时间。"],
+])("opens the create route for %s even if other tasks exist", (id, text) => {
+  offer(id);
+  render(<ComposerTip wideMode={false} onPrefill={vi.fn()} />);
+  expect(screen.getByTestId("composer-tip").textContent).toContain(text);
+  expect(schedule).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("composer-tip-action"));
+  expect(visitNavigationRootMock).toHaveBeenCalledWith("automations");
+  expect(getAutomationDeepLinkIntent()).toEqual({ create: true });
+});
+
+it("runs the skills, plugins, automations and computer-use tip actions", async () => {
   const onPrefill = vi.fn();
   offer("skills");
   const skillsView = render(<ComposerTip wideMode={false} onPrefill={onPrefill} />);
@@ -200,8 +249,9 @@ it("runs the skills, plugins, automations and computer-use tip actions", () => {
 
   offer("scheduled-tasks");
   const automationsView = render(<ComposerTip wideMode={false} onPrefill={onPrefill} />);
-  expect(screen.getByTestId("composer-tip").getAttribute("data-tip-id")).toBe("scheduled-tasks");
+  expect((await screen.findByTestId("composer-tip")).getAttribute("data-tip-id")).toBe("scheduled-tasks");
   fireEvent.click(screen.getByTestId("composer-tip-action"));
+  expect(getAutomationDeepLinkIntent()).toEqual({ create: true });
   expect(visitNavigationRootMock).toHaveBeenCalledWith("automations");
   automationsView.unmount();
 

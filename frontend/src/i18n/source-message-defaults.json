@@ -7070,6 +7070,8 @@
   "composerTips.planMode.prompt": "Create a plan for this task before making changes.",
   "composerTips.steering.content": "Tell ChatGPT what to change while it’s working.",
   "composerTips.steering.prompt": "Change the current approach by ",
+  "composerTips.morningBriefing.content": "Get a morning briefing from your connected apps.",
+  "composerTips.recurringWork.content": "Save time by turning a repeated request into a scheduled task.",
   "chat-window.composer.queue.moveUp": "Move up",
   "chat-window.composer.queue.moveDown": "Move down",
   "settings.accessibility.highContrast.label": "High contrast mode",

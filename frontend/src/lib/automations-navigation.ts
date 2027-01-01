@@ -36,7 +36,16 @@ export const openAutomationById = (
   listeners.forEach(listener => listener());
 };
 
+// 49173 hfJS → /automations?automationMode=create. The editor may mount
+// after navigation. Consume this intent once, just like the task-id route.
+export function requestAutomationCreation() {
+  if (!pageState.open) return;
+  deepLinkIntent = { create: true };
+  listeners.forEach(listener => listener());
+}
+
 export const closeAutomations = () => {
+  deepLinkIntent = null;
   pageState = { ...pageState, open: false };
   listeners.forEach(listener => listener());
 };
@@ -59,7 +68,7 @@ export interface AutomationSettingsIntent {
 }
 let editors: ThreadAutomationEditor[] = [];
 let settingsIntent: AutomationSettingsIntent | null = null;
-let deepLinkIntent: AutomationDeepLinkIntent | null = null;
+let deepLinkIntent: AutomationDeepLinkIntent | { create: true } | null = null;
 let pageState = { open: false, sidebarOpen: true, navigationId: 0 };
 const listeners = new Set<() => void>();
 const publish = (next: ThreadAutomationEditor[]) => { editors = next; listeners.forEach(listener => listener()); };
@@ -71,7 +80,8 @@ export const useAutomationSettingsIntent = () => useSyncExternalStore(subscribe,
 const deepLinkSnapshot = () => deepLinkIntent;
 export const useAutomationDeepLinkIntent = () => useSyncExternalStore(subscribe, deepLinkSnapshot);
 export const getAutomationDeepLinkIntent = () => deepLinkIntent;
-export const consumeAutomationDeepLinkIntent = () => {
+export const consumeAutomationDeepLinkIntent = (expected = deepLinkIntent) => {
+  if (deepLinkIntent !== expected) return null;
   const current = deepLinkIntent;
   if (deepLinkIntent !== null) {
     deepLinkIntent = null;

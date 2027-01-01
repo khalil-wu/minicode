@@ -441,7 +441,7 @@ export function ScheduledTasksPage({ active = true, onDetailWidth }: { active?: 
     acknowledgeTask(row.task, row.owner); openTask(row); setEditing(row.task.id, true);
   }, [settingsIntent, navigationId]);
   useEffect(() => {
-    if (!active || !deepLinkIntent || !loaded) return;
+    if (!active || !deepLinkIntent || "create" in deepLinkIntent || !loaded) return;
     const targetId = deepLinkIntent.automationId.trim();
     const targetSource = deepLinkIntent.source?.trim().toLowerCase() || "";
     const matchesSource = (row: ScheduledTaskRow): boolean => {
@@ -453,20 +453,24 @@ export function ScheduledTasksPage({ active = true, onDetailWidth }: { active?: 
     };
     const matched = rows.find(row => (row.task.id === targetId || row.task.name === targetId) && matchesSource(row))
       ?? rows.find(row => row.task.id === targetId || row.task.name === targetId);
-    if (matched) {
+    if (matched && consumeAutomationDeepLinkIntent(deepLinkIntent)) {
       openTask(matched);
       if (deepLinkIntent.edit) setEditing(matched.task.id, true);
-      consumeAutomationDeepLinkIntent();
     }
   }, [active, deepLinkIntent, loaded, rows]);
-  const createTask = (template?: AutomationTemplateSeed) => {
-    const owner = currentOwner!;
+  const createTask = useCallback((template?: AutomationTemplateSeed) => {
+    if (!currentOwner) return;
+    const owner = currentOwner;
     const suffix = template ? `:tpl:${template.name}` : "";
     const id = `scheduled-draft:${JSON.stringify([owner.id, owner.workspaceRoot])}${suffix}`;
     setEditors(previous => previous.some(entry => entry.editor.id === id) ? previous : [...previous,
       { creating: true, template: template ?? null, editor: { id, owner: { ...owner }, open: true } }]);
     setCreateId(id);
-  };
+  }, [currentOwner]);
+  useEffect(() => {
+    if (!active || !isConnected || !currentOwner || !deepLinkIntent || !("create" in deepLinkIntent)) return;
+    if (consumeAutomationDeepLinkIntent(deepLinkIntent)) createTask();
+  }, [active, isConnected, currentOwner, deepLinkIntent, createTask]);
   const createWithMiniCode = () => {
     const state = useAppStore.getState();
     const root = currentOwner?.workspaceRoot || workingDirectory || "";
