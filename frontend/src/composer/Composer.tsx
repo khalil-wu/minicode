@@ -3428,6 +3428,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           open
           kind={slashPanelOpen ? "slash" : skillPanelOpen ? "skill" : "mention"}
           filter={menuFilter}
+          pendingExactCommand="/compact"
           onSelect={handleMenuSelect}
           onCompleteQuery={(query, token) => contextInput()?.completeSuggestionQuery(query, token)}
           placement={minimal ? "below" : "above"}

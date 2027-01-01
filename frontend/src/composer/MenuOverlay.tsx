@@ -48,6 +48,8 @@ interface Props {
   open: boolean;
   kind: "slash" | "mention" | "skill";
   filter?: string;
+  /** An exact command the editor can already submit while the catalog loads. */
+  pendingExactCommand?: string;
   onSelect: (value: string, reference?: InlineComposerReference) => void;
   onCompleteQuery?: (query: string, expectedToken: string) => void;
   placement?: "above" | "below";
@@ -220,11 +222,11 @@ const rememberMentionResults = (cache: Map<string, FileItem[]>, key: string, res
   cache.set(key, results);
 };
 
-export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, placement = "above", workspaceRoot, ownerKey, variant, source, composing = false,
+export const MenuOverlay = ({ open, kind, filter, pendingExactCommand, onSelect, onCompleteQuery, placement = "above", workspaceRoot, ownerKey, variant, source, composing = false,
   leadingItems = [], onLeadingItemSelect, codeAddTrigger, onEmptyChange }: Props) => {
   const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
-  const [activeSelection, setActiveSelection] = useState({ scope: "", index: 0, key: null as string | null });
+  const [activeSelection, setActiveSelection] = useState({ scope: "", key: null as string | null });
   const [mentionTab, setMentionTab] = useState<"all" | "files" | "threads">("all");
   const [fileState, setFileState] = useState({ key: "", items: [] as FileItem[], searching: false, error: "" });
   const listRef = useRef<HTMLDivElement>(null);
@@ -535,7 +537,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
 
   const selectionScope = `${open}:${kind}:${filter ?? ""}:${workingDirectory}:${ownerKey ?? guardianOwner}:${source ?? "root"}:${mentionTab}`;
   useEffect(() => {
-    setActiveSelection({ scope: selectionScope, index: 0, key: null });
+    setActiveSelection({ scope: selectionScope, key: null });
   }, [selectionScope]);
 
   // File search effect for @ mentions (root `+` menu stays clean until user types a filter or opens a source)
@@ -697,18 +699,24 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
         ? explicitSkillItems
       : mentionItems.slice(0, 18);
   const enabledIndices = items.flatMap((item, index) => (item.leading?.disabled || item.disabled) ? [] : [index]);
-  const retainedIndex = activeSelection.key === null ? activeSelection.index
+  // A restored skill list can precede the command catalog. A fuzzy hit in
+  // a skill description must not take Enter away from an exact command.
+  const awaitingCommand = kind === "slash" && !storeCommands.length && pendingExactCommand !== undefined
+    && slashFilter.trim().toLowerCase() === pendingExactCommand
+    && !items.some(item => item.name.toLowerCase() === pendingExactCommand);
+  const initialIndex = awaitingCommand ? -1 : enabledIndices[0] ?? -1;
+  const retainedIndex = activeSelection.key === null ? initialIndex
     : items.findIndex(item => (item.path ?? item.name) === activeSelection.key);
   // OOvA preserves a navigated item by key as asynchronous source sections change.
   const activeIndex = activeSelection.scope === selectionScope && enabledIndices.includes(retainedIndex)
-    ? retainedIndex : enabledIndices[0] ?? -1;
+    ? retainedIndex : initialIndex;
   const searchingMentionItems = kind === "mention" && (searching || (pluginSourceOpen && pluginLoading));
   const noSelectableResults = enabledIndices.length === 0 && !searchingMentionItems;
   useEffect(() => {
     onEmptyChange?.(noSelectableResults);
   }, [noSelectableResults, onEmptyChange]);
   useEffect(() => () => { onEmptyChange?.(false); }, [onEmptyChange]);
-  const setActiveIndex = (index: number) => setActiveSelection({ scope: selectionScope, index, key: items[index]?.path ?? items[index]?.name ?? null });
+  const setActiveIndex = (index: number) => setActiveSelection({ scope: selectionScope, key: items[index]?.path ?? items[index]?.name ?? null });
   const selectItem = (item: MenuItem) => {
     if (item.disabled) return;
     if (item.leading) { if (!item.leading.disabled) onLeadingItemSelect?.(item.leading); return; }
@@ -766,7 +774,7 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
         setMentionTab((current) => current === "all" ? "files" : current === "files" ? "threads" : "all");
         return;
       }
-      if (enabledIndices.length === 0) {
+      if (enabledIndices.length === 0 || (activeIndex < 0 && (e.key === "Enter" || e.key === "Tab"))) {
         // With zero selectable results the menu must not consume Enter/Tab:
         // the editor submits or inserts as if no suggestion were open. Escape
         // still dismisses the empty menu.

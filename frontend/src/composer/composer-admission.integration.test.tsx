@@ -192,6 +192,25 @@ describe("actual composer durable admission boundary", () => {
     expect(useAppStore.getState()).toMatchObject({ draft: "", slashPanelOpen: false });
   });
 
+  it("does not substitute a fuzzy skill when skills arrive before the restored command catalog", async () => {
+    useAppStore.setState({ draft: "", slashCommands: [], availableSkills: [
+      { name: "browser", display_name: "Browser", description: "Compact web results", source_level: "builtin" },
+    ] });
+    render(<Composer />);
+    const input = screen.getByRole("textbox", { name: "消息输入" });
+    fireEvent.change(input, { target: { value: "/compact" } });
+    const skill = await screen.findByRole("option", { name: /browser/i });
+    expect(skill.getAttribute("aria-selected")).toBe("false");
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(wire.commands).toHaveLength(1));
+    const command = wire.commands[0];
+    expect(command).toMatchObject({ conversation_id: "main", content: "/compact", context_refs: [] });
+    expect(useAppStore.getState().selectedSkills).toHaveLength(0);
+    act(() => received(command));
+    await act(async () => handleCommandResultEvent(nativeReceipt(command, "completed")));
+    expect(useAppStore.getState()).toMatchObject({ draft: "", slashPanelOpen: false });
+  });
+
   it("sends an ordinary authored input when a saved goal mode is disabled in the current workspace", async () => {
     const goal = { text: "Keep this saved goal", status: "active" };
     useAppStore.setState({ draft: "实际普通消息", goalMode: true, activeGoal: goal,

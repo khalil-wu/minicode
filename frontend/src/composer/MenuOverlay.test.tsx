@@ -102,6 +102,20 @@ describe("MenuOverlay mentions", () => {
     expect(onSelect).toHaveBeenCalledWith("/mcp");
   });
 
+  it("allows deliberate skill navigation before a pending exact command is registered", () => {
+    const select = vi.fn();
+    useAppStore.setState({ availableSkills: [{ name: "browser", description: "Compact web results" }] });
+    render(<MenuOverlay open kind="slash" filter="/compact" pendingExactCommand="/compact" onSelect={select} />);
+    const skill = screen.getByRole("option");
+    expect(skill.getAttribute("aria-selected")).toBe("false");
+    expect(fireEvent.keyDown(document, { key: "Enter" })).toBe(true);
+    expect(select).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: "ArrowDown" });
+    expect(skill.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(document, { key: "Enter" });
+    expect(select).toHaveBeenCalledWith("skill-name:browser");
+  });
+
   it("keeps a typed command selected under a stationary mouse as skills arrive", () => {
     const select = vi.fn();
     useAppStore.setState({ slashCommands: [
