@@ -117,7 +117,7 @@ class ControlledProvider {
       calls = [{ id: `controlled-${route}-${index}`, type: "function", function: { name, arguments: JSON.stringify(args) } }];
     };
     if (this.version === "approval-timeout" && route === "approval-parent") {
-      if (index === 0) call("run_command", { command: hostShellCommand("Set-Content -LiteralPath approval-must-not-run.txt -Value \"unexpected\"", "printf '%s\\n' unexpected > approval-must-not-run.txt"), login: false });
+      if (index === 0) call("exec_command", { cmd: hostShellCommand("Set-Content -LiteralPath approval-must-not-run.txt -Value \"unexpected\"", "printf '%s\\n' unexpected > approval-must-not-run.txt"), login: false });
       else content = "CONTROLLED_APPROVAL_FINAL";
     } else if (this.version === "question-input" && route === "question-parent") {
       if (index === 0) call("request_user_input", { questions: [{ id: "detail", header: "Detail",
@@ -357,7 +357,7 @@ async function openAgentRecord(page: Page, name: string) {
   const summary = page.locator("#thread-summary-panel");
   if (!await summary.isVisible()) await page.getByRole("button", { name: "切换摘要", exact: true }).click();
   await expect(summary).toBeVisible();
-  await summary.getByRole("button", { name: `打开子智能体：${name}`, exact: true }).click();
+  await summary.getByRole("button", { name: `打开子智能体 ${name}`, exact: true }).click();
   await expect(page.locator(".subagents-detail")).toBeVisible();
 }
 
@@ -440,7 +440,7 @@ test("CONTROLLED environment: real multi-agent start, follow-up, refusal, failur
     await page.getByRole("button", { name: `打开子智能体任务：${activeWorker.displayName || activeWorker.objective}`, exact: true }).click();
     await expect(page.locator(".subagents-detail")).toBeVisible();
     await expect(page.locator(".subagents-context")).not.toContainText("运行中");
-    await page.getByRole("button", { name: "返回子智能体列表", exact: true }).click();
+    await page.getByRole("button", { name: "返回子代理列表", exact: true }).click();
     await expect(page.locator(".subagents-row").first()).toBeVisible();
     provider.releaseChildren();
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().messages.some((message: any) => message.role === "assistant" && message.content.includes("CONTROLLED_MAIN_FINAL"))), { timeout: 60_000 }).toBe(true);
@@ -484,7 +484,7 @@ test("CONTROLLED environment: real multi-agent start, follow-up, refusal, failur
     }
     await capture(app, page, "03-real-child-transcript-and-followup");
     verdicts.push({ scenario: "two children and parent send/follow-up", passed: true, agents: finished });
-    await page.getByRole("button", { name: "返回子智能体列表" }).click();
+    await page.getByRole("button", { name: "返回子代理列表" }).click();
     const refusalStart = incoming.length;
     // V1 accepts a message OR structured items. Invalid input must fail before reserving a child.
     await sendPrompt(page, "CONTROLLED_PREFLIGHT_REJECT: Send mutually exclusive message and items.", "CONTROLLED_REJECT_FINAL");
@@ -549,14 +549,14 @@ test("CONTROLLED environment: real multi-agent start, follow-up, refusal, failur
     await expect(page.locator("#right-panel-subagents")).toBeVisible();
     await expect(page.locator(".subagents-tab")).toBeVisible();
     await expect(page.locator(".subagents-row").first()).toBeVisible();
-    await expect(page.locator(".subagents-tab")).toContainText("已开启 · 0");
+    await expect(page.locator(".subagents-tab")).toContainText("活跃 · 0");
     await capture(app, page, "06-real-restored-terminal-list");
     await openAgentRecord(page, failedAgent.displayName || failedAgent.objective);
     const restoredFailureNotice = page.locator(".subagents-detail .subagents-transcript .error-cell-notice");
     await expect(restoredFailureNotice).toHaveCount(1, { timeout: 30_000 });
     await expect(restoredFailureNotice).toContainText(providerFailure.failure_message);
     await expect(page.locator(".subagents-detail [role=alert]")).toHaveCount(1);
-    await page.getByRole("button", { name: "返回子智能体列表", exact: true }).click();
+    await page.getByRole("button", { name: "返回子代理列表", exact: true }).click();
     const restoredTranscriptStart = incoming.length;
     await page.getByRole("button", { name: `打开子智能体任务：${workerA.displayName || workerA.objective}`, exact: true }).click();
     await expect(page.locator(".subagents-detail")).toContainText("CONTROLLED_FOLLOWUP_FINAL", { timeout: 30_000 });
@@ -585,7 +585,7 @@ test("CONTROLLED environment: real multi-agent start, follow-up, refusal, failur
     // A real project was registered by the workspace lifecycle. Open its
     // ordinary new-chat action; do not seed recent projects for screenshots.
     await expect.poll(() => page.evaluate((root) => (window as any).__zustandStore.getState().recentWorkspaces.some((project: any) => project.path.replaceAll("\\", "/").toLowerCase() === root.replaceAll("\\", "/").toLowerCase()), workspace), { timeout: 30_000 }).toBe(true);
-    const newTask = page.getByRole("button", { name: "在 workspace 中新建任务", exact: true });
+    const newTask = page.getByRole("button", { name: "在 workspace 中开始新聊天", exact: true });
     await newTask.locator("xpath=ancestor::*[contains(@class, 'mc-workspace-group-header')]").hover();
     await newTask.focus();
     await expect(newTask).toBeFocused();
@@ -706,7 +706,7 @@ test("CONTROLLED V2: real waiting survives renderer reload and desktop restart w
     expect(childStart.agent_path).toBe(`${childStart.parent_run_id}/wait_audit`);
     expect(child).toMatchObject({ displayName: "wait_audit", agentPath: childStart.agent_path, mailboxEpoch: childStart.mailbox_epoch });
     // The transcript uses the display label while the receipt retains the canonical wait_audit name.
-    const delegated = page.locator('.collaboration-delegated[data-action="delegated"]').getByRole("button", { name: "打开子智能体：Wait audit", exact: true });
+    const delegated = page.locator('.collaboration-delegated[data-action="delegated"]').getByRole("button", { name: "打开子智能体 Wait audit", exact: true });
     await expect(delegated).toBeVisible();
     await delegated.click();
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().focusedSubagentId)).toBe(child.id);
@@ -983,15 +983,17 @@ test("CONTROLLED: queued follow-ups survive regeneration and desktop restart", a
     expect((await queued(page))[0].attachments).toHaveLength(1);
     await expect.poll(() => page.locator(".queued-message-row img").first().evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
     await composer.fill("CONTROLLED_UNSENT_DRAFT");
-    await page.getByRole("button", { name: "停止当前回复" }).last().click();
+    await page.getByRole("button", { name: "停止", exact: true }).last().click();
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().isStreaming), { timeout: 60_000 }).toBe(false);
     await expect.poll(async () => (await queued(page)).every((item: Fact) => item.paused === true)).toBe(true);
     expect((await queued(page)).map((item: Fact) => item.content)).toEqual(expectedContents);
     const before = await queued(page);
     provider.releaseChildren();
     const conversation = await page.evaluate(() => (window as any).__zustandStore.getState().conversationId);
-    await page.locator(".assistant-cell-wrap").filter({ hasText: "CONTROLLED_QUEUE_FIRST_FINAL" }).hover();
-    await page.getByRole("button", { name: "重新生成", exact: true }).first().click();
+    const firstReply = page.locator(".assistant-cell-wrap").filter({ hasText: "CONTROLLED_QUEUE_FIRST_FINAL" });
+    await firstReply.hover();
+    await firstReply.getByRole("button", { name: "更多操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "重新生成", exact: true }).click();
     await page.getByRole("dialog").getByRole("button", { name: "重新生成", exact: true }).click();
     await expect(page.getByText("CONTROLLED_QUEUE_REGENERATED", { exact: true })).toBeVisible({ timeout: 60_000 });
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().isStreaming)).toBe(false);
@@ -1182,12 +1184,14 @@ test("CONTROLLED: root provider denial retains the real reason through restart",
   let app: ElectronApplication | undefined;
   const messages = (page: Page) => page.evaluate(() => (window as any).__zustandStore.getState().messages);
   const showReason = async (page: Page) => {
-    const processToggle = page.getByRole("button", { name: "展开处理步骤" });
-    if (await processToggle.isVisible()) await processToggle.click();
     const process = page.getByRole("region", { name: "Agent 处理进度", exact: true });
     await expect(process).toBeVisible();
-    for (const toggle of await process.locator("button[aria-expanded=false]").all()) await toggle.click();
-    await expect(process).toContainText("CONTROLLED_GATEWAY_POLICY_REASON: project policy disallows this model");
+    // The terminal notice is outside the collapsible timeline. Diagnostics
+    // and unrelated tool disclosures must not be required to see the reason.
+    const denial = process.locator(".error-cell-notice[role=alert]");
+    await expect(denial).toHaveCount(1);
+    await expect(denial).toBeVisible();
+    await expect(denial).toContainText("CONTROLLED_GATEWAY_POLICY_REASON: project policy disallows this model");
   };
   try {
     app = await launch(profile, providerUrl, true);
@@ -1280,17 +1284,20 @@ test("CONTROLLED: root provider retry preserves the opened row, latest reason an
   const retryBlocks = (message: Fact): Fact[] => message.blocks.filter((block: Fact) =>
     block.type === "progress" && block.providerState === "reconnecting" && block.errorMessage);
   const showReason = async (page: Page, attempt = 2, reason = gatewayReason, mustBeOpen = false) => {
-    const toggle = page.getByRole("button", { name: "展开处理步骤" });
-    if (await toggle.isVisible()) await toggle.click();
     const process = page.getByRole("region", { name: "Agent 处理进度", exact: true });
     await expect(process).toBeVisible();
+    const toggle = process.getByRole("button", { name: "展开处理步骤", exact: true });
+    if (await toggle.isVisible()) await toggle.click();
     // Native KnMC folds consecutive numbered retries into one stable row;
     // StreamError's disclosure belongs to the latest additionalDetails.
     const row = process.locator(".stream-error-cell");
     await expect(row).toHaveCount(1);
     await expect(row).toHaveAttribute("data-retry-attempt", String(attempt));
     await expect(row.locator('[data-source-icon="wifi-light-16"]')).toHaveCount(1);
-    const disclosure = row.getByRole("button", { name: `${attempt === 1 ? "服务器繁忙，正在重连" : "正在重连"} ${attempt} /5`, exact: true });
+    // 49173 localConversation.streamError renders a rolling numerator and
+    // a separate denominator. Chromium can insert a space at that boundary.
+    const label = attempt === 1 ? "服务器繁忙，正在重新连接" : "正在重新连接";
+    const disclosure = row.getByRole("button", { name: new RegExp(`^${label} ${attempt}\\s*/5$`) });
     await expect(disclosure).toBeVisible();
     if (mustBeOpen) await expect(disclosure).toHaveAttribute("aria-expanded", "true");
     if (await disclosure.getAttribute("aria-expanded") === "false") await disclosure.click();
@@ -1892,12 +1899,16 @@ test("CONTROLLED: native command approval timeout retains its diagnostic and dra
   const providerUrl = await provider.start();
   let app: ElectronApplication | undefined;
   const showDiagnostic = async (page: Page) => {
-    const toggle = page.getByRole("button", { name: "展开处理步骤" });
-    if (await toggle.isVisible()) await toggle.click();
     const process = page.getByRole("region", { name: "Agent 处理进度", exact: true });
     await expect(process).toBeVisible();
-    for (const disclosure of await process.locator("button[aria-expanded=false]").all()) await disclosure.click();
-    await expect(process).toContainText("approval timed out after 4 seconds");
+    const toggle = process.locator("button[data-turn-disclosure-button][aria-expanded=false]");
+    if (await toggle.isVisible()) await toggle.click();
+    const work = process.locator("button[data-group-kind=work][aria-expanded=false]");
+    if (await work.isVisible()) await work.click();
+    const command = process.getByRole("button", { name: /命令详情.*approval-must-not-run\.txt/ });
+    await expect(command).toBeVisible();
+    if (await command.getAttribute("aria-expanded") === "false") await command.click();
+    await expect(process.locator(".exec-cell-output-pre").filter({ hasText: "approval timed out after 4 seconds" })).toBeVisible();
     await expect(process.locator(".exec-cell-output-stdout")).toHaveCount(0);
     await expect(process.locator(".exec-cell-output-status")).toHaveCount(0);
   };
@@ -1917,12 +1928,13 @@ test("CONTROLLED: native command approval timeout retains its diagnostic and dra
     await composer.fill("CONTROLLED_APPROVAL_PARENT: Ask before running the exact command.");
     await composer.press("Enter");
     await expect.poll(() => provider.gates.has("approval-parent"), { timeout: 45_000 }).toBe(true);
+    expect(provider.requests.find(request => request.route === "approval-parent")?.tools).toContain("exec_command");
     await pickComposerFiles(app, page, [path.join(repoRoot, "docs/assets/screenshot-chat.png")], path.join(evidenceRoot, `native-attachment-picker-${test.info().testId}.json`));
     await composer.fill("UNSENT_APPROVAL_DRAFT");
     const draftAttachment = await page.evaluate(() => (window as any).__zustandStore.getState().attachments[0].artifactId);
     expect(draftAttachment).toBeTruthy();
     provider.releaseChildren();
-    await expect(page.getByRole("button", { name: "允许使用工具", exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "允许一次", exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText("CONTROLLED_APPROVAL_FINAL", { exact: true })).toBeVisible({ timeout: 60_000 });
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().isStreaming)).toBe(false);
     const result = incoming.find(event => event.type === "tool_result" && event.id === "controlled-approval-parent-0")!;
