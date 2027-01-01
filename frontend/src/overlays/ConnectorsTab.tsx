@@ -174,9 +174,10 @@ export interface ConnectorsTabProps {
   editorRequest?: number;
   search?: string;
   onEditorChange?: (open: boolean) => void;
+  onEditorBack?: () => void;
 }
 
-export const ConnectorsTab = ({ active = true, editorRequest = 0, search: externalSearch, onEditorChange }: ConnectorsTabProps = {}) => {
+export const ConnectorsTab = ({ active = true, editorRequest = 0, search: externalSearch, onEditorChange, onEditorBack }: ConnectorsTabProps = {}) => {
   const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
@@ -821,7 +822,10 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
 
   if (editorOpen) return (
     <section className="mcp-detail" id="mcp-server-editor" aria-label={tr("MCP 服务编辑器")}>
-      <button type="button" className="mcp-detail-back" onClick={() => setEditorOpen(false)}><ArrowLeft size={15} />{tr("返回")}</button>
+      <button type="button" className="mcp-detail-back" onClick={() => {
+        setEditorOpen(false);
+        onEditorBack?.();
+      }}><ArrowLeft size={15} />{tr("返回")}</button>
       <header className="mcp-detail-heading">
         <h3>{editingServerName ? tr("更新 {v0} MCP", { v0: editingServerName }) : tr("连接到自定义 MCP")}</h3>
         {!editingServerName && <a href="https://developers.openai.com/codex/mcp" target="_blank" rel="noreferrer" aria-label={tr("打开 MCP 文档")}

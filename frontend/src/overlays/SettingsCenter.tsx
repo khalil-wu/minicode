@@ -367,6 +367,10 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     settingsSearchRef.current?.focus();
     settingsSearchRef.current?.select();
   }, []);
+  const returnToMcpSearch = useCallback(() => {
+    setSearchTarget(null);
+    focusSettingsSearch();
+  }, [focusSettingsSearch]);
   useEffect(() => {
     if (!settingsOpen) return;
     window.addEventListener("settings:request-search", focusSettingsSearch);
@@ -1002,6 +1006,11 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     if (option.tab === "plugins" && (option.target?.sourceTitle === "插件来源" || option.target?.sourceTitle === "添加插件市场")) {
       setMarketplaceRequest(request => request + 1);
     }
+    // 49173, 399202.20552bd498.js e6: Name only exists when creating a
+    // server. Reuse the Add MCP server request before locating the field.
+    if (option.tab === "connectors" && option.target?.sourceTitle === "服务名称" && !isDifferentFromWindowHost) {
+      setMcpEditorRequest(request => request + 1);
+    }
     if (option.tab === "general") setLicensesOpen(false);
     setPendingReturnFocus(null);
     setActiveTab(option.tab);
@@ -1350,7 +1359,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
                 deepLinkSubpath={computerUseSubpath} onClearDeepLink={() => setComputerUseSubpath(null)} />}
               {tab === "appshots" && <AppshotsTab active={settingsOpen && tab === activeTab} />}
               {tab === "connectors" && <ConnectorsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} search={integrationSearch} editorRequest={mcpEditorRequest}
-                onEditorChange={onMcpEditorChange} />}
+                onEditorChange={onMcpEditorChange}
+                onEditorBack={searchTarget?.tab === "connectors" && searchTarget.sourceTitle === "服务名称" ? returnToMcpSearch : undefined} />}
               {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} deepLinkIntent={connectionsDeepLink} onDeepLinkHandled={() => setConnectionsDeepLink(null)} />}
               {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} sitePage={sitePage} panelToolbar={panelToolbar} pluginLinks={pluginLinks} importPolicy={browserImportPolicy} />}
               {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} />}

@@ -2238,6 +2238,44 @@ describe("SettingsCenter reasoning effort visibility", () => {
     await flushSettingsAct();
   });
 
+  it("opens the MCP name field from search and preserves both drafts across Back and repeated selection", async () => {
+    useAppStore.setState({
+      conversationId: "mcp-search", workingDirectory: "C:/mcp-search", isConnected: true,
+      mcpServers: [{ name: "docs", status: "offline", transport: "stdio", command: "node", editable: true }],
+    });
+    render(<SettingsCenter />);
+    const search = screen.getByRole("searchbox", { name: "搜索设置" });
+    search.focus();
+    fireEvent.change(search, { target: { value: "服务名称" } });
+    const result = screen.getByRole("button", { name: "服务名称，插件" });
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(search.getAttribute("aria-activedescendant")).toBe(result.id);
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    expect(useAppStore.getState().settingsTab).toBe("general");
+    fireEvent.keyDown(search, { key: "Enter" });
+    const name = await screen.findByRole("textbox", { name: "服务名称" });
+    await waitFor(() => expect(document.activeElement).toBe(name));
+    fireEvent.change(name, { target: { value: "new-draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "返回", exact: true }));
+    expect(document.activeElement).toBe(search);
+    expect(search).toHaveProperty("value", "服务名称");
+    expect(useAppStore.getState().settingsTab).toBe("connectors");
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑 docs" }));
+    fireEvent.change(screen.getByLabelText("启动命令"), { target: { value: "uvx" } });
+    fireEvent.click(screen.getByRole("button", { name: "服务名称，插件" }));
+    const resumed = await screen.findByRole("textbox", { name: "服务名称" });
+    await waitFor(() => expect(document.activeElement).toBe(resumed));
+    expect(resumed).toHaveProperty("value", "new-draft");
+    fireEvent.click(screen.getByRole("button", { name: "返回", exact: true }));
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search).toHaveProperty("value", "");
+    expect(useAppStore.getState().settingsOpen).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "编辑 docs" }));
+    expect(screen.getByLabelText("启动命令")).toHaveProperty("value", "uvx");
+    await flushSettingsAct();
+  });
+
   it("keeps MCP permanent and shows only counted installed extension types", async () => {
     skillsSettingsRequest.mockImplementation(async () => new Response(JSON.stringify({ skills: [{ name: "disabled-user", path: "C:/skills/user/SKILL.md", description: "User workflow", source_level: "user", enabled: false }], plugin_skills: [], available_skills: [], workspace_root: "" }), { status: 200 }));
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ plugins: [], marketplaces: [] }), { status: 200 })));
