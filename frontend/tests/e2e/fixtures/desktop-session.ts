@@ -9,7 +9,7 @@ import { electronFrontendEnv, isolatedElectronArgs, pythonExecutable } from "./e
 const root = path.resolve(import.meta.dirname, "../../../..");
 const electron = createRequire(path.join(root, "desktop/package.json"))("electron") as string;
 type Profile = "primary" | "alternate";
-type Desktop = { app: ElectronApplication; page: Page; profile: string; restart: (target?: Profile) => Promise<Page> };
+type Desktop = { app: ElectronApplication; page: Page; profile: string; restart: (target?: Profile, options?: { cancelLocalRestore?: boolean }) => Promise<Page> };
 
 export const test = base.extend<{ desktop: Desktop }>({
   desktop: async ({}, use, info) => {
@@ -35,9 +35,10 @@ export const test = base.extend<{ desktop: Desktop }>({
       const port = (socket.address() as { port: number }).port;
       await new Promise<void>(resolve => socket.close(() => resolve()));
       const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
-      const launch = () => {
+      const launch = (cancelLocalRestore = false) => {
         const launchEnv = {
           ...environment,
+          MINICODE_E2E_CANCEL_LOCAL_RESTORE: cancelLocalRestore ? "1" : "0",
           CODEX_HOME: path.join(profile, "codex"),
           CLAUDE_CONFIG_DIR: path.join(profile, "claude"),
         };
@@ -93,11 +94,11 @@ export const test = base.extend<{ desktop: Desktop }>({
         let page = await ready(app);
         await use({
           get app() { return app; }, get page() { return page; }, get profile() { return profile; },
-          async restart(target) {
+          async restart(target, options) {
             const next = target ? await prepareProfile(target) : profile;
             await close();
             profile = next;
-            app = await launch();
+            app = await launch(options?.cancelLocalRestore);
             running = true;
             page = await ready(app);
             return page;

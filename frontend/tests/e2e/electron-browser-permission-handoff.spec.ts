@@ -1,6 +1,7 @@
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { createServer } from "node:http";
 import { test } from "./fixtures/desktop-session";
+import { cancelledLocalRestores } from "./fixtures/electron";
 
 async function clearRecentSiteSettings(page: Page, info: TestInfo, verifyCancel = false) {
   if (!await page.locator("main.settings-center").isVisible()) await page.keyboard.press("ControlOrMeta+,");
@@ -126,6 +127,12 @@ for (const decision of ["block", "allow-once", "allow", "dismiss"] as const) {
       }
       const granted = decision === "allow" || decision === "allow-once";
       await expect(guest.locator("body")).toHaveAttribute("data-result", granted ? "granted" : "denied");
+      if (decision === "allow") {
+        await titlebar.getByRole("button", { name: "还原到主窗口", exact: true }).click();
+        await expect.poll(() => receiver.isClosed(), { timeout: 15_000 }).toBe(true);
+        await expect(guest.locator("body")).toHaveAttribute("data-result", "granted");
+        await expect(first).toBeHidden();
+      }
       if (decision === "block") {
         const source = await app.browserWindow(page);
         // offscreen-desktop.cjs prevents the real OS window from becoming
@@ -161,7 +168,9 @@ for (const decision of ["block", "allow-once", "allow", "dismiss"] as const) {
         await first.getByRole("button", { name: "关闭权限请求" }).click();
         await expect(guest.locator("body")).toHaveAttribute("data-result", "denied");
       }
-      const reopened = await desktop.restart();
+      const reopened = await desktop.restart("primary", { cancelLocalRestore: true });
+      // A persisted notification grant must not authorize a new loopback navigation.
+      if (decision === "allow") await expect.poll(() => cancelledLocalRestores(desktop.app)).toBe(1);
       const persisted = await reopened.evaluate(async () => (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSitePolicy()).sites);
       expect(persisted).toEqual(sites);
       await expect(reopened.getByTestId("browser-permission-prompt")).toHaveCount(0);

@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { isolatedElectronArgs, electronFrontendEnv, frontendFile, hostShellCommand, pythonExecutable } from "./fixtures/electron";
+import { cancelledLocalRestores, isolatedElectronArgs, electronFrontendEnv, frontendFile, hostShellCommand, pythonExecutable } from "./fixtures/electron";
 
 type Fact = Record<string, any>;
 type WireMessage = { role: string; content: string | Array<{ text?: string }> };
@@ -198,11 +198,12 @@ async function availablePort() {
   return port;
 }
 
-async function launch(profile: string, providerUrl: string) {
+async function launch(profile: string, providerUrl: string, cancelLocalRestore = false) {
   const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
   const entry = nativeHold ? path.join(desktopRoot, "main.js") : path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs");
   return electron.launch({ executablePath: electronExecutable, args: isolatedElectronArgs(entry, profile), cwd: desktopRoot,
     env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_STATE_ROOT: profile,
+      MINICODE_E2E_CANCEL_LOCAL_RESTORE: cancelLocalRestore ? "1" : "0",
       MINICODE_PYTHON: pythonExecutable(), MINICODE_BACKEND_PORT: String(await availablePort()),
       ...electronFrontendEnv(), MINICODE_DISABLE_HARDWARE_ACCELERATION: "1",
       MINICODE_CONFIG_DIR: path.join(profile, "config"), MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "system.toml"),
@@ -699,13 +700,14 @@ test("HTML FILE LINK: real VM deliverable opens browser or located source with i
     const mainRequestCount = provider.requests.filter(request => request.main).length;
     await app.close();
     app = undefined;
-    app = await launch(profile,providerUrl);
+    app = await launch(profile, providerUrl, !nativeHold);
     page = await app.firstWindow();
     await isolateQaWindow(app);
     await expect.poll(() => page!.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)),{timeout:60_000}).toBe(true);
     await expect.poll(() => page!.evaluate(() => (window as any).__zustandStore.getState().conversationId),{timeout:30_000}).toBe(conversationId);
     await presentQaWindow(app);
     const restoredProcess = page.locator(".chat-turn-process").last();
+    if (!nativeHold) await expect.poll(() => cancelledLocalRestores(app!)).toBe(1);
     await expect(restoredProcess).toHaveAttribute("data-collapsed","true");
     await expect(restoredProcess).not.toContainText("SyntaxError");
     await restoredProcess.getByRole("button",{name:"展开处理步骤",exact:true}).click();

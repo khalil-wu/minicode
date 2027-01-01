@@ -12,6 +12,13 @@ const { isolatedElectronArgs, isolatedCredentialEnv }: {
 
 export { isolatedElectronArgs };
 
+export function cancelledLocalRestores(app: ElectronApplication) {
+  return app.evaluate((_, filename) => {
+    const load = process.getBuiltinModule("node:module").createRequire(filename);
+    return load.cache[filename]?.exports.cancelledLocalRestores as number | undefined;
+  }, path.join(import.meta.dirname, "offscreen-desktop.cjs"));
+}
+
 /** Select the exact build under test without replacing a running app's dist. */
 export function frontendFile(specFile?: string): string {
   return path.resolve(specFile || process.env.MINICODE_E2E_FRONTEND_FILE
