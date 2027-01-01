@@ -1,5 +1,6 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { desktop, onEmbeddedBrowserEvent } from "../desktop/runtime";
+import { recordingShortcut, shortcutEventWithin } from "../lib/shortcut-context";
 import { pushToast } from "../overlays/ToastContainer";
 
 // Codex 26.1218.51550 webview 175306/BQIR, 446058/zi5V and 853387/eT.
@@ -125,3 +126,38 @@ export function useBrowserPageZoom(conversationId: string, tabId: string, url: s
 }
 
 export type BrowserPageZoom = ReturnType<typeof useBrowserPageZoom>;
+
+// Codex Desktop 49173 webview 853387/eT + ox69, 182679/I78V. The address
+// field lives in the renderer. Focused guest views use native menu commands.
+function ownsZoomShortcut(event: KeyboardEvent, root: HTMLElement) {
+  if (event.target instanceof Node && root.contains(event.target)) return true;
+  const active = document.activeElement;
+  if (!active || active === document.body || root.contains(active)) return true;
+  if (active.closest("input,textarea,select,[contenteditable='true'],[data-composer-input],[data-codex-composer],.xterm,[data-codex-terminal]")) return false;
+  const sidebar = root.closest(".mc-sidebar-right");
+  return sidebar !== null && sidebar === active.closest(".mc-sidebar-right");
+}
+
+export function useBrowserZoomShortcuts(root: RefObject<HTMLElement>, enabled: boolean, zoom: BrowserPageZoom) {
+  const current = useRef(zoom);
+  useLayoutEffect(() => { current.current = zoom; }, [zoom]);
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!root.current || event.defaultPrevented || event.repeat || event.isComposing || event.altKey) return;
+      const primary = navigator.platform.startsWith("Mac")
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      if (!primary) return;
+      const increase = event.key === "+" || (event.shiftKey && event.key === "=");
+      if (!increase && (event.shiftKey || (event.key !== "-" && event.key !== "0"))) return;
+      if (!ownsZoomShortcut(event, root.current) || recordingShortcut() || shortcutEventWithin(event, "[data-codex-shortcut-capture]")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "0") current.current.resetZoom();
+      else current.current.stepZoom(increase ? 1 : -1);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [enabled, root]);
+}

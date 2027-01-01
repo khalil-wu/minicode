@@ -90,7 +90,7 @@ import {
 } from "../chat/open-web-in-browser";
 import "./BrowserPanel.css";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
-import { useBrowserPageZoom } from "./browser-zoom";
+import { useBrowserPageZoom, useBrowserZoomShortcuts } from "./browser-zoom";
 import { BrowserZoomBanner } from "./BrowserOptionsMenu";
 import { BrowserDeviceToolbar, BrowserDeviceResizeHandles, browserDeviceLayout, BrowserFindBar, BrowserPageActions, BrowserSiteInfo, DEFAULT_DEVICE_VIEWPORT, type BrowserDeviceLayout, type BrowserDeviceViewport } from "./BrowserPageActions";
 import { BrowserDesignPanel } from "./BrowserDesignPanel";
@@ -1112,6 +1112,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [resizeScale, setResizeScale] = useState<number | null>(null);
   const viewportScale = viewport ? activeDeviceLayout?.scale ?? 1 : 1;
   const zoom = useBrowserPageZoom(conversationId, activeId, activeTab.url, resizeScale ?? viewportScale, Boolean(viewport || moreMenuPosition));
+  useBrowserZoomShortcuts(panelRef, browserVisible && Boolean(activeTab.url), zoom);
   const zoomBanner = zoom.banner;
 
   useLayoutEffect(() => {

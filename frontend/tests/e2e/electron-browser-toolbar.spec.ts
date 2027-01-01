@@ -281,6 +281,20 @@ test("more actions find text, adjust zoom, rotate the device viewport and return
     const guest = await fixture.start();
     await fixture.navigate("/options");
     await guest.getByRole("textbox",{name:"Draft"}).fill("still editing");
+    // 49173 853387.eT routes shortcuts inside the address bar to the page.
+    const owner = await app.browserWindow(page);
+    const windowZoom = () => owner.evaluate(win => win.webContents.getZoomFactor());
+    const originalZoom = await windowZoom();
+    const banner = page.locator(".mc-browser-zoom-banner");
+    await address(page).click();
+    for (const [key, percent] of [["-", 90], ["Shift+Equal", 100], ["Shift+Equal", 110], ["0", 100]] as const) {
+      await expect(address(page)).toBeFocused();
+      await page.keyboard.press(`ControlOrMeta+${key}`);
+      await expect(banner).toContainText(`${percent}%`, { timeout: 3_000 });
+      expect(await windowZoom()).toBe(originalZoom);
+    }
+    await owner.dispose();
+    await page.keyboard.press("Escape");
     const more = button(page,"浏览器选项");
     const menu = page.getByRole("menu", { name: "浏览器选项" });
     const openMenu = async () => {
@@ -313,7 +327,6 @@ test("more actions find text, adjust zoom, rotate the device viewport and return
     }));
     expect(findMetrics).toHaveLength(4);
     expect(findMetrics.every(row => row.at(-1) === true)).toBe(true);
-    const banner = page.locator(".mc-browser-zoom-banner");
     const findBar = page.locator(".mc-browser-find");
     await expect(banner).toBeVisible();
     const bannerBox = (await banner.boundingBox())!;

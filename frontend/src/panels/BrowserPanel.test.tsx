@@ -4145,6 +4145,44 @@ describe("BrowserPanel", () => {
     })));
   });
 
+  it.each(["MacIntel", "Linux x86_64"])("routes zoom keys only to the active browser focus area on %s", async platform => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    const modifier = platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
+    const target = page("tab-keys", "Shortcut page", "https://example.com/", true);
+    runtimeMocks.list.mockResolvedValueOnce([target]);
+    const panel = (visible: boolean) => <PanelVisibilityContext.Provider value={visible}>
+      <button>Outside</button>
+      <aside className="mc-sidebar-right">
+        <button>Sidebar</button>
+        <textarea aria-label="Composer" />
+        <BrowserPanel />
+      </aside>
+    </PanelVisibilityContext.Provider>;
+    const view = render(panel(true));
+    await screen.findByRole("tab", { name: "Shortcut page" });
+    const address = screen.getByRole("textbox", { name: "搜索或输入网址" });
+    act(() => address.focus());
+    const minus = { key: "-", code: "Minus", ...modifier };
+    expect(fireEvent.keyDown(address, { ...minus, repeat: true })).toBe(true);
+    expect(fireEvent.keyDown(address, { ...minus, altKey: true })).toBe(true);
+    expect(fireEvent.keyDown(address, { ...minus, isComposing: true })).toBe(true);
+    expect(fireEvent.keyDown(address, minus)).toBe(false);
+    const zoomCall = { action: "zoom", id: target.id, conversationId: target.conversationId };
+    expect(runtimeMocks.pageCommand).toHaveBeenCalledWith({ ...zoomCall, zoomFactor: 0.9 });
+    const sidebar = screen.getByRole("button", { name: "Sidebar" });
+    act(() => sidebar.focus());
+    expect(fireEvent.keyDown(sidebar, { key: "+", code: "Equal", shiftKey: true, ...modifier })).toBe(false);
+    expect(runtimeMocks.pageCommand).toHaveBeenCalledWith({ ...zoomCall, zoomFactor: 1 });
+    runtimeMocks.pageCommand.mockClear();
+    for (const outside of [screen.getByLabelText("Composer"), screen.getByText("Outside")]) {
+      act(() => outside.focus());
+      expect(fireEvent.keyDown(outside, minus)).toBe(true);
+    }
+    view.rerender(panel(false));
+    expect(fireEvent.keyDown(address, minus)).toBe(true);
+    expect(runtimeMocks.pageCommand).not.toHaveBeenCalledWith(expect.objectContaining({ action: "zoom" }));
+  });
+
   it("expires the zoom banner after two seconds or on leaving after that deadline", async () => {
     const target = page("tab-hover", "Hover page", "https://example.com/", true);
     runtimeMocks.list.mockResolvedValueOnce([target]);
