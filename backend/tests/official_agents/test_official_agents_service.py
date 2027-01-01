@@ -299,6 +299,105 @@ async def test_codex_startup_failure_is_not_an_auth_failure_and_retries_cleanly(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("exit_code", [126, 127, None])
+async def test_failed_reverification_invalidates_only_the_failed_accounts_models(tmp_path, monkeypatch, exit_code):
+    from backend.official_agents.transport import AgentProtocolError, AgentStartupError
+
+    class FailedClient(NativeClient):
+        async def request(self, method, params=None, timeout=30):
+            if exit_code is None:
+                raise AgentProtocolError("probe failed", safe=True)
+            raise AgentStartupError(f"exit {exit_code}", code=exit_code, safe=True)
+
+    service, cid = await create_service(tmp_path, monkeypatch)
+    try:
+        sibling = (await service.create({"provider": "codex", "binary_path": sys.executable}))["connection"]["id"]
+        for target in (cid, sibling):
+            await service.start(target, "refresh")
+            ready = await settle(service, target)
+            assert ready["can_run"] and ready["models"][0]["id"] == "model-real"
+
+        service._client_factory = factory_for(FailedClient())
+        pending = (await service.start(cid, "refresh"))["connection"]
+        assert pending["operation"]["status"] == "pending"
+        assert pending["can_run"] and pending["models"] == ready["models"]
+
+        failed = await settle(service, cid)
+        assert failed["state"] == "error" and failed["operation"]["status"] == "error"
+        if exit_code:
+            assert failed["operation"]["failure_stage"] == "startup"
+        assert not failed["can_run"] and not failed.get("verify_on_use") and failed["models"] == []
+        accounts = {row["id"]: row for row in service.list_connections()["connections"]}
+        assert accounts[cid]["models"] == []
+        assert accounts[sibling]["can_run"] and accounts[sibling]["models"] == ready["models"]
+
+        service._client_factory = factory_for(NativeClient())
+        retry = (await service.start(cid, "refresh"))["connection"]
+        assert not retry["can_run"] and retry["models"] == []
+        recovered = await settle(service, cid)
+        assert recovered["can_run"] and recovered["models"] == ready["models"]
+        assert not recovered.get("error") and "failure_stage" not in recovered["operation"]
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["error", "signed_out"])
+async def test_rejected_native_probe_cannot_advertise_models(tmp_path, monkeypatch, status):
+    class RejectedProbe(NativeClient):
+        async def probe(self):
+            return {"auth": {"status": status, "message": "sign in required"}, "models": [{"id": "old"}]}
+
+    service, cid = await create_service(tmp_path, monkeypatch, provider="acp", client=RejectedProbe())
+    try:
+        await service.start(cid, "refresh")
+        rejected = await settle(service, cid)
+        assert rejected["auth"]["status"] == status
+        assert rejected["auth"]["message"] == "sign in required"
+        assert not rejected["can_run"] and rejected["models"] == []
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_restored_catalog_does_not_survive_a_failed_runtime_start(tmp_path, monkeypatch):
+    from backend.official_agents.transport import AgentStartupError
+
+    class FailedClient(NativeClient):
+        async def request(self, method, params=None, timeout=30):
+            raise AgentStartupError("exit 126", code=126, safe=True)
+
+    service, cid = await create_service(tmp_path, monkeypatch, provider="acp", client=FailedClient())
+    try:
+        row = service.get_connection_config(cid)
+        index = service._secret_file(cid)
+        index.parent.mkdir(parents=True, exist_ok=True)
+        index.touch(mode=0o600)
+        monkeypatch.setattr(service, "_secret_index", lambda _: ({"FIXTURE_KEY"}, None))
+        catalog = service._catalog(cid)
+        owner = catalog.owner(row, service._resolve_binary(row))
+        assert owner
+        spec = {"env": {}, "cwd": str(tmp_path), "catalog_owner": owner}
+        catalog.filter_and_save(spec, [{"id": "old"}], {"FIXTURE_KEY"})
+
+        async def setup_spec(*_args):
+            return spec
+
+        monkeypatch.setattr(service, "_setup_spec", setup_spec)
+        assert service._defer_protected_acp(row)
+        before = service.get_connection(cid)["connection"]
+        assert before["verify_on_use"] and before["models"][0]["id"] == "old"
+        binding = {"provider": "acp", "connection_id": cid, "model": "old"}
+        with pytest.raises(OfficialAgentError, match="exit 126"):
+            await service.turn_launch_spec(binding, str(tmp_path))
+        failed = service.get_connection(cid)["connection"]
+        assert not failed["models"] and not failed.get("verify_on_use")
+        assert index.exists() and not catalog.path.exists()
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_missing_binary_does_not_claim_installed_or_logged_in(tmp_path, monkeypatch):
     service, connection_id = await create_service(tmp_path, monkeypatch)
     await service.update(connection_id, {"binary_path": str(tmp_path / "absent")})

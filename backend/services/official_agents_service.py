@@ -641,6 +641,10 @@ class OfficialAgentsService:
             except Exception as error:
                 message = _safe_message(error)
                 self._publish(cid, error=message, models=[], probe_succeeded=False, verify_on_use=False)
+                if isinstance(error, AgentStartupError):
+                    # A restored catalog cannot describe an unlaunchable CLI.
+                    # Keep it on a cancelled probe or temporary vault denial.
+                    self._catalog(cid).discard()
                 raise OfficialAgentError(message, 503) from None
             checked = self.get_connection(cid)["connection"]
             if not checked["can_run"]:
@@ -1354,12 +1358,15 @@ class OfficialAgentsService:
         return open_official_agent(spec)
 
     def _publish(self, connection_id: str, **changes) -> None:
-        self._snapshots.setdefault(connection_id, {}).update(changes)
         auth = changes.get("auth")
-        if isinstance(auth, dict) and auth.get("status") == "signed_out":
-            self._quotas.pop(connection_id, None)
+        if isinstance(auth, dict) and auth.get("status") in {"signed_out", "error"}:
+            # Some native probes return a model list even when authentication
+            # failed. Keep the account identity and diagnostic, not that list.
+            changes.update(models=[], verify_on_use=False)
             self._catalog(connection_id).discard()
-            self._snapshots[connection_id]["verify_on_use"] = False
+            if auth["status"] == "signed_out":
+                self._quotas.pop(connection_id, None)
+        self._snapshots.setdefault(connection_id, {}).update(changes)
 
     def _set_quota(self, connection_id: str, quota: dict | None) -> None:
         from backend.services.official_agent_quotas import QUOTA_CACHE_TTL_SECONDS, sanitize_quota
@@ -1692,7 +1699,9 @@ class OfficialAgentsService:
             raise
         except Exception as exc:
             message = _safe_message(exc)
-            self._publish(connection_id, error=message, probe_succeeded=False, verify_on_use=False)
+            # A pending refresh can keep the last verified models available.
+            # On terminal failure invalidate both the live and saved lists.
+            self._publish(connection_id, error=message, models=[], probe_succeeded=False, verify_on_use=False)
             self._catalog(connection_id).discard()
             self._operation(connection_id, operation_id, status="error", message=message, authorization_url=None,
                 requires_code=False, requires_consent=False,
