@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
 
 from backend.services.conversation_payload_service import (
     parse_conversation_create_request,
@@ -76,7 +79,6 @@ def test_conversation_create_rejects_permission_mode_disallowed_by_managed_requi
 
 
 def test_official_conversation_create_forwards_reasoning_effort(monkeypatch, tmp_path) -> None:
-    from unittest.mock import AsyncMock, Mock
     from backend.config import AppConfig, LLMSettings
 
     create = AsyncMock(side_effect=ValueError("unsupported reasoning effort"))
@@ -114,6 +116,7 @@ def test_isolated_worktree_failure_does_not_leave_a_shared_success_record(
 ) -> None:
     conversation = SimpleNamespace(
         id="conv-isolation-failure",
+        revision=1,
         workspace_root=str(tmp_path),
         execution_cwd=str(tmp_path),
         worktree_path="",
@@ -123,7 +126,8 @@ def test_isolated_worktree_failure_does_not_leave_a_shared_success_record(
     events = []
 
     class Repository:
-        def delete_conversation(self, conversation_id: str) -> bool:
+        def delete_conversation(self, conversation_id: str, *, expected_revision: int) -> bool:
+            assert expected_revision == conversation.revision
             deleted.append(conversation_id)
             return True
 
@@ -159,3 +163,124 @@ def test_isolated_worktree_failure_does_not_leave_a_shared_success_record(
     assert len(events) == 1
     assert events[0].type == "command.result"
     assert events[0].data["level"] == "error"
+
+
+@pytest.mark.parametrize("ephemeral", [False, True])
+def test_isolated_worktree_rollback_checks_latest_revision_under_delete_lock(
+    tmp_path: Path, ephemeral: bool,
+) -> None:
+    from backend.conversations.repository import ConversationRepository
+
+    store = tmp_path / "conversations"
+    repo = ConversationRepository(store)
+    draft = repo.create_conversation(git_isolated=True, ephemeral=ephemeral, memory_mode="disabled")
+    observed = repo.get_conversation(draft.id)
+    assert observed is not None
+    # A change can land after the lifecycle handler's read but before delete.
+    writer = repo if ephemeral else ConversationRepository(store)
+    changed = writer.rename_conversation(draft.id, "Keep this conversation")
+    assert changed is not None and changed.revision != observed.revision
+
+    assert not repo.delete_conversation(draft.id, expected_revision=observed.revision)
+    retained = repo.get_conversation(draft.id)
+    assert retained is not None and retained.title == "Keep this conversation"
+    assert repo.delete_conversation(draft.id, expected_revision=changed.revision)
+    assert repo.get_conversation(draft.id) is None
+
+
+@pytest.mark.parametrize("failure", [
+    "exception", "missing", "committed", "changed_record", "foreign_owner", "dirty", "advanced", "moved_ref",
+    "concurrent_write", "setup_failed", "setup_dirty", "setup_concurrent_write", "status_error",
+])
+def test_isolated_worktree_binding_failure_reconciles_only_owned_resources(
+    monkeypatch, tmp_path: Path, failure: str,
+) -> None:
+    from backend.config_layers import ConfigLayerStack
+    from backend.permissions.context import PermissionContext
+
+    draft = SimpleNamespace(
+        id="draft", workspace_root=str(tmp_path), execution_cwd=str(tmp_path),
+        worktree_path="", git_isolated=True, revision=1,
+    )
+    path = tmp_path / "isolated" / draft.id
+    binding = dict(worktree_path=str(path), workspace_root=str(path), git_branch="codex/draft")
+    setup_failed = failure.startswith("setup_")
+    setup_message = f"The worktree was retained at {path}. Setup failed"
+    created = SimpleNamespace(
+        created=not setup_failed, notice_event=None, setup_failed=setup_failed,
+        error_event=AgentEvent.error(setup_message) if setup_failed else None, **binding,
+    )
+    current = SimpleNamespace(**vars(draft))
+    if failure == "committed":
+        vars(current).update(binding)
+    elif failure == "changed_record":
+        current.revision += 1
+    repo = SimpleNamespace(
+        update_workspace_binding=Mock(
+            side_effect=None if failure == "missing" else OSError("failed write"), return_value=None,
+        ),
+        get_conversation=Mock(return_value=current),
+        delete_conversation=Mock(return_value=not failure.endswith("concurrent_write")),
+    )
+    manager = SimpleNamespace(
+        list_worktrees=Mock(side_effect=[
+            [SimpleNamespace(path=path, branch=created.git_branch, commit="start")], [],
+        ]),
+        _rev_parse=Mock(return_value="new" if failure == "advanced" else "start"),
+        has_local_changes=Mock(
+            side_effect=OSError("status unavailable") if failure == "status_error" else None,
+            return_value=failure.endswith("dirty"),
+        ),
+        remove_worktree=Mock(return_value=True),
+        _git_ok=Mock(return_value=failure != "moved_ref"),
+    )
+    monkeypatch.setattr("backend.services.conversation_payload_service.create_isolated_worktree_binding",
+                        Mock(return_value=created))
+    monkeypatch.setattr("backend.workspace.worktree.WorktreeManager", Mock(return_value=manager))
+    monkeypatch.setattr("backend.workspace.worktree.isolated_worktree_root", lambda _: path.parent)
+    monkeypatch.setattr("backend.services.worktree_settings_service.worktree_owner_thread_id",
+                        lambda _: "other" if failure == "foreign_owner" else draft.id)
+    session = SimpleNamespace(
+        conversation_repo=repo, main_worktree_root=lambda root: root,
+        active_conversation_id=draft.id, active_conversation=draft, send_event=AsyncMock(),
+        config=SimpleNamespace(config_layer_stack=ConfigLayerStack(())),
+        permission_context_for_conversation=lambda *_a, **_kw: PermissionContext(workspace_root=tmp_path),
+    )
+
+    result = asyncio.run(SessionLifecycle(session).create_isolated_conversation_worktree(draft))
+
+    if setup_failed:
+        repo.update_workspace_binding.assert_not_called()
+    else:
+        repo.update_workspace_binding.assert_called_once_with(draft.id, git_isolated=True, **binding)
+        repo.get_conversation.assert_called_once_with(draft.id)
+    if failure in {"committed", "changed_record"}:
+        repo.delete_conversation.assert_not_called()
+    else:
+        repo.delete_conversation.assert_called_once_with(draft.id, expected_revision=draft.revision)
+    if failure.endswith("concurrent_write"):
+        manager.list_worktrees.assert_not_called()
+    clean = failure in {"exception", "missing", "setup_failed"}
+    if clean or failure == "moved_ref":
+        manager.remove_worktree.assert_called_once_with(path, force=False, run_environment=False)
+        manager._git_ok.assert_called_once_with(
+            tmp_path, "update-ref", "--no-deref", "-d", "refs/heads/codex/draft", "start",
+        )
+    else:
+        manager.remove_worktree.assert_not_called()
+        manager._git_ok.assert_not_called()
+    if failure == "committed":
+        assert result is current
+        session.send_event.assert_not_awaited()
+        return
+    assert result is None
+    session.send_event.assert_awaited_once()
+    event = session.send_event.await_args.args[0]
+    assert event.type == "command.result"
+    assert event.data["level"] == "error"
+    if setup_failed:
+        assert event.data["message"] == ("Setup failed" if clean else setup_message)
+    else:
+        assert event.data["data"]["reason"] == "workspace_binding_failed"
+    assert event.data["data"]["rollback_completed"] is clean
+    assert event.data["data"]["recovery_required"] is not clean

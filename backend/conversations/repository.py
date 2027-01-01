@@ -1289,16 +1289,33 @@ class ConversationRepository:
             self._cache_record(record)
             return copy.deepcopy(record)
 
-    def delete_conversation(self, conversation_id: str, *, lifecycle_lock: _LifecycleOwner | None = None) -> bool:
+    def delete_conversation(
+        self,
+        conversation_id: str,
+        *,
+        lifecycle_lock: _LifecycleOwner | None = None,
+        expected_revision: int | None = None,
+    ) -> bool:
         with self.conversation_lifecycle(conversation_id, lock=lifecycle_lock), self._store_lock(conversation_id):
             if self.is_live_ephemeral(conversation_id):
+                if expected_revision is not None and self._ephemeral_records[conversation_id].revision != expected_revision:
+                    return False
                 return self.release_ephemeral(conversation_id)
             self.ensure_no_attached_threads(conversation_id)
             self.ensure_no_lineage_referents(conversation_id)
             safe_id = self._safe_id(conversation_id)
             manifest_path = self._manifest_path_for(conversation_id)
+            if expected_revision is not None:
+                # A provisional thread may have been rebound by another writer
+                # since the failed create. Verify the published revision under
+                # the same manifest lock held through tombstone publication.
+                self._manifest_cache.pop(conversation_id, None)
             manifest = self._read_manifest(conversation_id, log_errors=False)
             if manifest is not None and self._manifest_is_deleted(manifest):
+                return False
+            if expected_revision is not None and (
+                manifest is None or self._manifest_revision(manifest) != expected_revision
+            ):
                 return False
             paths = {
                 self._meta_path_for(conversation_id),

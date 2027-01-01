@@ -683,7 +683,59 @@ class SessionLifecycle:
             sandbox_policy=sandbox_policy_for_permission_context(source_workspace_root, permission, config_stack=self._session.config.config_layer_stack)) if source_workspace_root is not None else None
         environment_runner = context_environment_runner(context, asyncio.get_running_loop())
 
-        def create_and_bind() -> tuple[Any, Any]:
+        def rollback_provisional(result: Any) -> bool:
+            from backend.services.worktree_settings_service import worktree_owner_thread_id
+            from backend.workspace.worktree import isolated_worktree_root
+
+            # An intervening edit or workspace binding must protect both the
+            # conversation and its checkout. Never remove either on a mismatch.
+            if not self._session.conversation_repo.delete_conversation(
+                conversation.id, expected_revision=conversation.revision,
+            ):
+                return False
+            if not getattr(result, "worktree_path", ""):
+                return not result.created
+
+            # The create path always uses git worktree add -b. Only unwind a
+            # clean, still-owned checkout on the original base commit. Setup
+            # scripts and copied local changes can leave work worth recovering.
+            if source_workspace_root is None or not result.git_branch:
+                return False
+            base = self._session.main_worktree_root(source_workspace_root)
+            path = Path(result.worktree_path)
+            if (path != isolated_worktree_root(base) / conversation.id or path.is_symlink()
+                    or worktree_owner_thread_id(path) != conversation.id):
+                return False
+            manager = WorktreeManager(base)
+            item = next((entry for entry in manager.list_worktrees() if entry.path == path), None)
+            if (item is None or item.branch != result.git_branch or not item.commit
+                    or manager._rev_parse(base, base_branch or "HEAD") != item.commit
+                    or manager.has_local_changes(path, include_ignored=True)):
+                return False
+            if not manager.remove_worktree(path, force=False, run_environment=False):
+                return False
+            if any(entry.branch == item.branch for entry in manager.list_worktrees()):
+                return False
+            # Compare-and-delete: a branch advanced concurrently must survive.
+            return manager._git_ok(base, "update-ref", "--no-deref", "-d", f"refs/heads/{item.branch}", item.commit)
+
+        def reconcile_failed_bind(result: Any) -> tuple[Any | None, bool]:
+            # A write can report failure after publishing the manifest. Re-read
+            # the durable owner before touching either the record or checkout.
+            repo = self._session.conversation_repo
+            current = repo.get_conversation(conversation.id)
+            if current is None or current.id != conversation.id or not current.git_isolated:
+                return None, False
+            if current.worktree_path:
+                if (current.worktree_path == result.worktree_path and current.workspace_root == result.workspace_root
+                        and current.git_branch == result.git_branch):
+                    return current, False
+                return None, False
+            if current.workspace_root != conversation.workspace_root or current.revision != conversation.revision:
+                return None, False
+            return None, rollback_provisional(result)
+
+        def create_and_bind() -> tuple[Any, Any, bool]:
             binding_kwargs: dict[str, Any] = {
                 "current_workspace_root": source_workspace_root,
                 "main_worktree_root": self._session.main_worktree_root,
@@ -701,8 +753,15 @@ class SessionLifecycle:
                 except (TypeError, ValueError):
                     pass
             result = create_isolated_worktree_binding(conversation, **binding_kwargs)
-            updated = conversation
-            if result.created:
+            if not result.created:
+                if result.error_event is not None:
+                    try:
+                        return result, None, rollback_provisional(result)
+                    except Exception:
+                        logger.exception("Could not roll back isolated conversation %s", conversation.id)
+                        return result, None, False
+                return result, conversation, False
+            try:
                 updated = self._session.conversation_repo.update_workspace_binding(
                     conversation.id,
                     workspace_root=result.workspace_root,
@@ -710,50 +769,50 @@ class SessionLifecycle:
                     worktree_path=result.worktree_path,
                     git_isolated=True,
                 )
-            return result, updated
+            except Exception:
+                logger.exception("Could not persist isolated worktree binding for %s", conversation.id)
+                updated = None
+            if updated is not None:
+                return result, updated, False
+            try:
+                current, rolled_back = reconcile_failed_bind(result)
+                return result, current, rolled_back
+            except Exception:
+                logger.exception("Could not reconcile isolated worktree binding for %s", conversation.id)
+                return result, None, False
 
         # Cancellation cannot leave a created checkout without its durable
         # conversation owner, or release the lifecycle lock while it is written.
-        result, updated = await to_thread_cancel_safe(create_and_bind)
-        if result.error_event is not None:
-            retained_path = str(getattr(result, "worktree_path", "") or "").strip()
-            if not result.created and retained_path and source_workspace_root is not None:
-                try:
-                    from backend.services.conversation_worktree_handoff_service import delete_local_branch
-
-                    cleanup_base = self._session.main_worktree_root(source_workspace_root)
-                    cleanup_manager = await to_thread_cancel_safe(WorktreeManager, cleanup_base)
-                    removed = bool(
-                        await to_thread_cancel_safe(
-                            cleanup_manager.remove_worktree,
-                            Path(retained_path).resolve(),
-                            force=True,
-                            run_environment=False,
-                        )
-                    )
-                    if removed and getattr(result, "git_branch", ""):
-                        await to_thread_cancel_safe(delete_local_branch, cleanup_base, result.git_branch)
-                except Exception:
-                    logger.error(
-                        "Failed to clean up retained isolated worktree %s after setup failure",
-                        retained_path,
-                        exc_info=True,
-                    )
+        result, updated, rolled_back = await to_thread_cancel_safe(create_and_bind)
+        if result.created and updated is None:
             from backend.ws.command_results import emit_command_error
-            await emit_command_error(self._session, "conversation.create", result.error_event)
-            # The record was persisted with git_isolated=True before the
-            # attempt.  Remove that provisional record instead of silently
-            # downgrading the requested isolation to a shared workspace.
-            # ``create_conversation`` allocates a fresh id, so this cannot
-            # delete an older user conversation.
-            try:
-                await to_thread_cancel_safe(self._session.conversation_repo.delete_conversation, conversation.id)
-            except Exception:
-                logger.error(
-                    "Failed to remove provisional isolated conversation %s after worktree failure",
-                    conversation.id,
-                    exc_info=True,
+
+            message = "Could not save the conversation's isolated Git worktree."
+            if not rolled_back:
+                message += f" Check the worktree at {result.worktree_path} and branch {result.git_branch} before retrying."
+            await emit_command_error(self._session, "conversation.create", message, data={
+                "conversation_id": conversation.id,
+                "reason": "workspace_binding_failed",
+                "rollback_completed": rolled_back,
+                "recovery_required": not rolled_back,
+                "worktree_path": result.worktree_path,
+                "git_branch": result.git_branch,
+            })
+            return None
+        if result.error_event is not None:
+            from backend.ws.command_results import emit_command_error
+
+            if rolled_back and getattr(result, "setup_failed", False):
+                # Setup reports a retained checkout before rollback is attempted.
+                message = result.error_event.data["message"]
+                result.error_event.data["message"] = message.removeprefix(
+                    f"The worktree was retained at {result.worktree_path}. "
                 )
+            await emit_command_error(self._session, "conversation.create", result.error_event, data={
+                "conversation_id": conversation.id,
+                "rollback_completed": rolled_back,
+                "recovery_required": not rolled_back,
+            })
             return None
 
         if not result.created:
@@ -765,7 +824,7 @@ class SessionLifecycle:
                 str(result.conversation_id or conversation.id).strip(),
             )
             await self._session.send_event(result.notice_event)
-        return updated or conversation
+        return updated
 
     async def _report_workspace_activation_error(self, event: AgentEvent, *, error_command: str | None,
                                                  conversation_id: str, workspace_root: str) -> None:
