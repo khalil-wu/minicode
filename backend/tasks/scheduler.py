@@ -701,11 +701,20 @@ class TaskScheduler:
         if callback is None:
             return
         try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        try:
+            # WebSocket edits persist in a worker thread. Hand the notification
+            # back to the scheduler's loop before creating the async broadcast.
+            if self._loop_task is not None and not self._loop_task.done():
+                owner = self._loop_task.get_loop()
+                if owner is not loop:
+                    owner.call_soon_threadsafe(self._notify_changed)
+                    return
             outcome = callback()
             if inspect.isawaitable(outcome):
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
+                if loop is None:
                     close = getattr(outcome, "close", None)
                     if callable(close):
                         close()

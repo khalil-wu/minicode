@@ -97,6 +97,57 @@ async def resource_case(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_worker_edits_notify_both_windows_only_after_persistence(resource_case, monkeypatch):
+    case = resource_case
+    other, socket = case.new_session()
+    manager = WebSocketManager()
+    manager._sessions.update(primary=case.session, secondary=other)
+    bootstrap = AppBootstrap(build_tool_registry=ToolRegistry, create_session_llm=lambda *_: None,
+        ws_manager=manager, on_mcp_status_change=lambda *_: asyncio.sleep(0))
+    bootstrap.task_scheduler = case.scheduler
+    delivered = asyncio.Event()
+
+    async def broadcast():
+        await bootstrap._broadcast_scheduled_task_state()
+        delivered.set()
+
+    async def assert_changed_once():
+        await asyncio.wait_for(delivered.wait(), timeout=2)
+        delivered.clear()
+        for host, transport in [(case.session, case.socket), (other, socket)]:
+            await host.event_outbox.drain_delivery()
+            events = [m for m in transport.messages if m["type"] == "scheduler.changed"]
+            assert len(events) == 1 and not events[0].get("client_command_id")
+            assert host.active_conversation_id == case.reader.id
+            transport.messages.clear()
+
+    case.scheduler.set_on_change(broadcast)
+    await case.scheduler.start()
+    try:
+        scope = {"scheduler_scope": "global", "task_workspace_root": str(case.root_b)}
+        config = {"name": "Sync", "prompt": "Check", "schedule": "0 9 * * 1", "timezone": "UTC"}
+        added, _ = await case.dispatch("scheduler.add", **scope, **config)
+        scope["task_id"] = added["data"]["task"]["id"]
+        await assert_changed_once()
+        with monkeypatch.context() as patch:
+            def fail(*_args):
+                raise OSError("cannot write task store")
+            patch.setattr(case.scheduler, "_write_state_file", fail)
+            with pytest.raises(OSError, match="cannot write"):
+                await asyncio.to_thread(case.scheduler.toggle_task, scope["task_id"], False)
+        assert not delivered.is_set()
+        edited, _ = await case.dispatch("scheduler.update", **scope, **{**config, "name": "Edited"})
+        assert edited["data"]["task"]["name"] == "Edited"
+        await assert_changed_once()
+        await case.dispatch("scheduler.remove", **scope)
+        await assert_changed_once()
+        assert not case.scheduler.list_tasks()
+    finally:
+        case.scheduler.set_on_change(None)
+        await case.scheduler.stop()
+
+
+@pytest.mark.asyncio
 async def test_runs_in_reads_each_real_chat_scope_without_navigating_the_reader(resource_case):
     case = resource_case
     roots = {case.owner.id: case.execution_a, case.reader.id: case.root_b,
