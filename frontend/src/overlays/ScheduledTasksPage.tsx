@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, ArrowLeft, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, Layers, List, MoreHorizontal, Sparkles, X } from "../lib/icons";
+import { AlertTriangle, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, Layers, List, MoreHorizontal, Sparkles, X } from "../lib/icons";
+import { ScheduledTaskDetail } from "./ScheduledTaskDetail";
 import { SourceNavigationAddProject as Plus, SourceNavigationButton } from "../components/SourceNavigationButton";
 import { ActivityFilter, ArchiveBox, LoadingIndicator, Search, XmarkCircleFill } from "../lib/codex-source-icons";
 import { RunTime, ScheduledRunSummary, useRunClock } from "./ScheduledRunSummary";
@@ -28,7 +29,7 @@ import { copyText } from "../lib/clipboard";
 import "./ScheduledTasksPage.css";
 
 interface ScheduledTaskRow { task: ScheduledTaskEntry; owner: ThreadAutomationOwner }
-interface PageEditor { editor: ThreadAutomationEditor; creating: boolean; template?: AutomationTemplateSeed | null }
+interface PageEditor { editor: ThreadAutomationEditor; creating: boolean; editing?: boolean; template?: AutomationTemplateSeed | null }
 const STATUS_OPTIONS = ["all", "active", "paused", "completed"] as const;
 const SORT_OPTIONS = ["automatic", "next_run_asc", "updated_at_desc", "title_asc", "relevance"] as const;
 type StatusFilter = typeof STATUS_OPTIONS[number];
@@ -287,7 +288,7 @@ function scheduleLabel(tr: Translate, value: string) {
   return tr("自定义计划");
 }
 
-export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
+export function ScheduledTasksPage({ active = true, onDetailWidth }: { active?: boolean; onDetailWidth?: (width: number) => void }) {
   const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const { sidebarOpen, navigationId } = useAutomationsPageState();
@@ -337,7 +338,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const [view, setView] = useState<DirectoryView>("list");
   const [newMenuAnchor, setNewMenuAnchor] = useState<HTMLButtonElement | null>(null);
   const [calendarWeekOffset, setCalendarWeekOffset] = useState(0);
-  const [taskMenu, setTaskMenu] = useState<{ row: ScheduledTaskRow; anchor: HTMLButtonElement } | null>(null);
+  const [taskMenu, setTaskMenu] = useState<{ row: ScheduledTaskRow; anchor: HTMLButtonElement; detail?: boolean } | null>(null);
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -345,6 +346,18 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const [reload, setReload] = useState(0);
   const [editors, setEditors] = useState<PageEditor[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const setEditing = (id: string, editing: boolean) => {
+    setEditors(previous => previous.map(entry => entry.editor.task?.id === id ? { ...entry, editing } : entry));
+  };
+  const directory = useRef<HTMLDivElement>(null);
+  const closeDetail = () => {
+    const selected = directory.current?.querySelector<HTMLElement>('.scheduled-task-select[aria-current="true"]');
+    setSelectedId(null);
+    setTaskMenu(null);
+    window.requestAnimationFrame(() => {
+      selected?.focus({ preventScroll: true });
+    });
+  };
   const [createId, setCreateId] = useState<string | null>(null);
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginSummary[]>([]);
   const [enablingPluginId, setEnablingPluginId] = useState("");
@@ -425,7 +438,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     setCreateId(null);
     if (!settingsIntent) { setSelectedId(null); return; }
     const row = { owner: taskOwner(settingsIntent.task), task: settingsIntent.task };
-    acknowledgeTask(row.task, row.owner); openTask(row);
+    acknowledgeTask(row.task, row.owner); openTask(row); setEditing(row.task.id, true);
   }, [settingsIntent, navigationId]);
   useEffect(() => {
     if (!active || !deepLinkIntent || !loaded) return;
@@ -442,14 +455,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
       ?? rows.find(row => row.task.id === targetId || row.task.name === targetId);
     if (matched) {
       openTask(matched);
-      if (deepLinkIntent.edit) {
-        window.requestAnimationFrame(() => {
-          const editable = document.querySelector<HTMLElement>(
-            ".scheduled-task-detail:not([hidden]) input:not([disabled]), .scheduled-task-detail:not([hidden]) textarea:not([disabled])",
-          );
-          editable?.focus();
-        });
-      }
+      if (deepLinkIntent.edit) setEditing(matched.task.id, true);
       consumeAutomationDeepLinkIntent();
     }
   }, [active, deepLinkIntent, loaded, rows]);
@@ -591,7 +597,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
             <button type="button" className="scheduled-task-select" data-sidebar-cycle-item="" aria-label={row.task.name}
               aria-current={selectedId === row.task.id || undefined} onClick={() => openTask(row)} />
             <button type="button" className="mc-icon-button scheduled-task-actions" aria-label={tr("已安排任务操作")}
-              title={tr("已安排任务操作")} aria-haspopup="menu" aria-expanded={taskMenu?.row.task.id === row.task.id}
+              title={tr("已安排任务操作")} aria-haspopup="menu" aria-expanded={!taskMenu?.detail && taskMenu?.row.task.id === row.task.id}
               disabled={Boolean(pendingTaskId)} onClick={event => setTaskMenu({ row, anchor: event.currentTarget })}>
               <MoreHorizontal size={16} />
             </button>
@@ -631,7 +637,8 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const newLabel = formatMessage({ id: "scheduled.directory.new", defaultMessage: "New" });
   const showTable = visibleRows.length > 0 || (emptyResult && !isTrulyEmpty);
 
-  return <div className="scheduled-tasks-page" data-layout="single-surface" data-has-selection={selectedId ? "true" : undefined} data-empty={isTrulyEmpty ? "true" : undefined}>
+  return <div className="scheduled-workspace">
+    <div ref={directory} className="scheduled-tasks-page" data-layout="single-surface" data-has-selection={selectedId ? "true" : undefined} data-empty={isTrulyEmpty ? "true" : undefined}>
     <nav className="scheduled-tasks-sidebar" data-sidebar-navigation-root="automations" data-layout="single-surface" data-empty={isTrulyEmpty ? "true" : undefined} data-has-selection={selectedId ? "true" : undefined} aria-label={tr("已安排任务文件夹")} hidden={!sidebarOpen}>
       <div className="scheduled-toolbar-row">
         <div className="scheduled-sidebar-heading">
@@ -924,36 +931,20 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
           </div>
         )}
       </div>}
-      {editors.filter(entry => !entry.creating).map(({ editor }) => {
+    </main>
+    </div>
+      {editors.filter(entry => !entry.creating && entry.editor.task?.id === selectedId).map(({ editor }) => {
         const currentTask = rows.find(row => row.task.id === editor.task?.id)?.task
           ?? threadEditors.find(item => item.task?.id === editor.task?.id)?.task
           ?? editor.task!;
         const disabledPlugin = findSourcePlugin(currentTask, installedPlugins, true);
-        return <div className="scheduled-task-detail" key={editor.id} hidden={selectedId !== editor.task?.id}>
-          <div className="scheduled-task-detail-header">
-            <button
-              type="button"
-              className="settings-action-button scheduled-detail-back-button"
-              data-testid="scheduled-close-detail"
-              aria-label={isEn ? "Close task details" : "关闭任务详情"}
-              onClick={() => setSelectedId(null)}
-            >
-              <ArrowLeft size={14} aria-hidden="true" />
-              <span>{isEn ? "Close task details" : "关闭任务详情"}</span>
-            </button>
-            <button
-              type="button"
-              className="settings-action-button"
-              data-testid="scheduled-copy-task-link"
-              onClick={() => void copyText(
-                `minicode://automations/${encodeURIComponent(currentTask.id)}`,
-                isEn ? "task link" : "任务链接",
-                isEn ? "Task link copied" : "已复制任务链接",
-              )}
-            >
-              {isEn ? "Copy task link" : "复制任务链接"}
-            </button>
-          </div>
+        return <ScheduledTaskDetail key={editor.id} title={currentTask.name} summary={scheduleLabel(tr, currentTask.schedule)}
+          onWidth={active ? onDetailWidth : undefined}
+          menuOpen={Boolean(taskMenu?.detail)}
+          pending={Boolean(pendingTaskId)}
+          onClose={closeDetail}
+          onEdit={() => setEditing(currentTask.id, true)}
+          onMenu={anchor => setTaskMenu({ anchor, detail: true, row: { task: currentTask, owner: editor.owner } })}>
           {disabledPlugin && (
             <div
               role="alert"
@@ -981,13 +972,20 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
               </button>
             </div>
           )}
-          <ThreadAutomationPanel editor={{ ...editor, task: currentTask }} inSettings active={active && selectedId === editor.task?.id}
-            onTaskSaved={task => acknowledgeTask(task, editor.owner)} onTaskRemoved={forgetTask} />
-          <ScheduledTaskHistory task={currentTask} owner={editor.owner} recentRuns={runs} active={active && selectedId === editor.task?.id} />
-        </div>;
+          <ScheduledTaskHistory task={currentTask} owner={editor.owner} recentRuns={runs} active={active} />
+        </ScheduledTaskDetail>;
       })}
-    </main>
-    {editors.filter(entry => entry.creating).map(({ editor, template }) => <ScheduledTaskCreateDialog key={editor.id} editor={editor} template={template} open={active && createId === editor.id} onClose={() => setCreateId(null)}
+    {editors.filter(entry => entry.editing).map(({ editor }) => {
+      const taskId = editor.task!.id;
+      const close = () => setEditing(taskId, false);
+      return <ScheduledTaskDialog key={editor.id} editor={{ ...editor, task: rows.find(row => row.task.id === taskId)?.task ?? editor.task }}
+        open={active && selectedId === taskId} onClose={close} onDiscard={close}
+        onSaved={(task, unchanged) => {
+          acknowledgeTask(task, editor.owner);
+          if (unchanged) close();
+        }} />;
+    })}
+    {editors.filter(entry => entry.creating).map(({ editor, template }) => <ScheduledTaskDialog key={editor.id} editor={editor} template={template} open={active && createId === editor.id} onClose={() => setCreateId(null)}
       onDiscard={() => { setCreateId(null); setEditors(previous => previous.filter(entry => entry.editor.id !== editor.id)); }}
       onSaved={(task, draftUnchanged) => {
         acknowledgeTask(task, taskOwner(task));
@@ -1013,14 +1011,32 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   </div>;
 }
 
-function ScheduledTaskCreateDialog({ editor, template, open, onClose, onDiscard, onSaved }: {
+function ScheduledTaskDialog({ editor, template, open, onClose, onDiscard, onSaved }: {
   editor: ThreadAutomationEditor; template?: AutomationTemplateSeed | null; open: boolean; onClose: () => void; onDiscard: () => void; onSaved: (task: ScheduledTaskEntry, draftUnchanged: boolean) => void;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, formatMessage } = useI18n();
   const id = useId();
   const ref = useFocusTrap(open);
   useWorkbenchFocusGuard(open);
-  return createPortal(<div className="mc-dialog-backdrop automation-dialog-backdrop scheduled-task-create-backdrop" hidden={!open} style={{ display: open ? undefined : "none" }} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+  const state = useRef({ dirty: false, saving: false, confirming: false });
+  const trackChanges = useCallback((dirty: boolean, saving: boolean) => {
+    state.current.dirty = dirty;
+    state.current.saving = saving;
+  }, []);
+  const requestClose = async () => {
+    if (state.current.saving || state.current.confirming) return;
+    if (!editor.task || !state.current.dirty) return onClose();
+    state.current.confirming = true;
+    try {
+      if (await showConfirm({
+        title: formatMessage({ id: "automations.editor.discardChangesTitle", defaultMessage: "Discard changes?" }),
+        message: formatMessage({ id: "automations.scheduled.editor.discardDescription", defaultMessage: "Your changes will not be saved" }),
+        confirmLabel: formatMessage({ id: "automations.editor.discardChanges", defaultMessage: "Discard changes" }),
+        danger: true,
+      })) onDiscard();
+    } finally { state.current.confirming = false; }
+  };
+  return createPortal(<div className="mc-dialog-backdrop automation-dialog-backdrop scheduled-task-create-backdrop" hidden={!open} style={{ display: open ? undefined : "none" }} onMouseDown={event => { if (event.target === event.currentTarget) void requestClose(); }}>
     <div ref={ref} className="mc-dialog-panel automation-dialog scheduled-task-create-dialog" role="dialog" aria-modal="true" aria-labelledby={id} tabIndex={-1} onKeyDown={event => {
       if (isImeComposing(event)) {
         if (event.key === "Escape") event.stopPropagation();
@@ -1029,12 +1045,15 @@ function ScheduledTaskCreateDialog({ editor, template, open, onClose, onDiscard,
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        void requestClose();
       }
     }}>
-      <div className="automation-dialog-heading"><h2 id={id}>{tr("设置定时任务")}</h2></div>
-      <ThreadAutomationPanel editor={editor} initialTemplate={template} variant="create-dialog" active={open} onClose={onClose} onDiscard={onDiscard} onTaskSaved={onSaved} />
-      <button type="button" className="automation-dialog-close" aria-label={tr("关闭对话框")} onClick={onClose}><X size={14} /></button>
+      <div className="automation-dialog-heading"><h2 id={id}>{editor.task
+        ? formatMessage({ id: "automations.configuration.editTitle", defaultMessage: "Edit task" })
+        : tr("设置定时任务")}</h2></div>
+      <ThreadAutomationPanel editor={editor} initialTemplate={template} variant="create-dialog" active={open} onClose={requestClose}
+        onDraftState={trackChanges} onDiscard={onDiscard} onTaskSaved={onSaved} />
+      <button type="button" className="automation-dialog-close" aria-label={tr("关闭对话框")} onClick={requestClose}><X size={14} /></button>
     </div>
   </div>, document.body);
 }

@@ -108,7 +108,7 @@ function AutomationPanelSourceGlyph({ icon }: { icon: "check" | "chevronDown" | 
   }
 }
 
-export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTemplate, inSettings = false, variant = "panel", active = true, onTaskSaved, onTaskRemoved }: {
+export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTemplate, inSettings = false, variant = "panel", active = true, onTaskSaved, onTaskRemoved, onDraftState }: {
   editor: ThreadAutomationEditor;
   onClose?: () => void;
   onDiscard?: () => void;
@@ -118,6 +118,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
   active?: boolean;
   onTaskSaved?: (task: ScheduledTaskEntry, draftUnchanged: boolean) => void;
   onTaskRemoved?: (task: ScheduledTaskEntry) => void;
+  onDraftState?: (dirty: boolean, saving: boolean) => void;
 }) {
   const { t: tr, locale, formatMessage, formatRichMessage } = useI18n();
   const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
@@ -272,7 +273,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
       const effectiveOwnerScope = isProjectless && !editor.owner.workspaceRoot
         ? { scheduler_scope: "global" as const }
         : ownerScope;
-      const globalWorkspaceRoot = effectiveOwnerScope.scheduler_scope === "global"
+      const globalWorkspaceRoot = !task && effectiveOwnerScope.scheduler_scope === "global"
         ? { task_workspace_root: fields.execution_workspace_root ?? editor.owner.workspaceRoot }
         : {};
       const configuration = { ...fields, conversation_id: targetConversationId, projectless_base: projectlessBase, ...globalWorkspaceRoot, ...effectiveOwnerScope };
@@ -319,10 +320,12 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
   }, [canSave, rawPatch, fields, kind, ownerScope, editor.id, editor.owner.id, editor.owner.workspaceRoot, editor.owner.schedulerScope, createDialog, onTaskSaved, tr, pick]);
 
   useEffect(() => {
-    if (!active || !savedTask || !canSave || pending || deleteOpen || deleted.current || rawPatch === savedRawPatch || rawPatch === failedPatch) return;
+    // Desktop 49173 JnRp submits the modal explicitly. The in-thread
+    // panel retains its separate autosave behaviour.
+    if (createDialog || !active || !savedTask || !canSave || pending || deleteOpen || deleted.current || rawPatch === savedRawPatch || rawPatch === failedPatch) return;
     const timeout = window.setTimeout(() => { void save(); }, 600);
     return () => window.clearTimeout(timeout);
-  }, [active, savedTask, canSave, pending, deleteOpen, rawPatch, savedRawPatch, failedPatch, save]);
+  }, [active, createDialog, savedTask, canSave, pending, deleteOpen, rawPatch, savedRawPatch, failedPatch, save]);
 
   const changeSchedule = (next: AutomationScheduleDraft) => {
     if (next.mode === "weekly" && schedule.mode !== "weekly") next = { ...next, weekdays: [next.weekdays[0]] };
@@ -379,6 +382,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
   const isDirty = savedTask
     ? rawPatch !== savedRawPatch
     : Boolean(prompt.trim() || scheduleDirty || endRepeatDirty || (name.trim() && name.trim() !== (editor.owner.title || "").trim()));
+  useEffect(() => { onDraftState?.(isDirty, pending === "save"); }, [isDirty, pending, onDraftState]);
 
   const discardChanges = async () => {
     if (!isDirty || pendingRef.current) return;
@@ -505,7 +509,13 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
   if (createDialog) {
     const timezoneLabel = formatTimezoneDisplayLabel(locale, timezone);
     const isCreatingNew = !savedTask;
-    return <form className="automation-create-form" data-creation={isCreatingNew ? "" : undefined} onSubmit={event => { event.preventDefault(); void save(); }}>
+    return <form className="automation-create-form" data-creation={isCreatingNew ? "" : undefined} onSubmit={event => {
+      event.preventDefault();
+      if (isCreatingNew || isDirty) void save();
+    }}>
+      {!isCreatingNew && <input className="automation-edit-name" name="title" type="text" required maxLength={250}
+        aria-label={formatMessage({ id: "automations.configuration.name", defaultMessage: "Name" })}
+        placeholder={tr("任务名称")} value={name} onChange={event => setName(event.target.value)} />}
       <textarea className="automation-create-description" aria-label={tr("说明…")} placeholder={tr("说明…")} value={prompt} rows={3} onChange={event => setPrompt(event.target.value)} />
       <AutomationFrequencySection
         variant="dialog"
@@ -555,7 +565,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
             {pick("保存并立即运行", "Save & run now")}
           </button>
         )}
-        <button type="submit" className="automation-primary-button" disabled={!canSave || Boolean(pending)}>{pending === "save" ? tr("正在保存…") : savedTask ? tr("保存") : tr("创建")}</button>
+        <button type="submit" className="automation-primary-button" disabled={!canSave || Boolean(pending) || (!isCreatingNew && !isDirty)}>{pending === "save" ? tr("正在保存…") : savedTask ? tr("保存") : tr("创建")}</button>
       </div>
     </form>;
   }

@@ -209,6 +209,7 @@ function MainWorkbench() {
   const settingsOpen = useAppStore((s) => s.settingsOpen || s.modelsOpen);
   const { open: automationsOpen } = useAutomationsPageState();
   const [automationsVisited, setAutomationsVisited] = useState(automationsOpen);
+  const [automationDetailWidth, setAutomationDetailWidth] = useState(0);
   useEffect(() => { if (automationsOpen) setAutomationsVisited(true); }, [automationsOpen]);
   const codeReviewRoute = useCodeReviewRoute();
   const codeReviewOpen = codeReviewRoute.open;
@@ -443,6 +444,7 @@ function MainWorkbench() {
       <HeaderBar
         nativeTitlebar={nativeTitlebar}
         leadingWidth={headerLeadingWidth}
+        detailWidth={automationsOpen && !projectsOpen && !settingsOpen && appMode !== "code" ? automationDetailWidth : undefined}
         floatingSidebarHeader={floatingSidebarHeader}
         showConversationTitle={showConversationTitle}
         chatActionsRef={setTitlebarActions}
@@ -484,7 +486,8 @@ function MainWorkbench() {
               </Suspense>
             </div>
             <div hidden={!automationsOpen || projectsOpen} style={{ display: automationsOpen && !projectsOpen ? "flex" : "none", flex: 1, minWidth: 0, minHeight: 0 }}>
-              <Suspense fallback={null}>{(automationsVisited || automationsOpen) && <ScheduledTasksPage active={automationsOpen && !settingsOpen} />}</Suspense>
+              <Suspense fallback={null}>{(automationsVisited || automationsOpen) && <ScheduledTasksPage
+                active={automationsOpen && !settingsOpen && !projectsOpen} onDetailWidth={setAutomationDetailWidth} />}</Suspense>
             </div>
             <div hidden={!codeReviewOpen || projectsOpen || automationsOpen || skillsMarketplaceOpen} style={{ display: codeReviewOpen && !projectsOpen && !automationsOpen && !skillsMarketplaceOpen ? "flex" : "none", flex: 1, minWidth: 0, minHeight: 0 }}>
               <Suspense fallback={<div role="status" className="mc-cr-loading-page">{tr("正在加载页面")}</div>}>

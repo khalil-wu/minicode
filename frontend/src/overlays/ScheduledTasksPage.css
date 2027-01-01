@@ -1,4 +1,6 @@
 /* Desktop 49173 /scheduled. ROMU.Page.Header, cvHF search group and P5rv toolbar-compact. */
+.scheduled-workspace { display: flex; flex: 1; min-width: 0; min-height: 0; background: var(--surface-base); }
+.scheduled-workspace:has(.scheduled-task-detail[data-full]) > .scheduled-tasks-page { display: none; }
 .scheduled-tasks-page { --scheduled-page-padding: 20px; --scheduled-page-width: var(--container-page-extra-wide, 1440px); display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; width: 100%; height: 100%; overflow-y: auto; border-radius: inherit; background: var(--surface-base); color: var(--text-primary); font-family: var(--font-ui); font-size: var(--mc-font-body); }
 .scheduled-tasks-sidebar { display: flex; flex: 0 0 auto; flex-direction: column; width: 100%; max-width: var(--scheduled-page-width); min-width: 0; margin-inline: auto; padding-inline: var(--scheduled-page-padding); background: var(--surface-base); container: scheduled-directory / inline-size; }
 .scheduled-tasks-sidebar[hidden], .scheduled-task-detail[hidden], .automation-create-advanced[hidden] { display: none; }
@@ -34,7 +36,6 @@
 .scheduled-task-group-heading { display: flex; align-items: center; justify-content: space-between; padding: 0 12px 6px; color: var(--text-tertiary); font-size: var(--mc-font-secondary); }
 @media (min-width: 64rem) { .scheduled-tasks-page { --scheduled-page-padding: 48px; } }
 .scheduled-task-list { position: relative; min-width: 0; user-select: none; }
-.scheduled-tasks-sidebar[data-has-selection="true"] .scheduled-task-list { max-height: 180px; overflow-y: auto; }
 .scheduled-table-header, .scheduled-task-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: center; gap: 12px; padding: 12px; color: var(--text-secondary); font-size: var(--text-sm); line-height: 20px; }
 .scheduled-table-header { min-height: 44px; }
 .scheduled-table-header > :first-child, .scheduled-task-title { grid-column: span 2; }
@@ -93,10 +94,48 @@
 .scheduled-welcome-card-desc { font-size: 14px; line-height: 20px; color: var(--text-secondary); }
 .scheduled-plugin-templates { width: 100%; max-width: 46.125rem; margin: 0 auto; padding: 24px 32px 44px; border-top: 1px solid var(--border-subtle); text-align: left; }
 .scheduled-plugin-templates-title { font-size: 12px; font-weight: 600; color: var(--text-tertiary); margin-bottom: 10px; }
-.scheduled-task-detail { display: flex; flex: 1; flex-direction: column; gap: 24px; width: 100%; max-width: 46.125rem; margin: 0 auto; padding: 24px 32px 40px; }
-.scheduled-task-detail-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.scheduled-detail-back-button { display: inline-flex; align-items: center; gap: 6px; }
-.scheduled-task-detail .thread-automation-in-settings { flex: none; }
+/* 49173 V5U4.O with the N1FN summary header and 157364 result scroller. */
+.scheduled-task-detail {
+  --scheduled-border: color-mix(in oklab, var(--codex-base-ink) 8%, transparent);
+  --scheduled-tertiary: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+  position: relative;
+  display: flex;
+  flex: none;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  border-inline-start: var(--hairline-width) solid var(--scheduled-border);
+  color: var(--text-primary);
+  background: var(--surface-base);
+}
+.scheduled-task-detail[data-full] { border-inline-start: 0; }
+.mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .scheduled-task-detail:not([data-full]) {
+  margin-block-start: calc(-1 * var(--header-height));
+}
+.mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .scheduled-task-detail > .mc-sidebar-right-resize-handle { top: 0; }
+.scheduled-task-detail-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  min-width: 0;
+  min-height: var(--height-toolbar);
+  gap: 8px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--scheduled-border);
+  -webkit-app-region: drag;
+  position: relative;
+  z-index: var(--z-header);
+}
+.scheduled-detail-leading { display: flex; flex: 1; align-items: center; min-width: 0; gap: 12px; }
+.scheduled-detail-leading > span { display: flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; }
+.scheduled-detail-leading > div { min-width: 0; }
+.scheduled-detail-leading h2 { font-weight: 500; font-size: var(--text-lg); line-height: 28px; margin: 0; overflow-wrap: break-word; user-select: text; -webkit-app-region: no-drag; }
+.scheduled-detail-leading > div > div { font-size: var(--text-sm); line-height: 20px; color: var(--scheduled-tertiary); user-select: none; }
+.scheduled-detail-controls { display: flex; margin-inline-start: auto; align-items: center; flex-shrink: 0; gap: 6px; -webkit-app-region: no-drag; }
+.scheduled-detail-controls button { display: flex; flex: none; align-items: center; justify-content: center; background: transparent; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 9999px; color: var(--scheduled-tertiary); }
+.scheduled-detail-controls button:first-child { border-radius: var(--radius-sm); color: var(--text-primary); }
+.scheduled-detail-controls button:is(:hover, [aria-expanded="true"]) { background: var(--codex-background-secondary-ghost-hover); }
+.scheduled-detail-content { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow-y: auto; gap: 24px; padding: 24px 16px; }
 .scheduled-plugin-warning { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 12px; margin-bottom: 10px; border-radius: var(--radius-md, 8px); border: 1px solid var(--status-warn); background: var(--surface-hover); font-size: 12.5px; }
 .scheduled-plugin-warning-text { display: flex; align-items: center; gap: 8px; }
 /* 49173 (157364 inbox.automations.history): border-t border-default pt-6 gap-4, header opacity-75 + ... menu */
@@ -125,7 +164,7 @@
   --run-description: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
   border: 0;
   gap: 0;
-  padding: 0 16px 24px;
+  padding: 0;
   font-size: var(--text-sm);
   line-height: 1.4285714286;
   color: color-mix(in oklab, var(--codex-base-ink) 70%, transparent);
@@ -136,7 +175,7 @@
 .scheduled-task-history[data-inbox] .scheduled-history-header {
   margin-block: 24px 16px;
   padding-top: 24px;
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--scheduled-border);
   color: inherit;
   font-size: inherit;
   font-weight: var(--fw-medium);
@@ -211,6 +250,7 @@
 .mc-dialog-panel.scheduled-task-create-dialog { width: min(580px, 92vw); max-height: calc(100dvh - 40px); padding: 24px; border-radius: 24px; box-shadow: 0 0 0 0.5px var(--border-subtle), 0 8px 10px -6px rgba(0, 0, 0, 0.1), 0 20px 25px -5px rgba(0, 0, 0, 0.1); overflow-y: auto; }
 .scheduled-task-create-dialog .automation-dialog-close { top: 20px; right: 20px; }
 .automation-create-form { display: flex; flex-direction: column; gap: 16px; padding-top: 18px; }
+.automation-edit-name { width: 100%; padding: 10px 18px; border: 1px solid var(--border-subtle); border-radius: 16px; background: transparent; color: var(--text-primary); font: inherit; }
 .automation-create-description { width: 100%; min-height: 120px; padding: 16px 18px; resize: vertical; border: 1px solid var(--border-subtle); border-radius: 16px; background: transparent; color: var(--text-primary); font: inherit; line-height: 1.5; outline: none; }
 .automation-create-description:focus { border-color: var(--border-strong); }
 .automation-create-form .automation-section { gap: 0; border: 1px solid var(--border-subtle); border-radius: 16px; overflow: hidden; background: var(--surface-base); }
@@ -232,7 +272,6 @@
 .automation-create-form .automation-dialog-actions .automation-ghost-button { color: var(--text-primary); border-color: transparent; background: var(--surface-hover); }
 .automation-create-form .automation-dialog-actions .automation-ghost-button:hover:not(:disabled) { background: var(--surface-active, var(--surface-hover)); opacity: .9; }
 @media (max-width: 700px) {
-  .scheduled-task-detail { padding: 20px 0 32px; }
   .scheduled-plugin-templates { padding: 20px 18px 32px; }
   .scheduled-welcome-suggestions { grid-template-columns: 1fr; }
 }

@@ -237,13 +237,13 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
   border-bottom-left-radius: 12px;
   border-top: 0.5px solid light-dark(rgba(26, 28, 31, 0.078), rgba(255, 255, 255, 0.08));
 }
-.mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]):not(:has(.mc-header-thread-title, .mc-header-right-tabs:not(:empty))) .workbench-stage {
+.mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]):not(:has(.mc-header-thread-title, .mc-header-right-tabs:not(:empty), .mc-header[data-shell-detail])) .workbench-stage {
   margin-top: var(--header-height);
   padding-top: 0;
   border-top: 0.5px solid light-dark(rgba(26, 28, 31, 0.078), rgba(255, 255, 255, 0.08));
   box-sizing: border-box;
 }
-.mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]):has(.mc-header-thread-title, .mc-header-right-tabs:not(:empty)) .workbench-stage {
+.mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]):has(.mc-header-thread-title, .mc-header-right-tabs:not(:empty), .mc-header[data-shell-detail]) .workbench-stage {
   margin-top: 0;
   padding-top: var(--header-height);
   border-top: .5px solid var(--border-subtle);

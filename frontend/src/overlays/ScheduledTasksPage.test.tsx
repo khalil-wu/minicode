@@ -28,6 +28,13 @@ const searchTasks = () => screen.getByRole("searchbox", { name: "搜索定时任
 const listedTaskNames = () => within(screen.getByRole("rowgroup", { name: "由我创建" }))
   .getAllByRole("row").map(row => within(row).getAllByRole("cell")[0].textContent);
 const filterButton = () => screen.getByRole("button", { name: "筛选和排序任务" });
+function editSelectedTask(advanced = false) {
+  fireEvent.click(screen.getByRole("button", { name: "编辑任务" }));
+  const dialog = within(screen.getByRole("dialog", { name: "编辑任务" }));
+  if (advanced) fireEvent.click(dialog.getByRole("button", { name: "高级" }));
+  return dialog;
+}
+const saveSelectedTask = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "保存" })); });
 const openTaskSubmenu = (name: "状态" | "排序方式") => {
   fireEvent.click(filterButton(), { detail: 1 });
   const menu = screen.getByRole("menu", { name: "筛选和排序任务" });
@@ -232,7 +239,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(request.schedule).toContain("FREQ=WEEKLY"); expect(request.schedule).toContain("INTERVAL=2");
     expect(useAppStore.getState()).toMatchObject({ conversationId: "chat-B", workingDirectory: "C:/B", draft: "B hidden workspace draft", attachments: [{ id: "B-image", name: "B.png" }] });
     expect(screen.queryByRole("dialog", { name: "设置定时任务" })).toBeNull();
-    expect(screen.getByRole("textbox", { name: "提示词" })).toHaveProperty("value", request.prompt);
+    expect(editSelectedTask().getByRole("textbox", { name: "说明…" })).toHaveProperty("value", request.prompt);
     expect(mocks.preferences).not.toHaveBeenCalled();
   });
 
@@ -410,8 +417,8 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(within(screen.getByRole("region", { name: "运行历史" })).getByText("Local zone completed")).toBeTruthy();
 
     // Updating the task while details remain mounted immediately refreshes history formatting with the new timezone.
-    change(screen.getByRole("textbox", { name: "提示词" }), "Updated instructions");
-    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    change(editSelectedTask().getByRole("textbox", { name: "说明…" }), "Updated instructions");
+    await saveSelectedTask();
     const expectedHonoluluFormatted = new Date(localRun.started_at!).toLocaleString("zh-CN", {
       timeZone: "Pacific/Honolulu", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
     });
@@ -476,11 +483,14 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     fireEvent.click(screen.getByRole("button", { name: /Catalog Guard Task/ }));
     await act(async () => { await vi.advanceTimersByTimeAsync(750); });
     expect(mocks.send.mock.calls.filter(([command]) => command.type === "scheduler.update")).toHaveLength(0);
-    expect((screen.getByLabelText("定时任务思考强度") as HTMLSelectElement).value).toBe("high");
+    const edit = editSelectedTask(true);
+    expect((edit.getByLabelText("定时任务思考强度") as HTMLSelectElement).value).toBe("high");
 
     // Editing only the prompt preserves the stored reasoning_effort.
-    change(screen.getByRole("textbox", { name: "提示词" }), "Only instructions edited");
+    change(edit.getByRole("textbox", { name: "说明…" }), "Only instructions edited");
     await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(mocks.send.mock.calls.filter(([command]) => command.type === "scheduler.update")).toHaveLength(0);
+    await saveSelectedTask();
     const afterPromptUpdates = mocks.send.mock.calls.filter(([command]) => command.type === "scheduler.update").map(([command]) => command);
     expect(afterPromptUpdates).toHaveLength(1);
     expect(afterPromptUpdates[0]).toMatchObject({
@@ -492,8 +502,8 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     });
 
     // Explicitly switching the model reconciles reasoning_effort to the new model's declared default/capabilities.
-    change(screen.getByLabelText("定时任务模型"), "model-two");
-    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    change(editSelectedTask(true).getByLabelText("定时任务模型"), "model-two");
+    await saveSelectedTask();
     const afterModelUpdates = mocks.send.mock.calls.filter(([command]) => command.type === "scheduler.update").map(([command]) => command);
     expect(afterModelUpdates).toHaveLength(2);
     expect(afterModelUpdates[1]).toMatchObject({
@@ -1007,12 +1017,18 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
 
     // Select A task and trigger Copy task link in detail view
     fireEvent.click(screen.getByRole("button", { name: /A task/ }));
-    fireEvent.click(await screen.findByTestId("scheduled-copy-task-link"));
+    const detailMenu = await screen.findByTestId("scheduled-detail-menu");
+    fireEvent.click(detailMenu);
+    expect(detailMenu.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector(".scheduled-task-actions")?.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(screen.getByRole("menuitem", { name: "复制任务链接" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("minicode://automations/A"));
 
     // Context menu also offers Copy task link
     const actionsBtn = document.querySelector(".scheduled-task-actions") as HTMLButtonElement;
     fireEvent.click(actionsBtn);
+    expect(detailMenu.getAttribute("aria-expanded")).toBe("false");
+    expect(actionsBtn.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(screen.getByRole("menuitem", { name: "复制任务链接" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
 
@@ -1078,6 +1094,36 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(screen.getByRole("table", { name: "定时任务" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /A task/ })).toBeTruthy();
   });
+  it("keeps the storage owner while changing the execution directory and preserves a rejected edit for retry", async () => {
+    const cron = { ...task("A", "C:/A", ""), kind: "cron", schedule: "0 9 * * *", run_count: 0 };
+    let reject = true;
+    const update = vi.fn((command: Record<string, unknown>) => reject ? { level: "error", message: "storage offline" }
+      : ack("scheduler.update", { task: { ...cron, ...command } }));
+    mocks.send.mockImplementation(async command => {
+      if (command.type === "scheduler.list") return ack(command.type, { tasks: [cron], runs: [] });
+      if (command.type === "scheduler.update") return update(command);
+      return ack(command.type, { unread_runs: {} });
+    });
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "A task" }));
+    const edit = editSelectedTask(true);
+    change(edit.getByLabelText("定时任务项目"), "C:/B");
+    change(edit.getByLabelText("名称"), "Updated title");
+    await saveSelectedTask();
+    expect(update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      scheduler_scope: "global", task_id: "A", task_workspace_root: "C:/A", execution_workspace_root: "C:/B",
+    }));
+    expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("storage offline"), "error");
+    expect(edit.getByLabelText("名称")).toHaveProperty("value", "Updated title");
+    expect(screen.getByRole("heading", { name: "A task" })).toBeTruthy();
+    reject = false;
+    await saveSelectedTask();
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update.mock.calls[1]).toEqual(update.mock.calls[0]);
+    expect(screen.queryByRole("dialog", { name: "编辑任务" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Updated title" })).toBeTruthy();
+  });
+
   it("requests missing results in the owning workspace and lets a failed history load retry without an empty state", async () => {
     const cron = { ...task("A", "C:/A", ""), kind: "cron", schedule: "0 9 * * *", run_count: 1 };
     const history = vi.fn().mockResolvedValueOnce({ level: "error", message: "offline" })

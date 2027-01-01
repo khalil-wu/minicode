@@ -49,6 +49,7 @@ interface HeaderBarProps {
   onSourceWorkbenchOverlayChange?: (open: boolean) => void;
   nativeTitlebar?: boolean;
   leadingWidth?: number;
+  detailWidth?: number;
   floatingSidebarHeader?: HTMLDivElement | null;
   showConversationTitle?: boolean;
   chatActionsRef?: Ref<HTMLDivElement>;
@@ -69,6 +70,7 @@ export const HeaderBar = ({
   onSourceWorkbenchOverlayChange,
   nativeTitlebar = false,
   leadingWidth,
+  detailWidth,
   floatingSidebarHeader,
   showConversationTitle,
   chatActionsRef,
@@ -313,7 +315,9 @@ export const HeaderBar = ({
   );
 
   return (
-    <header className="header-bar mc-header" data-code-titlebar={nativeCodeChrome || undefined} data-settings-open={settingsOrModelsOpen ? "true" : undefined} style={nativeTitlebar ? {
+    <header className="header-bar mc-header" data-code-titlebar={nativeCodeChrome || undefined}
+      data-shell-detail={Boolean(detailWidth) || undefined} data-settings-open={settingsOrModelsOpen ? "true" : undefined} style={nativeTitlebar ? {
+      right: detailWidth,
       "--spacing-token-safe-header-left": `${getMacTitlebarInset(navigator.userAgent, windowState.isFullScreen) / windowState.zoomFactor + 6}px`,
     } as CSSProperties : undefined}>
       {nativeNavigation && floatingSidebarHeader && createPortal(
