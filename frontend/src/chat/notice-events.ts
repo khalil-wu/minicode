@@ -8,6 +8,7 @@ import type {
 import { isReplayedEvent } from "../protocol/events";
 import { pushToast } from "../overlays/ToastContainer";
 import { isControlPlaneNotice } from "./control-plane-notices";
+import { compactionNoticeId } from "./compaction-notice";
 import { addInspectorPayload } from "./inspector-entries";
 import { stableTextHash } from "../lib/identity";
 import { incomingConversationMetaIsStale, normalizedConversationRevision } from "./active-conversation";
@@ -95,12 +96,12 @@ export const handleNoticeEvent = (e: ServerEvent, conversationId?: string): bool
       const ev = e as ConversationCompactionUpdatedEvent;
       const targetId = ev.conversation_id;
       if (!ev.compaction_item_id) {
-      s.upsertSystemMessage("system-compact-status", ev.state === "failed" ? ev.summary : "", {
-        conversationId: targetId,
-        title: ev.state === "compacting" ? "正在压缩上下文" : ev.state === "failed" ? "压缩失败" : "上下文已压缩",
-        processing: ev.state === "compacting",
-        failureMessage: ev.state === "failed" ? ev.summary : undefined,
-      });
+        s.upsertSystemMessage(compactionNoticeId(e.client_command_id), ev.state === "failed" ? ev.summary : "", {
+          conversationId: targetId,
+          title: ev.state === "compacting" ? "正在压缩上下文" : ev.state === "failed" ? "压缩失败" : "上下文已压缩",
+          processing: ev.state === "compacting",
+          failureMessage: ev.state === "failed" ? ev.summary : undefined,
+        });
       }
       useAppStore.setState((state) => ({
         conversations: state.conversations.map((conversation) =>

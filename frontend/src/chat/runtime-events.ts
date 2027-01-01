@@ -28,6 +28,7 @@ import type {
   TokenCountEvent,
 } from "../protocol/events";
 import { isReplayedEvent as isReplayedRuntimeEvent } from "../protocol/events";
+import { compactionNoticeId } from "./compaction-notice";
 import type { McpServerStatus, SubagentMessageState, SubagentState, TodoItem } from "../stores/types";
 import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { fromBackendPermissionMode } from "../protocol/permissions";
@@ -1059,9 +1060,10 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
             })
         : "";
       s.upsertSystemMessage(
-        "system-compact-status",
+        compactionNoticeId(e.client_command_id),
         tokenSummary ? translateApp("{summary}，摘要已保存。", { summary: tokenSummary }) : "",
-        { conversationId, title: translateApp("上下文已压缩"), processing: false, replacePrefix: translateApp("正在压缩上下文") },
+        { conversationId, title: translateApp("上下文已压缩"), processing: false,
+          replacePrefix: e.client_command_id ? undefined : translateApp("正在压缩上下文") },
       );
       return true;
     }

@@ -35,6 +35,41 @@ beforeEach(() => { useAppStore.setState({ ...initial, appMode: "cowork", convers
 afterEach(() => { cleanup(); vi.useRealTimers(); useAppStore.setState(initial, true); });
 
 describe("Source ContextCompaction item to live/history UI", () => {
+  it("keeps each manual failure after its own answer and folds replay into the same command", () => {
+    const reject = (id: string, text: string) => accept({ type: "error", conversation_id: "owner",
+      client_command_id: id, client_command_type: "context.compact", message: text, recoverable: true,
+      error_type: "context", error_code: "context.official_failed" });
+    reject("first", "首次加载失败");
+    const next = { ...assistant(), id: "second", turnId: "turn-2", content: "继续回复", isStreaming: false };
+    useAppStore.setState(state => ({ messages: [...state.messages, next] }));
+    reject("next", "压缩请求失败");
+    reject("next", "压缩请求失败");
+    reject("first", "首次加载失败");
+    const { messages, draft } = useAppStore.getState();
+    expect(messages.map(item => item.content)).toEqual(["", "首次加载失败", "继续回复", "压缩请求失败"]);
+    expect(messages[1].id).not.toEqual(messages[3].id);
+    expect(messages[2]).toBe(next);
+    expect(draft).toBe("UNSENT_DRAFT");
+  });
+
+  it("settles concurrent legacy notices only for their matching command", () => {
+    const progress = (id: string) => handleNoticeEvent({ type: "conversation.compaction.updated", conversation_id: "owner",
+      client_command_id: id, state: "compacting", summary: "正在压缩上下文" } as ServerEvent, "owner");
+    progress("first");
+    progress("second");
+    handleRuntimeEvent({ type: "context_compacted", conversation_id: "owner", client_command_id: "second",
+      summary: "成功", before_tokens: 900, after_tokens: 100 } as ServerEvent, "owner");
+    const pending = useAppStore.getState().messages.slice(1);
+    expect(pending.map(item => item.systemNoticeProcessing)).toEqual([true, false]);
+    accept({ type: "error", conversation_id: "owner", client_command_id: "first", error_type: "unsupported",
+      error_code: "context.official_managed", message: "不支持压缩", recoverable: true });
+    const settled = useAppStore.getState().messages.slice(1);
+    expect(settled).toHaveLength(2);
+    expect(settled[0]).toMatchObject({ content: "不支持压缩", systemNoticeProcessing: false });
+    expect(settled[0].failureMessage).toBeUndefined();
+    expect(settled[1]).toBe(pending[1]);
+  });
+
   it("accepts the canonical lifecycle, settles one standalone item and keeps budget metadata out of duplicate notices", () => {
     accept(event());
     expect(cells()).toEqual([expect.objectContaining({ kind: "context_compaction", status: "running", createdAt: time })]);

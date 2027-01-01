@@ -14,6 +14,7 @@ import { isReplayedEvent as isReplayedChatEvent } from "../protocol/events";
 import { rejectClientCommandResult, sendClientCommand } from "../protocol/ws-outbox";
 import { isInFlightProjection } from "../stores/shared-helpers";
 import { applyUserMessageQueueUpdate } from "./session-events";
+import { compactionNoticeId } from "./compaction-notice";
 import type { StreamBuffer } from "../lib/stream-buffer";
 import { getToolCallsFromMessage, isCodeCellToolFact, messageIndices, toolCallLocations } from "../lib/content-blocks";
 import {
@@ -1800,7 +1801,7 @@ const applyChatStreamEvent = (
       )) {
         // No operation started. Keep the explanation without marking a
         // successfully completed chat as failed in the sidebar.
-        s.upsertSystemMessage("system-compact-status", commandError.message || "", {
+        s.upsertSystemMessage(compactionNoticeId(e.client_command_id), commandError.message || "", {
           conversationId, title: translateApp("压缩上下文"), processing: false,
         });
         return true;
@@ -1813,7 +1814,7 @@ const applyChatStreamEvent = (
         || commandError.error_code === "context.official_failed"
         || commandError.error_code === "context.owner_unavailable") {
         const failure = normalizeAgentErrorMessage(commandError.message || translateApp("压缩失败"));
-        s.upsertSystemMessage("system-compact-status", failure, {
+        s.upsertSystemMessage(compactionNoticeId(e.client_command_id), failure, {
           conversationId, title: translateApp("压缩失败"), processing: false, failureMessage: failure,
         });
         return true;

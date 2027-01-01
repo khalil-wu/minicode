@@ -75,6 +75,8 @@ for line in sys.stdin:
             elif "交接后继续" in text:
                 assert "这是第一个回复" not in text
                 reply = "已从新会话继续"
+            elif "两次压缩之间" in text:
+                reply = "本轮独立回复"
             update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": reply})
         result = {"stopReason": "end_turn"}
     else:
@@ -199,24 +201,43 @@ test("Antigravity compacts only on the original account and keeps the chat usabl
     ["session/load", owner, false], ["session/prompt", owner, true],
   ]);
 
+  await submit("两次压缩之间");
+  await expect(reopened.locator(".assistant-cell-wrap").filter({ hasText: "本轮独立回复" })).toBeVisible({ timeout: 15_000 });
+  await reopened.waitForFunction(() => !(window as any).__zustandStore.getState().isStreaming);
+  await rejectLoad();
+  await submit("/compact");
+  const compactFailures = reopened.getByRole("alert").filter({ hasText: "官方智能体未能压缩此聊天" });
+  await expect(compactFailures).toHaveCount(2, { timeout: 15_000 });
+  const order = await reopened.evaluate(() => {
+    const { messages } = (window as any).__zustandStore.getState();
+    return messages.filter((m: any) => m.failureMessage?.includes("官方智能体未能压缩此聊天") || m.content === "本轮独立回复")
+      .map((m: any) => m.failureMessage ? "failure" : "answer");
+  });
+  expect(order).toEqual(["failure", "answer", "failure"]);
+  expect((await sessionCalls()).slice(checkpoint + 3)).toEqual([
+    ["session/load", owner, false], ["session/prompt", owner, false], ["session/load", owner, false],
+  ]);
+  await reopened.screenshot({ path: info.outputPath("native-failures.png") });
+
   // Retrying a failed input rewinds the local turn. Its replacement session
   // must receive exactly the retained history, then own subsequent prompts.
+  const handoff = (await sessionCalls()).length;
   await rejectLoad();
   await submit("交接重试");
   await expect(reopened.getByRole("alert").filter({ hasText: "ACP_SESSION_LOAD_UNAVAILABLE" })).toBeVisible({ timeout: 15_000 });
-  expect((await sessionCalls()).slice(checkpoint + 3)).toEqual([["session/load", owner, false]]);
+  expect((await sessionCalls()).slice(handoff)).toEqual([["session/load", owner, false]]);
   await reopened.waitForFunction(() => !(window as any).__zustandStore.getState().isStreaming);
   await reopened.locator('button[data-error-recovery="retry"]').click();
   await expect(reopened.locator(".assistant-cell-wrap").filter({ hasText: "保留的上下文已交接" })).toBeVisible({ timeout: 15_000 });
   await reopened.waitForFunction(() => !(window as any).__zustandStore.getState().isStreaming);
-  const retry = (await sessionCalls()).slice(checkpoint + 4);
+  const retry = (await sessionCalls()).slice(handoff + 1);
   const replacement = retry[0]?.[1];
   expect(replacement).toBeTruthy();
   expect(replacement).not.toBe(owner);
   expect(retry).toEqual([["session/new", replacement, false], ["session/prompt", replacement, false]]);
   await submit("交接后继续");
   await expect(reopened.locator(".assistant-cell-wrap").filter({ hasText: "已从新会话继续" })).toBeVisible({ timeout: 15_000 });
-  expect((await sessionCalls()).slice(checkpoint + 6)).toEqual([
+  expect((await sessionCalls()).slice(handoff + 3)).toEqual([
     ["session/load", replacement, false], ["session/prompt", replacement, false],
   ]);
   expect(await conversation()).toBe(chat);
