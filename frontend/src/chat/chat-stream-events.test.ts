@@ -158,6 +158,29 @@ describe("handleChatStreamEvent typed lifecycle", () => {
     expect(pushToast).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["context.official_managed", "该会话的上下文由官方智能体管理。"],
+    ["context.official_focus", "该官方智能体不支持自定义压缩重点。"],
+    ["context.official_failed", "官方智能体压缩失败。"],
+    ["context.owner_unavailable", "无法确认当前会话的账号。"],
+    ["context.compact_failed", "模型鉴权失败，请检查 API Key 和模型设置。（HTTP 401）"],
+  ])("isolates %s from a completed answer and preserves the actual diagnostic", (error_code, message) => {
+    const previous = { ...useAppStore.getState().messages[0], content: "完整回答", isStreaming: false, terminalStatus: "completed" as const };
+    useAppStore.setState({ messages: [previous], isStreaming: false, draft: "保留草稿" });
+    useAppStore.getState().upsertSystemMessage("system-compact-status", "", { processing: true });
+    const error = { type: "error", conversation_id: "conv-stream", error_type: "context", error_code,
+      client_command_type: "context.compact", message, recoverable: true } as ServerEvent;
+    expect(handle(error)).toBe(true);
+    expect(handle(error)).toBe(true);
+    const state = useAppStore.getState();
+    expect(state.messages).toHaveLength(2);
+    expect(state.messages[0]).toBe(previous);
+    expect(state.messages[1]).toMatchObject({ role: "system", id: "system-compact-status",
+      systemNoticeProcessing: false, content: message, failureMessage: message });
+    expect(state).toMatchObject({ isStreaming: false, draft: "保留草稿" });
+    expect(pushToast).not.toHaveBeenCalled();
+  });
+
   it("restores the source after a rejected switch without erasing its transcript or draft", () => {
     const messages = useAppStore.getState().messages;
     useAppStore.setState({ pendingConversationSwitchId: "missing-target", draft: "unsent prompt" });

@@ -20,6 +20,7 @@ from backend.agent.message import AgentEvent
 from backend.hooks.manager import HookEvent
 from backend.agent.conversation_query_guard import conversation_query_guards
 from backend.agent.run_context import RunContext
+from backend.official_agents.compaction_owner import CompactionOwnerError, official_compaction_binding, run_official_compaction
 from backend.conversations.repository import ConversationWriteConflict
 from backend.conversations.context_delta import rebase_turn_admissions
 
@@ -207,6 +208,7 @@ async def compact_conversation(
     tool_schemas: list[dict[str, Any]] | None = None,
     request_metadata: dict[str, Any] | None = None,
     cancel_event: asyncio.Event | None = None,
+    official_binding: dict[str, Any] | None = None,
 ) -> CompactionCommit:
     """Compact and CAS-publish one conversation snapshot."""
 
@@ -279,11 +281,50 @@ async def compact_conversation(
                         compaction_item=deepcopy(reused_item) if isinstance(reused_item, dict) else None,
                         reused=True,
                     )
+                # An account can be attached after the handler's preflight.
+                # Check again under the same claim that excludes rebinds,
+                # before hooks, model calls or transcript changes.
+                actual_binding = await official_compaction_binding(session.conversation_repo, clean_id)
+                if actual_binding != official_binding:
+                    raise CompactionOwnerError("owner_unavailable")
                 previous_snapshot = deepcopy(
                     dict(getattr(current, "context_snapshot", {}) or {})
                 )
                 before_snapshot = deepcopy(previous_snapshot)
                 expected_revision = max(0, int(getattr(current, "revision", 0) or 0))
+
+                async def save_compaction(saved_snapshot, summary_text) -> CompactionCommit:
+                    completed_item = {**compaction_item, "status": "completed", "finished_at": int(time.time() * 1_000)} if compaction_item is not None else None
+                    clean_command_id = str(compaction_command_id or "").strip()
+                    committed = await to_thread_cancel_safe(
+                        session.conversation_repo.commit_compaction,
+                        clean_id,
+                        context_snapshot=saved_snapshot,
+                        state="compacted",
+                        summary=summary_text,
+                        expected_revision=expected_revision,
+                        **({"compaction_item": completed_item,
+                            "operation_turn_id": operation_turn_id} if compaction_item is not None else {}),
+                        **({"compaction_command_id": clean_command_id} if clean_command_id else {}),
+                    )
+                    if committed is None:
+                        raise RuntimeError(
+                            "Conversation disappeared while committing compaction"
+                        )
+                    return CompactionCommit(summary=summary_text, before_snapshot=before_snapshot,
+                        after_snapshot=saved_snapshot, compaction_item=completed_item)
+
+                if official_binding is not None:
+                    _check_cancelled()
+                    await run_official_compaction(current, official_binding, focus=focus, on_started=on_started)
+                    _check_cancelled()
+                    # The native session owns its compacted context. Persist the
+                    # timeline and receipt together, leaving API history intact.
+                    result = await save_compaction(previous_snapshot, current.compaction_summary or "")
+                    if on_completed is not None:
+                        await on_completed(result)
+                    return result
+
                 tx_async_compaction: _TransactionalAsyncCompaction | None = None
                 load_snapshot = getattr(context_builder, "load_snapshot", None)
                 admitted_tool_context = getattr(context_builder, "_tool_execution_context", None)
@@ -355,31 +396,9 @@ async def compact_conversation(
                     # serialized context never reaches disk or a live builder.
                     transaction_builder.load_snapshot(deepcopy(saved_snapshot))
                 _check_cancelled()
-                completed_item = {**compaction_item, "status": "completed", "finished_at": int(time.time() * 1_000)} if compaction_item is not None else None
-                clean_command_id = str(compaction_command_id or "").strip()
-                committed = await to_thread_cancel_safe(
-                    session.conversation_repo.commit_compaction,
-                    clean_id,
-                    context_snapshot=saved_snapshot,
-                    state="compacted",
-                    summary=summary_text,
-                    expected_revision=expected_revision,
-                    **({"compaction_item": completed_item,
-                        "operation_turn_id": operation_turn_id} if compaction_item is not None else {}),
-                    **({"compaction_command_id": clean_command_id} if clean_command_id else {}),
-                )
-                if committed is None:
-                    raise RuntimeError(
-                        "Conversation disappeared while committing compaction"
-                    )
+                result = await save_compaction(saved_snapshot, summary_text)
                 if tx_async_compaction is not None:
                     tx_async_compaction.commit()
-                result = CompactionCommit(
-                    summary=summary_text,
-                    before_snapshot=before_snapshot,
-                    after_snapshot=saved_snapshot,
-                    compaction_item=completed_item,
-                )
                 try:
                     _publish_snapshot_to_live_builder(
                         session,

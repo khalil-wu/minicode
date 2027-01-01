@@ -365,6 +365,22 @@ MESSAGES: Mapping[str, tuple[str, str]] = {
         "上下文压缩已取消。",
         "Context compaction was cancelled.",
     ),
+    "ws.compaction.official_managed": (
+        "此聊天的上下文由官方智能体管理，当前连接不支持手动压缩。",
+        "The official agent manages this chat's context. This connection does not support manual compaction.",
+    ),
+    "ws.compaction.official_focus": (
+        "官方智能体不支持带自定义指令的压缩，请使用 /compact。",
+        "This agent does not support custom compaction instructions. Use /compact on its own.",
+    ),
+    "ws.compaction.official_failed": (
+        "官方智能体未能压缩此聊天。请检查连接后重试。",
+        "The official agent could not compact this chat. Check the connection and try again.",
+    ),
+    "ws.compaction.owner_unavailable": (
+        "无法确认此聊天的账号，已停止压缩。请检查账号连接后重试。",
+        "Could not verify the account for this chat. Compaction stopped. Check the account connection and try again.",
+    ),
     "ws.compaction.failed": (
         "上下文压缩失败：{error}",
         "Context compaction failed: {error}",

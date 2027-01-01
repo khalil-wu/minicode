@@ -1795,7 +1795,13 @@ const applyChatStreamEvent = (
         return true;
       }
       const commandError = e as unknown as { error_code?: string; error_type?: string; message?: string };
-      if (commandError.error_code === "context.compact_failed") {
+      // Account ownership can reject a manual compaction before an item
+      // starts. This failure belongs to the request, never to the last turn.
+      if (commandError.error_code === "context.compact_failed"
+        || commandError.error_code === "context.official_managed"
+        || commandError.error_code === "context.official_focus"
+        || commandError.error_code === "context.official_failed"
+        || commandError.error_code === "context.owner_unavailable") {
         const failure = normalizeAgentErrorMessage(commandError.message || translateApp("压缩失败"));
         s.upsertSystemMessage("system-compact-status", failure, {
           conversationId, title: translateApp("压缩失败"), processing: false, failureMessage: failure,

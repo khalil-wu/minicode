@@ -167,6 +167,91 @@ async def prepare(monkeypatch, tmp_path, endpoint, *, active=True, native=True):
     return session, adapters, record
 
 
+@pytest.mark.parametrize("provider,active", [("antigravity", True), ("codex", False)])
+def test_official_compact_reuses_native_session_and_receipt_without_api_fallback(monkeypatch, tmp_path, provider, active):
+    from backend.official_agents.session_store import OfficialSessionStore
+    from backend.official_agents import compaction
+
+    async def scenario(endpoint):
+        endpoint.status = 401
+        session, adapters, before = await prepare(monkeypatch, tmp_path, endpoint, active=active)
+        initial = list(adapters)
+        store = OfficialSessionStore(session.conversation_repo)
+        model = "gemini-4-neon" if provider == "antigravity" else "codex-model"
+        store.bind(before.id, connection_id="bound", provider=provider, model=model, label="Native")
+        store.update(before.id, native_session_id="original-session")
+        binding = store.get(before.id)
+        unregister = Mock()
+        service = SimpleNamespace(turn_launch_spec=AsyncMock(return_value={"provider": provider}),
+                                  register_session=Mock(return_value=unregister))
+        monkeypatch.setattr("backend.services.official_agents_service.get_official_agents_service", lambda: service)
+        compact = AsyncMock(return_value={"status": "completed", "usage": {}})
+        monkeypatch.setattr(compaction, "compact_official_session", compact)
+        data = {"conversation_id": before.id, "client_command_id": "manual-native"}
+        for _ in range(2):
+            assert await handle_context_compact(session, data)
+
+        service.turn_launch_spec.assert_awaited_once_with(binding, str(tmp_path))
+        assert service.register_session.call_args.args[0] == "bound"
+        unregister.assert_called_once_with()
+        compact.assert_awaited_once_with(service.turn_launch_spec.return_value, session_id="original-session", model=model)
+        assert "history" not in compact.await_args.args[0]
+        assert adapters == initial and not endpoint.requests
+        assert store.get(before.id) == binding
+        after = session.conversation_repo.get_conversation(before.id)
+        assert after.context_snapshot == before.context_snapshot
+        assert after.transcript[:-1] == before.transcript
+        assert after.transcript[-1]["blocks"][0]["status"] == "completed"
+        assert len(after.committed_compaction_commands) == 1
+        events = [call.args[0] for call in session.send_event.await_args_list]
+        assert [event.type for event in events if event.type.startswith("item.")] == ["item.started", "item.completed"]
+        assert [event.data["level"] for event in events if event.type == "command.result"] == ["success", "success"]
+
+    with CompactEndpoint() as endpoint:
+        asyncio.run(scenario(endpoint))
+
+
+def test_official_compact_refuses_unavailable_agent_and_does_not_leak_history_on_retry(monkeypatch, tmp_path):
+    from backend.official_agents import compaction
+    from backend.official_agents.session_store import OfficialSessionStore
+
+    async def scenario(endpoint):
+        session, adapters, before = await prepare(monkeypatch, tmp_path, endpoint)
+        session.ui_locale = "zh-CN"
+        initial = list(adapters)
+        store = OfficialSessionStore(session.conversation_repo)
+        store.bind(before.id, connection_id="bound", provider="antigravity", model="gemini-4-neon", label="Native")
+        unregister = Mock()
+        service = SimpleNamespace(turn_launch_spec=AsyncMock(return_value={"provider": "antigravity"}),
+                                  register_session=Mock(return_value=unregister))
+        monkeypatch.setattr("backend.services.official_agents_service.get_official_agents_service", lambda: service)
+        compact = AsyncMock(side_effect=[compaction.NativeCompactionUnavailable("private-detail"), RuntimeError("private-detail")])
+        monkeypatch.setattr(compaction, "compact_official_session", compact)
+
+        async def refused(code, focus=""):
+            assert await handle_context_compact(session, {"conversation_id": before.id, "focus": focus})
+            events = [call.args[0] for call in session.send_event.await_args_list]
+            assert "private-detail" not in str([event.data for event in events])
+            assert events[-2].type == "error" and events[-2].data["error_code"] == code
+            assert events[-1].type == "command.result" and events[-1].data["level"] == "error"
+            assert events[-1].data["data"]["error_code"] == code
+            assert events[-1].data["data"]["conversation_id"] == before.id
+            assert "压缩" in events[-1].data["message"]
+
+        await refused("context.official_managed")
+        store.update(before.id, native_session_id="original-session")
+        await refused("context.official_focus", "extra instructions")
+        service.turn_launch_spec.assert_not_awaited()
+        await refused("context.official_managed")
+        await refused("context.official_failed")
+        assert adapters == initial and not endpoint.requests
+        assert unregister.call_count == 2
+        assert session.conversation_repo.get_conversation(before.id) == before
+
+    with CompactEndpoint() as endpoint:
+        asyncio.run(scenario(endpoint))
+
+
 @pytest.mark.parametrize("active", [False, True])
 def test_manual_compact_captures_a_live_model_after_the_previous_turn_adapter_was_retired(monkeypatch, tmp_path, active):
     async def scenario(endpoint):
@@ -341,6 +426,58 @@ def test_switching_conversation_during_compaction_does_not_replace_the_new_owner
             payload = event.data["data"] if event.type == "command.result" else event.data
             assert payload["conversation_id"] == before.id
         assert adapters[-1]._closed
+
+    with CompactEndpoint() as endpoint:
+        asyncio.run(scenario(endpoint))
+
+
+def test_official_compact_interrupt_does_not_commit_or_consume_a_retry(monkeypatch, tmp_path):
+    from backend.official_agents.session_store import OfficialSessionStore
+
+    async def scenario(endpoint):
+        session, adapters, before = await prepare(monkeypatch, tmp_path, endpoint)
+        initial = list(adapters)
+        session.ws_manager = None
+        session.running_agent_task_for = lambda _cid: None
+        session.run_manager = SimpleNamespace(run_task_ids={}, cancel_mcp_startup=AsyncMock(),
+                                              queued_user_message_snapshot=lambda _cid: [])
+        store = OfficialSessionStore(session.conversation_repo)
+        store.bind(before.id, connection_id="owner", provider="antigravity", label="Native", model="gemini-4-neon")
+        store.update(before.id, native_session_id="original")
+        started, cancelled = asyncio.Event(), asyncio.Event()
+        unregister = Mock()
+        service = SimpleNamespace(turn_launch_spec=AsyncMock(return_value={"provider": "antigravity"}),
+                                  register_session=Mock(return_value=unregister))
+
+        async def compact(spec, *, session_id, model):
+            if not started.is_set():
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    raise
+            return {"status": "completed", "usage": {}}
+
+        monkeypatch.setattr("backend.services.official_agents_service.get_official_agents_service", lambda: service)
+        monkeypatch.setattr("backend.official_agents.compaction.compact_official_session", compact)
+        data = {"conversation_id": before.id, "client_command_id": "retry"}
+        waiter = asyncio.create_task(handle_context_compact(session, data))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        assert await asyncio.wait_for(handle_interrupt_command(session, {"conversation_id": before.id}), timeout=5)
+        assert await waiter and cancelled.is_set()
+        assert conversation_query_guards().active_owner(before.id) is None
+        assert session.conversation_repo.get_conversation(before.id) == before
+        assert compaction_states(session) == ["compacting", "failed"]
+        assert await handle_context_compact(session, data)
+        updates = [call.args[0].data for call in session.send_event.await_args_list
+                   if call.args[0].type == "conversation.compaction.updated"]
+        assert [update["state"] for update in updates] == ["compacting", "failed", "compacting", "compacted"]
+        # The native thread retained its summary. No synthetic summary should
+        # appear in the local API context.
+        assert updates[-1]["summary"] == (before.compaction_summary or "")
+        assert len(session.conversation_repo.get_conversation(before.id).committed_compaction_commands) == 1
+        assert adapters == initial and not endpoint.requests and unregister.call_count == 2
 
     with CompactEndpoint() as endpoint:
         asyncio.run(scenario(endpoint))

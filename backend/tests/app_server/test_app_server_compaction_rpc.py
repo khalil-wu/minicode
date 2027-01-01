@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -18,6 +19,76 @@ from backend.llm.provider_contracts import ModelDefinition
 from backend.tests.app_server.test_app_server_prompt_and_shell_lifecycle import _RpcHarness, _isolate_settings_env
 from backend.tests.app_server.test_app_server_remote_control_user_verification import QueueTransport, connected
 from backend.tests.app_server.test_app_server_turn_plans_and_compaction_revert import _ScriptedLLM, _Step
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["complete", "interrupt", "rebind"])
+async def test_compaction_rpc_never_uses_api_credentials_for_an_official_thread(tmp_path, monkeypatch, action):
+    from backend.official_agents.session_store import OfficialSessionStore
+
+    _isolate_settings_env(monkeypatch, tmp_path)
+    repo = ConversationRepository(tmp_path / "repository")
+    service = AppServerService(repository=repo, default_workspace=tmp_path,
+                               llm_factory=lambda _: pytest.fail("must not allocate an API adapter"))
+    transport = QueueTransport()
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    unregister = Mock()
+    agents = SimpleNamespace(turn_launch_spec=AsyncMock(return_value={"provider": "antigravity"}),
+                             register_session=Mock(return_value=unregister))
+
+    async def compact(spec, *, session_id, model):
+        assert session_id == "native-id" and model == "gemini-4-neon"
+        started.set()
+        if action == "interrupt":
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        return {"status": "completed", "usage": {}}
+
+    monkeypatch.setattr("backend.services.official_agents_service.get_official_agents_service", lambda: agents)
+    monkeypatch.setattr("backend.official_agents.compaction.compact_official_session", compact)
+    try:
+        async with asyncio.timeout(12), connected(service, transport=transport) as client:
+            thread = (await client.request("thread/start", {"cwd": str(tmp_path)}))["result"]["thread"]
+            tid = thread["id"]
+            store = OfficialSessionStore(repo)
+            store.bind(tid, connection_id="owner", provider="antigravity", model="gemini-4-neon", label="Agent")
+            store.update(tid, native_session_id="native-id")
+            before = repo.get_conversation(tid)
+            transport.block_id = "blocked"
+            await client.send("thread/compact/start", {"threadId": tid}, request_id="blocked")
+            await transport.write_entered.wait()
+            assert not started.is_set()
+            if action == "rebind":
+                store.rebind(tid, connection_id="other", provider="codex", model="other", label="Other")
+            transport.write_release.set()
+            assert (await client.receive("blocked"))["result"] == {}
+            if action == "interrupt":
+                await started.wait()
+                [active] = service._all_active_turns_for(tid)
+                assert (await client.request("turn/interrupt", {"threadId": tid, "turnId": active.turn_id}))["result"] == {}
+            while not any(e.get("method") == "turn/completed" for e in client.notifications):
+                client.notifications.append(await transport.outgoing.get())
+            terminal = next(e["params"]["turn"] for e in client.notifications if e.get("method") == "turn/completed")
+            assert terminal["status"] == {"complete": "completed", "interrupt": "interrupted", "rebind": "failed"}[action]
+            assert cancelled.is_set() == (action == "interrupt")
+            assert started.is_set() == (action != "rebind")
+            assert unregister.call_count == (0 if action == "rebind" else 1)
+            assert conversation_query_guards().active_claim(tid) is None
+            after = ConversationRepository(repo.storage_root).get_conversation(tid)
+            assert after.context_snapshot == before.context_snapshot
+            assert (after.compaction_state == "compacted") == (action == "complete")
+            if action == "complete":
+                assert after.transcript[-1]["blocks"][0]["itemKind"] == "context_compaction"
+                assert after.transcript[-1]["turn_id"] == terminal["id"]
+                assert [e["method"] for e in client.notifications if e.get("method") in {
+                    "item/started", "item/completed", "thread/compacted"
+                }] == ["item/started", "item/completed", "thread/compacted"]
+    finally:
+        transport.write_release.set()
+        await service.shutdown()
 
 
 @pytest.mark.asyncio

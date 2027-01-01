@@ -4842,6 +4842,7 @@ def _capture_manual_compaction_model(session: "WebSocketSession", current: Any, 
     from backend.tools.toolsets import ToolsetPolicy
     from backend.agent.tool_schema_derivation import effective_toolset_policy, requested_tool_mode
     from backend.ws.agent_runner import (
+        _config_with_selected_builtin_provider,
         _provider_section_for_settings,
         _raise_if_custom_provider_unavailable,
         _runtime_get_provider,
@@ -4904,6 +4905,9 @@ def _capture_manual_compaction_model(session: "WebSocketSession", current: Any, 
                 "Please select another provider and model."
             )
         available_models = []
+    config = _config_with_selected_builtin_provider(
+        config, provider, settings_data=run_settings, model_runtime=model_runtime,
+    )
     _raise_if_custom_provider_unavailable(
         provider,
         available_models=available_models,
@@ -5059,6 +5063,7 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
         )
         error_event.data["conversation_id"] = conversation_id
         return await publish_refusal(error_event)
+    from backend.official_agents.compaction_owner import CompactionOwnerError, official_compaction_binding
     from backend.ws.compaction_coordinator import (
         CompactionCommittedProjectionError,
         _publish_snapshot_to_live_builder,
@@ -5134,7 +5139,10 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
         return await publish_refusal(error_event)
 
     async def publish_compaction_error(exc: Exception) -> bool:
-        if isinstance(exc, CompactionNoopError):
+        if isinstance(exc, CompactionOwnerError):
+            message = t_api(f"ws.compaction.{exc}", locale=session_locale(session))
+            error_type, error_code = "context", f"context.{exc}"
+        elif isinstance(exc, CompactionNoopError):
             message, error_type, error_code = str(exc), "context", "context.nothing_to_compact"
         elif isinstance(exc, RuntimeError) and "active turn" in str(exc):
             message, error_type, error_code = str(exc), "conversation_busy", "conversation.active_run"
@@ -5165,40 +5173,46 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
         from backend.agent.state import AgentState
         from backend.ws.agent_runner import _lease_session_llm_for_task, _schedule_session_llm_close
 
-        # A session's idle builder can still point at a retired turn adapter.
-        # Capture this operation's model and network owner before cloning context.
-        execution, workspace_root, target_schemas = _capture_manual_compaction_model(session, current, conversation_id)
-        target_adapter = execution.llm
-        ctx = ContextBuilder(token_budget=execution.config.token_budget, agent_settings=execution.config.agent,
-            llm=execution.llm, conversation_id=conversation_id, workspace_root=workspace_root,
-            developer_instructions=execution.config.developer_instructions)
-        thread_runtime = None
-        if session.__dict__.get("ws_manager") is not None:
-            thread_runtime = session.ws_manager.execution_contexts.thread_runtime(
-                session.conversation_repo.store_instance_id(), conversation_id)
-            ctx._async_compaction = thread_runtime.async_compaction
-            ctx._async_compaction_execution = execution
-        from backend.llm.base import LLMTurnContext
-
-        manual_llm_turn_context = LLMTurnContext(cost_session_id=conversation_id)
-        ctx.bind_llm_turn_context(manual_llm_turn_context)
-        ctx.load_snapshot(dict(current.context_snapshot or {}))
-        execution = ctx.bind_context_window_model(execution, startup=True)
-        if state is not None:
-            state = copy.copy(state)
-            state.workspace_root = workspace_root
-            state.workspace_context = session.session_lifecycle.workspace_context_for_conversation(current)
-            state.prompt_context = dict(state.prompt_context)
-            state.retrieved_chunks = list(state.retrieved_chunks)
-        budget_state = state or AgentState(user_message="", conversation_id=conversation_id, workspace_root=workspace_root)
         from uuid import uuid4
         import time
         from backend.agent.run_context import RunContext
 
         operation_turn_id = "compact-turn-" + uuid4().hex
-        manual_run_context = RunContext(context_builder=ctx, model_execution=execution,
-            active_model_execution=execution, llm_turn_context=manual_llm_turn_context,
-            environment_thread_runtime=thread_runtime, turn_kind="compact")
+        official_binding = await official_compaction_binding(session.conversation_repo, conversation_id)
+        if official_binding is not None:
+            # Native sessions must never construct or lease the API provider.
+            ctx = None
+            target_schemas = None
+        else:
+            # A session's idle builder can still point at a retired turn adapter.
+            # Capture this operation's model and network owner before cloning context.
+            execution, workspace_root, target_schemas = _capture_manual_compaction_model(session, current, conversation_id)
+            target_adapter = execution.llm
+            ctx = ContextBuilder(token_budget=execution.config.token_budget, agent_settings=execution.config.agent,
+                llm=execution.llm, conversation_id=conversation_id, workspace_root=workspace_root,
+                developer_instructions=execution.config.developer_instructions)
+            thread_runtime = None
+            if session.__dict__.get("ws_manager") is not None:
+                thread_runtime = session.ws_manager.execution_contexts.thread_runtime(
+                    session.conversation_repo.store_instance_id(), conversation_id)
+                ctx._async_compaction = thread_runtime.async_compaction
+                ctx._async_compaction_execution = execution
+            from backend.llm.base import LLMTurnContext
+
+            manual_llm_turn_context = LLMTurnContext(cost_session_id=conversation_id)
+            ctx.bind_llm_turn_context(manual_llm_turn_context)
+            ctx.load_snapshot(dict(current.context_snapshot or {}))
+            execution = ctx.bind_context_window_model(execution, startup=True)
+            if state is not None:
+                state = copy.copy(state)
+                state.workspace_root = workspace_root
+                state.workspace_context = session.session_lifecycle.workspace_context_for_conversation(current)
+                state.prompt_context = dict(state.prompt_context)
+                state.retrieved_chunks = list(state.retrieved_chunks)
+            budget_state = state or AgentState(user_message="", conversation_id=conversation_id, workspace_root=workspace_root)
+            manual_run_context = RunContext(context_builder=ctx, model_execution=execution,
+                active_model_execution=execution, llm_turn_context=manual_llm_turn_context,
+                environment_thread_runtime=thread_runtime, turn_kind="compact")
 
         async def run_compaction_body() -> bool:
             started = False
@@ -5222,32 +5236,33 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
             async def emit_hook_event(event_type: str, event_data: dict[str, Any]) -> None:
                 await publish_hook_event(AgentEvent(event_type, event_data))
 
-            try:
-                hook_manager = load_hook_manager_for_workspace(workspace_root,
-                    config_layer_stack=execution.config.config_layer_stack,
-                    session_id=conversation_id, owner_session_id=session.session_id)
-                manual_run_context.hook_manager = hook_manager
-                hook_context = ToolExecutionContext(
-                    permission=session.permission_context_for_conversation(current, source="context.compact"),
-                    session_id=session.session_id, conversation_id=conversation_id, workspace_root=workspace_root,
-                    turn_id=operation_turn_id,
-                    llm=target_adapter, emit_event=emit_hook_event,
-                    run_context=manual_run_context,
-                    metadata={"hook_session_id": conversation_id, "conversation_id": conversation_id,
-                        "turn_id": operation_turn_id, "run_id": operation_turn_id, "model": execution.model},
-                )
-                hook_registry = session._conversation_tool_registry(conversation_id) if (
-                    hook_manager.has_hooks(HookEvent.PRE_COMPACT) or hook_manager.has_hooks(HookEvent.POST_COMPACT)
-                ) else None
-                hook_manager.bind_runtime(llm=target_adapter, tool_registry=hook_registry, tool_context=hook_context)
-                ctx.bind_hook_manager(hook_manager)
-                ctx.bind_tool_context(hook_context)
-                register_hook_manager_for_session(conversation_id, hook_manager, owner_session_id=session.session_id)
-                await ctx._ensure_environment_project_instructions()
-                before_ledger = context_ledger_snapshot(ctx)
-                before_budget = ctx.get_budget_snapshot(state=budget_state, tool_schemas=target_schemas)
-            except Exception as exc:  # noqa: BLE001 - preparation failures use the canonical command error path
-                return await publish_compaction_error(exc)
+            if official_binding is None:
+                try:
+                    hook_manager = load_hook_manager_for_workspace(workspace_root,
+                        config_layer_stack=execution.config.config_layer_stack,
+                        session_id=conversation_id, owner_session_id=session.session_id)
+                    manual_run_context.hook_manager = hook_manager
+                    hook_context = ToolExecutionContext(
+                        permission=session.permission_context_for_conversation(current, source="context.compact"),
+                        session_id=session.session_id, conversation_id=conversation_id, workspace_root=workspace_root,
+                        turn_id=operation_turn_id,
+                        llm=target_adapter, emit_event=emit_hook_event,
+                        run_context=manual_run_context,
+                        metadata={"hook_session_id": conversation_id, "conversation_id": conversation_id,
+                            "turn_id": operation_turn_id, "run_id": operation_turn_id, "model": execution.model},
+                    )
+                    hook_registry = session._conversation_tool_registry(conversation_id) if (
+                        hook_manager.has_hooks(HookEvent.PRE_COMPACT) or hook_manager.has_hooks(HookEvent.POST_COMPACT)
+                    ) else None
+                    hook_manager.bind_runtime(llm=target_adapter, tool_registry=hook_registry, tool_context=hook_context)
+                    ctx.bind_hook_manager(hook_manager)
+                    ctx.bind_tool_context(hook_context)
+                    register_hook_manager_for_session(conversation_id, hook_manager, owner_session_id=session.session_id)
+                    await ctx._ensure_environment_project_instructions()
+                    before_ledger = context_ledger_snapshot(ctx)
+                    before_budget = ctx.get_budget_snapshot(state=budget_state, tool_schemas=target_schemas)
+                except Exception as exc:  # noqa: BLE001 - preparation failures use the canonical command error path
+                    return await publish_compaction_error(exc)
 
             async def publish_item(item: dict[str, Any], event_type: str) -> None:
                 await session.send_event(AgentEvent(event_type, {"conversation_id": conversation_id,
@@ -5275,7 +5290,8 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
                 committed = await compact_conversation(
                     session, conversation_id=conversation_id, context_builder=ctx, focus=focus,
                     tool_schemas=target_schemas,
-                    request_metadata={**hook_context.metadata, "session_id": session.session_id,
+                    official_binding=official_binding,
+                    request_metadata=None if official_binding is not None else {**hook_context.metadata, "session_id": session.session_id,
                         "thread_id": conversation_id, "query_source": "compact"},
                     restore_state=state, live_context_builder=live_context if shared_context else None,
                     on_started=publish_started,
@@ -5307,8 +5323,10 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
             except Exception as exc:
                 if started:
                     await publish_interrupted_item()
+                    reason = (t_api(f"ws.compaction.{exc}", locale=session_locale(session))
+                              if isinstance(exc, CompactionOwnerError) else str(exc))
                     await session.send_event(AgentEvent(type="conversation.compaction.updated", data={
-                        "conversation_id": conversation_id, "state": "failed", "summary": t_api("ws.compaction.failed", locale=session_locale(session), error=exc),
+                        "conversation_id": conversation_id, "state": "failed", "summary": t_api("ws.compaction.failed", locale=session_locale(session), error=reason),
                         "compaction_item_id": compaction_item["id"],
                     }))
                 return await publish_compaction_error(exc)
@@ -5351,6 +5369,9 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
             else:
                 await session.send_event(AgentEvent.command_result("context.compact", "", level="success",
                     data={"conversation_id": conversation_id}))
+            if official_binding is not None:
+                # The API builder has no access to the native thread's budget.
+                return True
             if projection_error is not None:
                 error_event = AgentEvent.error(
                     str(projection_error),
@@ -5408,6 +5429,8 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
             return True
 
         async def run_compaction_operation() -> bool:
+            if official_binding is not None:
+                return await run_compaction_body()
             from backend.agent.environment_selection import TurnEnvironmentSnapshot
 
             try:
@@ -5440,7 +5463,8 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
             raise asyncio.CancelledError()
         provider_operation = asyncio.create_task(run_compaction_operation())
         retain_cleanup_task(provider_operation, session.cleanup_tasks)
-        _lease_session_llm_for_task(session, target_adapter, provider_operation)
+        if target_adapter is not None:
+            _lease_session_llm_for_task(session, target_adapter, provider_operation)
         active_ops = _manual_compaction_operations(session)
         active_op = _ActiveManualCompaction(
             conversation_id=conversation_id,
@@ -6056,6 +6080,7 @@ async def _resolve_side_query_model(
     from backend.llm.model_registry import create_session_llm
     from backend.llm.model_selection import apply_model_thinking_level, config_with_model_budget
     from backend.ws.agent_runner import (
+        _config_with_selected_builtin_provider,
         _provider_section_for_settings,
         _raise_if_custom_provider_unavailable,
         _resolver_accepts_positional_arguments,
@@ -6180,6 +6205,13 @@ async def _resolve_side_query_model(
                 else models_source_resolver(run_provider)
             )
 
+    config = await to_thread_cancel_safe(
+        _config_with_selected_builtin_provider,
+        config,
+        run_provider,
+        settings_data=run_settings,
+        model_runtime=model_runtime,
+    )
     _raise_if_custom_provider_unavailable(
         run_provider,
         available_models=run_available_models,

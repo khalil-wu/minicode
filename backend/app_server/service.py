@@ -49,6 +49,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 from backend.agent.conversation_query_guard import conversation_query_guards
+from backend.api.i18n import session_locale, t_api
+from backend.official_agents.compaction_owner import CompactionOwnerError, official_compaction_binding, run_official_compaction
 from backend.app_server.thread_rollout import (
     SpawnedThreadView, is_subagent_id, read_spawned_thread, spawned_thread_id_from_path,
     record_session_metadata, resolve_thread_id_by_rollout_path, rollout_path,
@@ -11145,15 +11147,20 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._ensure_direct_input_allowed(tid, direct_input_record)
         cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
         try:
-            model_updates = resolve_model_override_params(params, cwd=cwd)
-            compact_cfg = await to_thread_cancel_safe(load_config, cwd=cwd)
-        except (SettingsError, ValueError) as exc:
-            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
-        selection = dict(getattr(record, "model_selection", None) or {})
-        selected_provider = model_updates.get("provider") or str(selection.get("provider") or "").strip()
-        # codex-rs thread_processor.rs:2596-2614: enforce check_thread_model_provider
-        # before returning the {} ack.
-        _check_model_provider_requirement(compact_cfg, selected_provider or compact_cfg.llm.provider)
+            expected_binding = await official_compaction_binding(self.repository, tid)
+        except CompactionOwnerError as exc:
+            raise JsonRpcError(INVALID_REQUEST, t_api(f"ws.compaction.{exc}", locale=session_locale(session))) from exc
+        if expected_binding is None:
+            try:
+                model_updates = resolve_model_override_params(params, cwd=cwd)
+                compact_cfg = await to_thread_cancel_safe(load_config, cwd=cwd)
+            except (SettingsError, ValueError) as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            selection = dict(getattr(record, "model_selection", None) or {})
+            selected_provider = model_updates.get("provider") or str(selection.get("provider") or "").strip()
+            # codex-rs thread_processor.rs:2596-2614: enforce check_thread_model_provider
+            # before returning the {} ack.
+            _check_model_provider_requirement(compact_cfg, selected_provider or compact_cfg.llm.provider)
 
         async def _run() -> None:
             active = ActiveTurn(
@@ -11167,7 +11174,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 if previous:
                     await self._interrupt_active_turns(previous, reason="replaced")
                 self._ensure_not_draining()
-                await self.handle_thread_compact_start(params, session, active_turn=active)
+                await self.handle_thread_compact_start(params, session, active_turn=active, expected_binding=expected_binding)
             except JsonRpcError as exc:
                 # Execution errors already have a terminal notification. A race
                 # before admission still needs to reach the client after the ack.
@@ -11364,6 +11371,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_thread_compact_start(
         self, params: dict[str, Any], session: JsonRpcSession, *, active_turn: ActiveTurn | None = None,
+        expected_binding: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Execute manual compaction. In-process callers await the committed summary."""
         self._ensure_not_draining()
@@ -11424,6 +11432,34 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 },
             })
 
+        async def _commit_compaction(saved_snapshot: dict[str, Any], summary_text: str) -> None:
+            nonlocal now_ms, item_completed
+            now_ms = int(time.time() * 1000)
+            compaction_item = {
+                "id": item_id,
+                "source": "manual",
+                "status": "completed",
+                "turn_started_at": started_ms,
+                "started_at": item_started_ms,
+                "finished_at": now_ms,
+            }
+            committed = await to_thread_cancel_safe(
+                self.repository.commit_compaction,
+                tid,
+                context_snapshot=saved_snapshot,
+                state="compacted",
+                summary=summary_text,
+                expected_revision=record.revision,
+                compaction_item=compaction_item,
+                operation_turn_id=compact_turn_id,
+            )
+            if committed is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Thread disappeared during compaction: {tid}")
+            await _notify_item(now_ms)
+            item_completed = True
+            await _notify_compact("thread/compacted", {"threadId": tid, "turnId": compact_turn_id})
+
+        now_ms = started_ms
         guards = conversation_query_guards()
         claim = guards.try_start(tid, owner_id=f"app-server:compact:{compact_turn_id}")
         if claim is None:
@@ -11450,6 +11486,31 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
             # codex-rs thread_processor.rs:2604 (also covers direct in-process callers).
             self._ensure_direct_input_allowed(tid, record)
+            try:
+                binding = await official_compaction_binding(self.repository, tid)
+                # The thread can change owners while the RPC ack is in flight.
+                if active_turn is not None and binding != expected_binding:
+                    raise CompactionOwnerError("owner_unavailable")
+                if binding is not None:
+                    async def _start_native_item() -> None:
+                        nonlocal item_started_ms
+                        if not turn_started:
+                            await _start_turn()
+                        item_started_ms = int(time.time() * 1000)
+                        await _notify_item()
+
+                    await run_official_compaction(record, binding, focus=str(params.get("focus") or "").strip(),
+                                                  on_started=_start_native_item)
+                    if active_turn is not None:
+                        if active_turn.cancel_event.is_set():
+                            raise asyncio.CancelledError
+                        active_turn.finalizing = True
+                    failure_stage = "Context compaction commit failed"
+                    summary_text = record.compaction_summary or ""
+                    await _commit_compaction(record.context_snapshot or {}, summary_text)
+                    return {"turnId": compact_turn_id, "summary": summary_text}
+            except CompactionOwnerError as exc:
+                raise JsonRpcError(INVALID_REQUEST, t_api(f"ws.compaction.{exc}", locale=session_locale(session))) from exc
             cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
             config = await to_thread_cancel_safe(load_config, cwd=cwd)
             selection = dict(getattr(record, "model_selection", None) or {})
@@ -11657,30 +11718,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     turn_id=compact_turn_id,
                     snapshot=pre_compact_snapshot,
                 )
-                now_ms = int(time.time() * 1000)
-                compaction_item = {
-                    "id": item_id,
-                    "source": "manual",
-                    "status": "completed",
-                    "turn_started_at": started_ms,
-                    "started_at": item_started_ms,
-                    "finished_at": now_ms,
-                }
-                committed = await to_thread_cancel_safe(
-                    self.repository.commit_compaction,
-                    tid,
-                    context_snapshot=saved_snapshot,
-                    state="compacted",
-                    summary=summary_text,
-                    expected_revision=record.revision,
-                    compaction_item=compaction_item,
-                    operation_turn_id=compact_turn_id,
-                )
-                if committed is None:
-                    raise JsonRpcError(INVALID_PARAMS, f"Thread disappeared during compaction: {tid}")
-                await _notify_item(now_ms)
-                item_completed = True
-                await _notify_compact("thread/compacted", {"threadId": tid, "turnId": compact_turn_id})
+                await _commit_compaction(saved_snapshot, summary_text)
                 await run_context_compaction_hook(context_builder, HookEvent.POST_COMPACT, trigger="manual")
                 return {"turnId": compact_turn_id, "summary": summary_text}
             finally:

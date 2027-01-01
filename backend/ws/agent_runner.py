@@ -669,6 +669,32 @@ def _upgrade_configured_provider_id(
     return configured_provider
 
 
+def _config_with_selected_builtin_provider(
+    config: Any,
+    provider: str,
+    *,
+    settings_data: dict[str, Any] | None,
+    model_runtime: Any | None,
+) -> Any:
+    """Bind the selected built-in transport before applying conversation overrides."""
+    if (
+        model_runtime is not None
+        or provider not in {"openai", "anthropic", "custom"}
+        or provider == config.llm.provider
+    ):
+        return config
+
+    # create_session_llm reuses config.llm for a matching provider. Relabelling
+    # that object would retain the previous provider's endpoint and credentials.
+    from backend.config import load_llm_settings
+
+    snapshot = settings_data or {}
+    section = snapshot.get("llm")
+    selected = dict(section) if isinstance(section, dict) else {}
+    selected["provider"] = provider
+    return replace(config, llm=load_llm_settings({**snapshot, "llm": selected}))
+
+
 def _provider_section_for_settings(
     provider_id: str,
     settings_data: dict[str, Any] | None,
@@ -4999,6 +5025,12 @@ class SessionAgentRunnerMixin:
                     else ""
                 )
 
+            run_config = _config_with_selected_builtin_provider(
+                run_config,
+                run_provider,
+                settings_data=run_settings,
+                model_runtime=run_model_runtime,
+            )
             _raise_if_custom_provider_unavailable(
                 run_provider,
                 available_models=run_available_models,

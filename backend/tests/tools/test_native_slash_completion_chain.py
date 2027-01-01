@@ -282,6 +282,38 @@ async def prepare_native_compaction(session, monkeypatch, http_handler):
 
 
 @pytest.mark.asyncio
+async def test_direct_compact_slash_uses_bound_agent_and_persists_receipt(native_session, monkeypatch, tmp_path):
+    from backend.official_agents.session_store import OfficialSessionStore
+
+    repo = native_session.conversation_repo
+    tid = native_session.active_conversation_id
+    repo.update_workspace_binding(tid, workspace_root=str(tmp_path))
+    native_session.session_lifecycle.workspace_root = tmp_path
+    store = OfficialSessionStore(repo)
+    store.bind(tid, connection_id="official", provider="antigravity", label="Gemini", model="gemini-4-neon")
+    store.update(tid, native_session_id="native-session", reasoning_effort="high")
+    service = SimpleNamespace(turn_launch_spec=AsyncMock(return_value={"provider": "antigravity"}),
+                              register_session=Mock(return_value=Mock()))
+    compact = AsyncMock(return_value={"status": "completed", "usage": {}})
+    monkeypatch.setattr("backend.services.official_agents_service.get_official_agents_service", lambda: service)
+    monkeypatch.setattr("backend.official_agents.compaction.compact_official_session", compact)
+    monkeypatch.setattr("backend.ws.handlers.conversation._capture_manual_compaction_model",
+                        lambda *_: pytest.fail("official slash command must not create an API adapter"))
+    events = await dispatch(native_session, command(native_session, "/compact"))
+    assert completion(events)["data"]["native_completion"] == "completed"
+    assert events[0]["command"] == "context.compact" and events[0]["level"] == "success"
+    compact.assert_awaited_once_with(service.turn_launch_spec.return_value,
+                                     session_id="native-session", model="gemini-4-neon")
+    assert compact.await_args.args[0]["reasoning_effort"] == "high"
+    cold = ConversationRepository(repo.storage_root)
+    saved = cold.get_conversation(tid)
+    assert saved.transcript[-1]["blocks"][0]["itemKind"] == "context_compaction"
+    assert len(saved.committed_compaction_commands) == 1
+    assert OfficialSessionStore(cold).get(tid)["native_session_id"] == "native-session"
+    native_session.start_agent_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [200, 400])
 async def test_real_compact_terminal_result_drives_the_native_slash_completion(native_session, monkeypatch, status):
     entered, release = asyncio.Event(), asyncio.Event()
