@@ -16,10 +16,12 @@ vi.mock("../protocol/ws-outbox", async importOriginal => ({
 }));
 
 const openSettingsMock = vi.fn();
+const publishPluginDeepLinkMock = vi.fn();
 const visitNavigationRootMock = vi.fn();
 
 vi.mock("../lib/settings-navigation", () => ({
   openSettings: (...args: unknown[]) => openSettingsMock(...args),
+  publishPluginDeepLink: (...args: unknown[]) => publishPluginDeepLinkMock(...args),
 }));
 vi.mock("../lib/page-navigation", () => ({
   visitNavigationRoot: (...args: unknown[]) => visitNavigationRootMock(...args),
@@ -38,6 +40,7 @@ beforeEach(() => {
   localStorage.clear();
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ plugins: [] })));
   openSettingsMock.mockReset();
+  publishPluginDeepLinkMock.mockReset();
   visitNavigationRootMock.mockReset().mockImplementation(root => { if (root === "automations") openAutomations(); });
   schedule.mockReset().mockResolvedValue({ type: "command.result", level: "success", data: { tasks: [] } });
   useAppStore.setState({
@@ -288,6 +291,36 @@ it("waits for plugin inventory and suppresses computer setup for an enabled plug
   expect(screen.queryByTestId("composer-tip")).toBeNull();
   await act(async () => useAppStore.setState({ workingDirectory: "/three" }));
   expect(await screen.findByTestId("composer-tip")).toBeTruthy();
+});
+
+it.each([["google-drive", "Google Drive"], ["gmail", "Gmail"], ["calendar", "Calendar"]])(
+  "opens %s as a local plugin search, clearing the previous detail without installing anything", (id, search) => {
+    offer(id);
+    useAppStore.setState({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "skills", skillsMarketplaceSelectedPluginId: "old", skillsMarketplaceSelectedCategoryId: "local" });
+    render(<ComposerTip wideMode={false} onPrefill={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("composer-tip-action"));
+    expect(publishPluginDeepLinkMock).toHaveBeenCalledWith({ action: "open", search });
+    expect(useAppStore.getState()).toMatchObject({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "plugins", skillsMarketplaceSelectedPluginId: null, skillsMarketplaceSelectedCategoryId: null });
+  },
+);
+
+it("offers work mode only in Chat and keeps the project context when opening a new draft", () => {
+  const { appMode, startConversationDraft, conversations } = useAppStore.getState();
+  const start = vi.fn(() => "next");
+  try {
+    useAppStore.setState({ appMode: "cowork", conversations: [], startConversationDraft: start });
+    offer("work-mode");
+    render(<ComposerTip wideMode={false} onPrefill={vi.fn()} />);
+    expect(screen.queryByTestId("composer-tip")).toBeNull();
+    act(() => useAppStore.setState({ appMode: "code" }));
+    expect(screen.queryByTestId("composer-tip")).toBeNull();
+    act(() => useAppStore.setState({ appMode: "chat" }));
+    fireEvent.click(screen.getByTestId("composer-tip-action"));
+    expect(useAppStore.getState().appMode).toBe("cowork");
+    expect(start).toHaveBeenCalledWith({ appMode: "cowork", workspaceRoot: "/one", bindWorkspace: true });
+  } finally {
+    act(() => useAppStore.setState({ appMode, startConversationDraft, conversations }));
+  }
 });
 
 it("runs the skills, plugins, automations and computer-use tip actions", async () => {

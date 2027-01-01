@@ -408,7 +408,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     const previous = history?.entries[history.index - 1];
     return !previous || (previous.kind === "settings" && previous.tab === "computerUse");
   });
-  const [pendingDeepLink, setPendingDeepLink] = useState<PluginDeepLinkIntent | null>(() => consumePendingPluginDeepLink());
+  const [pendingDeepLink, setPendingDeepLink] = useState<PluginDeepLinkIntent | null>(null);
   const [runtimeWarnings, setRuntimeWarnings] = useState<string[]>([]);
   const detailRef = useRef<HTMLElement>(null);
   const installButtonRef = useRef<HTMLButtonElement>(null);
@@ -419,7 +419,9 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     if (catalog) useAppStore.setState({ skillsMarketplaceSelectedPluginId: next.id });
   };
   useEffect(() => {
-    if (!active) return;
+    // The retained settings tab and inactive directory must not consume
+    // navigation that belongs to the visible plugin catalog.
+    if (!active || !catalog) return;
     const initial = consumePendingPluginDeepLink();
     if (initial) setPendingDeepLink(initial);
     const onPluginDeepLink = (event: Event) => {
@@ -429,7 +431,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     };
     window.addEventListener("plugins:deep-link", onPluginDeepLink);
     return () => window.removeEventListener("plugins:deep-link", onPluginDeepLink);
-  }, [active]);
+  }, [active, catalog]);
   useEffect(() => {
     if (!active || !pendingDeepLink) return;
     const intent = pendingDeepLink;
@@ -444,6 +446,17 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
           : `当前窗口连接的主机与深链目标主机不一致（${intent.hostId}），请切换主机后继续。`,
         "warning",
       );
+      setPendingDeepLink(null);
+      return;
+    }
+    // Codex 49173 WqgS.a and 92353.6a8b8f8ed8.js consume the search
+    // parameter once, leaving a normal editable catalog query.
+    if (catalog && intent.search !== undefined) {
+      setDirectory("public");
+      setQuery(intent.search.trim());
+      setDetail(null);
+      setSkillDetailPath(null);
+      setCatalogSkillDetail(null);
       setPendingDeepLink(null);
       return;
     }
@@ -918,7 +931,10 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     || workspaceSource?.organization?.name?.trim()
     || (workspaceSource?.directory === "workspace" ? workspaceSource.interface?.displayName?.trim() : "")
     || t("工作区");
-  const directorySources = useMemo(() => marketplaces.filter(source => {
+  // 49173 92353.t2 → tW: without a category, public and personal use
+  // the cross-directory search. Workspace and team searches stay scoped.
+  const searchAll = catalog && !!q && !selectedCategoryId && (directory === "public" || directory === "personal");
+  const directorySources = useMemo(() => searchAll ? marketplaces : marketplaces.filter(source => {
     if (directory === "workspace") return source.directory === "workspace" || source.organization?.structure === "workspace";
     if (directory === "teams") {
       return source.directory === "teams"
@@ -926,7 +942,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
         || (Array.isArray(source.plugins) ? source.plugins : []).some(plugin => Array.isArray(plugin.teams) && plugin.teams.length > 0);
     }
     return (source.directory ?? "personal") === directory;
-  }), [marketplaces, directory]);
+  }), [marketplaces, directory, searchAll]);
   const directoryTabs = useMemo<readonly PluginDirectoryTab[]>(() => {
     const showPersonal = directory === "personal" || !marketplacesLoaded || marketplaces.some(source => (source.directory ?? "personal") === "personal" && ((Array.isArray(source.plugins) ? source.plugins.length : 0) > 0 || Boolean(source.error)));
     const tabs: PluginDirectoryTab[] = ["public"];

@@ -2,7 +2,7 @@
  * Codex 26.1218.102019 composer tips (composerTips.* in 447241.7590e01998.js).
  * The active conversation's banner chooses one catalog entry.
  */
-export type ComposerTipAction = "prefill" | "skills" | "plugins" | "computerUse" | "automations";
+export type ComposerTipAction = "prefill" | "skills" | "plugins" | "computerUse" | "automations" | "work-mode" | "new-chat";
 
 export interface ComposerTipSpec {
   id: string;
@@ -11,6 +11,7 @@ export interface ComposerTipSpec {
   contentDefault: string;
   actionLabelId: string;
   actionLabelDefault: string;
+  search?: string;
   skillName?: string;
   pluginId?: string;
   promptId?: string;
@@ -131,6 +132,49 @@ export const COMPOSER_TIPS: readonly ComposerTipSpec[] = [
     contentDefault: "Explore plugins to connect more of the tools you use.",
     actionLabelId: "composerTips.plugins.action",
     actionLabelDefault: "Explore plugins",
+  },
+  {
+    id: "google-drive",
+    action: "plugins",
+    search: "Google Drive",
+    contentId: "composerTips.googleDrive.content",
+    contentDefault: "Connect Google Drive to find and work with your files.",
+    actionLabelId: "composerTips.googleDrive.action",
+    actionLabelDefault: "Connect Drive",
+  },
+  {
+    id: "gmail",
+    action: "plugins",
+    search: "Gmail",
+    contentId: "composerTips.gmail.content",
+    contentDefault: "Connect Gmail to summarize emails and draft replies.",
+    actionLabelId: "composerTips.gmail.action",
+    actionLabelDefault: "Connect Gmail",
+  },
+  {
+    id: "calendar",
+    action: "plugins",
+    search: "Calendar",
+    contentId: "composerTips.calendar.content",
+    contentDefault: "Connect your calendar to prepare for upcoming meetings.",
+    actionLabelId: "composerTips.calendar.action",
+    actionLabelDefault: "Connect Calendar",
+  },
+  {
+    id: "work-mode",
+    action: "work-mode",
+    contentId: "composerTips.workMode.content",
+    contentDefault: "Switch to Work for tasks that involve multiple steps or files.",
+    actionLabelId: "composerTips.workMode.action",
+    actionLabelDefault: "Try Work",
+  },
+  {
+    id: "multiple-active-threads",
+    action: "new-chat",
+    contentId: "composerTips.multipleThreads.content",
+    contentDefault: "ChatGPT can work on multiple tasks at once",
+    actionLabelId: "composerTips.multipleThreads.action",
+    actionLabelDefault: "Start new chat",
   },
   {
     id: "computer-use",

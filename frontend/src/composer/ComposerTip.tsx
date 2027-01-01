@@ -3,7 +3,8 @@ import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import type { AppStore } from "../stores/types";
 import { X } from "../lib/icons";
-import { openSettings } from "../lib/settings-navigation";
+import { openSettings, publishPluginDeepLink } from "../lib/settings-navigation";
+import { currentNewConversationOptions } from "../lib/new-conversation";
 import { visitNavigationRoot } from "../lib/page-navigation";
 import { requestAutomationCreation, subscribeSchedulerChanges } from "../lib/automations-navigation";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
@@ -18,6 +19,7 @@ function selectTip(state: AppStore) {
   const last = state.messages.at(-1);
   if (last?.role !== "assistant" || last.isStreaming || (last.terminalStatus && last.terminalStatus !== "completed")) return null;
   const tip = resolveComposerTip(state.inConversationBeacon, state.conversationId, last.id);
+  if (tip?.action === "work-mode" && state.appMode !== "chat") return null;
   if ((tip?.action === "automations" || tip?.pluginId || tip?.skillName || tip?.id === "computer-use")
     && !state.isConnected) return null;
   return tip?.action === "prefill" && !state.composerDraftsReady ? null : tip;
@@ -116,7 +118,16 @@ export function ComposerTip({
         break;
       case "plugins":
         openMarketplaceTab("plugins");
+        publishPluginDeepLink({ action: "open", search: tip.search ?? "" });
         break;
+      case "new-chat":
+      case "work-mode": {
+        const state = useAppStore.getState();
+        const appMode = tip.action === "work-mode" ? "cowork" : state.appMode;
+        if (state.appMode !== appMode) state.setAppMode(appMode);
+        state.startConversationDraft({ ...currentNewConversationOptions(state), appMode });
+        break;
+      }
       case "computerUse":
         openSettings("computerUse");
         break;

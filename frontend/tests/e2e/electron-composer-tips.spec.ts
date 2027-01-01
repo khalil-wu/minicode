@@ -81,6 +81,37 @@ test("web search keeps the unsent text and task tips go directly to a cancellabl
   await expect(tip).toHaveCount(0);
 });
 
+test("connector tips prefill an editable plugin search and Escape keeps the conversation draft", async ({ desktop }, info) => {
+  test.setTimeout(60_000);
+  const { page } = desktop;
+  await startConversation(page);
+  const input = page.getByRole("textbox", { name: "消息输入", exact: true });
+  const query = page.getByRole("textbox", { name: "搜索插件", exact: true });
+  await input.fill("保留原聊天内容");
+  for (const [id, search] of [["google-drive", "Google Drive"], ["gmail", "Gmail"], ["calendar", "Calendar"], ["plugins", ""]]) {
+    await offer(page, id);
+    await page.getByTestId("composer-tip-action").click();
+    await expect(query).toHaveValue(search);
+    if (id === "gmail") {
+      await page.screenshot({ path: info.outputPath("tip-gmail.png") });
+      await page.locator(".plugin-search-clear").click();
+      await expect(query).toHaveValue("");
+      await expect(query).toBeFocused();
+    }
+    await query.fill("保留到本次搜索结束");
+    await query.press("Escape");
+    await expect(query).toBeHidden();
+    await expect(input).toHaveText("保留原聊天内容");
+    await expect(page.getByTestId("composer-tip")).toHaveCount(0);
+  }
+  await offer(page, "multiple-active-threads");
+  await page.getByTestId("composer-tip-action").click();
+  await expect(input).toHaveText("");
+  await expect(page.getByTestId("composer-tip")).toHaveCount(0);
+  await page.locator("[data-session-row]").first().click();
+  await expect(input).toHaveText("保留原聊天内容");
+});
+
 test("a Sites tip resolves the installed plugin and inserts its catalog identity without sending", async ({ desktop }, info) => {
   test.setTimeout(60_000);
   const id = "sites@openai-curated-remote";

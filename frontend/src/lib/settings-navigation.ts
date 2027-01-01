@@ -38,6 +38,7 @@ export function browserSettingsSectionForPath(path: string): UISlice["browserSet
 }
 
 export interface PluginDeepLinkIntent {
+  search?: string;
   action?: "open" | "install";
   pluginId?: string;
   hostId?: string;

@@ -19,6 +19,7 @@ import {
   validatePluginRelativePath,
 } from "../lib/plugin-editor-navigation";
 import { useAppStore } from "../stores";
+import { publishPluginDeepLink } from "../lib/settings-navigation";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import type { DraftModelSelection } from "../protocol/api";
 
@@ -560,6 +561,27 @@ describe("PluginsTab loading", () => {
     fireEvent.click(within(detail).getByRole("button", { name: "返回插件列表" }));
     expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBeNull();
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "POST" || init?.method === "PUT")).toBe(false);
+  });
+
+  it("consumes a queued connector search in the visible catalog and searches beyond the selected directory", async () => {
+    const marketplaces = ["public", "personal", "workspace"].map(directory => ({
+      name: directory, directory, status: "ready", source: {},
+      plugins: [{ id: "gmail@" + directory, name: "gmail", interface: { displayName: "Gmail" } }],
+    }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(new URL(url).pathname.endsWith("/marketplaces") ? { marketplaces } : { plugins: [] })));
+    publishPluginDeepLink({ action: "open", search: " Gmail " });
+    const hidden = render(<PluginsTab catalog active={false} />);
+    const query = () => screen.getByRole("textbox", { name: "搜索插件" });
+    hidden.rerender(<PluginsTab catalog active />);
+    await waitFor(() => expect(query()).toHaveProperty("value", "Gmail"));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /查看插件详情 gmail@/ })).toHaveLength(3));
+    fireEvent.change(query(), { target: { value: "Custom search" } });
+    expect(query()).toHaveProperty("value", "Custom search");
+    act(() => publishPluginDeepLink({ action: "open", search: "" }));
+    expect(query()).toHaveProperty("value", "");
+    expect(screen.getByRole("tab", { name: "公开" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getAllByRole("button", { name: /查看插件详情 gmail@/ })).toHaveLength(1);
+    expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
 
   it("groups the public directory by actual categories and keeps configured marketplaces in Personal without refetching", async () => {
