@@ -5,6 +5,7 @@ import { fetchLLMSettings } from "../protocol/api";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { closeModelsPage, modelsReturnToChat } from "../lib/page-navigation";
 import { ServerOff } from "../lib/icons";
+import { maskEmailForPrivacy } from "../lib/official-quota";
 import { getMacTitlebarInset, isMacDesktop } from "../desktop/platform";
 import { desktop, type DesktopWindowState } from "../desktop/runtime";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
@@ -194,7 +195,7 @@ export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
   }, [active, searchTarget]);
 
   const accountSummary = official.error ? t("当前对话账号读取失败")
-    : binding ? `${binding.label} · ${official.selection?.models.find(model => model.id === binding.model)?.name || binding.model || t("默认模型")}`
+    : binding ? `${maskEmailForPrivacy(binding.label || binding.provider || "")} · ${official.selection?.models.find(model => model.id === binding.model)?.name || binding.model || t("默认模型")}`
     : official.selection ? `${t("API 服务")} · ${providerDisplayName(payload?.provider_profiles?.[currentProvider]) || currentProvider} · ${currentModel || t("默认模型")}`
     : t("正在读取当前对话账号…");
 

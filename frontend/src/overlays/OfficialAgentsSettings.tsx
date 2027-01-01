@@ -577,11 +577,18 @@ function summarizeVerifyResult(connection: OfficialAgentConnection, tr: Translat
   return { tone: "warn", text: tr("已完成检测") };
 }
 
+function hasInlineAuthFailure(connection: OfficialAgentConnection) {
+  if (connection.auth.status !== "error" || connection.operation?.status === "pending") return false;
+  const reason = connectionFailure(connection);
+  return Boolean(reason) && (!connection.auth.message || connection.auth.message === reason);
+}
+
 function notifyVerification(connection: OfficialAgentConnection, summary: VerifyFeedback, expanded: boolean) {
   const id = errorToastId(connection.id);
   // Startup failures have a permanent alert even on collapsed cards. Expanded
   // cards also show the next sign-in step beside the verifying control.
   if (startupFailed(connection) || configuredProgramUnavailable(connection)
+    || (expanded && summary.tone === "error" && hasInlineAuthFailure(connection))
     || (expanded && summary.tone === "warn" && !connectionFailure(connection))) {
     dismissToast(id);
   } else if (summary.tone === "error") {
@@ -816,14 +823,15 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         if (op.status === "completed") {
           dismissToast(errorToastId(conn.id));
           pushToast(`${maskEmailForPrivacy(conn.name)} ${tr("已登录")}`, "success", 3500);
-        } else if (startupFailed(conn) || configuredProgramUnavailable(conn)) {
+        } else if (startupFailed(conn) || configuredProgramUnavailable(conn)
+          || (expanded[conn.id] && hasInlineAuthFailure(conn))) {
           dismissToast(errorToastId(conn.id));
         } else if (op.message) {
           pushToast(op.message, "error", 5000, undefined, { id: errorToastId(conn.id) });
         }
       }
     }
-  }, [active, clearConnectionLoginTracking, safeConnections, openLoginUrl, tr]);
+  }, [active, clearConnectionLoginTracking, expanded, safeConnections, openLoginUrl, tr]);
 
   const settleVerificationIfTerminal = useCallback((conn: OfficialAgentConnection) => {
     if (!pendingVerifications.current.has(conn.id)) return;
@@ -1266,7 +1274,10 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       return <section key={connection.id} className="settings-group official-agent-card" aria-label={connection.name}>
         <div className="official-agent-summary">
           <button type="button" className="official-agent-disclosure" aria-label={connection.name} title={maskEmailForPrivacy(connection.name) !== connection.name ? undefined : connection.name} aria-expanded={isExpanded} aria-controls={panelId} disabled={busy === connection.id}
-            onClick={() => setExpanded(rows => ({ ...rows, [connection.id]: !isExpanded }))}>
+            onClick={() => {
+              if (!isExpanded && hasInlineAuthFailure(connection)) dismissToast(errorToastId(connection.id));
+              setExpanded(rows => ({ ...rows, [connection.id]: !isExpanded }));
+            }}>
             <OfficialAccountIcon provider={connection.provider} agentId={connection.registry_agent_id} name={connection.name} size={16} />
             <span className="official-agent-summary-main">
               <MaskedEmail className="official-agent-name" value={connection.name} />

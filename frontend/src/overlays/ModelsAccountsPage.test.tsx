@@ -50,6 +50,19 @@ it("shows the actual official account and keeps API profile saves in their own s
   expect(screen.getByText("Work Codex · Native model")).toBeTruthy();
 });
 
+it.each([
+  ["alice.dev@example.com", "al**ev@example.com"],
+  ["Team @ Office", "Team @ Office"],
+])("matches the account card's privacy formatting in the restored conversation summary for %s", async (label, expected) => {
+  useAppStore.setState({ modelsOpen: true, conversationId: "restored-chat", currentModel: "old-api-model" });
+  mocks.fetch.mockResolvedValueOnce(Response.json({
+    binding: { connection_id: "work-account", provider: "codex", label, model: "saved-native-model" }, models: [],
+  }));
+  render(<ModelsAccountsPage />);
+  const summary = await screen.findByText(`${expected} · saved-native-model`);
+  if (expected !== label) expect(summary.closest('[role="status"]')!.textContent).not.toContain(label);
+});
+
 it("does not label an unread account as an API conversation or apply settings to it", async () => {
   useAppStore.setState({ modelsOpen: true, conversationId: "unknown-chat", currentProvider: "old-provider", currentModel: "old-model" });
   mocks.fetch.mockImplementation(async (url: URL | string) => {

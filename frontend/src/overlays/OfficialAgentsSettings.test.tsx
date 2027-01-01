@@ -1939,6 +1939,40 @@ it("distinguishes authentication and other connection errors without duplicating
   expect(within(screen.getByRole("button", { name: "Offline", exact: true })).getByText("连接失败")).toBeTruthy();
 });
 
+it.each([true, false])("shows an authentication failure once in expanded details and preserves collapsed feedback (expanded=%s)", async expanded => {
+  vi.useFakeTimers();
+  const message = "Subscription expired";
+  let current: Record<string, unknown> = {
+    ...connection, state: "checking", operation: { id: "login", type: "login", status: "pending" },
+  };
+  fixture.fetch.mockImplementation(async (_url, init) => response(init?.method === "POST"
+    ? { connection: current } : { providers, connections: [current] }));
+  const { container } = render(<><toastModule.ToastContainer /><OfficialAgentsSettings active /></>);
+  await act(async () => { await Promise.resolve(); });
+  const toggle = screen.getByRole("button", { name: "Work account", exact: true });
+  if (expanded) fireEvent.click(toggle);
+  const failure = {
+    ...connection, state: "error", auth: { status: "error", message },
+    operation: { id: "login", type: "login", status: "error", message },
+  };
+  current = failure;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+  const errorToast = () => container.querySelector(".toast-card[data-type='error']");
+  if (!expanded) {
+    expect(errorToast()?.textContent).toContain(message);
+    fireEvent.click(toggle);
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  }
+  expect(errorToast()).toBeNull();
+  expect(screen.getByRole("alert").textContent).toBe(message);
+  expect(screen.getAllByText(message)).toHaveLength(1);
+  current = { ...failure, operation: { ...failure.operation, id: "verify", type: "refresh" } };
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "验证连接" })); });
+  expect(writes()[0][0].pathname).toBe("/api/official-agents/account-1/refresh");
+  expect(screen.getByRole("alert").textContent).toBe(message);
+  expect(errorToast()).toBeNull();
+});
+
 it("deduplicates repeated error toasts for the same connection and clears them on success", async () => {
   vi.useFakeTimers();
   let current: Record<string, unknown> = {
