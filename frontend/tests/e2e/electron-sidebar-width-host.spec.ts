@@ -91,8 +91,11 @@ test("host width survives legacy migration, independent windows, settings and co
     await (await app!.browserWindow(page)).evaluate(window => window.webContents.reload());
     await loaded; await ready(page);
   };
-  const drag = async (page: Page, delta: number) => {
-    const handle = page.locator(".mc-sidebar-left-resize-handle:visible").first();
+  const drag = async (page: Page, delta: number, owner = ".mc-sidebar-left") => {
+    // The old workspace can still be visible while the settings chunk mounts.
+    const handle = page.locator(owner + " .mc-sidebar-left-resize-handle:visible");
+    await expect(handle).toHaveCount(1);
+    await settle(page);
     const box = (await handle.boundingBox())!;
     const before = await preferences();
     await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
@@ -191,7 +194,7 @@ test("host width survives legacy migration, independent windows, settings and co
     await first.getByRole("button", { name: "打开个人资料菜单", exact: true }).click();
     await first.getByRole("menuitem", { name: "设置", exact: true }).click();
     await first.waitForFunction(() => (window as any).__zustandStore.getState().settingsOpen);
-    const settingsWidth = await drag(first, 13.5);
+    const settingsWidth = await drag(first, 13.5, ".settings-workspace-sidebar");
     await capture(first, "settings-shared-width");
     await first.keyboard.press("Escape");
     await first.waitForFunction(() => !(window as any).__zustandStore.getState().settingsOpen);
