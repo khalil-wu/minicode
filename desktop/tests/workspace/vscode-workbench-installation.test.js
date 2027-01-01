@@ -1,5 +1,6 @@
 "use strict";
 const { desktopRoot } = require("../support/desktop");
+const { workerFrame: frame, readWorkerFrame } = require("../support/vscode-workbench");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -90,7 +91,6 @@ test("only the matching dependency inside the private pnpm snapshot receives a n
 });
 
 async function createArtifact(root, marker) {
-  const frame = "out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html";
   const verifier = `node_modules/${production.signatureVerification.packageName}`;
   const binSuffix = process.platform === "win32" ? ".exe" : "";
   const entries = { "vscode.references-view": "extensions/references-view/dist/browser/extension.js" };
@@ -100,7 +100,7 @@ async function createArtifact(root, marker) {
     "out/vs/workbench/api/node/extensionHostProcess.js", "out/vs/workbench/api/worker/extensionHostWorkerMain.js", "License.txt", "ThirdPartyNotices.txt",
     `${verifier}/package.json`, `${verifier}/${production.signatureVerification.consumer}`, `${verifier}/bin/vsce-sign${binSuffix}`, `${verifier}/LICENSE.txt`];
   await fs.mkdir(root, { recursive: true });
-  const iframe = await fs.readFile(path.join(desktopRoot, "../vendor/vscode/src", frame.slice("out/".length)));
+  const iframe = await readWorkerFrame();
   for (const relative of files) {
     const filename = path.join(root, relative);
     await fs.mkdir(path.dirname(filename), { recursive: true });

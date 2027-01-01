@@ -1,5 +1,6 @@
 "use strict";
 const { desktopRoot } = require("../support/desktop");
+const { workerFrame: frame, readWorkerFrame } = require("../support/vscode-workbench");
 
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
@@ -21,8 +22,7 @@ async function createWorkbench(t) {
   const appRoot = await fs.mkdtemp(path.join(os.tmpdir(), "minicode-web-extension-"));
   t.after(() => fs.rm(appRoot, { recursive: true, force: true }));
   const root = path.join(appRoot, "vscode-workbench");
-  const frame = "out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html";
-  const original = await fs.readFile(path.join(desktopRoot, "../vendor/vscode/src", frame.slice("out/".length)));
+  const original = await readWorkerFrame();
   const verifier = `node_modules/${production.signatureVerification.packageName}`;
   const binSuffix = process.platform === "win32" ? ".exe" : "";
   const entries = { "vscode.references-view": "extensions/references-view/dist/browser/extension.js" };
@@ -52,6 +52,34 @@ async function createWorkbench(t) {
   await writeReceipt();
   return { appRoot, root, frame, original, entries, receipt, files, writeReceipt, admit };
 }
+
+test("an unpackaged worktree resolves a shared workbench only after checking the entire physical build", async t => {
+  const { appRoot, root, admit } = await createWorkbench(t);
+  const link = path.join(appRoot, "desktop/.tmp/vscode-workbench-production");
+  await fs.mkdir(path.dirname(link), { recursive: true });
+  await fs.symlink(root, link, "junction");
+  const resolveShared = () => resolveVSCodeWorkbenchRuntime({ appRoot });
+  const runtime = resolveShared();
+  const physicalRoot = await fs.realpath(root);
+  assert.equal(runtime?.sourceRoot, physicalRoot);
+  assert.equal(runtime.nodeExecutable, path.join(physicalRoot, process.platform === "win32" ? "node.exe" : "node"));
+  assert.equal(resolveProductionVSCodeWorkbenchRuntime(link), null);
+  assert.equal(resolveVSCodeWorkbenchRuntime({ appRoot, arch: "wrong-arch" }), null);
+
+  const dependency = path.join(root, watchdog);
+  const original = await fs.readFile(dependency);
+  await fs.writeFile(dependency, "changed dependency");
+  assert.equal(resolveShared(), null);
+  await fs.writeFile(dependency, original);
+  assert.equal(resolveShared()?.isBuilt, true);
+
+  await fs.unlink(link);
+  assert.equal(resolveShared(), null);
+  const target = path.join(appRoot, "relocated");
+  await fs.rename(root, target);
+  await fs.symlink(target, root, "junction");
+  assert.equal(admit(), null, "packaged installations still require a physical workbench root");
+});
 
 test("packaging checks every workbench dependency against the captured receipt", async t => {
   const { appRoot, root, receipt, files, writeReceipt, admit } = await createWorkbench(t);

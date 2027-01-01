@@ -148,7 +148,14 @@ function resolveProductionVSCodeWorkbenchRuntime(sourceRoot, { platform = proces
 function resolveVSCodeWorkbenchRuntime({ appRoot, packaged = false, platform = process.platform, arch = process.arch }) {
   try {
     const productionRoot = path.join(appRoot, packaged ? "vscode-workbench" : "desktop/.tmp/vscode-workbench-production");
-    if (fs.existsSync(path.join(productionRoot, production.receiptFile)) || !packaged && fs.existsSync(productionRoot)) {
+    // Development worktrees can share a prepared build at the root. Pin the
+    // physical path for all later launches and verify every file in that build.
+    // Neither packaged roots nor paths inside the build may be symlinks.
+    const localBuild = !packaged && fs.lstatSync(productionRoot, { throwIfNoEntry: false });
+    if (localBuild && localBuild.isSymbolicLink()) {
+      return resolveProductionVSCodeWorkbenchRuntime(fs.realpathSync(productionRoot), { platform, arch, verifyFullClosure: true });
+    }
+    if (localBuild || fs.existsSync(path.join(productionRoot, production.receiptFile))) {
       // A present formal artifact fails closed; it cannot silently downgrade to
       // the development workbench when its source/dependency identity changes.
       return resolveProductionVSCodeWorkbenchRuntime(productionRoot, { platform, arch, verifyFullClosure: false });
