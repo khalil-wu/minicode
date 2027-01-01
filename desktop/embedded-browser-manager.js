@@ -5136,11 +5136,17 @@ function attachViewEvents(entry) {
       // route through its own window. Page find retains priority.
       if (webContents.isFocused?.() && entry.view?.webContents === webContents && !entry.standaloneWindow
         && !((input.control || input.meta) && input.key.toLowerCase() === "f")) {
-        const action = matchesBrowserShortcut(input, bindings.browserBookmarkPage, mac) ? "bookmark-page"
+        const action = matchesBrowserShortcut(input, bindings.reopenClosedTab, mac) ? "reopen-closed-tab"
+          : matchesBrowserShortcut(input, bindings.browserBookmarkPage, mac) ? "bookmark-page"
           : matchesBrowserShortcut(input, bindings.browserToggleAnnotationMode, mac) ? "toggle-annotation-mode" : null;
         if (action) {
           event.preventDefault();
-          if (!input.isAutoRepeat) emit(entry, action);
+          if (!input.isAutoRepeat) {
+            // 49173 early-bootstrap-601 runCommandInOwner focuses the owner
+            // before revealing a closed tab, including an empty address field.
+            if (action === "reopen-closed-tab") entry.window.webContents.focus?.();
+            emit(entry, action);
+          }
           return;
         }
       }

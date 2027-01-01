@@ -24,7 +24,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useId, useImperativeHandl
 import { createPortal, flushSync } from "react-dom";
 import { useAppStore } from "../stores";
 import { hasFocusedInspectorRecord } from "../stores/inspector-slice";
-import { openLocalFileInBrowser, openNewBrowserTab, openWebInBrowser } from "../chat/open-web-in-browser";
+import { openLocalFileInBrowser, openNewBrowserTab, openWebInBrowser, reopenBrowserTab, type ClosedBrowserTab } from "../chat/open-web-in-browser";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { artifactResourceUrl } from "../lib/artifact-resource";
 import { parseLocalFileUrl } from "../lib/network-target";
@@ -1174,6 +1174,8 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
   pinnedKeysRef.current = pinnedKeys;
   const orderedTabsRef = useRef(orderedTabs);
   orderedTabsRef.current = orderedTabs;
+  // Codex 49173 yA04.U/eN: store descriptors only after a confirmed close.
+  const closedBrowserTabs = useRef(new Map<string, ClosedBrowserTab[]>());
   // Codex 40556 zwGh.C → ZU27.L / ex: bulk actions walk backwards, skipping pins.
   const closeSharedTabs = async (keys: string[], batch?: { kind: "others" | "right" | "all"; anchor: string }) => {
     setTabMenu(null);
@@ -1216,9 +1218,20 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
         }
       } else if (tab.nativeId) {
         const panel = tab.panel.id === "terminal" ? terminalPanelRef : browserPanelRef;
+        const page = initialTab === undefined && tab.panel.id === "browser"
+          ? browserPanelRef.current?.getTab?.(tab.nativeId) : null;
+        const route = page && {
+          conversationId: browserOwnerId(useAppStore.getState()),
+          targetId: page.id, url: page.url, index: orderedTabs.indexOf(tab),
+          viewport: browserPanelRef.current?.getViewport?.(page.id) ?? null,
+        };
         const closed = await panel.current!.close(tab.nativeId);
         if (tabScopeKeyRef.current !== scope) return;
         if (!closed) continue;
+        if (route && route.conversationId === browserOwnerId(useAppStore.getState())) {
+          const stack = closedBrowserTabs.current.get(route.conversationId) ?? [];
+          closedBrowserTabs.current.set(route.conversationId, [...stack, route].slice(-25));
+        }
       } else {
         if (tab.panel.id.startsWith("file:")) useAppStore.getState().closeWorkspaceFileTab(tab.panel.id.slice(5));
         if (tab.panel.id.startsWith("mcp-app:")) closeMcpAppPanel(tab.panel.id.slice(8));
@@ -1559,6 +1572,22 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       const inSidebar = sidebarRef.current?.contains(document.activeElement) || tabListRef.current?.contains(document.activeElement);
       const editorFocused = workspaceVisible && numbered?.surface !== "sidebar" && state.appMode === "code" && !inSidebar
         && state.panelSlots.find(slot => slot.focused)?.kind === "editor";
+      if (event.type === "workspace:reopen-closed-tab") {
+        if (event.defaultPrevented || !workspaceVisible || editorFocused || state.pendingConversationSwitchId) return;
+        const stack = closedBrowserTabs.current.get(browserOwnerId(state));
+        const route = stack?.pop();
+        if (!route) return;
+        // 151612.nf restores the previous position, clamped to the remaining strip.
+        event.preventDefault();
+        const key = `browser:${route.targetId}`;
+        closedNativeKeys.current.delete(key);
+        const order = orderedTabsRef.current.map(item => item.key).filter(id => id !== key);
+        order.splice(Math.min(route.index, order.length), 0, key);
+        setTabOrderByScope(previous => setScopedTabOrder(previous, tabScopeKeyRef.current, order));
+        addOpenTab("browser");
+        reopenBrowserTab(route);
+        return;
+      }
       if (editorFocused && state.activeTabPath) {
         if (numbered) {
           const tab = tabAtShortcut(state.editorTabs, numbered.index);
@@ -1602,11 +1631,13 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       }
     };
     window.addEventListener("previous-tab", run);
+    window.addEventListener("workspace:reopen-closed-tab", run);
     window.addEventListener("next-tab", run);
     window.addEventListener("close-tab", run);
     window.addEventListener("select-numbered-tab", run);
     return () => {
       window.removeEventListener("previous-tab", run);
+      window.removeEventListener("workspace:reopen-closed-tab", run);
       window.removeEventListener("next-tab", run);
       window.removeEventListener("close-tab", run);
       window.removeEventListener("select-numbered-tab", run);

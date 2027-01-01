@@ -329,7 +329,7 @@ export function runExtendedShortcutAction(
     return true;
   }
   if (action === "reopenClosedTab") {
-    s.reopenClosedEditorTab();
+    if (window.dispatchEvent(new Event("workspace:reopen-closed-tab", { cancelable: true }))) s.reopenClosedEditorTab();
     return true;
   }
   if (action === "editorNavigateBack") {

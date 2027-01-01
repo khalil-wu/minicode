@@ -18,7 +18,7 @@ import { useDesktopEvents } from "../hooks/useDesktopEvents";
 import { ContextMenu } from "../components/ContextMenu";
 import { PanelVisibilityContext } from "../shell/panel-visibility";
 import { hydrateMessages } from "../chat/transcript-hydration";
-import { __resetOpenWebInBrowserForTests, focusBrowserAddressBar, isBackgroundBrowserPage, openLocalFileInBrowser, openWebInBrowser, projectBrowserRequestEvent, refreshWebInBrowser, returnToBrowserPage, subscribeBrowserRequests } from "../chat/open-web-in-browser";
+import { __resetOpenWebInBrowserForTests, focusBrowserAddressBar, isBackgroundBrowserPage, openLocalFileInBrowser, openWebInBrowser, projectBrowserRequestEvent, refreshWebInBrowser, reopenBrowserTab, returnToBrowserPage, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 import { readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
 import * as toastModule from "../overlays/ToastContainer";
 const preferencesMock = vi.hoisted(() => ({ current: null as { showFullUrl: boolean; localUrlOpenTarget?: string; urlOpenTarget?: string; annotationScreenshotsMode?: string } | null }));
@@ -952,6 +952,24 @@ describe("BrowserPanel", () => {
     act(() => returnToBrowserPage({ conversationId: "conv-browser", targetId: "preview-a", url: "http://localhost:4173/" }));
     await waitFor(() => expect(runtimeMocks.navigate).toHaveBeenCalledWith("conv-browser", "preview-a", "http://localhost:4173/"));
     expect(screen.getAllByRole("tab")).toHaveLength(2);
+  });
+
+  it("reopens a closed browser route with its original identity and viewport through automatic restore", async () => {
+    const ref = createRef<BrowserPanelHandle>();
+    const route = { targetId: "closed", conversationId: "conv-browser", url: "https://example.org/",
+      viewport: { width: 390, height: 844, mobile: true }, index: 0 };
+    runtimeMocks.list.mockResolvedValueOnce([page("other", "Other page", "https://example.com/", true)]);
+    render(<BrowserPanel ref={ref} />);
+    await screen.findByRole("tab", { name: "Other page" });
+    act(() => reopenBrowserTab({ ...route, conversationId: "someone-else" }));
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+    act(() => reopenBrowserTab(route));
+    await waitFor(() => expect(runtimeMocks.navigate).toHaveBeenCalledWith(route.conversationId,
+      route.targetId, route.url, { automaticRestore: true }));
+    expect(ref.current?.getViewport?.(route.targetId)).toEqual(route.viewport);
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    act(() => reopenBrowserTab(route));
+    expect(runtimeMocks.navigate).toHaveBeenCalledTimes(1);
   });
 
   it("reopens a closed preview and ignores a return request belonging to another conversation", async () => {

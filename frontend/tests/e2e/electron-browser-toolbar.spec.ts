@@ -2268,6 +2268,83 @@ async function denyRestoredBrowserPrompts(app: ElectronApplication) {
   });
 }
 
+test("reopen closed browser tabs restores strip order without reusing local address approval", async ({ desktop }) => {
+  const { page, app } = desktop;
+  const fixture = await browserFixture(app, page);
+  const guard = await denyRestoredBrowserPrompts(app);
+  try {
+    const guest = await fixture.start();
+    const tabs = page.locator('[role="tab"][id^="right-browser-tab-"]:visible');
+    const ids = () => tabs.evaluateAll(nodes => nodes.map(node => node.id));
+    await fixture.navigate("/original");
+    const draft = guest.getByRole("textbox", { name: "Draft" });
+    await draft.fill("retained");
+    await page.keyboard.press("ControlOrMeta+t");
+    await expect(address(page)).toBeFocused();
+    await fixture.navigate("/first");
+    const middle = page.getByRole("tab", { name: "Document /first" });
+    await expect(middle).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+t");
+    await expect(tabs).toHaveCount(3);
+    const original = await ids();
+    await middle.click({ button: "middle" });
+    await expect.poll(ids).toEqual([original[0], original[2]]);
+    await address(page).click();
+    await page.keyboard.press("ControlOrMeta+Shift+t");
+    await expect.poll(() => guard.evaluate(({ calls }) => calls)).toEqual(["Open local browser target?"]);
+    await expect.poll(ids).toEqual(original);
+    await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(".mc-browser-panel").getByRole("alert")).toBeVisible();
+    expect(fixture.hits.filter(route => route === "/first")).toHaveLength(1);
+    await tabs.last().click({ button: "middle" });
+    await expect.poll(ids).toEqual(original.slice(0, 2));
+    await tabs.first().click();
+    await draft.click();
+    await expect(draft).toBeFocused();
+    // As with the annotation toolbar, the hidden test window cannot have OS
+    // focus. Exercise the unfocused guest first, then model only its focus bit.
+    const pressRestore = (focused: boolean) => app.evaluate(async ({ BrowserWindow, WebContentsView }, target) => {
+      for (const owner of BrowserWindow.getAllWindows()) {
+        const child = owner.contentView.children.find(node =>
+          node instanceof WebContentsView && node.webContents.getURL() === target.url);
+        if (!(child instanceof WebContentsView)) continue;
+        if (owner.isVisible() || !child.getVisible() || !child.getBounds().width || !child.getBounds().height) {
+          throw Error("Expected the presented browser view in the hidden desktop");
+        }
+        const view = child.webContents;
+        const original = view.isFocused;
+        try {
+          view.isFocused = () => target.focused;
+          const delivered = new Promise(resolve => view.once("before-input-event", (event, input) => {
+            resolve({ type: input.type, key: input.key.toLowerCase(), shift: input.shift,
+              primary: process.platform === "darwin" ? input.meta : input.control,
+              focused: view.isFocused(), handled: event.defaultPrevented });
+          }));
+          for (const type of ["keyDown", "keyUp"] as const) {
+            view.sendInputEvent({ type, keyCode: "T", modifiers: [process.platform === "darwin" ? "meta" : "control", "shift"] });
+          }
+          return await Promise.race([delivered, new Promise(resolve => setTimeout(() => resolve("not delivered"), 2000))]);
+        } finally { view.isFocused = original; }
+      }
+      throw Error("Original browser view is not attached");
+    }, { url: fixture.origin + "/original", focused });
+    const key = { type: "keyDown", key: "t", shift: true, primary: true };
+    expect(await pressRestore(false)).toEqual({ ...key, focused: false, handled: false });
+    expect(await ids()).toEqual(original.slice(0, 2));
+    expect(await pressRestore(true)).toEqual({ ...key, focused: true, handled: true });
+    await expect.poll(ids).toEqual(original);
+    await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
+    await expect(address(page)).toBeFocused();
+    await expect(guest).toHaveURL(fixture.origin + "/original");
+    await expect(draft).toHaveValue("retained");
+    expect(await guard.evaluate(({ calls }) => calls)).toEqual(["Open local browser target?"]);
+  } finally {
+    await guard.evaluate(({ restore }) => restore());
+    await guard.dispose();
+    await fixture.close();
+  }
+});
+
 test("a saved URL without a snapshot needs approval and leaves the active browser and its history alone", async ({ desktop }) => {
   const { page, app } = desktop;
   const fixture = await browserFixture(app, page);

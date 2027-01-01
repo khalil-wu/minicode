@@ -3,6 +3,7 @@ import { parseHttpUrl, parseLocalFileUrl } from "../lib/network-target";
 import { embeddedBrowserClose, embeddedBrowserNavigate, isDesktop, type EmbeddedBrowserState } from "../desktop/runtime";
 import { browserOwnerId, currentBrowserOwnerId, projectBrowserWorkbenchEvent, readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
 import { pushToast } from "../overlays/ToastContainer";
+import type { BrowserDeviceViewport } from "../panels/BrowserPageActions";
 
 export type BrowserOpenDisposition = "new-tab" | "new-background-tab";
 export interface BrowserOpenOptions {
@@ -17,8 +18,17 @@ interface BrowserRequestBase {
   conversationId: string;
 }
 
+export type ClosedBrowserTab = {
+  conversationId: string;
+  targetId: string;
+  url: string;
+  viewport: BrowserDeviceViewport | null;
+  index: number;
+};
+
 type BrowserRequest = BrowserRequestBase & (
   | { kind: "open"; targetId?: string }
+  | ({ kind: "reopen" } & ClosedBrowserTab)
   | { kind: "background"; target: EmbeddedBrowserState; phase: "pending" | "ready" | "failed" }
   | { kind: "new" }
   | { kind: "focus-address" }
@@ -206,6 +216,15 @@ export function returnToBrowserPage(target: { conversationId: string; targetId: 
   const request: BrowserRequest = { ...target, kind: "resume", id: ++requestSequence };
   pendingRequests.set(request.id, request);
   listeners.forEach((listener) => listener(request));
+}
+
+export function reopenBrowserTab(target: ClosedBrowserTab): void {
+  const state = useAppStore.getState();
+  if (state.pendingConversationSwitchId || target.conversationId !== browserOwnerId(state)) return;
+  state.setRightStackTab("browser");
+  const request: BrowserRequest = { ...target, kind: "reopen", id: ++requestSequence };
+  pendingRequests.set(request.id, request);
+  listeners.forEach(listener => listener(request));
 }
 
 export function resumeBrowserTab(targetId: string, url = "", conversationId?: string): boolean {

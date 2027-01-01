@@ -556,6 +556,7 @@ const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): Brows
 };
 
 export interface BrowserPanelHandle {
+  getViewport?: (id: string) => BrowserDeviceViewport | null;
   activate: (id: string) => void;
   close: (id: string) => Promise<boolean>;
   detach?: (id: string) => Promise<boolean>;
@@ -1718,7 +1719,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     if (requested === activeId && browserVisible && !activeTab.url) addressRef.current?.focus();
   }, [activeId, activeTab.url, browserVisible, conversationId]);
 
-  const openTab = useCallback((requestedUrl = "", newTabId?: string, afterId?: string) => {
+  const openTab = useCallback((requestedUrl = "", newTabId?: string, afterId?: string, restored?: { viewport: BrowserDeviceViewport | null }) => {
     const insertAt = afterId ? tabsRef.current.findIndex(tab => tab.id === afterId) + 1 : tabsRef.current.length;
     if (afterId && !insertAt) return;
     const reusableBlank = requestedUrl && !newTabId
@@ -1734,15 +1735,18 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           error: undefined,
         }
       : blankTab(newTabId);
-    const nextTabs = reusableBlank
+    const replacePlaceholder = restored && tabsRef.current.length === 1
+      && tabsRef.current[0].id === placeholderTab.current && !tabsRef.current[0].url;
+    const nextTabs = replacePlaceholder ? [tab] : reusableBlank
       ? tabsRef.current.map((current) => current.id === tab.id ? tab : current)
       : [...tabsRef.current.slice(0, insertAt), tab, ...tabsRef.current.slice(insertAt)];
     pendingAddressFocus.current = requestedUrl ? null : tab.id;
     setTabs(nextTabs);
-    if (!reusableBlank) setViewports(current => ({ ...current, [tab.id]: alwaysShowDeviceToolbar.current ? { ...DEFAULT_DEVICE_VIEWPORT } : null }));
+    if (!reusableBlank) setViewports(current => ({ ...current, [tab.id]: restored ? restored.viewport
+      : alwaysShowDeviceToolbar.current ? { ...DEFAULT_DEVICE_VIEWPORT } : null }));
     activeIdRef.current = tab.id;
     setActiveId(tab.id);
-    if (requestedUrl) void performNativeNavigation(tab.id, requestedUrl);
+    if (requestedUrl) void performNativeNavigation(tab.id, requestedUrl, restored ? { automaticRestore: true } : undefined);
     return tab.id;
   }, [performNativeNavigation, setTabs]);
 
@@ -1889,7 +1893,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         return;
       }
       if (event.type === "numbered-shortcut" || event.type === "external-link-request"
-        || event.type === "bookmark-page" || event.type === "toggle-annotation-mode") {
+        || event.type === "bookmark-page" || event.type === "toggle-annotation-mode" || event.type === "reopen-closed-tab") {
         const state = useAppStore.getState();
         if (browserOwnerId(state) !== event.conversationId || state.pendingConversationSwitchId
           || event.id !== activeIdRef.current || !createdIdsRef.current.has(event.id)
@@ -1899,6 +1903,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           window.dispatchEvent(new CustomEvent(target === "tabs" ? "select-numbered-tab" : "select-numbered-chat", {
             detail: { index, conversationId: state.conversationId, surface: "sidebar" },
           }));
+        } else if (event.type === "reopen-closed-tab") {
+          window.dispatchEvent(new Event("workspace:reopen-closed-tab", { cancelable: true }));
         } else if (event.type === "bookmark-page" || event.type === "toggle-annotation-mode") {
           window.dispatchEvent(new Event(`browser:${event.type}`));
         } else {
@@ -2108,6 +2114,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       if (request.conversationId !== ownerRef.current) return;
       if (request.kind === "focus-address" && !browserVisible) return;
       acknowledgeBrowserRequest(request.id);
+      if (request.kind === "reopen") {
+        // 49173 XOpw: a closed page gets its route back, never its old grants.
+        if (!tabsRef.current.some(tab => tab.id === request.targetId)) {
+          openTab(request.url, request.targetId, undefined, request);
+        }
+        return;
+      }
       if (request.kind === "focus-address") {
         window.requestAnimationFrame(() => {
           if (request.conversationId !== ownerRef.current) return;
@@ -2407,6 +2420,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   }, [toggleTabAudioMute]);
 
   useImperativeHandle(ref, () => ({
+    getViewport: id => viewports[id] ?? null,
     close: closeTab,
     detach: supportsDetach ? detachTab : undefined,
     activate: id => { useAppStore.getState().setRightStackTab("browser"); setActiveId(id); },

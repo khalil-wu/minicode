@@ -424,7 +424,8 @@ export const useKeyboardShortcuts = () => {
         return;
       }
       if (match("reopenClosedTab")) {
-        if (!isVisibleTerminalFocused(e.target) && s.reopenClosedEditorTab()) {
+        if (!isVisibleTerminalFocused(e.target) && (!window.dispatchEvent(new Event("workspace:reopen-closed-tab", { cancelable: true }))
+          || s.reopenClosedEditorTab())) {
           e.preventDefault(); e.stopPropagation(); return;
         }
       }

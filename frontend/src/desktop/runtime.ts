@@ -548,6 +548,7 @@ export interface EmbeddedBrowserState {
     | "find-request"
     | "print-request"
     | "bookmark-page"
+    | "reopen-closed-tab"
     | "toggle-annotation-mode"
     | "numbered-shortcut"
     | "external-link-request"
