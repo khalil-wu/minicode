@@ -536,10 +536,16 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     await expect(turn).toHaveAttribute("data-status", "running");
     await expect(summary).toHaveCount(0);
     await expect(page.locator(".thinking-cell").filter({ hasText: /^\.\.\.$/ })).toHaveCount(0);
-    const plan = page.getByRole("button", { name: "已完成 2 / 3 项 · 更新 README" });
+    const progress = page.locator(".turn-plan-progress");
+    const plan = progress.getByRole("button", { name: "第 2 / 3 步", exact: true });
     await expect(plan).toBeVisible();
+    await expect(progress.getByRole("status")).toHaveText("第 2 / 3 步 · 更新 README");
+    await expect(plan.locator(".turn-plan-ring")).toHaveAttribute("data-percent", "67");
     await plan.click();
-    await expect(page.locator('.turn-plan-step[data-status="completed"]')).toHaveCount(2);
+    const steps = progress.getByRole("tooltip", { name: "当前计划", exact: true });
+    await expect(steps).toBeVisible();
+    await expect(steps.locator('.turn-plan-step[data-status="completed"]')).toHaveText(["核对 README 与代码", "核实备份功能"]);
+    await expect(steps.locator('.turn-plan-step[data-status="in_progress"]')).toHaveText("更新 README");
     await page.screenshot({ path: test.info().outputPath("readme-replay-running.png"), fullPage: true });
     await page.evaluate(() => (window as any).__mockWs._receive({
       type: "tool_result", id: "search-readme", status: "success",
@@ -588,38 +594,23 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     const composer = page.locator('textarea, input[placeholder*="message" i], [contenteditable="true"]').first();
     await composer.fill("分析前端输出，不要修改文件");
     await composer.press("Enter");
-    await page.waitForTimeout(120);
-
-    await page.evaluate(() => {
-      const store = (window as any).__zustandStore;
-      const state = store.getState();
-      const threadId = String(state.conversationId || "conv-cells");
-      const turnId = "turn-plan-ui";
-      const messages = state.messages.map((message: any) => (
-        message.role === "assistant" && message.isStreaming
-          ? { ...message, turnId, isStreaming: true }
-          : message
-      ));
-      store.setState({ messages, isStreaming: true });
-      store.getState().setPlan({
-        threadId,
-        turnId,
-        plan: [
-          { step: "Inspect frontend", status: "in_progress" },
-          { step: "Refine rendering", status: "pending" },
-        ],
-      }, threadId);
-    });
-
-    const planProgress = page.getByRole("button", { name: /已完成 0 \/ 2 项/ });
+    // Wait for the turn.plan.updated event for the admitted turn. Do not
+    // replace its identity or inject a second plan directly into the store.
+    const progress = page.locator(".turn-plan-progress");
+    const planProgress = progress.getByRole("button", { name: "第 1 / 2 步", exact: true });
     await expect(planProgress).toBeVisible({ timeout: 8000 });
+    await expect(progress.getByRole("status")).toHaveText("第 1 / 2 步 · Inspect frontend");
+    await expect(planProgress.locator(".turn-plan-ring")).toHaveAttribute("data-percent", "0");
     await planProgress.click();
-    const planRegion = page.getByRole("dialog", { name: "当前计划" });
+    const planRegion = progress.getByRole("tooltip", { name: "当前计划", exact: true });
     await expect(planRegion).toBeVisible();
+    await expect(planProgress).toHaveAttribute("aria-expanded", "true");
     await expect(planRegion.getByText("Inspect frontend")).toBeVisible();
     await expect(planRegion.getByText("Refine rendering")).toBeVisible();
 
     await page.keyboard.press("Escape");
+    await expect(planRegion).toBeHidden();
+    await expect(planProgress).toHaveAttribute("aria-expanded", "false");
     await page.evaluate(() => (window as any).__zustandStore.getState().setRightStackTab("tasks"));
     await expect.poll(() => page.evaluate(() => (window as any).__zustandStore?.getState().rightStackTab)).toBe("tasks");
   });

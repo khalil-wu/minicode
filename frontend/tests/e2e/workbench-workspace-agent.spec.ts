@@ -544,7 +544,7 @@ test.describe("Workbench workspace and chat continuity", () => {
     })).toEqual({ root: "C:/Alpha", history: "Keep Alpha history" });
   });
 
-  test("keeps an opened project visible after its last conversation disappears", async ({ page }) => {
+  test("keeps an opened project visible after its last conversation disappears", async ({ page }, testInfo) => {
     await page.getByRole("button", { name: "新聊天", exact: true }).click();
     await page.evaluate((workspacePath) => {
       (window as any).__mockWs._receive({ type: "workspace.recent.list", projects: [{
@@ -560,9 +560,9 @@ test.describe("Workbench workspace and chat continuity", () => {
     await page.evaluate(() => (window as any).__zustandStore.setState({ conversations: [] }));
     await expect(folder).toBeVisible();
     await expect(folder.getByText("Last project task")).toHaveCount(0);
-    await expect(folder.getByRole("button", { name: "在 MiniCode 中新建任务" })).toBeVisible();
+    await expect(folder.getByRole("button", { name: "在 MiniCode 中开始新聊天" })).toBeVisible();
     expect(await element!.evaluate(node => node.isConnected)).toBe(true);
-    await page.screenshot({ path: "../output/playwright/empty-project-retained.png" });
+    await page.screenshot({ path: testInfo.outputPath("empty-project-retained.png") });
   });
 
   test("Cowork home keeps the composer readable across desktop and mobile", async ({ page }) => {

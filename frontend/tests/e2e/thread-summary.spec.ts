@@ -146,7 +146,7 @@ test("summary and right pane coexist across real ResizeObserver thresholds witho
   await expect(section).toHaveAttribute("aria-expanded", "false");
   await expect(sidebar).not.toBeVisible();
   await section.click();
-  await summary.getByRole("button", { name: "打开子智能体：Layout audit", exact: true }).click();
+  await summary.getByRole("button", { name: "打开子智能体 Layout audit", exact: true }).click();
   await expect(summary).toHaveCount(0);
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   expect(await page.evaluate(() => (window as any).__zustandStore.getState().contextCardPinned)).toBe(true);
@@ -211,7 +211,7 @@ test("manual unpinned summary coexists with an already open right pane and keeps
   await toggle.click();
   await expect(summary).toHaveAttribute("data-surface", "popover");
   await expect(summary).toHaveCSS("width", "300px");
-  await summary.getByRole("button", { name: "打开子智能体：Layout audit", exact: true }).click();
+  await summary.getByRole("button", { name: "打开子智能体 Layout audit", exact: true }).click();
   await expect(summary).toHaveAttribute("data-surface", "popover");
   await page.locator("#workbench-right-sidebar").getByRole("tab").first().click();
   await expect(summary).toBeVisible();
@@ -233,13 +233,13 @@ test("reopening the selected compact drawer hides the manually reopened summary 
   const toggle = page.getByRole("button", { name: "切换摘要", exact: true });
   await toggle.click();
   await expect(summary).toHaveAttribute("data-surface", "popover");
-  await summary.getByRole("button", { name: "打开子智能体：Layout audit", exact: true }).click();
+  await summary.getByRole("button", { name: "打开子智能体 Layout audit", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "右侧面板", exact: true })).toBeVisible();
   await expect(summary).toHaveCount(0);
   await page.getByRole("button", { name: "关闭右侧面板", exact: true }).click();
   await toggle.click();
   await expect(summary).toHaveAttribute("data-surface", "popover");
-  await summary.getByRole("button", { name: "打开子智能体：Layout audit", exact: true }).click();
+  await summary.getByRole("button", { name: "打开子智能体 Layout audit", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "右侧面板", exact: true })).toBeVisible();
   await expect(summary).toHaveCount(0);
   expect(await page.evaluate(() => {
