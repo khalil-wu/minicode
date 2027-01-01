@@ -1887,7 +1887,10 @@ const applyChatStreamEvent = (
       }
       // A provider error owned by a turn is projected inside that turn. Keep the
       // actual failure there instead of duplicating it as a global toast as well.
-      const transcriptOwnsProviderError = Boolean(err.conversation_id && err.message_id && err.provider_error_type);
+      // Native agent turns use error_type rather than the HTTP provider field.
+      const transcriptOwnsProviderError = Boolean(err.conversation_id && err.message_id
+        && (err.provider_error_type || (err.error_type === "official_agent"
+          && hasStreamingAssistantForConversation(err.conversation_id, terminalMessageId))));
       if (!replayed && !transcriptOwnsProviderError) pushToast(message, "error", 6000);
       if (err.error_code === "workspace_missing") {
         if (!replayed) clearMissingWorkspaceBinding(conversationId);

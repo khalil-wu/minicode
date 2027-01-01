@@ -1,8 +1,32 @@
 import { expect } from "@playwright/test";
 import { readFile, unlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import path from "node:path";
-import { test } from "./fixtures/desktop-session";
+import { test as base } from "./fixtures/desktop-session";
 import { pythonExecutable } from "./fixtures/electron";
+
+const test = base.extend<{ apiProbe: { url: string; requests: string[] } }>({
+  apiProbe: async ({}, use) => {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      request.resume();
+      if (request.method === "POST") requests.push(request.url || "");
+      response.writeHead(401, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Unexpected API fallback" } }));
+    });
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing API probe address");
+      await use({ url: "http://127.0.0.1:" + address.port + "/v1", requests });
+    } finally {
+      await new Promise<void>(resolve => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+    }
+  },
+});
 
 // A real stdio ACP peer. Only the external CLI is replaced. Desktop settings,
 // provider selection, the WebSocket, the backend and persistence are live.
@@ -32,6 +56,10 @@ for line in sys.stdin:
     elif method == "authenticate":
         assert params["methodId"] == "oauth-personal"
     elif method in ("session/new", "session/load"):
+        if method == "session/load" and (root / "reject-load").exists():
+            (root / "reject-load").unlink()
+            send(id=request["id"], error={"code": -32002, "message": "ACP_SESSION_LOAD_UNAVAILABLE"})
+            continue
         available = [] if (root / "unsupported").exists() else [{"name": "compact", "description": "Compact"}]
         update(sessionUpdate="available_commands_update", availableCommands=available)
         result = {"sessionId": sid, "models": {"currentModelId": "gemini-4-neon", "availableModels": [
@@ -40,6 +68,13 @@ for line in sys.stdin:
     elif method == "session/prompt":
         if text != "/compact":
             reply = "原会话仍可继续" if "继续" in text else "这是第一个回复"
+            if "交接重试" in text:
+                assert "这是第一个回复" in text and "原会话仍可继续" in text
+                assert text.count("交接重试") == 1
+                reply = "保留的上下文已交接"
+            elif "交接后继续" in text:
+                assert "这是第一个回复" not in text
+                reply = "已从新会话继续"
             update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": reply})
         result = {"stopReason": "end_turn"}
     else:
@@ -47,9 +82,9 @@ for line in sys.stdin:
     send(id=request["id"], result=result)
 `;
 
-test("Antigravity compacts only on the original account and keeps the chat usable without /compact", async ({ desktop }, info) => {
+test("Antigravity compacts only on the original account and keeps the chat usable without /compact", async ({ desktop, apiProbe }, info) => {
   test.skip(process.platform === "win32", "The local ACP peer uses an executable shebang");
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   const { page, profile } = desktop;
   page.setDefaultTimeout(9_000);
   const binary = path.join(profile, "local-agy");
@@ -118,6 +153,16 @@ test("Antigravity compacts only on the original account and keeps the chat usabl
   ]);
   await expect(complete).toHaveCount(1);
   await unlink(path.join(profile, "unsupported"));
+  // Observe model traffic from the Python backend, not just renderer fetches.
+  const settingsPath = path.join(profile, "settings.json");
+  const settings = await readFile(settingsPath, "utf8").then(text => JSON.parse(text)).catch(error => {
+    if (error.code === "ENOENT") return {};
+    throw error;
+  });
+  await writeFile(settingsPath, JSON.stringify({ ...settings, llm: { provider: "custom", custom: {
+    base_url: apiProbe.url, api_key: "isolated-probe", model: "api-probe", available_models: ["api-probe"],
+    wire_api: "responses", proxy_mode: "direct",
+  } } }));
   const reopened = await desktop.restart();
   await reopened.locator(".mc-sidebar-left [data-thread-title]").filter({ hasText: "你好" }).first().click();
   await expect(reopened.locator(".assistant-cell-wrap").filter({ hasText: "原会话仍可继续" })).toBeVisible();
@@ -132,4 +177,50 @@ test("Antigravity compacts only on the original account and keeps the chat usabl
   ]);
   await expect(reopened.locator(".mc-sidebar-left .mc-session-status-error")).toHaveCount(0);
   await reopened.screenshot({ path: info.outputPath("native-restarted.png") });
+
+  const conversation = () => reopened.evaluate(() => (window as any).__zustandStore.getState().conversationId);
+  const chat = await conversation();
+  expect(chat).toBeTruthy();
+  const rejectLoad = () => writeFile(path.join(profile, "reject-load"), "");
+  const sessionCalls = async () => (await calls()).filter(([method]) => method.startsWith("session/"));
+  const submit = async (text: string) => {
+    await input.fill(text);
+    await input.press("Enter");
+  };
+  const checkpoint = (await sessionCalls()).length;
+  await rejectLoad();
+  await submit("/compact");
+  await expect(reopened.getByText(/官方智能体未能压缩此聊天/).first()).toBeVisible({ timeout: 15_000 });
+  expect((await sessionCalls()).slice(checkpoint)).toEqual([["session/load", owner, false]]);
+  await expect(restored).toHaveCount(2);
+  await submit("/compact");
+  await expect(restored).toHaveCount(3, { timeout: 15_000 });
+  expect((await sessionCalls()).slice(checkpoint + 1)).toEqual([
+    ["session/load", owner, false], ["session/prompt", owner, true],
+  ]);
+
+  // Retrying a failed input rewinds the local turn. Its replacement session
+  // must receive exactly the retained history, then own subsequent prompts.
+  await rejectLoad();
+  await submit("交接重试");
+  await expect(reopened.getByRole("alert").filter({ hasText: "ACP_SESSION_LOAD_UNAVAILABLE" })).toBeVisible({ timeout: 15_000 });
+  expect((await sessionCalls()).slice(checkpoint + 3)).toEqual([["session/load", owner, false]]);
+  await reopened.waitForFunction(() => !(window as any).__zustandStore.getState().isStreaming);
+  await reopened.locator('button[data-error-recovery="retry"]').click();
+  await expect(reopened.locator(".assistant-cell-wrap").filter({ hasText: "保留的上下文已交接" })).toBeVisible({ timeout: 15_000 });
+  await reopened.waitForFunction(() => !(window as any).__zustandStore.getState().isStreaming);
+  const retry = (await sessionCalls()).slice(checkpoint + 4);
+  const replacement = retry[0]?.[1];
+  expect(replacement).toBeTruthy();
+  expect(replacement).not.toBe(owner);
+  expect(retry).toEqual([["session/new", replacement, false], ["session/prompt", replacement, false]]);
+  await submit("交接后继续");
+  await expect(reopened.locator(".assistant-cell-wrap").filter({ hasText: "已从新会话继续" })).toBeVisible({ timeout: 15_000 });
+  expect((await sessionCalls()).slice(checkpoint + 6)).toEqual([
+    ["session/load", replacement, false], ["session/prompt", replacement, false],
+  ]);
+  expect(await conversation()).toBe(chat);
+  expect(apiProbe.requests).toEqual([]);
+  await expect(reopened.getByText(/HTTP 401|模型鉴权失败|Unexpected API fallback/)).toHaveCount(0);
+  await reopened.screenshot({ path: info.outputPath("native-recovered.png") });
 });

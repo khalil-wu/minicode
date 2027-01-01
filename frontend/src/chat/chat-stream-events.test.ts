@@ -1142,14 +1142,24 @@ describe("handleChatStreamEvent typed lifecycle", () => {
     }]);
   });
 
-  it("keeps the actual owned provider failure inline without duplicating it in a global toast", () => {
-    handle({ type: "error", conversation_id: "conv-stream", message_id: "assistant-stream", message: "模型服务网络请求失败，请稍后重试。",
-      error_type: "api", provider_error_type: "network", recoverable: true } as ServerEvent);
+  it.each([
+    { error_type: "api", provider_error_type: "network", message: "模型服务网络请求失败，请稍后重试。" },
+    { error_type: "official_agent", message: "ACP_SESSION_LOAD_UNAVAILABLE" },
+  ])("keeps an owned $error_type failure inline without duplicating it in a global toast", (failure) => {
+    handle({ type: "error", conversation_id: "conv-stream", message_id: "assistant-stream",
+      ...failure, recoverable: true } as ServerEvent);
     handle({ type: "done", conversation_id: "conv-stream", message_id: "assistant-stream", status: "failed" } as ServerEvent);
     const errors = projectMessagesToTurns(useAppStore.getState().messages, false)[0].committedCells.filter(cell => cell.kind === "error");
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toMatchObject({ message: "模型服务网络请求失败，请稍后重试。", recoverable: true });
+    expect(errors[0]).toMatchObject({ message: failure.message, recoverable: true });
     expect(pushToast).not.toHaveBeenCalled();
+  });
+
+  it("keeps official startup errors visible before an assistant turn is mounted", () => {
+    useAppStore.setState({ messages: [], conversationMessages: {}, isStreaming: false, conversationStreaming: {} });
+    handle({ type: "error", conversation_id: "conv-stream", message_id: "before-admission", message: "Agent startup failed",
+      error_type: "official_agent", recoverable: true } as ServerEvent);
+    expect(pushToast).toHaveBeenCalledWith("Agent startup failed", "error", 6000);
   });
 
   it("renders one terminal error after a recoverable error", () => {
