@@ -1060,10 +1060,10 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
             })
         : "";
       s.upsertSystemMessage(
-        compactionNoticeId(e.client_command_id),
+        compactionNoticeId(e),
         tokenSummary ? translateApp("{summary}，摘要已保存。", { summary: tokenSummary }) : "",
         { conversationId, title: translateApp("上下文已压缩"), processing: false,
-          replacePrefix: e.client_command_id ? undefined : translateApp("正在压缩上下文") },
+          replacePrefix: e.turn_id || e.client_command_id ? undefined : translateApp("正在压缩上下文") },
       );
       return true;
     }

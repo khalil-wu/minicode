@@ -1,5 +1,8 @@
-// Legacy events without an item share progress and outcome within one
-// command. Older servers can omit the command ID as well.
-export function compactionNoticeId(commandId?: string): string {
-  return commandId ? `system-compact-status:${commandId}` : "system-compact-status";
+import type { ServerEventEnvelope } from "../protocol/events";
+
+// The same operation reaches other windows without a private command ID.
+// Older servers may supply only a command ID or neither identifier.
+export function compactionNoticeId(event: ServerEventEnvelope): string {
+  if (event.turn_id) return `system-compact-status:turn:${event.turn_id}`;
+  return event.client_command_id ? `system-compact-status:${event.client_command_id}` : "system-compact-status";
 }

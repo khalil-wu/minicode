@@ -96,7 +96,7 @@ export const handleNoticeEvent = (e: ServerEvent, conversationId?: string): bool
       const ev = e as ConversationCompactionUpdatedEvent;
       const targetId = ev.conversation_id;
       if (!ev.compaction_item_id) {
-        s.upsertSystemMessage(compactionNoticeId(e.client_command_id), ev.state === "failed" ? ev.summary : "", {
+        s.upsertSystemMessage(compactionNoticeId(e), ev.state === "failed" ? ev.summary : "", {
           conversationId: targetId,
           title: ev.state === "compacting" ? "正在压缩上下文" : ev.state === "failed" ? "压缩失败" : "上下文已压缩",
           processing: ev.state === "compacting",

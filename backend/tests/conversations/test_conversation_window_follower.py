@@ -103,6 +103,46 @@ async def text(owner, conversation, content):
 
 
 @pytest.mark.asyncio
+async def test_compaction_errors_keep_public_turn_identity_across_windows(windows, monkeypatch):
+    from backend.official_agents.compaction_owner import CompactionOwnerError
+    from backend.official_agents.session_store import OfficialSessionStore
+
+    manager, owner, follower, conversation, _, _, drain = windows
+    manager.register_conversation_execution_owner(conversation.id, owner)
+    await manager.observe_conversation_stream(follower, conversation.id, send_snapshot=False)
+    store = OfficialSessionStore(owner.conversation_repo)
+    store.bind(conversation.id, connection_id="account", provider="codex", label="Codex", model="model")
+    store.update(conversation.id, native_session_id="original")
+
+    async def reject_native(_record, _binding, *, focus, on_started):
+        if started:
+            await on_started()
+        raise CompactionOwnerError("official_failed")
+
+    monkeypatch.setattr("backend.ws.compaction_coordinator.run_official_compaction", reject_native)
+    for started in (False, True):
+        await owner.command_dispatcher._dispatch_client_command(UserCommand("context.compact", {
+            "conversation_id": conversation.id, "client_command_id": f"private-{started}",
+        }), owner.connection_generation)
+    await drain()
+
+    def failures(session):
+        return [event for event in session.ws.sent if event.get("type") == "error"
+                and event.get("error_code") == "context.official_failed"]
+
+    original, observed = failures(owner), failures(follower)
+    assert [event["client_command_id"] for event in original] == ["private-False", "private-True"]
+    assert len(observed) == 2
+    assert all("client_command_id" not in event and "client_command_type" not in event for event in observed)
+    turns = [event["turn_id"] for event in observed]
+    assert turns == [event["turn_id"] for event in original]
+    assert len(set(turns)) == 2 and all(turn.startswith("compact-turn-") for turn in turns)
+    progress = [event for event in follower.ws.sent if event["type"] in {
+        "item.started", "item.completed", "conversation.compaction.updated"}]
+    assert [event["turn_id"] for event in progress] == [turns[1]] * 4
+
+
+@pytest.mark.asyncio
 async def test_resume_observes_accumulated_and_later_events_without_a_second_execution(windows):
     manager, owner, follower, conversation, _, start, drain = windows
     task = start()

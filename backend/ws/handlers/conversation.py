@@ -5022,6 +5022,8 @@ async def cancel_manual_compaction(
 
 async def handle_context_compact(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     """Manually trigger context compaction with an optional focus string."""
+    from uuid import uuid4
+
     from backend.agent.context import CompactionNoopError, ContextBuilder
     from backend.agent.message import AgentEvent
     from backend.ws.command_results import emit_command_error
@@ -5138,6 +5140,10 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
         error_event.data["conversation_id"] = conversation_id
         return await publish_refusal(error_event)
 
+    # Observers never receive the initiating window's command envelope. Keep
+    # the same public operation ID even if native setup fails before item.started.
+    operation_turn_id = "compact-turn-" + uuid4().hex
+
     async def publish_compaction_error(exc: Exception) -> bool:
         if isinstance(exc, CompactionOwnerError):
             message = t_api(f"ws.compaction.{exc}", locale=session_locale(session))
@@ -5151,7 +5157,7 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
             logger.warning("Manual compact failed: %s", exc)
             message, error_type, error_code = f"Compact failed: {exc}", "context", "context.compact_failed"
         error_event = AgentEvent.error(message, recoverable=True, error_type=error_type, error_code=error_code)
-        error_event.data["conversation_id"] = conversation_id
+        error_event.data.update(conversation_id=conversation_id, turn_id=operation_turn_id)
         return await publish_refusal(error_event)
 
     target_adapter = None
@@ -5174,11 +5180,9 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
         from backend.agent.state import AgentState
         from backend.ws.agent_runner import _lease_session_llm_for_task, _schedule_session_llm_close
 
-        from uuid import uuid4
         import time
         from backend.agent.run_context import RunContext
 
-        operation_turn_id = "compact-turn-" + uuid4().hex
         official_binding = await official_compaction_binding(session.conversation_repo, conversation_id)
         if official_binding is not None:
             # Native sessions must never construct or lease the API provider.
@@ -5277,7 +5281,8 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
                 started = True
                 compaction_item["started_at"] = int(time.time() * 1_000)
                 await session.send_event(AgentEvent(type="conversation.compaction.updated", data={
-                    "conversation_id": conversation_id, "state": "compacting", "summary": t_api("ws.compaction.running", locale=session_locale(session)),
+                    "conversation_id": conversation_id, "turn_id": operation_turn_id,
+                    "state": "compacting", "summary": t_api("ws.compaction.running", locale=session_locale(session)),
                     "compaction_item_id": compaction_item["id"],
                 }))
                 await publish_item(compaction_item, "item.started")
@@ -5315,7 +5320,8 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
                     if started:
                         await publish_interrupted_item()
                     await session.send_event(AgentEvent(type="conversation.compaction.updated", data={
-                        "conversation_id": conversation_id, "state": "failed", "summary": t_api("ws.compaction.cancelled", locale=session_locale(session)),
+                        "conversation_id": conversation_id, "turn_id": operation_turn_id,
+                        "state": "failed", "summary": t_api("ws.compaction.cancelled", locale=session_locale(session)),
                         "compaction_item_id": compaction_item["id"],
                     }))
                     await emit_command_error(session, "context.compact", t_api("ws.compaction.cancelled", locale=session_locale(session)),
@@ -5327,7 +5333,8 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
                     reason = (t_api(f"ws.compaction.{exc}", locale=session_locale(session))
                               if isinstance(exc, CompactionOwnerError) else str(exc))
                     await session.send_event(AgentEvent(type="conversation.compaction.updated", data={
-                        "conversation_id": conversation_id, "state": "failed", "summary": t_api("ws.compaction.failed", locale=session_locale(session), error=reason),
+                        "conversation_id": conversation_id, "turn_id": operation_turn_id,
+                        "state": "failed", "summary": t_api("ws.compaction.failed", locale=session_locale(session), error=reason),
                         "compaction_item_id": compaction_item["id"],
                     }))
                 return await publish_compaction_error(exc)
@@ -5357,6 +5364,7 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
                 type="conversation.compaction.updated",
                 data={
                     "conversation_id": conversation_id,
+                    "turn_id": operation_turn_id,
                     "state": "compacted",
                     "summary": summary_text,
                     "compaction_item_id": compaction_item["id"],
@@ -5392,7 +5400,7 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
                     before_ledger,
                     after_ledger,
                 )
-                compacted_event.data["conversation_id"] = conversation_id
+                compacted_event.data.update(conversation_id=conversation_id, turn_id=operation_turn_id)
                 compacted_event.data["compaction_item_id"] = compaction_item["id"]
                 compacted_event.data["before_tokens"] = before_budget["used"]
                 compacted_event.data["after_tokens"] = after_budget["used"]

@@ -35,6 +35,23 @@ beforeEach(() => { useAppStore.setState({ ...initial, appMode: "cowork", convers
 afterEach(() => { cleanup(); vi.useRealTimers(); useAppStore.setState(initial, true); });
 
 describe("Source ContextCompaction item to live/history UI", () => {
+  it("keeps the two public failures around the intervening answer when replay strips the command envelope", () => {
+    const failed = (turn: string) => ({ type: "error", conversation_id: "owner", turn_id: turn,
+      message: "官方智能体未能压缩此聊天", error_type: "context", error_code: "context.official_failed", recoverable: true });
+    accept(failed("compact-turn-a"));
+    const answer = { ...assistant(), id: "ordinary", turnId: "ordinary-turn", content: "本轮独立回复", isStreaming: false };
+    useAppStore.setState(state => ({ messages: [...state.messages, answer] }));
+    accept(failed("compact-turn-b"));
+    accept({ ...failed("compact-turn-a"), client_command_id: "private-first", replayed: true });
+    accept({ ...failed("compact-turn-b"), replayed: true });
+    const { messages } = useAppStore.getState();
+    expect(messages).toHaveLength(4);
+    expect(messages[2]).toBe(answer);
+    expect(messages[1].failureMessage).toBe("官方智能体未能压缩此聊天");
+    expect(messages[3].failureMessage).toBe(messages[1].failureMessage);
+    expect(messages[1].id).not.toBe(messages[3].id);
+  });
+
   it("keeps each manual failure after its own answer and folds replay into the same command", () => {
     const reject = (id: string, text: string) => accept({ type: "error", conversation_id: "owner",
       client_command_id: id, client_command_type: "context.compact", message: text, recoverable: true,
