@@ -22,7 +22,6 @@ export interface MaterializedConversationMemoryState {
 const draftMemoryOverrides = new Map<string, DraftMemoryOverride>();
 const conversationMemoryStates = new Map<string, MaterializedConversationMemoryState>();
 const workspaceIncludeUncommitted = new Map<string, boolean>();
-let pendingIncludeUncommitted: boolean | undefined;
 const globalMemoryListeners = new Set<() => void>();
 
 function normalizeWorkspaceKey(workspaceRoot: string | null | undefined): string {
@@ -221,22 +220,16 @@ export function getMaterializedConversationMemoryState(
 
 export function writeSelectedIncludeUncommitted(workspaceRoot: string | null | undefined, include: boolean): void {
   workspaceIncludeUncommitted.set(normalizeWorkspaceKey(workspaceRoot), include);
-  pendingIncludeUncommitted = include;
 }
 
 export function readSelectedIncludeUncommitted(
   workspaceRoot: string | null | undefined,
   draftId?: string | null,
 ): boolean {
-  const ext = getDraftExtendedOptions(draftId) ?? getDraftExtendedOptions(PENDING_DRAFT_SLOT_ID);
-  if (typeof ext?.includeUncommitted === "boolean") {
-    return ext.includeUncommitted;
-  }
-  const key = normalizeWorkspaceKey(workspaceRoot);
-  if (workspaceIncludeUncommitted.has(key)) {
-    return Boolean(workspaceIncludeUncommitted.get(key));
-  }
-  return Boolean(pendingIncludeUncommitted);
+  const selected = getDraftExtendedOptions(draftId)?.includeUncommitted;
+  if (typeof selected === "boolean") return selected;
+  // An unsent choice in one checkout must not carry another checkout's edits.
+  return workspaceIncludeUncommitted.get(normalizeWorkspaceKey(workspaceRoot)) ?? false;
 }
 
 export function syncPendingOptionsIntoDraft(draftId: string, workspaceRoot?: string | null): void {
@@ -244,11 +237,7 @@ export function syncPendingOptionsIntoDraft(draftId: string, workspaceRoot?: str
   const pendingExt = getDraftExtendedOptions(PENDING_DRAFT_SLOT_ID);
   const override = getDraftMemoryOverride(draftId);
   const currentExt = getDraftExtendedOptions(draftId);
-  const includeKey = normalizeWorkspaceKey(workspaceRoot);
-  const hasInclude = workspaceIncludeUncommitted.has(includeKey) || pendingIncludeUncommitted !== undefined;
-  const includeVal = workspaceIncludeUncommitted.has(includeKey)
-    ? workspaceIncludeUncommitted.get(includeKey)
-    : pendingIncludeUncommitted;
+  const includeVal = workspaceIncludeUncommitted.get(normalizeWorkspaceKey(workspaceRoot));
 
   const patch: {
     memoryMode?: "enabled" | "disabled";
@@ -267,9 +256,8 @@ export function syncPendingOptionsIntoDraft(draftId: string, workspaceRoot?: str
     if (typeof pendingExt?.useMemories === "boolean") patch.useMemories = pendingExt.useMemories;
     else if (typeof override?.useMemories === "boolean") patch.useMemories = override.useMemories;
   }
-  if (currentExt?.includeUncommitted === undefined) {
-    if (typeof pendingExt?.includeUncommitted === "boolean") patch.includeUncommitted = pendingExt.includeUncommitted;
-    else if (hasInclude && typeof includeVal === "boolean") patch.includeUncommitted = includeVal;
+  if (currentExt?.includeUncommitted === undefined && typeof includeVal === "boolean") {
+    patch.includeUncommitted = includeVal;
   }
   if (!currentExt?.environmentName && pendingExt?.environmentName) {
     patch.environmentName = pendingExt.environmentName;
@@ -281,5 +269,4 @@ export function syncPendingOptionsIntoDraft(draftId: string, workspaceRoot?: str
 
 export function clearConsumedIncludeUncommitted(workspaceRoot?: string | null): void {
   workspaceIncludeUncommitted.delete(normalizeWorkspaceKey(workspaceRoot));
-  pendingIncludeUncommitted = undefined;
 }

@@ -38,8 +38,11 @@ export function selectDraftWorktree(id: string, target: { baseBranch?: string } 
   if (state.activeConversationDraftId !== id || state.conversationId || state.pendingConversationSwitchId
     || !context?.bindWorkspace || context.adopted || context.materializing || context.conversationId || context.creationCommandId
     || !context.workspaceRoot || !workspaceRootsEqual(context.workspaceRoot, state.workingDirectory)) return false;
+  // The checkbox may be set before Worktree is selected or after a branch change.
+  const includeUncommitted = getDraftExtendedOptions(id)?.includeUncommitted;
+  const worktree = target && typeof includeUncommitted === "boolean" ? { ...target, includeUncommitted } : target;
   useAppStore.setState({ conversationDrafts: {
-    ...state.conversationDrafts, [id]: { ...context, worktree: target },
+    ...state.conversationDrafts, [id]: { ...context, worktree },
   } });
   return true;
 }
@@ -89,10 +92,27 @@ export function setDraftExtendedOptions(draftId: string, patch: Partial<DraftExt
   if (!draftId) return;
   const next = { ...(draftExtendedOptions.get(draftId) ?? {}), ...patch };
   draftExtendedOptions.set(draftId, next);
+  const includeUncommitted = patch.includeUncommitted;
+  if (typeof includeUncommitted !== "boolean") return;
+  const state = useAppStore.getState();
+  const context = state.conversationDrafts[draftId];
+  if (!context?.worktree || context.adopted || context.conversationId || context.materializing
+    || context.creationCommandId || context.worktree.includeUncommitted === includeUncommitted) return;
+  useAppStore.setState({ conversationDrafts: {
+    ...state.conversationDrafts,
+    [draftId]: { ...context, worktree: { ...context.worktree, includeUncommitted } },
+  } });
 }
 
 export function getDraftExtendedOptions(draftId: string | null | undefined): DraftExtendedCreateOptions | undefined {
-  return draftId ? draftExtendedOptions.get(draftId) : undefined;
+  if (!draftId) return undefined;
+  const options = draftExtendedOptions.get(draftId);
+  // IndexedDB restores the draft context, not the process-local options map.
+  // Explicit false also takes precedence over a workspace's pending default.
+  const context = useAppStore.getState().conversationDrafts[draftId];
+  const include = context?.worktree?.includeUncommitted;
+  if (typeof include !== "boolean" || context.adopted || context.conversationId) return options;
+  return options?.includeUncommitted === include ? options : { ...options, includeUncommitted: include };
 }
 
 export function clearDraftExtendedOptions(draftId: string): void {

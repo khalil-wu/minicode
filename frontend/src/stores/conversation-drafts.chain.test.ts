@@ -2,9 +2,11 @@
 import { File as NativeFile } from "node:buffer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore, waitComposerDraftRecovery } from "./index";
-import { activeDraftStorageKey, discardConversationDraftsForOwner, getDraftExtendedOptions, invalidateConversationDraftSelection,
+import { activeDraftStorageKey, clearDraftExtendedOptions, discardConversationDraftsForOwner, getDraftExtendedOptions, invalidateConversationDraftSelection,
   selectDraftWorktree, setDraftExtendedOptions, startExtendedConversationDraft } from "./conversation-drafts";
 import { applyServiceTierSetting, getComposerServiceTier, getServiceTier, resetServiceTierStateForTests } from "../composer/service-tier-state";
+import { clearConsumedIncludeUncommitted, PENDING_DRAFT_SLOT_ID, readSelectedIncludeUncommitted,
+  syncPendingOptionsIntoDraft, writeSelectedIncludeUncommitted } from "../composer/composer-draft-options-state";
 import { emptyConversationWorkbenchState } from "./ui-slice";
 import type { AppStore } from "./types";
 import { collectComposerDrafts, deleteConversationComposerDrafts, emptyComposerDraft, flushComposerDrafts,
@@ -283,6 +285,82 @@ it("keeps a new worktree local to its draft and sends one isolated create on fir
   });
   expect(wire.order.filter(type => type === "conversation.create")).toHaveLength(1);
   expect(wire.order.at(-1)).toBe("user_message");
+});
+
+it.each([true, false])("restores the draft's explicit include-uncommitted choice (%s) before first worktree creation", async include => {
+  const id = currentDraft();
+  useAppStore.getState().setDraft("parallel after reload");
+  await useAppStore.getState().refreshConversationDraftSelection(id);
+  // A user can check the box before selecting Worktree, then edit it or its base.
+  setDraftExtendedOptions(id, { includeUncommitted: true });
+  expect(selectDraftWorktree(id, { baseBranch: "main" })).toBe(true);
+  if (!include) setDraftExtendedOptions(id, { includeUncommitted: false });
+  expect(selectDraftWorktree(id, { baseBranch: "feature" })).toBe(true);
+  await flushComposerDrafts();
+  const restored = (await loadComposerDrafts()).find(record => record.owner.id === id)!;
+  expect(restored.draftContext?.worktree).toEqual({ baseBranch: "feature", includeUncommitted: include });
+  expect(restored.draft.draft).toBe("parallel after reload");
+
+  // Mirror the recovered record in stores/index.ts without process-local options.
+  clearDraftExtendedOptions(id);
+  useAppStore.setState({
+    ...restored.draft,
+    conversationDrafts: { [id]: { ...restored.draftContext!, materializing: false, selectionLoading: true, preferencesLoading: false } },
+  });
+  await useAppStore.getState().refreshConversationDraftSelection(id);
+  writeSelectedIncludeUncommitted(root, !include);
+  try {
+    expect(readSelectedIncludeUncommitted(root, id)).toBe(include);
+    syncPendingOptionsIntoDraft(id, root);
+    expect(await sendChatMessage({ displayContent: "parallel after reload" })).toBe(true);
+    const create = commandOfType("conversation.create");
+    expect(create).toMatchObject({ workspace_root: root, git_isolated: true, base_branch: "feature" });
+    if (include) expect(create).toHaveProperty("include_uncommitted", true);
+    else expect(create).not.toHaveProperty("include_uncommitted");
+    expect(wire.order.filter(type => type === "conversation.create")).toHaveLength(1);
+  } finally {
+    clearConsumedIncludeUncommitted(root);
+  }
+});
+
+it("does not apply an unsent worktree copy request to a different repository", async () => {
+  const otherRoot = "C:/different-project";
+  writeSelectedIncludeUncommitted(otherRoot, true);
+  setDraftExtendedOptions(PENDING_DRAFT_SLOT_ID, { includeUncommitted: true });
+  try {
+    const id = currentDraft();
+    expect(readSelectedIncludeUncommitted(otherRoot)).toBe(true);
+    expect(readSelectedIncludeUncommitted(root, id)).toBe(false);
+    expect(selectDraftWorktree(id, { baseBranch: "main" })).toBe(true);
+    syncPendingOptionsIntoDraft(id, root);
+    useAppStore.getState().setDraft("leave this checkout unchanged");
+    expect(await sendChatMessage({ displayContent: "leave this checkout unchanged" })).toBe(true);
+    expect(commandOfType("conversation.create")).toMatchObject({ git_isolated: true, workspace_root: root });
+    expect(commandOfType("conversation.create")).not.toHaveProperty("include_uncommitted");
+  } finally {
+    clearConsumedIncludeUncommitted(otherRoot);
+    clearDraftExtendedOptions(PENDING_DRAFT_SLOT_ID);
+  }
+});
+
+it("keeps a failed isolated draft editable and retries without copying edits after unchecking", async () => {
+  const id = currentDraft();
+  useAppStore.getState().setDraft("retry in isolation");
+  expect(selectDraftWorktree(id, { baseBranch: "main" })).toBe(true);
+  setDraftExtendedOptions(id, { includeUncommitted: true });
+  wire.rpc.mockResolvedValueOnce({ ...ok("conversation.create"), level: "error", message: "Worktree unavailable" });
+  expect(await useAppStore.getState().materializeConversationDraft(id)).toBeNull();
+  expect(commandOfType("conversation.create")).toMatchObject({ git_isolated: true, include_uncommitted: true });
+  expect(useAppStore.getState().draft).toBe("retry in isolation");
+  setDraftExtendedOptions(id, { includeUncommitted: false });
+  await flushComposerDrafts();
+  const record = (await loadComposerDrafts()).find(candidate => candidate.owner.id === id)!;
+  expect(record.draftContext?.worktree).toEqual({ baseBranch: "main", includeUncommitted: false });
+  expect(await useAppStore.getState().materializeConversationDraft(id)).toBeTruthy();
+  const creates = wire.rpc.mock.calls.filter(([command]) => command.type === "conversation.create").map(([command]) => command);
+  expect(creates).toHaveLength(2);
+  expect(creates[1]).toMatchObject({ git_isolated: true, base_branch: "main", conversation_id: creates[0].conversation_id });
+  expect(creates[1]).not.toHaveProperty("include_uncommitted");
 });
 
 it("cancels a pending worktree without a backend call or loss of input", async () => {
