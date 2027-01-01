@@ -101,7 +101,8 @@ async def run_official_conversation(host, *, conversation_id, binding, prompt, m
     if rewind is not None or not previous_messages:
         native_session_id = ""
     native_prompt = prompt
-    if not native_session_id and prior_messages:
+    needs_handoff = not native_session_id and bool(prior_messages)
+    if needs_handoff:
         history = json.dumps(prior_messages, ensure_ascii=False)
         if len(history) > 400000:
             raise ValueError("Conversation is too large to restart this official agent; start a new conversation")
@@ -290,7 +291,17 @@ async def run_official_conversation(host, *, conversation_id, binding, prompt, m
                     multi_window.discard(request_id)
             raise
 
+    pending_handoff_id = None
+
     async def save_session(native_id):
+        nonlocal pending_handoff_id
+        # thread/start and session/new only create empty sessions. Publishing
+        # that ID before the history-bearing prompt succeeds would skip the
+        # retained transcript on the next turn after a rejection or restart.
+        # Ordinary first turns still persist immediately for in-flight recovery.
+        if needs_handoff and native_id and binding["provider"] in {"codex", "antigravity"}:
+            pending_handoff_id = native_id
+            return
         await to_thread_cancel_safe(store.update, conversation_id, native_session_id=native_id)
 
     async def stop():
@@ -378,6 +389,8 @@ async def run_official_conversation(host, *, conversation_id, binding, prompt, m
             watcher = asyncio.create_task(watch_cancel())
         result = await driver_task
         status = result.get("status", "completed")
+        if status == "completed" and pending_handoff_id:
+            await to_thread_cancel_safe(store.update, conversation_id, native_session_id=pending_handoff_id)
         reason = result.get("reason") or status
         if result.get("usage"):
             state.record_done({"usage": result["usage"]})

@@ -102,6 +102,105 @@ async def test_failed_official_turn_restores_the_actual_failure_after_reopen(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wrong_id", ["foreign-thread", " ", None])
+async def test_codex_resume_rejects_wrong_thread_before_saving_or_sending(tmp_path, wrong_id):
+    from unittest.mock import AsyncMock
+
+    from backend.official_agents.codex_runtime import run_codex
+    from backend.official_agents.transport import AgentProtocolError
+    from backend.tests.official_agents.test_official_agent_transport import peer
+
+    spec = peer(tmp_path, """
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "turn/start":
+        open("sent", "w").close()
+    if "id" in request:
+        result = {"thread": {"id": %r}} if method == "thread/resume" else {}
+        print(json.dumps({"id": request["id"], "result": result}), flush=True)
+""" % wrong_id)
+    save = AsyncMock()
+    async with asyncio.timeout(5):
+        with pytest.raises(AgentProtocolError, match="mismatched Codex thread"):
+            await run_codex({**spec, "ephemeral_process": True}, prompt="private", session_id="original",
+                            model="model-fixture", emit=AsyncMock(), approve=AsyncMock(), save_session=save)
+    save.assert_not_awaited()
+    assert not (tmp_path / "sent").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [{"stopReason": "end_turn", "sessionId": "foreign"}, {}])
+async def test_antigravity_handoff_requires_confirmation_from_the_new_session(tmp_path, reply):
+    from unittest.mock import AsyncMock
+
+    from backend.official_agents.acp_runtime import run_acp
+    from backend.official_agents.transport import AgentProtocolError
+    from backend.tests.official_agents.test_official_agent_transport import peer
+
+    spec = peer(tmp_path, """
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    result = {}
+    if method == "session/new":
+        result = {"sessionId": "replacement"}
+    elif method == "session/prompt":
+        assert request["params"]["sessionId"] == "replacement"
+        result = %r
+    if "id" in request:
+        print(json.dumps({"id": request["id"], "result": result}), flush=True)
+""" % reply, provider="antigravity")
+    spec["history"] = [{"role": "user", "content": "retained"}]
+    async with asyncio.timeout(5):
+        with pytest.raises(AgentProtocolError, match="did not confirm the history handoff"):
+            await run_acp(spec, prompt="retained", session_id="", model="",
+                          emit=AsyncMock(), approve=AsyncMock(), save_session=AsyncMock())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["rejected", "cancelled"])
+async def test_failed_native_handoff_keeps_history_for_next_input(tmp_path, monkeypatch, outcome):
+    from backend.official_agents.transport import AgentProtocolError
+
+    async with official_session(tmp_path, monkeypatch) as (host, _, _, _, parent_id):
+        repo = host.conversation_repo
+        store = OfficialSessionStore(repo)
+        calls, in_flight = [], []
+
+        async def driver(spec, *, prompt, session_id, emit, save_session, **kwargs):
+            calls.append((session_id, prompt))
+            await save_session(f"native-{len(calls)}")
+            in_flight.append(store.get(host.active_conversation_id)["native_session_id"])
+            if len(calls) == 2:
+                if outcome == "cancelled":
+                    raise asyncio.CancelledError
+                raise AgentProtocolError("Native prompt rejected")
+            await emit(AgentEvent.agent_message_completed(f"Reply {len(calls)}", item_id="answer"))
+            return {"status": "completed"}
+
+        async def turn(thread, number):
+            await host.start_agent_run(f"Input {number}", conversation_id=thread,
+                metadata={"user_message_id": f"user-{number}", "assistant_message_id": f"answer-{number}"})
+            await finish_run(host, thread)
+
+        monkeypatch.setattr("backend.official_agents.session_runner.run_official_turn", driver)
+        await turn(parent_id, 1)
+        child = repo.clone_conversation(parent_id)
+        host.active_conversation_id = child.id
+        await turn(child.id, 2)
+        reopened = OfficialSessionStore(type(repo)(repo.storage_root))
+        assert reopened.get(child.id)["native_session_id"] == ""
+        assert reopened.get(parent_id)["native_session_id"] == "native-1"
+        await turn(child.id, 3)
+        assert in_flight == ["native-1", "", ""]
+        assert [session_id for session_id, _ in calls] == ["", "", ""]
+        assert "Input 1" in calls[2][1] and "Reply 1" in calls[2][1] and "Input 3" in calls[2][1]
+        assert reopened.get(child.id)["native_session_id"] == "native-3"
+        assert reopened.get(parent_id)["native_session_id"] == "native-1"
+
+
+@pytest.mark.asyncio
 async def test_official_recall_retains_account_but_never_resumes_discarded_turns(tmp_path, monkeypatch):
     from backend.conversations.repository import ConversationWriteConflict
     from backend.official_agents.compaction_owner import (

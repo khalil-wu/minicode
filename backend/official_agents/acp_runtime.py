@@ -413,6 +413,9 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
                     await finish_text()
                     if compact and (result.get("stopReason") != "end_turn" or result.get("sessionId", session_id) != session_id):
                         raise AgentProtocolError("The ACP agent did not finish compaction")
+                    if created and spec.get("provider") == "antigravity" and spec.get("history") and (not result.get("stopReason")
+                            or result.get("sessionId", session_id) != session_id):
+                        raise AgentProtocolError("The ACP agent did not confirm the history handoff")
                     return {"status": "cancelled" if result.get("stopReason") == "cancelled" else "completed", "usage": usage}
                 read_task = asyncio.create_task(client.notifications.get())
                 done, _ = await asyncio.wait({read_task, prompt_task}, return_when=asyncio.FIRST_COMPLETED)

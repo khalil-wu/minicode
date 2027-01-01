@@ -245,7 +245,10 @@ async def run_codex(spec, *, prompt, model, session_id, emit, approve, save_sess
             result = await client.request("thread/resume", {**params, "threadId": session_id})
         else:
             result = await client.request("thread/start", {**params, "ephemeral": False})
-        native_id = result["thread"]["id"]
+        thread = result.get("thread") if isinstance(result, dict) else None
+        native_id = thread.get("id") if isinstance(thread, dict) else None
+        if not isinstance(native_id, str) or not native_id.strip() or (session_id and native_id != session_id):
+            raise AgentProtocolError("Invalid or mismatched Codex thread")
         await save_session(native_id)
         turn_input = _build_turn_input(prompt, spec.get("attachments"))
         result = await client.request("turn/start", {"threadId": native_id,
