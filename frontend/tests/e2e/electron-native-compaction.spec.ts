@@ -66,6 +66,10 @@ for line in sys.stdin:
             {"modelId": "gemini-4-neon", "name": "Gemini Neon (High)"},
             {"modelId": "gemini-4-neon-low", "name": "Gemini Neon (Low)"}]}}
     elif method == "session/prompt":
+        if text == "/compact" and (root / "reject-compact").exists():
+            (root / "reject-compact").unlink()
+            send(id=request["id"], error={"code": -32002, "message": "HTTP 401 private native diagnostic"})
+            continue
         if text != "/compact":
             reply = "原会话仍可继续" if "继续" in text else "这是第一个回复"
             if "交接重试" in text:
@@ -245,6 +249,23 @@ test("Antigravity compacts only on the original account and keeps the chat usabl
   await expect(errorIcon).toBeVisible();
   expect((await nav.boundingBox())!.width).toBe(idleWidth);
   await reopened.screenshot({ path: info.outputPath("native-failures.png") });
+
+  // A rejection after a visible progress item replaces that exact item.
+  // Neither an interrupted row nor a raw auth diagnostic should remain.
+  const afterStart = (await sessionCalls()).length;
+  await writeFile(path.join(profile, "reject-compact"), "");
+  await submit("/compact");
+  await expect(compactFailures).toHaveCount(3, { timeout: 15_000 });
+  await expect(reopened.locator(".context-compaction-cell")).toHaveCount(3);
+  await expect(reopened.getByText(/优化已中断|压缩已中断|HTTP 401|private native diagnostic/)).toHaveCount(0);
+  await reopened.screenshot({ path: info.outputPath("native-rejected.png") });
+  await submit("/compact");
+  await expect(restored).toHaveCount(4, { timeout: 15_000 });
+  expect((await sessionCalls()).slice(afterStart)).toEqual([
+    ["session/load", owner, false], ["session/prompt", owner, true],
+    ["session/load", owner, false], ["session/prompt", owner, true],
+  ]);
+  expect(apiProbe.requests).toEqual([]);
 
   // Retrying a failed input rewinds the local turn. Its replacement session
   // must receive exactly the retained history, then own subsequent prompts.
