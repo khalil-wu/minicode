@@ -265,18 +265,16 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
 }
 /* BwGo.eh → IYiP.E → DK0r.C / EYq1.m. The dot uses a centered 20px slot. */
 .mc-sidebar-unread-dot {
-  display: grid;
-  place-items: center;
-  flex: 0 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  flex-shrink: 0;
   height: 20px;
   pointer-events: none;
 }
 .mc-sidebar-unread-dot::before {
   content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent-primary);
 }
 .mc-titlebar-menus { display: flex; align-items: center; gap: 2px; padding-inline: 4px 8px; -webkit-app-region: no-drag; }
 .mc-titlebar-menus > button { flex: 0 0 auto; white-space: nowrap; padding: 4px 10px; border: 1px solid transparent; border-radius: 10px; color: var(--text-muted); font-size: var(--text-sm); font-weight: var(--fw-regular); line-height: 1; }
@@ -1014,8 +1012,11 @@ html[data-theme="dark"] .workbench-empty-state {
 /* G6yb firstItemAlignedContent. The first item's text or icon determines
    its height. The gutter is handled by the menu's anchor offset. */
 .mc-sidebar-more-menu {
-  --menu-rail-item-height: calc(max(16px, var(--text-chrome) * 1.4285714286) + 10px);
+  --menu-rail-item-height: calc(max(var(--menu-rail-icon-height, 16px), var(--text-chrome) * 1.4285714286) + 10px);
   translate: 0 calc((var(--mc-sidebar-row-height) - var(--menu-rail-item-height)) / 2 - 1px);
+}
+.mc-sidebar-more-menu:has(> .mc-menu-item:first-child .mc-sidebar-unread-dot) {
+  --menu-rail-icon-height: 20px;
 }
 .mc-sidebar-project-actions:empty { display: none; }
 

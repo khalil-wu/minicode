@@ -3,14 +3,26 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, it } from "vitest";
 
+it("keeps the navigation unread slot full width inside the More menu's non-flex icon wrapper", async () => {
+  const postcss = (await import("postcss")).default;
+  const shell = postcss.parse(readFileSync(resolve(__dirname, "../shell/shell.css"), "utf8"));
+  const slot: Record<string, string> = {};
+  shell.walkRules(".mc-sidebar-unread-dot", rule => {
+    rule.walkDecls(decl => { slot[decl.prop] = decl.value; });
+  });
+  expect(slot).toMatchObject({ "min-width": "20px", height: "20px", "flex-shrink": "0" });
+});
+
 it("uses the sidebar unread accent unless the active light or dark preset overrides it", async () => {
   const postcss = (await import("postcss")).default;
   const utilities = postcss.parse(readFileSync(resolve(__dirname, "./utilities.css"), "utf8"));
-  const fills: string[] = [];
-  utilities.walkRules(".mc-session-unread-dot", rule => {
-    rule.walkDecls("background", decl => { fills.push(decl.value); });
-  });
-  expect(fills).toEqual(["var(--color-unread, var(--color-accent, var(--codex-switch-track-checked, var(--app-color-accent-blue))))"]);
+  for (const selector of [".mc-session-unread-dot", ".mc-sidebar-unread-dot::before"]) {
+    const fills: string[] = [];
+    utilities.walkRules(rule => {
+      if (rule.selectors.includes(selector)) rule.walkDecls("background", decl => { fills.push(decl.value); });
+    });
+    expect(fills).toEqual(["var(--color-unread, var(--color-accent, var(--codex-switch-track-checked, var(--app-color-accent-blue))))"]);
+  }
 
   const style = document.createElement("style");
   style.textContent = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");

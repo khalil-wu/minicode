@@ -825,9 +825,12 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
 }
 
 .mc-session-unread-dot {
+  margin-inline: 6px;
+}
+.mc-session-unread-dot,
+.mc-sidebar-unread-dot::before {
   width: 8px;
   height: 8px;
-  margin-inline: 6px;
   border-radius: 50%;
   flex-shrink: 0;
   /* Desktop 49173 bg-unread follows the accent unless the preset supplies
