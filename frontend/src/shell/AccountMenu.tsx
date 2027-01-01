@@ -4,6 +4,7 @@ import type { DesktopPetState } from "../desktop/runtime";
 import { desktop } from "../desktop/runtime";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
+import { Settings } from "../lib/codex-source-icons";
 import { SlidersHorizontal } from "../lib/icons";
 import { openSettings } from "../lib/settings-navigation";
 import { BrowserLinkIcon, ExternalLinkIcon } from "../lib/destination-icons";
@@ -49,8 +50,8 @@ export interface ProfileAccountMenuProps {
 }
 
 /** Native footer fallback while desktop profile identity is unavailable. */
-export function AccountRailAvatar(_props: { size?: number } = {}) {
-  return <MenuSourceIcon kind="settings" />;
+export function AccountRailAvatar({ size = 18 }: { size?: number } = {}) {
+  return <Settings data-menu-source-icon="settings" size={size} aria-hidden="true" />;
 }
 
 export function ProfileAccountMenu({

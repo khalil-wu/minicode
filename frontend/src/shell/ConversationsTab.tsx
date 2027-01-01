@@ -2589,11 +2589,11 @@ const taskSectionBodyStyle: React.CSSProperties = {
 };
 
 const sidebarEmptyRowStyle: React.CSSProperties = {
-  padding: "8px",
+  padding: "8px var(--padding-row-cell-x, var(--padding-row-x, 8px))",
   fontFamily: "var(--font-ui)",
-  fontSize: "var(--text-sm)",
+  fontSize: "var(--text-base)",
   lineHeight: 1.5,
-  color: "var(--text-muted)",
+  color: "var(--app-color-text-foreground-tertiary, var(--codex-text-foreground-tertiary))",
   opacity: 0.5,
 };
 

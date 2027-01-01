@@ -44,6 +44,22 @@ test("pinning during hover entry keeps equal insets for navigation, history and 
       await settle(page);
       const expected = { transform: "none", offsets: [[8, 8], [8, 8], [8, 8], [8, 8]] };
       expect(await geometry()).toEqual(expected);
+      // 49173 f$ empty row and ss settings trigger. Check layout pixels at
+      // each scale, including the signed-out footer with no current project.
+      for (const label of ["暂无项目", "暂无聊天"]) {
+        const row = sidebar.getByText(label, { exact: true });
+        await expect(row).toBeVisible();
+        expect(await row.evaluate(node => {
+          const style = getComputedStyle(node);
+          return [style.fontSize, style.lineHeight, style.paddingLeft, style.opacity, Math.round(node.getBoundingClientRect().height)];
+        })).toEqual(["14px", "21px", "8px", "0.5", 37]);
+      }
+      const footer = sidebar.locator(".mc-sidebar-profile-button");
+      expect(await footer.evaluate(node => {
+        const gear = node.querySelector('[data-source-icon="gear-light-16"]')!.getBoundingClientRect();
+        const title = node.querySelector(".mc-sidebar-profile-label")!.getBoundingClientRect();
+        return [getComputedStyle(node).borderRadius, ...[node.getBoundingClientRect().height, gear.left, gear.width, gear.height, title.left].map(Math.round)];
+      })).toEqual(["8px", 32, 15, 18, 18, 39]);
       await page.keyboard.press("ControlOrMeta+Shift+s");
       await expect(sidebar).toHaveCSS("width", "0px");
       await page.mouse.move(3, 210);

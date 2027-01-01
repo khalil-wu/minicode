@@ -874,10 +874,10 @@ html[data-theme="dark"] .workbench-empty-state {
   min-height: 32px;
   padding: 0 8px;
   border: 0;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   corner-shape: var(--codex-corner-shape);
   background: transparent;
-  color: var(--mc-sidebar-nav-text, color-mix(in oklab, var(--text-primary) 80%, transparent));
+  color: var(--app-color-text-foreground-tertiary, var(--codex-text-foreground-tertiary));
   font: inherit;
   font-size: calc(14px * var(--app-text-scale));
   font-weight: 400;
@@ -893,7 +893,8 @@ html[data-theme="dark"] .workbench-empty-state {
   color: var(--text-primary);
 }
 .mc-sidebar-profile-button > [data-menu-source-icon] {
-  flex: 0 0 16px;
+  flex: none;
+  margin-inline-start: -1px;
 }
 .mc-sidebar-profile-label {
   flex: 1 1 0;
@@ -1954,9 +1955,9 @@ html[data-reduced-motion="true"] .session-status-spinner {
 .mc-sidebar-left .mc-workspace-group-body-inner { padding-bottom: 8px; }
 .mc-workspace-empty {
   padding: 4px 32px;
-  color: var(--text-tertiary);
+  color: var(--app-color-text-foreground-tertiary, var(--codex-text-foreground-tertiary));
   opacity: .5;
-  font-size: calc(14px * var(--app-text-scale));
+  font-size: var(--text-base);
   line-height: 1.5;
 }
 .mc-sidebar-projects-status {

@@ -507,7 +507,7 @@ export const SidebarLeft = ({
           setNavigationMenu(null);
           setPinnedAppMenu(null);
           setProfileMenu(profileMenu ? null : { x: bounds.left, y: bounds.top });
-        }}><AccountRailAvatar size={16} /><span className="mc-sidebar-profile-label">{tr("设置")}</span></button>
+        }}><AccountRailAvatar /><span className="mc-sidebar-profile-label">{tr("设置")}</span></button>
       </div>
       {isOpen && profileMenu && <ProfileAccountMenu
         position={profileMenu}
