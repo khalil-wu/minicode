@@ -1711,6 +1711,13 @@ describe("ActivityCell", () => {
     });
     const summaryButton = (container: HTMLElement) => container.querySelector(".activity-cell-main-button") as HTMLButtonElement;
     const galleryImages = (container: HTMLElement) => [...container.querySelectorAll<HTMLImageElement>(".activity-cell-image-view-gallery img")];
+    const escapePreview = (dialog: HTMLElement) => {
+      // The focus trap can focus Download on the next frame. Its hint owns
+      // Escape while visible, so establish which layer is being dismissed.
+      act(() => dialog.focus());
+      expect(document.activeElement).toBe(dialog);
+      fireEvent.keyDown(dialog, { key: "Escape" });
+    };
     const loadGallery = async (container: HTMLElement) => {
       const images = galleryImages(container);
       expect(images.length).toBeGreaterThan(0);
@@ -1810,6 +1817,25 @@ describe("ActivityCell", () => {
       expect(record.status).toBe(status);
     });
 
+    it("dismisses the focused download hint before the preview and restores the opening thumbnail", async () => {
+      const { container } = render(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([makeImageRecord("first")])} />);
+      await loadGallery(container);
+      const thumbnail = container.querySelector<HTMLButtonElement>("button.activity-cell-image-view-button")!;
+      thumbnail.focus();
+      fireEvent.click(thumbnail);
+      const dialog = await screen.findByRole("dialog", { name: "图片预览" });
+      const download = within(dialog).getByRole("button", { name: "下载图片" });
+      await waitFor(() => expect(document.activeElement).toBe(download));
+      expect(screen.getByRole("tooltip").textContent).toBe("下载图片");
+      fireEvent.keyDown(download, { key: "Escape" });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(screen.getByRole("dialog", { name: "图片预览" })).toBe(dialog);
+      expect(document.activeElement).toBe(download);
+      fireEvent.keyDown(download, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(thumbnail));
+    });
+
     it("resets fit for a second occurrence of the same source and returns focus to the opening thumbnail after Escape", async () => {
       const records = [makeImageRecord("first"), makeImageRecord("second")];
       const { container } = render(<ActivityCell conversationId="conv-image-view" cell={makeImageCell(records)} />);
@@ -1844,7 +1870,7 @@ describe("ActivityCell", () => {
       expect(nextImage.src).toBe(firstImage.src);
       expect(nextImage.style.width).toBe("800px");
       expect(screen.queryByRole("button", { name: "下一张图片" })).toBeNull();
-      fireEvent.keyDown(current, { key: "Escape" });
+      escapePreview(current);
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
       await waitFor(() => expect(document.activeElement).toBe(thumbnails[0]));
     });
@@ -1880,7 +1906,7 @@ describe("ActivityCell", () => {
       expect(screen.getByRole("dialog", { name: "图片预览" })).toBe(dialog);
       expect(dialog.getAttribute("data-image-view-occurrence")).toBe("second");
 
-      fireEvent.keyDown(dialog, { key: "Escape" });
+      escapePreview(dialog);
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
       await waitFor(() => expect(document.activeElement).toBe(thumbnails[0]));
 
@@ -1914,7 +1940,7 @@ describe("ActivityCell", () => {
       expect(remaining.getAttribute("data-image-view-occurrence")).toBe("second");
       expect(screen.queryByRole("button", { name: "上一张图片" })).toBeNull();
       expect(screen.queryByRole("button", { name: "下一张图片" })).toBeNull();
-      fireEvent.keyDown(document, { key: "Escape" });
+      escapePreview(remaining);
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
 
       rerender(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([{ ...first, sourceUrl: imageSourceB }, second])} />);
@@ -1966,7 +1992,7 @@ describe("ActivityCell", () => {
         const firstThumbImg = thumbs2[0].querySelector("img") as HTMLImageElement;
         fireEvent.error(firstThumbImg);
         await waitFor(() => expect(view2.container.querySelectorAll("button.activity-cell-image-view-button")).toHaveLength(2));
-        fireEvent.keyDown(dialog2, { key: "Escape" });
+        escapePreview(dialog2);
         await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
         await waitFor(() => expect(document.activeElement).toBe(thumbs2[1]));
         expect(document.activeElement).not.toBe(document.body);
@@ -2129,7 +2155,7 @@ describe("ActivityCell", () => {
           occurrences.push(occ);
           expect(seenOccurrences.has(occ)).toBe(false);
           seenOccurrences.add(occ);
-          fireEvent.keyDown(dialog, { key: "Escape" });
+          escapePreview(dialog);
           await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
         }
         // Non-colliding and first occurrence keep exact raw IDs; colliding siblings are branch-qualified.
